@@ -126,6 +126,8 @@ aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OIDC_C
 
 The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:DescribeImages`, `ecr:BatchGetImage`, and `ecr:PutImage` on the image repository, and `ecs:ListTasks`, `ecs:DescribeTasks`, and `ecs:ExecuteCommand` for the environment's cluster and tasks. The session-manager plugin has to be installed where deploy and scale scripts run.
 
+Hosted Factory creates its Codex home at startup. In **Factory settings → AI providers**, choose **Check project API key connection** to run a small read-only Codex turn on the host. This check uses the project API key and incurs normal API usage.
+
 ### Configure staging Factory Postgres
 
 Before applying staging Terraform with `factory_enabled`, populate these existing

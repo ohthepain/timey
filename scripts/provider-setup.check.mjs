@@ -58,6 +58,18 @@ createInterface({input:process.stdin}).on('line',line=>{
  }
  else if(method==='account/read') result={account:{type:args.includes('cli_auth_credentials_store="ephemeral"')?'apiKey':'chatgpt',email:'fixture@example.invalid'}};
  else if(method==='model/list') result={data:[{id:'codex-test',model:'codex-test',displayName:'Codex Test'}],nextCursor:null};
+ else if(method==='thread/start') {
+   if (!m.params.ephemeral || m.params.sandbox!=='read-only' || m.params.approvalPolicy!=='never')
+     throw Error('A connection check must open an ephemeral read-only thread.');
+   result={thread:{id:'probe-thread',ephemeral:true}};
+ }
+ else if(method==='turn/start') {
+   const threadId=m.params.threadId;
+   const status=process.env.FACTORY_TEST_FAIL_CONNECTION_CHECK==='1'?'failed':'completed';
+   console.log(JSON.stringify({method:'item/completed',params:{threadId,item:{type:'agentMessage',text:'FACTORY_CONNECTION_OK'}}}));
+   console.log(JSON.stringify({method:'turn/completed',params:{threadId,turn:{status}}}));
+   result={turn:{status}};
+ }
  else if(method==='account/rateLimits/read') result={rateLimits:{limitId:'codex',primary:{usedPercent:20,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+3600}}};
  else if(method==='session/new') result={sessionId:'12345678-1234-1234-1234-123456789abc',models:{availableModels:name==='agy'?
    [{modelId:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}]:[{modelId:'gemini-pro-test',name:'Gemini Pro Test'}]}};
@@ -71,6 +83,33 @@ createInterface({input:process.stdin}).on('line',line=>{
     config = saveProviderEnabled(root, { provider, active: true, revision: config.revision });
   return { root, log, source };
 }
+
+test('the project key check requires a completed model turn even when ordinary Codex work uses sign-in', async (t) => {
+  const { root, log } = fixture(t);
+  const check = () => runProviderAction(root, { provider: 'codex', action: 'check-project-connection' });
+  await assert.rejects(check, /Set FACTORY_OPENAI_API_KEY/);
+  writeFileSync(join(root, '.env'), 'FACTORY_OPENAI_API_KEY=fixture-key-for-codex\n');
+  const config = initializeProviderConfig(root);
+  config.providers.codex.useProjectApiKey = false;
+  saveProviderSettings(root, config);
+  assert.match((await check()).message, /completed a test turn with the project API key/);
+  assert.deepEqual(
+    readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).method),
+    ['initialize', 'initialized', 'account/login/start', 'thread/start', 'turn/start']
+  );
+  const flag = 'FACTORY_TEST_FAIL_CONNECTION_CHECK';
+  const previous = process.env[flag];
+  process.env[flag] = '1';
+  try {
+    await assert.rejects(check, /did not complete the API-key connection check/);
+  } finally {
+    if (previous === undefined) delete process.env[flag];
+    else process.env[flag] = previous;
+  }
+});
 
 test('Antigravity discovery makes Neon selectable alongside Gemini CLI or on its own', async (t) => {
   const { root, log, source } = fixture(t);

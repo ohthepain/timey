@@ -6,6 +6,7 @@ import {
   openProviderTerminal,
 } from './provider-installation.mjs';
 import { CodexAccountConnection } from './codex-account.mjs';
+import { checkCodexProjectConnection } from './codex-connection-check.mjs';
 import { AgentProcess } from './agent-process.mjs';
 import { antigravityModelPrefix } from './agent-models.mjs';
 import { cleanEnvironment, digest, requireThat } from './common.mjs';
@@ -232,7 +233,11 @@ export function runProviderAction(root, { provider, action }) {
     'test-antigravity': testAntigravity,
     'install-antigravity': (root) => installProvider(root, 'antigravity'),
   };
-  const actions = provider === 'google' ? { ...providerActions, ...googleActions } : providerActions;
+  const actions = {
+    ...providerActions,
+    ...(provider === 'google' ? googleActions : {}),
+    ...(provider === 'codex' ? { 'check-project-connection': checkCodexProjectConnection } : {}),
+  };
   requireThat(Object.hasOwn(actions, action), 'Choose a supported provider action.');
   return actions[action](root, provider);
 }

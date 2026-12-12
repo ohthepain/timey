@@ -16,7 +16,18 @@ export function usesCodexProjectApiKey(root) {
 
 export function codexApiAuthentication(root) {
   const apiKey = projectApiKey(root);
-  if (!apiKey) return { args: [], authenticate: async () => {} };
+  return apiKey ? ephemeralApiAuthentication(apiKey) : { args: [], authenticate: async () => {} };
+}
+
+export function codexProjectKeyAuthentication(root) {
+  const apiKey = factoryCredential(root, 'FACTORY_OPENAI_API_KEY');
+  if (!apiKey || apiKey === 'replace-me') {
+    throw Error('Set FACTORY_OPENAI_API_KEY on the Factory host before checking the project connection.');
+  }
+  return ephemeralApiAuthentication(apiKey);
+}
+
+function ephemeralApiAuthentication(apiKey) {
   return {
     args: ['-c', 'cli_auth_credentials_store="ephemeral"'],
     async authenticate(call) {
