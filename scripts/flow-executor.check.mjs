@@ -1677,7 +1677,7 @@ function mergeFixture(
     },
     provider: {
       config: { repository: 'test/fixture', target: 'dev' },
-      async gh(args) {
+      async gh(args, outputPath) {
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
@@ -1686,7 +1686,11 @@ function mergeFixture(
             parents: [f.git('rev-parse', 'dev'), publishedHead].map((sha) => ({ sha })),
           });
         }
-        if (github) return github(args);
+        if (github) {
+          const output = await github(args);
+          if (outputPath) return writeFileSync(outputPath, output);
+          return output;
+        }
         return JSON.stringify({ data: { repository: { pullRequest: {} } } });
       },
       async findIssueBranchPR(branch) {
@@ -5245,11 +5249,11 @@ test('GitHub repair retains failed job output when verification artifacts are un
   const f = fixture(t);
   const provider = {
     config: { repository: 'test/fixture' },
-    async gh(args) {
+    async gh(args, outputPath) {
       if (args[0] === 'api') return JSON.stringify({ head_sha: 'expected', run_attempt: 1 });
       if (args[1] === 'download') throw Error('No verification artifact was uploaded.');
       assert.equal(args[1], 'view');
-      return 'AssertionError: CI test failed before evidence upload.';
+      writeFileSync(outputPath, 'AssertionError: CI test failed before evidence upload.');
     },
   };
   const error = {
@@ -5310,7 +5314,7 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
   let downloadedArtifact;
   const provider = {
     config: { repository: 'test/fixture' },
-    async gh(args) {
+    async gh(args, outputPath) {
       switch (args[1]) {
         case 'repos/test/fixture/actions/runs/77':
           return JSON.stringify({ head_sha: 'expected', run_attempt: 2, status: 'in_progress' });
@@ -5318,7 +5322,7 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
           return JSON.stringify(job);
         case 'repos/test/fixture/actions/jobs/89/logs':
           assert.equal(job.run_attempt, 2, 'Never fetch a log for an older run attempt.');
-          return 'AssertionError: the Work attempt had not started.';
+          return writeFileSync(outputPath, 'AssertionError: the Work attempt had not started.');
         case 'download':
           downloadedArtifact = args[args.indexOf('--name') + 1];
           throw Error('The shard artifact is unavailable.');

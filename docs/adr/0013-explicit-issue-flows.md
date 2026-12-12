@@ -266,7 +266,8 @@ smallest repair supported by focused evidence and pushes it for GitHub to check.
 When a verification summary is unavailable, Merge can pass the failed Actions
 log to repair with the candidate, failed check, and run attempt. Merge removes
 terminal formatting before retaining the log from either the job API or the
-attempt-specific run log.
+attempt-specific run log. Both log downloads stream to disk so large failed
+logs can reach Merge repair.
 Close confirms that the target still contains the merged PR and checks
 only the GitHub checks required for that PR. Zero required checks is valid.
 Explicit acceptance and cleanup ownership checks remain separate.

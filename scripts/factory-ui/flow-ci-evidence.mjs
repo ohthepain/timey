@@ -1,6 +1,16 @@
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  createReadStream,
+  createWriteStream,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { ciSuiteId, ciSuiteNames } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
@@ -92,18 +102,50 @@ async function downloadSummaries(provider, id, folder, artifact = 'verification-
   }
 }
 
-function retainFailedLog(folder, output, label) {
-  const log = stripVTControlCharacters(output);
-  requireThat(log.trim(), 'GitHub did not return failed job output.');
+async function* withoutTerminalFormatting(chunks) {
+  let remainder = '';
+  for await (const chunk of chunks) {
+    remainder += chunk;
+    const lastNewline = remainder.lastIndexOf('\n');
+    if (lastNewline === -1) continue;
+    yield stripVTControlCharacters(remainder.slice(0, lastNewline + 1));
+    remainder = remainder.slice(lastNewline + 1);
+  }
+  yield stripVTControlCharacters(remainder);
+}
+
+async function retainFailedLog(folder, download, label) {
+  const raw = join(folder, 'failed-job.raw');
+  const pending = join(folder, 'failed-job.pending');
   const path = join(folder, 'failed-job.log');
-  writeFileSync(path, log, { mode: 0o600 });
-  return { path, sha256: digest(log), label };
+  const hash = createHash('sha256');
+  let hasOutput = false;
+  try {
+    await download(raw);
+    await pipeline(
+      createReadStream(raw, { encoding: 'utf8' }),
+      withoutTerminalFormatting,
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          hasOutput ||= /\S/.test(chunk);
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      createWriteStream(pending, { mode: 0o600 })
+    );
+    requireThat(hasOutput, 'GitHub did not return failed job output.');
+    await rename(pending, path);
+    return { path, sha256: hash.digest('hex'), label };
+  } finally {
+    await Promise.all([raw, pending].map((file) => rm(file, { force: true })));
+  }
 }
 
 async function failedRunEvidence(provider, id, runAttempt, folder, summaries) {
   try {
     requireThat(runAttempt > 0, 'GitHub did not return the failed run attempt.');
-    const log = await provider.gh([
+    const args = [
       'run',
       'view',
       id,
@@ -112,8 +154,8 @@ async function failedRunEvidence(provider, id, runAttempt, folder, summaries) {
       '--attempt',
       String(runAttempt),
       '--log-failed',
-    ]);
-    return [retainFailedLog(folder, log, 'Failed GitHub job output')];
+    ];
+    return [await retainFailedLog(folder, (path) => provider.gh(args, path), 'Failed GitHub job output')];
   } catch (error) {
     if (!summaries.length) throw error;
     return [];
@@ -140,23 +182,26 @@ function verifyFailedJob(job, check, run) {
   );
 }
 
-async function downloadJobLog(provider, endpoint) {
+async function downloadJobLog(provider, endpoint, path) {
   const args = ['api', endpoint + '/logs'];
   try {
-    return await provider.gh(args);
+    await provider.gh(args, path);
   } catch (error) {
     if (!error.message.includes('the response contains terminal escape sequences; pass --allow-escape-sequences'))
       throw error;
-    return provider.gh([...args, '--allow-escape-sequences']);
+    await provider.gh([...args, '--allow-escape-sequences'], path);
   }
 }
 
 async function shardEvidence(provider, run, check, folder) {
   const endpoint = `repos/${provider.config.repository}/actions/jobs/${check.jobId}`;
   verifyFailedJob(JSON.parse(await provider.gh(['api', endpoint])), check, run);
-  const log = await downloadJobLog(provider, endpoint);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const evidence = retainFailedLog(folder, log, 'Failed GitHub job output · ' + check.name);
+  const evidence = await retainFailedLog(
+    folder,
+    (path) => downloadJobLog(provider, endpoint, path),
+    'Failed GitHub job output · ' + check.name
+  );
   const suite = ciSuiteId(check.name);
   const summaries = suite
     ? await downloadSummaries(provider, check.runId, folder, `verification-suite-${suite}-${run.run_attempt}`)

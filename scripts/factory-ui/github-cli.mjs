@@ -1,4 +1,6 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { finishGitHubCall, startGitHubCall } from './github-call-history.mjs';
 import { githubCallMetadata, networkFailure } from './github-http.mjs';
@@ -21,7 +23,7 @@ function requestStart(line) {
   return match && Date.parse(`${match[1]}T${match[2]}${match[3]}`);
 }
 
-function cliTrace(repository, args) {
+function cliTrace(repository, args, diagnosticLimit = Infinity) {
   const graphqlOperation = ['pr', 'run'].includes(args[0]) ? args.slice(0, 2).join(' ') : null;
   let request;
   let diagnostic = '';
@@ -40,7 +42,7 @@ function cliTrace(repository, args) {
       } else if (request) {
         readRequestLine(line);
       } else if (!line.startsWith('* ')) {
-        diagnostic += line + '\n';
+        diagnostic = (diagnostic + line + '\n').slice(0, diagnosticLimit);
       }
     },
     finish(killed) {
@@ -97,7 +99,8 @@ function cleanError(error, diagnostic, stdout) {
   return error;
 }
 
-export function runGitHubCli(args, options, repository) {
+export function runGitHubCli(args, options, repository, outputPath) {
+  if (outputPath) return runGitHubCliToFile(args, options, repository, outputPath);
   const trace = cliTrace(repository, args);
   return new Promise((resolve, reject) => {
     const child = execFile('gh', args, { ...options, env: tracedEnvironment(options.env) }, (error, stdout) => {
@@ -107,6 +110,24 @@ export function runGitHubCli(args, options, repository) {
     });
     createInterface({ input: child.stderr }).on('line', trace.line);
   });
+}
+
+async function runGitHubCliToFile(args, { cwd, env, timeout }, repository, outputPath) {
+  const trace = cliTrace(repository, args, 8192);
+  const output = await open(outputPath, 'w', 0o600);
+  try {
+    const child = spawn('gh', args, {
+      cwd,
+      env: tracedEnvironment(env),
+      timeout,
+      stdio: ['ignore', output.fd, 'pipe'],
+    });
+    createInterface({ input: child.stderr }).on('line', trace.line);
+    const [status, signal] = await once(child, 'close');
+    assertCliSuccess({ status, signal, killed: child.killed }, trace.finish(child.killed));
+  } finally {
+    await output.close();
+  }
 }
 
 export function runGitHubCliSync(args, options, repository) {
@@ -128,6 +149,7 @@ function assertCliSuccess(result, diagnostic) {
   throw Object.assign(Error(diagnostic || 'GitHub CLI failed.'), {
     status: result.status,
     signal: result.signal,
+    killed: result.killed,
     stderr: diagnostic,
     stdout: result.stdout,
   });

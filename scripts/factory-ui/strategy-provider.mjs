@@ -13,7 +13,7 @@ export class StrategyProvider {
     this.config = config;
     this.credentials = githubAppCredentials(credentialRoot, config.repository);
   }
-  async gh(args) {
+  async gh(args, outputPath) {
     const env = cleanEnvironment();
     const session = this.credentials ? await this.credentials.session() : null;
     if (session) {
@@ -31,9 +31,10 @@ export class StrategyProvider {
           timeout: args[0] === 'run' && args[1] === 'download' ? 120000 : 30000,
           maxBuffer: 8 * 1024 * 1024,
         },
-        this.config.repository
+        this.config.repository,
+        outputPath
       );
-      return stdout.trim();
+      return stdout?.trim();
     } catch (error) {
       throw githubFailure(error, session);
     }

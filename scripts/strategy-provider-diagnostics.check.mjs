@@ -1,11 +1,61 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gitFixture } from './git-fixture.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { safeGitHubFailure } from './factory-ui/github-request-failure.mjs';
 import { infrastructureFailure } from './factory-ui/strategy-repair.mjs';
+import { retainGitHubFailure } from './factory-ui/flow-ci-evidence.mjs';
+import { digest } from './factory-ui/common.mjs';
+
+test('Merge retains GitHub job and run logs larger than the CLI stdout buffer', async (t) => {
+  const { root } = gitFixture(t, 'github-large-log-');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const job = {
+    id: 89,
+    name: 'test',
+    head_sha: 'candidate',
+    run_id: 77,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'failure',
+  };
+  const repeated = 'x'.repeat(1023) + '\n';
+  writeFileSync(
+    join(bin, 'gh'),
+    `#!${process.execPath}
+const fs = require('node:fs');
+const [command, route] = process.argv.slice(2);
+if (route.endsWith('/runs/77')) console.log(JSON.stringify({head_sha:'candidate', run_attempt:2}));
+else if (route.endsWith('/jobs/89')) console.log(${JSON.stringify(JSON.stringify(job))});
+else if (route.endsWith('/jobs/89/logs') || (command === 'run' && route === 'view')) {
+  fs.writeSync(1, ${JSON.stringify(repeated)}.repeat(8192) + '\\x1b[31mAssertion failed\\x1b[0m\\n');
+} else process.exitCode = 1;
+`,
+    { mode: 0o700 }
+  );
+  const oldPath = process.env.PATH;
+  process.env.PATH = bin + ':' + oldPath;
+  t.after(() => {
+    process.env.PATH = oldPath;
+  });
+  const provider = new StrategyProvider(root, { repository: 'fixture/timey' });
+  provider.credentials = { session: async () => ({ token: 'ghs_fixture' }) };
+  const expected = repeated.repeat(8192) + 'Assertion failed\n';
+  for (const earlyVerificationFailure of [true, false]) {
+    const error = {
+      earlyVerificationFailure,
+      githubChecks: [{ name: job.name, url: 'https://github.com/fixture/timey/actions/runs/77/job/89' }],
+    };
+    await retainGitHubFailure(provider, error, job.head_sha, root);
+    const [log] = error.evidence;
+    assert.equal(readFileSync(log.path, 'utf8'), expected);
+    assert.equal(log.sha256, digest(expected));
+    assert.ok(!readdirSync(dirname(log.path)).some((name) => /failed-job\.(raw|pending)$/.test(name)));
+  }
+});
 
 test('GitHub App 422 retains sanitized validation details and is not a transient retry', async (t) => {
   const { root } = gitFixture(t, 'github-validation-');
