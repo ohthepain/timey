@@ -2558,6 +2558,7 @@ class IssueFlows {
           issueNumber: issue.issueNumber,
           title: issue.title,
           blockId: next.id,
+          batchTarget: this.batchRunTarget(issue, flow, next.id),
           revision: flow.revision,
           runId,
           retry,
@@ -2604,7 +2605,7 @@ class IssueFlows {
   }
   autoplayFinished(issueId, block, attempt) {
     if (this.autoplay.get(issueId)?.mode !== 'playing') return;
-    if (attempt?.status === 'completed' && !attempt.invalidatedAt) void this.advanceAutoplay(issueId);
+    if (attempt?.status === 'completed' && !attempt.invalidatedAt) return this.advanceAutoplay(issueId);
     else if (!attempt?.invalidatedAt && attempt?.result?.mergeConfirmation)
       this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: block.id });
     else this.pause(issueId, attempt?.summary || `${block.label} needs attention.`);
@@ -3096,6 +3097,7 @@ class IssueFlows {
       issueNumber: issue.issueNumber,
       title: issue.title,
       blockId: input.blockId,
+      batchTarget: this.batchRunTarget(issue, flow, input.blockId),
       revision: flow.revision,
       input,
     };
@@ -3230,7 +3232,7 @@ class IssueFlows {
       ? this.discardWork(issue, flow, input)
       : this.applyFlowDefinition(issue, flow, catalog, input);
   }
-  answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {
+  async answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {
     requireThat(this.active.has(issue.id), 'This issue has no running block on this runner.');
     if (response?.permissionToken !== undefined) {
       const block = flow.blocks.find(({ id }) => id === blockId);
@@ -3240,11 +3242,23 @@ class IssueFlows {
         'This block changed or stopped. Review its current permission request.'
       );
     }
-    this.executor.answer(issue.id, blockId, attemptId, requestId, response);
+    await this.resumeAgent(issue.id, blockId, attemptId, requestId, response);
     if (!this.agentApprovals(issue.id).length) {
       this.changeAttempt(issue, blockId, attemptId, (attempt) => finishInputWait(attempt, new Date().toISOString()));
     }
     return this.view(issue.id);
+  }
+  async resumeAgent(issueId, blockId, attemptId, requestId, response) {
+    const [approval, ...remaining] = this.agentApprovals(issueId);
+    const slot = this.runCapacity.slots.get(issueId);
+    const resumes = !remaining.length && approval?.requestId === String(requestId);
+    if (resumes) await this.runCapacity.resumeInput(slot, this.active.get(issueId)?.controller.signal);
+    try {
+      await this.executor.answer(issueId, blockId, attemptId, requestId, response);
+    } catch (error) {
+      if (resumes) await this.runCapacity.waitForInput(slot);
+      throw error;
+    }
   }
   liveProofAction(issue, flow, input, catalog) {
     return input.action === 'decide-live-verification'
@@ -4522,6 +4536,7 @@ class IssueFlows {
         issueNumber: issue.issueNumber,
         title: issue.title,
         blockId: input.blockId,
+        batchTarget: this.batchRunTarget(issue, flow, input.blockId),
       };
       return this.runCapacity.submit(
         intent,
@@ -4840,6 +4855,15 @@ class IssueFlows {
       current.stepStartedAt = new Date().toISOString();
     });
   }
+  batchRunTarget(issue, flow, blockId) {
+    const block = flow.blocks.find(({ id }) => id === blockId);
+    const branch = deliveryTarget(flow).branch;
+    if (branch !== bossBatchTarget || flow.bossBatch || flow.bossRepair) return null;
+    if (block?.kind === 'merge') return branch;
+    if (block?.kind === 'work' && (flow.bossContribution || batchWorkEligible(this.service, issue, flow, block)))
+      return branch;
+    return null;
+  }
   async execute(issue, flow, blockId, attemptId, controller, input, definition) {
     const block = flow.blocks.find((item) => item.id === blockId);
     return withDiagnosticContext(this.service.root, { issueId: issue.id, step: block.kind, attemptId, blockId }, () =>
@@ -4894,6 +4918,8 @@ class IssueFlows {
   async executeBlock(issue, flow, block, attemptId, controller, input, definition) {
     const blockId = block.id;
     const runSlot = this.runCapacity.slots.get(issue.id);
+    if (runSlot && !Object.hasOwn(runSlot, 'batchTarget'))
+      runSlot.batchTarget = this.batchRunTarget(issue, flow, blockId);
     const attempt = block.attempts.at(-1);
     const owner = this.active.get(issue.id)?.storeOwner;
     const timing = this.active.get(issue.id)?.timing;
@@ -5038,6 +5064,8 @@ class IssueFlows {
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
                   current.inputRequestedAt ??= new Date().toISOString();
                 });
+                const waiting = this.runCapacity.waitForInput(runSlot);
+                void waiting?.catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
                 void this.syncGitHubAttempt(issue, input);
               },
             });
@@ -5105,12 +5133,23 @@ class IssueFlows {
     } finally {
       providerGuard?.close();
       const checkpoint = stopCheckpoint();
-      await this.runCapacity
-        .release(runSlot)
-        .catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
-      await checkpoint;
-      await this.groups.waitForScope(issue.id);
-      await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+      const handoff =
+        runSlot?.batchTarget &&
+        block.kind === 'work' &&
+        outcome?.status === 'completed' &&
+        (runSlot.kind === 'night' || this.autoplay.get(issue.id)?.mode === 'playing');
+      const release = handoff ? this.runCapacity.retainHandoff(runSlot) : this.runCapacity.release(runSlot);
+      await release.catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
+      try {
+        await checkpoint;
+        await this.groups.waitForScope(issue.id);
+        await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+      } finally {
+        if (handoff && runSlot.kind !== 'night')
+          await this.runCapacity
+            .releaseHandoff(issue.id)
+            .catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
+      }
     }
   }
   async finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue }) {
@@ -5139,7 +5178,7 @@ class IssueFlows {
       this.resumeClosure(issue.id);
     } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
       await this.autoClose(issue.id);
-    } else this.finishAttemptPlayback(issue, block, attempt, outcome);
+    } else await this.finishAttemptPlayback(issue, block, attempt, outcome);
   }
   releaseActiveBlock(issueId, attemptId) {
     if (this.active.get(issueId)?.attemptId === attemptId) this.active.delete(issueId);
@@ -5196,7 +5235,7 @@ class IssueFlows {
   }
   finishAttemptPlayback(issue, block, attempt, outcome) {
     if (attempt.verificationOrigin) this.pause(issue.id, outcome?.summary);
-    else if (block.kind !== 'request') this.autoplayFinished(issue.id, block, outcome);
+    else if (block.kind !== 'request') return this.autoplayFinished(issue.id, block, outcome);
   }
   checkpointInterval(issue, owner) {
     if (!owner) return 30_000;

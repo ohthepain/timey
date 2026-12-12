@@ -631,6 +631,7 @@ export class FlowOvernight {
 
   async release(run, row) {
     if (this.owns(row.id, run.id)) this.owners.delete(row.id);
+    await this.flows.runCapacity.releaseHandoff(row.id);
     if (['merged', 'stopped'].includes(row.status)) await this.releaseGitHubClaim(run, row);
     this.saveTiming(run, row);
   }
@@ -690,6 +691,7 @@ export class FlowOvernight {
       issueNumber: issue.issueNumber,
       title: issue.title,
       blockId: block.id,
+      batchTarget: this.flows.batchRunTarget(issue, flow, block.id),
       revision: flow.revision,
       runId: run.id,
     };

@@ -3062,7 +3062,7 @@ function qualifiesForAutoRestart(target, { revision, mergeOrigin, batchDelivery 
   return Boolean(batchDelivery || !usesBossBatches(target));
 }
 
-function queueBossRestart(autoRestart, scope, ctx, { revision }) {
+function queueBossRestart(autoRestart, scope, ctx, { revision, pr, bossContributions = [] }) {
   try {
     autoRestart?.enqueue({
       ...scope,
@@ -3071,6 +3071,10 @@ function queueBossRestart(autoRestart, scope, ctx, { revision }) {
       source: ctx.flow.bossBatch ? 'batch' : 'issue',
       trigger: ctx.flow.bossBatch ?? ctx.issue.id,
       revision,
+      delivery: {
+        pr,
+        issues: [ctx.issue, ...bossContributions].map(({ id, title }) => ({ id, title })),
+      },
     });
   } catch (error) {
     ctx.onProgress('Boss could not queue the Factory restart: ' + error.message + '\n', true);

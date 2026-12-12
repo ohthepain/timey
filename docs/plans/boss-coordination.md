@@ -40,16 +40,18 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
-Boss keeps a batch open until its final Merge takes the delivery slot. A cutoff
-can redirect new assignments to a successor before that happens. When Boss
-grants the final Merge slot, it freezes the batch's membership and proof.
-An operator can assign an issue to a batch before that slot is granted. Boss
-uses the assignment for Work and Merge. The assignment holds final Merge until
-the issue integrates, its Merge pauses, or the operator removes it. If an
-unintegrated contribution is paused without a pending GitHub write, Boss can
-seal the batch with its integrated members. The paused issue retains its checkout
-and attempt and can join an open batch when retried. Removing an integrated
-issue keeps its original contribution and rebuilds the final Git tree from the
+Boss waits for eligible issues in the batch's Work and Merge blocks, including
+issues queued to start Work. An issue that pauses, needs input, or has a blocker
+such as a pending Factory restart can release the batch while it waits. It keeps
+its checkout and can join a successor when it resumes. A pending GitHub write
+still requires reconciliation. The morning cutoff overrides the wait for
+unfinished issues. When final Merge takes the delivery slot, Boss freezes
+membership and proof. A drained batch can deliver a single integrated issue.
+
+An operator can assign an issue to a batch before the final Merge slot is
+granted. Boss uses the assignment for Work and Merge. An assigned issue holds
+the batch while it can proceed in Work or Merge. Removing an integrated issue
+keeps its original contribution and rebuilds the final Git tree from the
 remaining members. A retained contribution can be added to another open batch.
 A stopped batch keeps its attempt, checkout, and evidence for Retry. Boss can
 deliver another ready batch against the current target while the stopped batch

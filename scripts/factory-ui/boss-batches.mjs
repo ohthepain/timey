@@ -158,10 +158,6 @@ function pausedContributions(target, entries) {
   return entries.filter(({ state, attempt }) => state === 'paused' && !Object.hasOwn(target.writes, attempt));
 }
 
-function pendingManualAssignment(batch, paused) {
-  return batch.manualAssignments?.some((issue) => !paused.some((entry) => entry.issue === issue));
-}
-
 function awaitsContribution(target, batch, { batchFinal, issue, state, batch: assigned }) {
   return [
     !batchFinal,
@@ -182,14 +178,42 @@ function defaultBatchMembership(target, batch, issue) {
   return batch === target.batches.at(-1) || Object.hasOwn(batch.workReservations ?? {}, issue);
 }
 
-export function readyForFinalMerge(target, batch) {
-  if ([batch.closed, batch.killed, batch.delivery, !Object.keys(batch.included).length].some(Boolean)) return false;
-  const pending = pendingContributions(target, batch);
-  const paused = pausedContributions(target, pending);
+function pendingRun(target, batch, { issueId, batchTarget, state }) {
   return [
-    !pendingManualAssignment(batch, paused),
-    batch.sealedAt || batch.closing || pending.length === paused.length,
+    batchTarget === target.branch,
+    ['queued', 'granted', 'handoff'].includes(state),
+    !Object.hasOwn(batch.included, issueId),
+    runBatch(target, issueId) === batch,
   ].every(Boolean);
+}
+
+function runBatch(target, issue) {
+  return (
+    batchForIssue(target, issue) ??
+    manualBatchForIssue(target, issue) ??
+    target.batches.findLast(
+      (batch) => acceptsAssignments(batch) && Object.hasOwn(batch.workReservations ?? {}, issue)
+    ) ??
+    acceptingBatch(target, issue)
+  );
+}
+
+export function readyForFinalMerge(target, batch, runs = []) {
+  return [
+    !batch.closed,
+    !batch.killed,
+    !batch.delivery,
+    Object.keys(batch.included).length,
+    [batch.sealedAt, batch.closing, batchDrained(target, batch, runs)].some(Boolean),
+  ].every(Boolean);
+}
+
+function batchDrained(target, batch, runs) {
+  const pending = pendingContributions(target, batch);
+  return (
+    pending.length === pausedContributions(target, pending).length &&
+    !runs.some((entry) => pendingRun(target, batch, entry))
+  );
 }
 
 export function killBatchMembership(target, batch, at) {

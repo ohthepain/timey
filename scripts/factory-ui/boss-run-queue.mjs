@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
 import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
 
-const key = 'boss/run';
+export const bossRunKey = 'boss/run';
+const key = bossRunKey;
 const initial = () => ({ limit: null, entries: [] });
 const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner);
 
@@ -59,10 +60,12 @@ export function bossRunQueue(store) {
     });
   }
 
-  function request(intent) {
+  function request(intent, previous) {
     validIdentity(intent.issueId);
     return update((state) => {
-      state.entries = state.entries.filter((entry) => entry.issueId !== intent.issueId || !implicitRunRequest(entry));
+      state.entries = state.entries.filter(
+        (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
+      );
       assertStoreState(
         !state.entries.some(({ issueId }) => issueId === intent.issueId),
         'BOSS_RUN_REQUESTED',

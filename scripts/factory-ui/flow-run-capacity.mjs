@@ -21,6 +21,7 @@ export class FlowRunCapacity {
     this.flows = flows;
     this.session = randomUUID();
     this.slots = new Map();
+    this.handoffs = new Map();
     this.closed = false;
   }
 
@@ -33,9 +34,22 @@ export class FlowRunCapacity {
     const queue = this.queue();
     if (!queue) return work();
     markRunQueueStarted(this.flows.service.root);
-    const ticket = await queue.request({ ...intent, ...(intent.kind === 'internal' && { createdBy: this.session }) });
+    const ticket = await this.request(queue, intent);
     if (wait) return this.runWhenGranted(queue, ticket, work);
     return this.accept(queue, ticket, work, detached);
+  }
+
+  async request(queue, intent) {
+    const previous = this.handoffs.get(intent.issueId);
+    const ticket = await queue.request(
+      { ...intent, ...(intent.kind === 'internal' && { createdBy: this.session }) },
+      previous
+    );
+    if (previous) {
+      this.handoffs.delete(intent.issueId);
+      if (this.slots.get(intent.issueId) === previous) this.slots.delete(intent.issueId);
+    }
+    return ticket;
   }
 
   async accept(queue, ticket, work, detached) {
@@ -105,7 +119,8 @@ export class FlowRunCapacity {
   }
 
   async releaseUnstarted(slot) {
-    if (!this.flows.active.get(slot.issueId)?.task) await this.release(slot);
+    if (!this.flows.active.get(slot.issueId)?.task && this.handoffs.get(slot.issueId) !== slot)
+      await this.release(slot);
   }
 
   requireAdmission() {
@@ -127,6 +142,34 @@ export class FlowRunCapacity {
     } finally {
       this.notify();
     }
+  }
+
+  async retainHandoff(slot) {
+    this.handoffs.set(slot.issueId, slot);
+    await this.moveSlot(this.queue(), slot, 'handoff');
+  }
+
+  async releaseHandoff(issueId) {
+    const slot = this.handoffs.get(issueId);
+    if (!slot) return;
+    this.handoffs.delete(issueId);
+    await this.release(slot);
+  }
+
+  waitForInput(slot) {
+    if (!slot?.batchTarget) return;
+    return (slot.inputWait ??= this.moveSlot(this.queue(), slot, 'waiting', 'Waiting for issue input.'));
+  }
+
+  resumeInput(slot, signal) {
+    if (!slot?.inputWait) return;
+    return (slot.inputResume ??= this.resumeInputSlot(slot, signal).finally(() => delete slot.inputResume));
+  }
+
+  async resumeInputSlot(slot, signal) {
+    await slot.inputWait;
+    await this.resumeCheckpoint(this.queue(), slot, signal, 'Issue input answered.');
+    delete slot.inputWait;
   }
 
   paused() {

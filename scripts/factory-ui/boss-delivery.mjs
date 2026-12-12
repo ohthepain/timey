@@ -1,9 +1,12 @@
 import { mergeStoreContext } from './merge-store-failures.mjs';
+import { bossRunKey } from './boss-run-queue.mjs';
+import { deliveryTarget } from './flow-block-data.mjs';
 import {
   assignBatch,
   assignedBatch,
   armBatchCarryovers,
   batchForIssue,
+  bossBatchTarget,
   carryDrainedBatches,
   contributionOrigin,
   deferredContribution,
@@ -60,7 +63,7 @@ function orderQueue(target) {
   target.queue.sort((a, b) => (a.publishedAt ?? a.queuedAt).localeCompare(b.publishedAt ?? b.queuedAt));
 }
 
-function isNext(target, entry, attempt, now) {
+function isNext(target, entry, attempt, now, runs) {
   return [
     !target.active.length,
     usesBossBatches(target) || !target.cutoff,
@@ -68,29 +71,29 @@ function isNext(target, entry, attempt, now) {
     usesBossBatches(target) || !tooLateForDelivery(target, now),
     Object.keys(target.writes).length === 0,
     entry.attempt === attempt,
-    target.queue.find((item) => eligibleWaiting(target, item)) === entry,
+    target.queue.find((item) => eligibleWaiting(target, item, runs)) === entry,
   ].every(Boolean);
 }
 
-function eligibleWaiting(target, entry) {
+function eligibleWaiting(target, entry, runs) {
   if (entry.state !== 'waiting') return false;
-  return !entry.batchFinal || waitsForFinalSlot(target, entry);
+  return !entry.batchFinal || waitsForFinalSlot(target, entry, runs);
 }
 
-function waitsForFinalSlot(target, { issue, batchFinal }) {
+function waitsForFinalSlot(target, { issue, batchFinal }, runs) {
   const batch = namedFinalBatch(target, issue);
   if (!batch || ![true, batch.id].includes(batchFinal)) return false;
-  return Boolean(batch.delivery || readyForFinalMerge(target, batch));
+  return Boolean(batch.delivery || readyForFinalMerge(target, batch, runs));
 }
 
-function admitManaged(target, request, now, requestId) {
+function admitManaged(target, request, now, requestId, runs) {
   const { issueId: issue, attempt, publishedAt, batchFinal } = request;
   const batching = usesBossBatches(target);
   if (batching) noteBatchCutoff(target, now);
   else updateCutoff(target, now);
   const entry = queueEntry(target, issue, attempt, now, publishedAt, batchFinal);
   if (entry.attempt === attempt) entry.requestId = requestId;
-  if (!isNext(target, entry, attempt, now)) return false;
+  if (!isNext(target, entry, attempt, now, runs)) return false;
   assignAdmissionBatch(target, entry, now, batching);
   startDelivery(target, entry, attempt, now);
   return true;
@@ -151,12 +154,28 @@ function releaseAttempt(target, attempt, paused) {
 
 const readRevision = (read) => read?.revision ?? null;
 
-function changeTarget(read, scope, change, store) {
+function legacyBatchRun(flow, blockId) {
+  if (!flow.target) return;
+  const { branch } = deliveryTarget(flow);
+  if ([flow.bossBatch, flow.bossRepair, branch !== bossBatchTarget].some(Boolean)) return;
+  if (legacyBatchBlock(flow, blockId)) return branch;
+}
+
+function legacyBatchBlock(flow, blockId) {
+  const kind = flow.blocks?.find(({ id }) => id === blockId)?.kind;
+  return kind === 'merge' || (kind === 'work' && legacyBatchWork(flow));
+}
+
+function legacyBatchWork(flow) {
+  return Boolean(flow.bossContribution || [flow.definition?.id === 'delivery', !flow.workspace].every(Boolean));
+}
+
+function changeTarget(read, scope, change, store, runs) {
   const target = read?.value ?? emptyTarget(scope);
   const basis = inputDigest(target);
-  const result = change(target);
-  noteCarryoverWork(target);
-  refreshBossWaits(target, store.now());
+  const result = change(target, runs);
+  noteCarryoverWork(target, runs);
+  refreshBossWaits(target, store.now(), runs);
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
 
@@ -330,8 +349,8 @@ export function bossQueueWait(target = emptyTarget({}), entry, now) {
 
 const isWaiting = ({ state }) => state === 'waiting';
 
-function refreshBossWaits(target, now) {
-  const firstWaiting = target.queue.find((item) => eligibleWaiting(target, item));
+function refreshBossWaits(target, now, runs) {
+  const firstWaiting = target.queue.find((item) => eligibleWaiting(target, item, runs));
   const blocker = deliveryBlocker(target, now);
   for (const entry of target.queue) {
     if (!isWaiting(entry)) {
@@ -522,25 +541,25 @@ function availableForFinalMerge({ closed, killed, delivery, included }) {
   return !closed && !killed && (delivery || Object.keys(included).length > 0);
 }
 
-export function automaticBossBatches(target) {
-  return savedBatches(target).filter((batch) => !batch.stoppedAttempt && readyForFinalMerge(target, batch));
+export function automaticBossBatches(target, runs) {
+  return savedBatches(target).filter((batch) => !batch.stoppedAttempt && readyForFinalMerge(target, batch, runs));
 }
 
 export function canScheduleFinalBatch(target) {
   return [target, !target?.hold, target?.active.length === 0, !Object.keys(target?.writes ?? {}).length].every(Boolean);
 }
 
-function pendingDeliveryWork(target) {
+function pendingDeliveryWork(target, runs) {
   return [
     target.active.length,
-    target.queue.some((entry) => eligibleWaiting(target, entry)),
-    automaticBossBatches(target).length,
+    target.queue.some((entry) => eligibleWaiting(target, entry, runs)),
+    automaticBossBatches(target, runs).length,
   ].some(Boolean);
 }
 
-function noteCarryoverWork(target) {
+function noteCarryoverWork(target, runs) {
   const waiting = savedBatches(target).filter(({ carryoverDrain }) => carryoverDrain === 'waiting');
-  if (waiting.length && pendingDeliveryWork(target)) armBatchCarryovers(waiting);
+  if (waiting.length && pendingDeliveryWork(target, runs)) armBatchCarryovers(waiting);
 }
 
 function savedBatches(target) {
@@ -554,13 +573,35 @@ export class BossDelivery {
     this.key = 'boss/targets/' + inputDigest(this.scope);
   }
 
-  async update(change, effect = () => undefined) {
-    const read = await this.store.get(this.key);
-    const { target, result, changed, revision } = changeTarget(read, this.scope, change, this.store);
+  async update(change, effect = () => undefined, checkRuns = false) {
+    const { read, runs, expected } = await this.updateBasis(checkRuns);
+    const { target, result, changed, revision } = changeTarget(read, this.scope, change, this.store, runs);
     if (!changed) return result;
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
-    if (await this.save(revision, target, checks, effects)) return result;
-    return this.update(change, effect);
+    if (await this.save(revision, target, [...expected, ...checks], effects)) return result;
+    return this.update(change, effect, checkRuns);
+  }
+
+  async updateBasis(checkRuns) {
+    if (!checkRuns || this.scope.branch !== bossBatchTarget)
+      return { read: await this.store.get(this.key), expected: [] };
+    const [read, run] = await this.store.getMany([this.key, bossRunKey]);
+    return {
+      read,
+      runs: await this.batchRuns(run ?? null),
+      expected: [{ key: bossRunKey, revision: readRevision(run) }],
+    };
+  }
+
+  async batchRuns(run) {
+    const entries = (run === undefined ? await this.store.get(bossRunKey) : run)?.value.entries ?? [];
+    const legacy = entries.filter((entry) => entry.blockId && !Object.hasOwn(entry, 'batchTarget'));
+    if (!legacy.length) return entries;
+    const flows = await this.store.getMany(legacy.map(({ issueId }) => 'flows/' + issueId));
+    const targets = new Map(
+      legacy.map(({ id, blockId }, index) => [id, legacyBatchRun(flows[index]?.value ?? {}, blockId)])
+    );
+    return entries.map((entry) => (targets.has(entry.id) ? { ...entry, batchTarget: targets.get(entry.id) } : entry));
   }
 
   async save(revision, target, checks = [], effects = []) {
@@ -607,8 +648,9 @@ export class BossDelivery {
     const now = this.store.now();
     return mergeStoreContext({ phase: 'boss-slot-request', receiptId: 'boss/messages/' + id }, () =>
       this.update(
-        (target) => admit(target, request, this.store.now(), id),
-        (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+        (target, runs) => admit(target, request, this.store.now(), id, runs),
+        (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted),
+        true
       )
     );
   }
@@ -719,12 +761,16 @@ export class BossDelivery {
   }
 
   checkpoint() {
-    return this.update((target) => {
-      if (!usesBossBatches(target)) return;
-      const now = this.store.now();
-      noteBatchCutoff(target, now);
-      if (canScheduleFinalBatch(target) && !pendingDeliveryWork(target)) carryDrainedBatches(target, now);
-    });
+    return this.update(
+      (target, runs) => {
+        if (!usesBossBatches(target)) return;
+        const now = this.store.now();
+        noteBatchCutoff(target, now);
+        if (canScheduleFinalBatch(target) && !pendingDeliveryWork(target, runs)) carryDrainedBatches(target, now);
+      },
+      undefined,
+      true
+    );
   }
 
   grant(attempt, identity) {
@@ -848,7 +894,7 @@ function stoppedCandidate(target, issue) {
   if (canScheduleFinalBatch(target)) return automaticBossBatches(target).find((batch) => batch.issue === issue);
 }
 
-function admit(target, request, now, id) {
+function admit(target, request, now, id, runs) {
   const { attempt } = request;
   requireBatchAdmission(target, request);
   assertStoreState(!target.removedWaiting?.includes(attempt), 'BOSS_QUEUE_REMOVED', 'Removed from the Boss queue.');
@@ -857,7 +903,7 @@ function admit(target, request, now, id) {
     target.active.push(attempt);
     return true;
   }
-  return admitManaged(target, request, now, id);
+  return admitManaged(target, request, now, id, runs);
 }
 
 function requireBatchAdmission(target, { batchFinal, issueId }) {

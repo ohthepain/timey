@@ -343,7 +343,12 @@ async function assertResumed(f, runtime) {
 test('user restart pauses immediately, drains active work and resumes queued work at the same revision', async (t) => {
   const f = await startFixture(t);
   await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
-  await f.send({ merge: request(f, 'batch') });
+  const merge = request(f, 'batch');
+  const delivery = { pr: 42, issues: [{ id: 'batch-issue', title: 'Boss batch' }] };
+  await f.send({ merge: { ...merge, delivery } });
+  assert.deepEqual((await readRuntime(f.url)).server.autoRestart.deliveries, [
+    { ...delivery, repository, branch, trigger: merge.trigger },
+  ]);
   await startRoutes(f);
   assert.equal((await post(f, '/api/server-restart', {})).phase, 'draining');
   await drainRoutes(f);
@@ -364,8 +369,20 @@ test('batch restart waits for its own merge and pull, then drains and resumes sa
   await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
   pull(f, 'batch');
   assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.integration);
-  await f.send({ merge: request(f, 'batch') });
-  assert.equal((await readRuntime(f.url)).server.phase, 'idle');
+  const merge = request(f, 'batch');
+  const directory = join(f.project, '.issues/factory-ui/flow-evidence', merge.id);
+  const issue = { id: 'contribution', title: 'Contributed issue' };
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, 'result.json'),
+    JSON.stringify({ revision: merge.revision, pr: 43, bossContributions: [issue] })
+  );
+  await f.send({ merge });
+  const { server } = await readRuntime(f.url);
+  assert.equal(server.phase, 'idle');
+  assert.deepEqual(server.autoRestart.deliveries, [
+    { repository, branch, trigger: merge.trigger, pr: 43, issues: [issue] },
+  ]);
   await startRoutes(f);
   assert.equal((await readRuntime(f.url)).server.autoRestart.phase, 'pending');
   await f.send({ merge: request(f, 'batch') });

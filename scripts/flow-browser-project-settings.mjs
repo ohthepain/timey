@@ -301,9 +301,13 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
   const button = banner.getByRole('button', { name: 'Retry restart' });
   const branch = 'dev';
   const reason = 'The Factory checkout has local changes. Preserve them before retrying.';
+  const deliveries = [
+    { pr: 42, repository: 'fixture/timey', branch, issues: [{ id: 'issue-42', title: 'Retain the delivery report' }] },
+    { pr: 43, repository: 'fixture/timey', branch, issues: [{ id: 'issue-43', title: 'Show the next delivery' }] },
+  ];
   let state = null;
   const change = (phase, reason) => {
-    state = { phase, branch, reason };
+    state = { phase, branch, reason, deliveries };
     service.flowChanges.notify('actions');
   };
   service.autoRestart = {
@@ -322,8 +326,22 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
     assert.ok(instance);
     assert.equal(await banner.isVisible(), false);
     change('pending');
-    await message.filter({ hasText: 'Waiting for the confirmed merge in the Factory checkout.' }).waitFor();
+    await message.filter({ hasText: 'Waiting for the local Factory checkout to include the merge.' }).waitFor();
     assert.equal(await button.isVisible(), false);
+    const list = banner.getByRole('list', { name: 'Merges queued for Factory restart' });
+    const rows = list.getByRole('listitem');
+    assert.deepEqual(await rows.allTextContents(), [
+      'PR #42 merged into dev. Retain the delivery report',
+      'PR #43 merged into dev. Show the next delivery',
+    ]);
+    assert.equal(
+      await list.getByRole('link', { name: 'PR #42' }).getAttribute('href'),
+      'https://github.com/fixture/timey/pull/42'
+    );
+    assert.equal(
+      await list.getByRole('link', { name: 'Retain the delivery report' }).getAttribute('href'),
+      '/?issue=issue-42'
+    );
     const pending = await message.innerText();
     await screenshot('boss-auto-restart-pending');
     change('blocked', reason);
@@ -346,7 +364,13 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
         {
           candidate,
           setting: { first: true, default: false, persistedAfterReload: true, updatePersistedAfterReload: true, help },
-          banner: { pending, blocked, healthyInstancePreserved: true, retryReturnedToPending: true },
+          banner: {
+            pending,
+            blocked,
+            deliveries: await rows.allTextContents(),
+            healthyInstancePreserved: true,
+            retryReturnedToPending: true,
+          },
           fixture: 'Browser uses the real settings and retry routes with controlled restart status.',
         },
         null,

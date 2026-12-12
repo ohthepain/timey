@@ -149,11 +149,41 @@ const serverControlUI = (() => {
     const message = banner.querySelector('[data-auto-restart-message]');
     const text = autoRestartMessage(restart);
     if (message.textContent !== text) message.textContent = text;
+    showRestartDeliveries(banner, restart.deliveries);
     configureAutoRestartRetry(banner, restart.phase === 'blocked', request);
+  }
+  function showRestartDeliveries(banner, deliveries = []) {
+    const list = banner.querySelector('[data-auto-restart-deliveries]');
+    if (!list) return;
+    list.hidden = deliveries.length === 0;
+    const signature = JSON.stringify(deliveries);
+    if (list.dataset.deliveries === signature) return;
+    list.replaceChildren(...deliveries.map(restartDeliveryRow));
+    list.dataset.deliveries = signature;
+  }
+  function restartDeliveryRow({ pr, repository, branch, issues, trigger }) {
+    const row = document.createElement('li');
+    row.append(restartPR(pr, repository), ` merged into ${branch}. `);
+    issues.forEach((issue, index) => {
+      if (index) row.append(', ');
+      row.append(issueLink(issue, issue.title || issue.id));
+    });
+    if (!issues.length && trigger) row.append(`Boss batch ${trigger.slice(0, 8)}`);
+    return row;
+  }
+  function restartPR(pr, repository) {
+    if (!Number.isSafeInteger(pr) || pr < 1) return 'Delivery PR';
+    const label = `PR #${pr}`;
+    if (!/^[\w-]+\/[\w][\w.-]*$/.test(repository)) return label;
+    const link = textNode('a', label);
+    link.href = `https://github.com/${repository}/pull/${pr}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    return link;
   }
   function autoRestartMessage({ branch, phase, reason }) {
     const messages = {
-      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the confirmed merge in the Factory checkout.'}`,
+      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the local Factory checkout to include the merge.'}`,
       draining: 'Waiting for running work to finish.',
       blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
       restarting: 'Restarting Factory after the confirmed merge.',

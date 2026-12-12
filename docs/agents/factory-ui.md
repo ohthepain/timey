@@ -4,7 +4,9 @@ The Factory settings gear opens **General** first. **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
 a restart request for that merge revision and destination branch. The pending
 banner appears while the installed Factory checkout still needs the revision.
-Other issues and batches can continue during that wait.
+It lists the confirmed delivery PRs and their issues, including the issues in a
+Boss batch. Each PR is already merged into its destination branch. Other issues
+and batches can continue while the checkout catches up.
 
 Update the installed checkout on the destination branch. Once it contains the
 confirmed merge, Factory pauses new Flow blocks and lets active work finish.

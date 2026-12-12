@@ -84,7 +84,7 @@ test('publication orders only pending Merge requests and preserves the current s
   assert.equal(await boss.admission('later', 'later-attempt', later), true);
 });
 
-test('Work reserves a stable Boss batch without holding Merge or delaying delivery', async (t) => {
+test('a dormant Work reservation saves a stable Boss batch without holding Merge or delaying delivery', async (t) => {
   const open = await fixture(t);
   const first = new BossDelivery(await open(), 'fixture/timey', 'number_2');
   const second = new BossDelivery(await open(), 'fixture/timey', 'number_2');
@@ -143,19 +143,25 @@ test('a blocked contribution leaves the landed batch deliverable and can retry i
   await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
   const [batch] = (await boss.store.get(boss.key)).value.batches;
   await boss.update(({ batches }) => {
-    batches[0].manualAssignments = ['assigned', 'waiting-assignment'];
+    batches[0].manualAssignments = ['assigned', 'waiting-assignment', 'dormant'];
     batches[0].removedIssueIds = ['next-work'];
   });
   const successor = await boss.reserveWorkBatch('next-work', 'next-work');
+  const run = bossRunQueue(boss.store);
+  const assignedRun = await run.request({ issueId: 'assigned', blockId: 'merge', batchTarget: 'number_2' });
+  const waitingRun = await run.request({ issueId: 'waiting-assignment', blockId: 'merge', batchTarget: 'number_2' });
+  await run.request({ issueId: 'next-work', blockId: 'work', batchTarget: 'number_2' });
   assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), false);
 
   assert.equal(await boss.admission('assigned', 'assigned-merge'), true);
   assert.equal(await boss.admission('waiting-assignment', 'waiting-merge'), false);
   await boss.finish('waiting-merge', { paused: true });
+  await run.cancel(waitingRun.issueId, waitingRun.id);
   const write = { pr: 12, branch: batch.branch, head: 'assigned-head', target: 'batch-tip' };
   await boss.grant('assigned-merge', write);
   await boss.markWrite('assigned-merge', write);
   await boss.finish('assigned-merge', { paused: true, uncertain: true });
+  await run.cancel(assignedRun.issueId, assignedRun.id);
   assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), false);
   await boss.recover('assigned-merge', () => 'rejected');
 

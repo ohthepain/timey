@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { redactValue } from './activity.mjs';
 import { recordAutoRestartAnnouncement } from './boss-chat.mjs';
-import { cleanEnvironment, git, requireThat, writeJson } from './common.mjs';
+import { cleanEnvironment, git, readJson, requireThat, writeJson } from './common.mjs';
 import { applyFactoryUpdate, containsFactoryRevision, fetchFactoryUpdate } from './factory-source-update.mjs';
 import { readAutoRestartSetting, readUpdateSetting } from './project-settings.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
@@ -44,11 +44,29 @@ function restoreRequest(request, revision) {
   return { ...request, source: 'issue', trigger: request.id, phase: completed ? 'completed' : 'pending' };
 }
 
+function recoverDelivery(directory, { id, revision, source, trigger }) {
+  const issues = source === 'issue' ? [{ id: trigger }] : [];
+  const { revision: savedRevision, pr, bossContributions } = readRestartResult(directory, id);
+  if (savedRevision !== revision) return { issues };
+  const contributions = Array.isArray(bossContributions) ? bossContributions : [];
+  return { pr, issues: [...issues, ...contributions.map(({ id, title }) => ({ id, title }))] };
+}
+
+function readRestartResult(directory, id) {
+  if (!/^[\w-]+$/.test(id)) return {};
+  try {
+    return readJson(join(directory, 'flow-evidence', id, 'result.json')) ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export function createBossAutoRestart(service, speak = speakOnHost) {
   const path = join(service.store.directory, 'boss-auto-restart.json');
   const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
   const identity = service.runtimeIdentity;
   let queue = saved.map((request) => restoreRequest(request, identity.revision));
+  const recoveredDeliveries = new Map();
   let preparing = false;
   let restoring = false;
   let checking = false;
@@ -347,7 +365,17 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     const request = active() ?? pending();
     if (!request || ['user', 'update'].includes(request.source)) return null;
     const { branch, phase, reason } = request;
-    return { branch, phase, reason };
+    const deliveries = queue
+      .filter(({ source, phase }) => ['issue', 'batch'].includes(source) && !['completed', 'cancelled'].includes(phase))
+      .map(restartDelivery);
+    return { branch, phase, reason, deliveries };
+  }
+
+  function restartDelivery(request) {
+    const { id, repository, branch, delivery, trigger } = request;
+    if (!delivery && !recoveredDeliveries.has(id))
+      recoveredDeliveries.set(id, recoverDelivery(service.store.directory, request));
+    return { ...(delivery ?? recoveredDeliveries.get(id)), repository, branch, trigger };
   }
 
   return {

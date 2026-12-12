@@ -25,9 +25,11 @@ Open the batch issue to see **Included issues**. The section lists the complete
 recorded membership with each issue's display number, title, and issue page link.
 Boss saves each contribution's receipt requirements when the PR lands. The
 final Merge seals the batch when it takes the delivery slot and freezes the
-membership and its receipts. The child Merge queue can drain while the batch
-continues to accept assignments. A cutoff can send new assignments to a
-successor while the earlier batch remains open until its final Merge starts.
+membership and its receipts. Before that, Boss waits for eligible Work and
+Merge, including issues queued to start Work. An issue waiting for a Factory
+restart or other prerequisite can resume in a successor. Morning cutoff
+overrides the wait for unfinished issues. A drained batch can deliver a
+single integrated issue.
 
 Close lists the focused commands and shows any retained replay from an earlier
 tree. A focused command is satisfied when a

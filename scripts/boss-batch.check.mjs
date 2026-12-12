@@ -23,6 +23,7 @@ import { JSDOM } from 'jsdom';
 import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { newFlow } from './factory-ui/flow-store.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { retainFlowEvidence } from './factory-ui/stores/flow-evidence.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
@@ -32,6 +33,7 @@ import { batchFinalBranch, sealedBatchMembership, withBatchQueues } from './fact
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
@@ -4197,6 +4199,117 @@ test('cutoff finishes the active contribution and retargets the same paused PR i
     })
   );
 });
+
+test('final Merge waits for queued and active batch Work and lets the next child Merge land first', async (t) => {
+  const f = await fixture(t);
+  const { boss } = f;
+  assert.equal(await boss.admission('first-child', 'first-merge'), true);
+  await boss.finish('first-merge', { result: { revision: 'first-revision' } });
+  const [batch] = (await current(f)).batches;
+  const run = bossRunQueue(boss.store);
+  const request = (blockId, previous) =>
+    run.request({ issueId: 'second-child', blockId, batchTarget: target }, previous);
+  const finalize = () => boss.admission(batch.issue, 'final-merge', undefined, batch.id);
+
+  const work = await request('work');
+  assert.equal(await finalize(), false);
+  assert.equal((await boss.batch(batch.issue)).sealedAt, undefined);
+  const active = await run.grant(work, 'test-runner');
+  assert.equal((await boss.reserveWorkBatch('second-child', 'work-generation')).id, batch.id);
+  assert.equal(await finalize(), false);
+
+  const merge = await request('merge', active);
+  assert.equal(await finalize(), false);
+  assert.equal(await boss.admission('second-child', 'second-merge'), true);
+  await boss.finish('second-merge', { result: { revision: 'second-revision' } });
+  await run.cancel(merge.issueId, merge.id);
+
+  assert.equal(await finalize(), true);
+  const sealed = await boss.batch(batch.issue);
+  assert.equal(sealed.reason, 'drain');
+  assert.deepEqual(Object.keys(sealedBatchMembership(sealed)).sort(), ['first-child', 'second-child']);
+});
+
+test('final Merge rechecks Work queued concurrently with the seal', async (t) => {
+  const f = await fixture(t);
+  const { boss } = f;
+  assert.equal(await boss.admission('first-child', 'first-merge'), true);
+  await boss.finish('first-merge', { result: { revision: 'first-revision' } });
+  const [batch] = (await current(f)).batches;
+  const run = bossRunQueue(boss.store);
+  const commit = boss.store.commit.bind(boss.store);
+  let queued;
+  boss.store.commit = async (id, expected, writes) => {
+    if (!queued && writes.some(({ key, value }) => key === boss.key && value.batches[0].sealedAt)) {
+      queued = await run.request({ issueId: 'late-child', blockId: 'work', batchTarget: target });
+    }
+    return commit(id, expected, writes);
+  };
+  const finalize = () => boss.admission(batch.issue, 'final-merge', undefined, batch.id);
+
+  assert.equal(await finalize(), false);
+  assert.equal((await boss.batch(batch.issue)).sealedAt, undefined);
+  await run.cancel(queued.issueId, queued.id);
+  assert.equal(await finalize(), true);
+  assert.deepEqual(Object.keys(sealedBatchMembership(await boss.batch(batch.issue))), ['first-child']);
+});
+
+test('final Merge waits for eligible Work queued before Run tickets recorded a batch target', async (t) => {
+  const f = await fixture(t);
+  const stores = await batchRecoveryStores(f.root, 'upgraded-runner');
+  const { boss } = f;
+  assert.equal(await boss.admission('first-child', 'first-merge'), true);
+  await boss.finish('first-merge', { result: { revision: 'first-revision' } });
+  const [batch] = (await current(f)).batches;
+  const id = 'legacy-child';
+  const report = `---\nid: ${id}\ntitle: Legacy queued Work\nstate: backlog\n---\n\n## Original request\n\nAdd the contribution.\n`;
+  const flow = newFlow({ id, title: 'Legacy queued Work', content: report }, { remote: 'origin', branch: target });
+  await stores.importIssue({ id, report, flow, storeId: 'issues', operationId: 'import-legacy-work' });
+  const work = flow.blocks.find(({ kind }) => kind === 'work');
+  const run = bossRunQueue(boss.store);
+  const queued = await run.request({ kind: 'route', issueId: id, blockId: work.id });
+  const finalize = () => boss.admission(batch.issue, 'final-merge', undefined, batch.id);
+
+  assert.equal(await finalize(), false);
+  assert.equal((await boss.batch(batch.issue)).sealedAt, undefined);
+  await run.cancel(queued.issueId, queued.id);
+  assert.equal(await finalize(), true);
+  assert.deepEqual(Object.keys(sealedBatchMembership(await boss.batch(batch.issue))), ['first-child']);
+});
+
+for (const cutoff of [false, true]) {
+  const release = cutoff ? 'morning cutoff' : 'an issue waiting for a restart';
+  test('final Merge can deliver a single contribution with ' + release, async (t) => {
+    const f = await fixture(t);
+    const { boss } = f;
+    assert.equal(await boss.admission('first-child', 'first-merge'), true);
+    await boss.finish('first-merge', { result: { revision: 'first-revision' } });
+    const [batch] = (await current(f)).batches;
+    const run = bossRunQueue(boss.store);
+    const work = await run.request({ issueId: 'waiting-child', blockId: 'work', batchTarget: target });
+    const active = await run.grant(work, 'test-runner');
+    assert.equal((await boss.reserveWorkBatch(work.issueId, 'work-generation')).id, batch.id);
+    const finalize = () => boss.admission(batch.issue, 'final-merge', undefined, batch.id);
+    assert.equal(await finalize(), false);
+
+    if (cutoff) {
+      await scheduleMorning(boss, {
+        id: '5ea50ee5-1473-490e-b236-f7652eca045e',
+        local: '2026-12-01T04:45',
+        timeZone: 'UTC',
+        fullSuite: false,
+      });
+      f.setClock('2026-12-01T04:45:00.000Z');
+      await boss.checkpoint();
+    } else await run.transition(active, 'waiting', 'Waiting for Factory to restart with its dependency.');
+
+    assert.equal(await finalize(), true);
+    const sealed = await boss.batch(batch.issue);
+    assert.equal(sealed.reason, cutoff ? 'cutoff' : 'drain');
+    assert.deepEqual(Object.keys(sealedBatchMembership(sealed)), ['first-child']);
+    assert.notEqual((await boss.reserveWorkBatch(work.issueId, 'work-generation')).id, batch.id);
+  });
+}
 
 test('a drained successor stays open during earlier final delivery and seals only on its own final slot', async (t) => {
   const f = await fixture(t);

@@ -106,7 +106,7 @@
   }
 
   function runQueueItem({ issueId, title, state, reason }) {
-    const status = state === 'granted' ? 'Run slot granted' : reason;
+    const status = reason ?? batchRunStates[state];
     return issueQueueItem(issueId, title, status);
   }
 
@@ -225,7 +225,12 @@
     return card;
   }
 
-  const batchRunStates = { queued: 'Queued', granted: 'Run slot granted', waiting: 'Waiting' };
+  const batchRunStates = {
+    queued: 'Queued',
+    granted: 'Run slot granted',
+    waiting: 'Waiting',
+    handoff: 'Finishing Work',
+  };
 
   function batchRunItem({ issueId, title, state, reason }) {
     const status = batchRunStates[state] ?? state;

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
-import { BossDelivery, waitForBoss } from './factory-ui/boss-delivery.mjs';
+import { automaticBossBatches, BossDelivery, waitForBoss } from './factory-ui/boss-delivery.mjs';
 import { mergeTiming } from './factory-ui/flow-merge-timing.mjs';
 import { bossExchange, bossMessages, resumeBossRequests } from './factory-ui/boss-chat.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
@@ -47,20 +47,117 @@ async function fixture(t, run) {
   });
   const state = await changeProjectSettings(service, { action: 'save-run-capacity', limit: 1 });
   assert.equal(state.runCapacity.limit, 1);
-  const seed = async (id, status = 'backlog', bossContribution) => {
+  const seed = async (id, status = 'backlog', bossContribution, { branch = 'dev', merge = false } = {}) => {
     const report = `---\nid: ${id}\ntitle: ${id}\nstate: ${status}\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nExercise Run capacity.\n`;
     const issue = { id, title: id, content: report, request_type: 'feature' };
-    const flow = newFlow(issue, { remote: 'origin', branch: 'dev', base: null });
+    const flow = newFlow(issue, { remote: 'origin', branch, base: null });
     const request = requestBlock(flow);
     request.data.fields = { type: 'feature', goal: 'Exercise Run capacity' };
     flow.blocks = [request, makeBlock(bossContribution ? 'work' : 'understand', [request.id])];
+    if (merge) flow.blocks.push(makeBlock('merge', [flow.blocks.at(-1).id]));
     if (bossContribution) flow.bossContribution = bossContribution;
-    flow.executionSettings = { values: { branch: 'dev' }, sources: {}, basis: 'fixture' };
+    flow.executionSettings = { values: { branch }, sources: {}, basis: 'fixture' };
     await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
     return { action: 'play', issueId: id, blockId: flow.blocks.at(-1).id };
   };
   return { service, stores, queue, open, seed };
 }
+
+test('a playing Boss issue holds its batch continuously from Work into Merge', { timeout: 15_000 }, async (t) => {
+  const confirming = Promise.withResolvers();
+  const finishWork = Promise.withResolvers();
+  const finishMerge = Promise.withResolvers();
+  const { stores, queue, open, seed } = await fixture(t, async ({ block }) => {
+    if (block.kind === 'work') return { status: 'completed', summary: 'Work complete.' };
+    await finishMerge.promise;
+    return { status: 'blocked', summary: 'Waiting for Factory to restart.' };
+  });
+  const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
+  await boss.enable();
+  assert.equal(await boss.admission('landed', 'landed-merge'), true);
+  await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
+  const batch = await boss.reserveWorkBatch('working', 'work-generation');
+  await seed('working', 'backlog', { batchId: batch.id, branch: batch.branch }, { branch: 'number_2', merge: true });
+  await stores.refresh();
+  const flows = open();
+  const confirm = flows.confirmAttemptState.bind(flows);
+  t.mock.method(flows, 'confirmAttemptState', async (issue, owner, outcome, block, ...args) => {
+    if (block.kind === 'work') {
+      confirming.resolve();
+      await finishWork.promise;
+    }
+    return confirm(issue, owner, outcome, block, ...args);
+  });
+  const batchIssue = (await boss.store.get(boss.key)).value.batches[0].issue;
+  const finalAdmission = () => boss.admission(batchIssue, 'final', undefined, batch.id);
+  try {
+    await start(flows, { action: 'play', issueId: 'working' });
+    await confirming.promise;
+    assert.equal(await finalAdmission(), false);
+    const other = await queue.request({ issueId: 'unrelated' });
+    const next = await queue.grant(other, 'other');
+    assert.ok(next, 'The completed Work frees Run capacity while the batch still waits.');
+    finishWork.resolve();
+    await waitForState(queue, 'working', 'queued');
+    assert.equal(await finalAdmission(), false);
+    await queue.transition(next);
+    await pumpRunCapacity(flows.runCapacity);
+    await waitForState(queue, 'working', 'granted');
+    const merge = await until(
+      () => ({ task: flows.active.get('working')?.task }),
+      ({ task }) => Boolean(task)
+    );
+    assert.equal(await finalAdmission(), false);
+    finishMerge.resolve();
+    await merge.task;
+    assert.equal(await finalAdmission(), true);
+    assert.deepEqual((await boss.batch(batchIssue)).sealedMembers, ['landed']);
+  } finally {
+    finishWork.resolve();
+    finishMerge.resolve();
+  }
+});
+
+test('answering the last Work question restores the hold on the batch', { timeout: 15_000 }, async (t) => {
+  const finish = Promise.withResolvers();
+  let approval;
+  const { stores, queue, open, seed } = await fixture(t, async ({ block, attempt, onInputRequired }) => {
+    approval = { blockId: block.id, attemptId: attempt.id, requestId: 'question', options: [] };
+    onInputRequired();
+    await finish.promise;
+    return { status: 'blocked', summary: 'Stopped after the answer.' };
+  });
+  const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
+  await boss.enable();
+  await boss.admission('landed', 'landed-merge');
+  await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
+  const batch = await boss.reserveWorkBatch('working', 'work-generation');
+  await seed('working', 'backlog', { batchId: batch.id, branch: batch.branch }, { branch: 'number_2' });
+  await stores.refresh();
+  const flows = open();
+  flows.executor.approvals = () => (approval ? [approval] : []);
+  flows.executor.answer = () => {
+    approval = undefined;
+  };
+  try {
+    await start(flows, { action: 'play', issueId: 'working' });
+    await waitForState(queue, 'working', 'waiting');
+    const working = flows.active.get('working').task;
+    const { value: target } = await boss.store.get(boss.key);
+    const batchIssue = target.batches[0].issue;
+    assert.deepEqual(
+      automaticBossBatches(target, await boss.batchRuns()).map(({ issue }) => issue),
+      [batchIssue]
+    );
+    await start(flows, { action: 'agent-answer', issueId: 'working', ...approval, response: {} });
+    assert.equal(await boss.admission(batchIssue, 'final', undefined, batch.id), false);
+    finish.resolve();
+    await working;
+    assert.equal(await boss.admission(batchIssue, 'final', undefined, batch.id), true);
+  } finally {
+    finish.resolve();
+  }
+});
 
 async function until(read, predicate) {
   for (let attempt = 0; attempt < 120; attempt++) {

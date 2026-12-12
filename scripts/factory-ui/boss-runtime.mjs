@@ -128,9 +128,9 @@ async function tickTarget(service, config, boss, target, signal, runner, openFlo
 async function pendingCutoffBatch(target, boss, config, openFlows) {
   if (!usesBossBatches(target)) return false;
   await boss.checkpoint();
-  const { value: latest } = await boss.store.get(boss.key);
+  const [{ value: latest }, entries] = await Promise.all([boss.store.get(boss.key), boss.batchRuns()]);
   const batches = latest.batches ?? [];
-  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, latest);
+  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, latest, entries);
   return batches.some(awaitingCutoffDelivery);
 }
 
@@ -148,7 +148,7 @@ function hasPendingWork(batch) {
   return [batch.sealedAt, !batch.closed, !batch.killed, Object.keys(batch.included).length].every(Boolean);
 }
 
-async function continueBatches(controller, config, boss, target) {
+async function continueBatches(controller, config, boss, target, runs) {
   const batches = target.batches ?? [];
   const sealed = batches.filter(hasPendingWork);
   await closeResolvedBatches(
@@ -167,12 +167,12 @@ async function continueBatches(controller, config, boss, target) {
         !issueReady && !delivery && !killed && Object.keys(included).length
     )
   );
-  await startNextBatch(controller, config, boss, target);
+  await startNextBatch(controller, config, boss, target, runs);
 }
 
-async function startNextBatch(controller, config, boss, target) {
+async function startNextBatch(controller, config, boss, target, runs) {
   if (!canScheduleFinalBatch(target)) return;
-  for (const batch of automaticBossBatches(target)) {
+  for (const batch of automaticBossBatches(target, runs)) {
     if (await advanceBatch(controller, config, boss, batch)) return;
   }
 }

@@ -194,13 +194,15 @@ Report
 and hide Close while it awaits delivery. Restore Close once the batch is
 **Delivered**.
 
-The Boss seals the batch when its queue is empty and no merge holds its slot,
-or when a configured cutoff arrives. At cutoff the active merge may finish.
-Work without a ready contribution does not keep a batch open. Subsequent
-slots go to the next batch. Keep the issue checkout and run local checks
-against the successor before publishing or retargeting its PR. If the
-successor lacks the original batch commit used to start Work, reconcile the
-issue's changes before publishing so removed contributions stay out.
+Boss waits for the batch's eligible Work and Merge, including issues queued to
+start Work. An issue that has a reason to wait, such as a Factory restart,
+does not hold the batch open. A configured cutoff ends the wait, while an
+active delivery slot holder may finish. Final Merge seals the batch when it
+takes the delivery slot. It can deliver one integrated issue after the queue
+drains. An unfinished issue keeps its checkout and can join a successor when
+it resumes. Run local checks against that successor before publishing or
+retargeting the PR. If it lacks the original batch commit used to start Work,
+reconcile the issue's changes before publishing so removed contributions stay out.
 
 Create or resume one Factory-owned issue per sealed batch in the **Boss**
 folder. It owns the temporary branch and final PR, which Merge opens after local
