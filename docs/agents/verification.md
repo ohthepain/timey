@@ -952,8 +952,9 @@ attempt identity, and runtime identity directly against saved reports and files.
 only when lockfiles match, and deletes the clone afterward. Each command prints
 START, streams child stdout and stderr into the console while also retaining
 them in the evidence log, and emits a periodic running message during
-silence. Every verification command, including CI, has a 15-minute deadline;
+silence. Every verification command, including CI, has a 20-minute deadline;
 a heartbeat never extends it. Failed commands print their complete diagnostic output in a CI log group; Node test failures print the full final failure section, including assertions and source locations. Retained artifacts keep the complete command log.
+The verifier prints its summary path on a separate line. When stdout and stderr overlap, Factory reads the final summary marker and checks that the path belongs to the checkout’s evidence directory.
 Per-command logs are readable before completion; summaries retain the
 original pass/fail and separate audit-channel assessment. Evidence stays under
 `.issues/evidence/` with a JSON summary and per-command logs. Preserve relevant

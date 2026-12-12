@@ -329,7 +329,7 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
   });
   if (result.timedOut)
     throw Error(
-      `${name} timed out after 15 minutes: ${[command, ...commandArgs].join(' ')}. See its verification log.`
+      `${name} timed out after ${timeoutMs / 60_000} minutes: ${[command, ...commandArgs].join(' ')}. See its verification log.`
     );
 }
 
@@ -634,7 +634,7 @@ try {
   }
   report.passed = !failure;
   writeFileSync(join(reportDir, `${stamp}-summary.json`), JSON.stringify(report, null, 2) + '\n');
-  console.log('Verification summary: ' + join(reportDir, `${stamp}-summary.json`));
+  console.log('\nVerification summary: ' + join(reportDir, `${stamp}-summary.json`));
   rmSync(snapshot, { recursive: true, force: true });
 }
 process.exitCode = failure ? 1 : 0;
