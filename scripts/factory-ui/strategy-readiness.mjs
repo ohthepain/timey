@@ -135,8 +135,10 @@ function assertBlockedPR(view, checks, waitForChecks) {
   if (view.reviewDecision === 'REVIEW_REQUIRED') throw requiredPRReview();
   const required = checks.filter((check) => check.isRequired);
   assertPassingChecks(required);
-  if (waitForChecks && !required.length) throw pendingReadiness('Waiting for required GitHub checks to appear.');
-  throw Error('GitHub reports that this PR is blocked. Open the PR to see the outstanding merge requirements.');
+  if (!waitForChecks)
+    throw Error('GitHub reports that this PR is blocked. Open the PR to see the outstanding merge requirements.');
+  if (!required.length) throw pendingReadiness('Waiting for required GitHub checks to appear.');
+  throw pendingMergeability('Required checks passed. Waiting for GitHub to clear the merge block.');
 }
 
 function checkIdentity(check) {
