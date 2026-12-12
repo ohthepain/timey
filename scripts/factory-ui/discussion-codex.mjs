@@ -1,4 +1,3 @@
-import { codexApiAuthentication } from './codex-authentication.mjs';
 import { configuredCodexSettings } from './native-codex-settings.mjs';
 import { temporaryGrillingSkill } from './discussion-grilling.mjs';
 import { spawn } from 'node:child_process';
@@ -24,10 +23,13 @@ import { redactValue } from './activity.mjs';
 import { writeDiscussionEvidence } from './discussion-evidence.mjs';
 import { validateTextInput } from './codex-input.mjs';
 
+function defaultCodexHome() {
+  return process.env.CODEX_HOME || join(homedir(), '.codex');
+}
 // A separate read-only process, never the worker/recovery connection.
 class DiscussionCodex extends CodexConnection {
-  constructor({ root, onEvent, model, tools } = {}, suppliedText = false) {
-    super({ onEvent, root, model });
+  constructor({ root, onEvent, model, tools, profile, codexPolicy } = {}, suppliedText = false) {
+    super({ onEvent, root, model, profile, codexPolicy });
     this.runtime = realpathSync(mkdtempSync(join(tmpdir(), 'timey-discussion-runtime-')));
     this.files = join(this.runtime, 'evidence');
     this.suppliedText = suppliedText;
@@ -41,14 +43,15 @@ class DiscussionCodex extends CodexConnection {
   configureRuntime(authentication) {
     const settings = { ...configuredCodexSettings(), ...(this.model ? { model: this.model } : {}) };
     if (!authentication.args.length)
-      symlinkSync(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json'), join(this.home, 'auth.json'));
+      symlinkSync(join(authentication.home || defaultCodexHome(), 'auth.json'), join(this.home, 'auth.json'));
     writeFileSync(join(this.home, 'config.toml'), configuration(settings, this.home, this.suppliedText), {
       mode: 0o600,
     });
   }
   async connect() {
     try {
-      const authentication = codexApiAuthentication(this.root);
+      const authentication = await this.selectedAuthentication();
+      this.authentication = authentication;
       this.usesProjectApiKey = Boolean(authentication.args.length);
       this.configureRuntime(authentication);
       const env = { PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };

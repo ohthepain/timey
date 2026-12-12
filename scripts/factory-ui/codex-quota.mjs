@@ -1,5 +1,5 @@
-import { usesCodexProjectApiKey } from './codex-authentication.mjs';
-import { CodexAccountConnection } from './codex-account.mjs';
+import { defaultCodexCredentialVersion, codexCredentialVersion } from './codex-authentication.mjs';
+import { acquireCodexMetadata, CodexAccountConnection } from './codex-account.mjs';
 
 const lifetime = 5 * 60 * 1000;
 const quotas = new Map();
@@ -48,10 +48,26 @@ function quotaFor(root) {
   return quota;
 }
 
-export function readCodexQuota({ root, force = false, connect = () => new CodexAccountConnection(root) } = {}) {
-  const quota = quotaFor(JSON.stringify([root, usesCodexProjectApiKey(root)]));
+function quotaForConnection(root, profile) {
+  const credential = profile
+    ? [profile.credentialRef, codexCredentialVersion(root, profile)]
+    : defaultCodexCredentialVersion(root);
+  return quotaFor(JSON.stringify([root, credential]));
+}
+
+function fresh(snapshot) {
+  return snapshot && Date.now() - snapshot.checkedAt < lifetime;
+}
+
+export function readCodexQuota({
+  root,
+  profile,
+  force = false,
+  connect = () => (profile ? acquireCodexMetadata(root, profile) : new CodexAccountConnection(root)),
+} = {}) {
+  const quota = quotaForConnection(root, profile);
   if (quota.pending) return quota.pending;
-  if (!force && quota.snapshot && Date.now() - quota.snapshot.checkedAt < lifetime) return quota.snapshot;
+  if (!force && fresh(quota.snapshot)) return quota.snapshot;
   quota.pending = fetchQuota(connect)
     .catch(() => ({ status: 'unavailable' }))
     .then((value) => (quota.snapshot = { ...value, checkedAt: Date.now() }))

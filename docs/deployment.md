@@ -226,3 +226,21 @@ response. Query `issues_list` with the issue ID to get the current revision,
 report basis, and closure reasons. Use `issue_status` for on-demand execution
 state. Factory still owns decisions such as approvals and exceptions for
 outstanding closure proof. MCP marks write tools for client confirmation.
+
+### Dedicated hosted ChatGPT execution
+
+The shared ECS deployment runs every Factory worker as Unix user 2000. It can use the project API key. Remote ChatGPT requires a separate Linux service for one OIDC subject and one project. Provision the service on a dedicated host or container with a private checkout, private storage, and its own mount and PID namespaces. Only that subject's work may be admitted to this service. Keep its queue and stores inaccessible to other operators' writers. A shared multi-operator queue needs separate execution services before it can offer Remote ChatGPT.
+
+Run the service as a dedicated non-root Unix account with a private home (mode 0700). Reserve that UID for the operator's service. Use a UID of at least 1000 distinct from the shared Factory UID 2000. Set the hosted OIDC allowlist to the exact subject. Route only the authenticated listener for that deployment to the service.
+
+Have the root service launcher create a private `/run/factory-codex-isolation` directory and write `binding.json` before dropping privileges. Both must be root-owned and writable only by root. The following fields bind the service to its deployment. Capture namespace identifiers with `readlink /proc/self/ns/pid` and `readlink /proc/self/ns/mnt` in the launcher before and after creating the service namespaces. Refresh the binding whenever the service recreates the namespaces.
+
+| Field                                        | Value                                              |
+| -------------------------------------------- | -------------------------------------------------- |
+| `uid`                                        | Numeric UID of this service                        |
+| `subject`, `projectId`                       | Sole allowed OIDC subject and Factory project ID   |
+| `checkout`, `origin`                         | Canonical project checkout and public HTTPS origin |
+| `parentPidNamespace`, `parentMountNamespace` | Namespace identifiers before isolation             |
+| `pidNamespace`, `mountNamespace`             | Namespace identifiers inside the dedicated service |
+
+Factory checks this binding before allowing device sign-in or opening a personal Codex session. An operator starts **Sign in with ChatGPT** and completes the one-time challenge at OpenAI. Codex stores the resulting login in the dedicated Unix home. Workspace policy must allow device-code sign-in.
