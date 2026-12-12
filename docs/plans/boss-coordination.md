@@ -268,20 +268,19 @@ configuration outside the tracked checkout on both runners.
 ```
 
 1. Run `node scripts/boss-capacity-hosted-proof.mjs preflight CONFIG` to
-   verify both branch rules. Run the same script with `race CONFIG a` on
+   verify both branch rules. Land a contribution on the protected batch and open
+   the final PR with human-first Merge. Set numeric `batchPr`, `finalPr` and
+   `checkpointJob` in CONFIG. Use a pending required Actions job ID from the
+   final PR. Check out its exact head on each task. Run `race CONFIG a` on
    the first task and `race CONFIG b` on the second, concurrently. Each prints
    the outcome for its role. Their runner records include the task ARNs and
-   checkout identities.
+   checkout identities. The winning runner releases its slot while the GitHub job runs.
 2. After both processes exit, start a fresh process with `restart CONFIG ROLE`
    for the winning role. It reconciles the interrupted reservation and checks
    that the stopped request stayed withdrawn. Run `merge-order CONFIG a` to
    exercise the Boss Merge queue separately.
-3. In the disposable Factory project, land a contribution on the protected
-   batch, then use human-first Merge for the final candidate on the protected
-   target. Approve the exact candidate in Factory after the checks pass. Use
-   the candidate tree tested by the two tasks. Add numeric `batchPr` and
-   `finalPr` fields and the path to the completed Merge attempt's timing JSON
-   as `mergeTiming` in CONFIG.
+3. After the required jobs pass, approve the final candidate in Factory.
+   Set `mergeTiming` in CONFIG to the completed Merge attempt's timing JSON.
 4. Save stdout from `collect CONFIG a` as issue evidence. The collector checks
    the contribution's ancestry, each landed tree, passing required jobs and
    Factory's confirmation for the final PR head and target. Keep the fixture

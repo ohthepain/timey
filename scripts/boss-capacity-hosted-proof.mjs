@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterRestart, contend, mergeOrder } from './boss-capacity-fixture.mjs';
-import { assertProofTarget, checkedPull, githubJson, protection } from './boss-proof-github.mjs';
+import { assertProofTarget, checkedPull, githubJson, pendingActionsJob, protection } from './boss-proof-github.mjs';
 import { git } from './factory-ui/common.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openDynamoRecords } from './factory-ui/stores/providers/dynamodb.mjs';
@@ -49,6 +49,11 @@ async function collect(store, config, identity) {
   const { repository, target, batch, batchPr, finalPr, mergeTiming } = config;
   const contribution = checkedPull(repository, batch, batchPr, 'Batch contribution checks');
   const final = checkedPull(repository, target, finalPr, 'Early checks');
+  const completed = proof['completed-job'];
+  assert.ok(
+    final.jobs.some((job) => job.id === String(completed.id) && job.attempt === completed.run_attempt),
+    'The final delivery must include the job observed at the checkpoint.'
+  );
   const ancestry = githubJson('api', 'repos/' + repository + '/compare/' + contribution.landed + '...' + final.head);
   assert.equal(ancestry.merge_base_commit.sha, contribution.landed, 'The final PR must contain this contribution.');
   const approval = approvedDelivery(identity.candidate, final, JSON.parse(readFileSync(mergeTiming)));
@@ -56,8 +61,8 @@ async function collect(store, config, identity) {
 }
 
 const stages = {
-  async race(store, role, identity) {
-    await contend(store, role, identity);
+  async race(store, role, identity, config) {
+    await contend(store, role, identity, () => pendingActionsJob(config, identity.candidate.head));
     return { role, ...identity, race: (await store.get('race/' + role)).value };
   },
   restart: afterRestart,

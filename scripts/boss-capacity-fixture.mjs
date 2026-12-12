@@ -33,11 +33,16 @@ async function bind(queue, slot) {
   return owner;
 }
 
-async function checkpoint(queue, slot, session) {
+async function checkpoint(queue, slot, session, ci) {
   const { store } = queue;
   const owner = await bind(queue, slot);
   const key = 'proof/checkpoint';
-  const evidence = { owner, ticket: slot.id, grant: (await store.get(runRequestKey(slot))).value };
+  const evidence = {
+    owner,
+    pendingJob: ci.pending,
+    ticket: slot.id,
+    grant: (await store.get(runRequestKey(slot))).value,
+  };
   const capacity = new FlowRunCapacity({
     active: new Map([[slot.issueId, { storeOwner: owner }]]),
     service: {
@@ -52,6 +57,7 @@ async function checkpoint(queue, slot, session) {
     assert.deepEqual((await store.get(key)).value, evidence);
     await retain(store, 'proof/released', waiting);
     await observe(store, 'proof/used-slot');
+    await retain(store, 'proof/completed-job', await ci.wait());
   });
   const resumed = await queue.find(slot.issueId);
   assert.equal(resumed.state, 'granted');
@@ -73,7 +79,7 @@ async function queuedStop(queue, ticket, session) {
   await retain(queue.store, 'proof/used-slot', slot);
 }
 
-export async function contend(store, role, identity) {
+export async function contend(store, role, identity, pendingCheck) {
   assert.ok(['a', 'b'].includes(role));
   const other = role === 'a' ? 'b' : 'a';
   const queue = bossRunQueue(store);
@@ -95,7 +101,7 @@ export async function contend(store, role, identity) {
   assert.equal(saved.entries.filter(({ state }) => state === 'granted').length, 1);
   if (!slot) return queuedStop(queue, ticket, session);
   await observe(store, 'proof/stopped');
-  return checkpoint(queue, slot, session);
+  return checkpoint(queue, slot, session, pendingCheck());
 }
 
 export async function afterRestart(store, role, identity) {

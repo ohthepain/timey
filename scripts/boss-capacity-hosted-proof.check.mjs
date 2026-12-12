@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { afterRestart, contend, mergeOrder } from './boss-capacity-fixture.mjs';
 import { approvedDelivery } from './boss-capacity-hosted-proof.mjs';
-import { assertProofTarget, checkedPull } from './boss-proof-github.mjs';
+import { assertProofTarget, checkedPull, pendingActionsJob } from './boss-proof-github.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -18,7 +18,40 @@ test('capacity fixture records one grant, Stop, checkpoint resumption, runner re
   const candidate = { head: 'head', tree: 'tree' };
   const identity = (role) => ({ task: 'task/' + role, candidate });
   const [a, b] = await Promise.all(['a', 'b'].map(open));
-  await Promise.all([contend(a, 'a', identity('a')), contend(b, 'b', identity('b'))]);
+  let status = 'queued';
+  const config = { repository: 'fixture/repo', target: 'number_2', finalPr: 5, checkpointJob: 89 };
+  const read = (_command, path) => {
+    if (path.endsWith('/pulls/5')) return { state: 'open', base: { ref: 'number_2' }, head: { sha: 'head' } };
+    if (path.includes('/rules/'))
+      return [
+        [
+          {
+            type: 'required_status_checks',
+            parameters: {
+              strict_required_status_checks_policy: true,
+              required_status_checks: [{ context: 'Early checks' }],
+            },
+          },
+        ],
+      ];
+    return {
+      id: 89,
+      run_id: 77,
+      run_attempt: 1,
+      head_sha: 'head',
+      name: 'Early checks',
+      status,
+      conclusion: status === 'completed' ? 'success' : null,
+    };
+  };
+  const pending = () => {
+    const ci = pendingActionsJob(config, candidate.head, read);
+    status = 'completed';
+    return ci;
+  };
+  await Promise.all([contend(a, 'a', identity('a'), pending), contend(b, 'b', identity('b'), pending)]);
+  assert.equal((await a.get('proof/completed-job')).value.conclusion, 'success');
+  assert.equal((await b.get('proof/checkpoint')).value.pendingJob.status, 'queued');
   const grants = await a.list('race/');
   assert.equal(grants.length, 2);
   assert.equal(grants.filter((row) => row.value.granted).length, 1);
