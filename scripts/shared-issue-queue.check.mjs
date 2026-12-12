@@ -430,7 +430,7 @@ test('two Flow clones share the separate branch without advancing code', async (
   }
   const left = flowFor(firstRunner, async () => {
     assert.equal(firstRunner.queue.view(issueId).local, true);
-    entered.resolve();
+    entered.resolve(true);
     await running.promise;
     return { summary: 'Work completed' };
   });
@@ -444,7 +444,12 @@ test('two Flow clones share the separate branch without advancing code', async (
     return flows.start(issue, flow, { blockId: block.id }, flows.catalog.read().entries);
   };
   await work(left);
-  await entered.promise;
+  const task = left.active.get(issueId)?.task;
+  if (!(await Promise.race([entered.promise, Promise.resolve(task).then(() => false)]))) {
+    const flow = left.read(left.selected(issueId));
+    const attempt = flow.blocks.find(({ kind }) => kind === 'work').attempts.at(-1);
+    assert.fail('Work ended before entering the executor. ' + attempt.summary);
+  }
   try {
     await work(right);
     await right.active.get(issueId)?.task;
@@ -455,7 +460,6 @@ test('two Flow clones share the separate branch without advancing code', async (
     assert.equal(attempt.status, 'blocked');
     assert.match(attempt.summary, /already claims/);
   } finally {
-    const task = left.active.get(issueId).task;
     running.resolve();
     await task;
   }

@@ -214,9 +214,10 @@ export function createSharedIssueQueue(service, options = {}) {
       restoring,
       storageAction,
       flowBlock,
+      attempt,
     });
   }
-  function acquireTarget(issue, readInitial, { allowDraft, restoring, storageAction, flowBlock }) {
+  function acquireTarget(issue, readInitial, { allowDraft, restoring, storageAction, flowBlock, attempt }) {
     requireClaimAvailable(issue.id);
     const initial = readInitial();
     requireThat(
