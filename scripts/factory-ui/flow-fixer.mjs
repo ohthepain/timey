@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest } from './common.mjs';
+import { restoredBossMergeRoute } from './boss-batch-route-recovery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
@@ -274,7 +275,73 @@ async function observeRecovery(flows, assignment) {
   const observed = await recoveryContext(flows, assignment);
   if (held(flows, assignment)) return operatorPaused(observed.basis);
   if (observed.claim) return observeClaimedAttempt(flows.store, assignment.blocker, observed);
-  return { ...observed, state: routeRecoveryState(flows, assignment.blocker, observed) };
+  return observeUnclaimedRoute(flows, assignment.blocker, observed);
+}
+
+async function observeUnclaimedRoute(flows, blocker, observed) {
+  const { issue, flow, basis } = observed;
+  const route = () => ({ ...observed, state: routeRecoveryState(flows, blocker, observed) });
+  if (!isBossMergeOutage(issue, flow, blocker)) return route();
+  const recovery = await bossMergeRecovery(blocker, observed);
+  if (recovery) return { ...observed, ...recovery };
+  const current = route();
+  if ([current.state.status === 'retryable', current.state.nextAttemptId !== blocker.attemptId].every(Boolean))
+    return { state: state('waiting', 'The original Boss Merge attempt is no longer next in the route.', basis) };
+  return current;
+}
+
+function isBossMergeOutage(issue, flow, blocker) {
+  return [
+    flow.bossBatch,
+    !issue.closed,
+    !mergedDelivery(flow),
+    blocker.attemptId,
+    blocker.blockKind === 'merge',
+    blocker.code === 'STORE_UNAVAILABLE',
+  ].every(Boolean);
+}
+
+function bossMergeHold(flow, block = {}, attempt = {}, blocker, receipt = {}) {
+  if ([flow.discarding, flow.closing, flow.bossBatchKilled].some(Boolean))
+    return ['waiting', 'The Boss batch is discarding work, closing, or has been killed.'];
+  if (![block.id === blocker.blockId, block.kind === 'merge', receipt.status === 'confirmed'].every(Boolean))
+    return ['waiting', 'Reconcile the original Boss Merge finish receipt before resuming.'];
+  if (block.attempts.at(-1) !== attempt) return ['waiting', 'A later attempt continued the saved Boss Merge block.'];
+}
+
+function unresolvedBatchAttempt(flow) {
+  return flow.blocks.some(({ attempts }) =>
+    attempts.some((entry) => !entry.reconciledAt && ['running', 'stopping', 'uncertain'].includes(entry.status))
+  );
+}
+
+async function bossMergeRecovery(blocker, { flow, receipt, stores, basis }) {
+  const { block, attempt } = flowAttempt(flow, blocker.attemptId);
+  const guard = bossMergeHold(flow, block, attempt, blocker, receipt);
+  if (guard) return { state: state(...guard, basis) };
+  if (stoppedBossMerge(attempt)) return operatorPaused(basis);
+  if (unresolvedBatchAttempt(flow))
+    return { state: state('waiting', 'Reconcile the previous attempt before restoring the Boss Merge route.', basis) };
+  return restoreBossMergeRoute(stores, flow, block, attempt, receipt, basis);
+}
+
+function stoppedBossMerge(attempt) {
+  return [attempt.status === 'stopped', attempt.stopRequested].some(Boolean);
+}
+
+async function restoreBossMergeRoute(stores, flow, block, attempt, receipt, basis) {
+  const recovery = await restoredBossMergeRoute(stores, flow, block, attempt, receipt);
+  if (recovery.reason) return { state: state('waiting', recovery.reason, basis) };
+  if (recovery.flow) {
+    return {
+      bossRoute: recovery.flow,
+      state: state('retryable', 'The original Boss Merge route is available for restoration.', {
+        ...basis,
+        blockId: block.id,
+        operation: 'restore-boss-merge-route',
+      }),
+    };
+  }
 }
 
 function routeRecoveryState(flows, blocker, observed) {
@@ -344,8 +411,10 @@ function terminalOutcome(attempt, receipt) {
 
 async function observeClaimedAttempt(store, blocker, observed) {
   const { stores, claim, basis } = observed;
-  if (!matchesClaim(observed, blocker))
-    return { state: state('owned', 'A different attempt or runner owns this issue.', basis) };
+  if (!matchesClaim(observed, blocker)) {
+    const status = isBossMergeOutage(observed.issue, observed.flow, blocker) ? 'waiting' : 'owned';
+    return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
+  }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
   return observeDetachedResult(store, observed);
 }
@@ -394,8 +463,14 @@ async function refreshRecoveredFlow(flows, { issue, receipt, stores }) {
 
 async function resumeApprovedRoute(flows, assignment, observed) {
   await refreshRecoveredFlow(flows, observed);
-  if (held(flows, assignment)) return { status: 'paused', reason: operatorPaused().state.reason };
+  const guarded = runGuard(flows, assignment);
+  if (guarded) return guarded.state;
   const { issue, flow, receipt } = observed;
+  if (observed.bossRoute) {
+    flows.service.ownServer();
+    const saved = await flows.store.save(observed.bossRoute, flow.revision);
+    return { status: 'restored', attemptId: receipt.input.owner.attemptId, revision: saved.revision };
+  }
   return issue.closed ? resumeConfirmedClosure(flows, issue, receipt) : flows.fixerPlay(assignment, flow);
 }
 

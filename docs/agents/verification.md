@@ -186,8 +186,12 @@ the placement of each time opposite its sender icon. They save
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
-references. It waits for the live issue snapshot before counting Blocked badges
-in the issue heading, sidebar, and master’s group. It records a version
+references. It checks that Enter opens Annotations and Home returns to Request
+on an attached sub-issue. The `flow-investigation-after-annotations` PR repair
+check runs the annotation scenario before the investigation flows and reports
+each result by name. The annotation scenario waits for the live issue snapshot
+before counting Blocked badges in the issue heading, sidebar, and master’s group.
+It records a version
 requirement on an old runner, after restarting at the same revision, and on a
 runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
@@ -1072,6 +1076,12 @@ interrupts Coordination during a running suite and opens recovery from a
 replacement runner. It checks receipt priority, an already landed batch,
 claim release after verified interruption, and claim retention when the
 outcome is ambiguous or the operator has paused or stopped Merge.
+The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
+interrupts an artifact upload before confirming the original finish receipt.
+It covers the original batch route and a saved Investigation route with the
+original Merge in history. Fixer restores the batch route from its creation
+receipt, retains the original Merge result and evidence, and respects its retry,
+approval, Pause, and Stop controls.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original

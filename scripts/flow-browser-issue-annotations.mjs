@@ -309,7 +309,7 @@ async function checkHistory(page, first, second, comment, output) {
 async function checkAnnotationsTab(page, output) {
   const panel = page.getByRole('tabpanel', { name: 'Annotations', includeHidden: true });
   const tabs = page.getByRole('tablist', { name: 'Issue view' });
-  const flow = tabs.getByRole('tab', { name: 'Flow' });
+  const request = tabs.getByRole('tab', { name: 'Request', exact: true });
   const annotations = tabs.getByRole('tab', { name: 'Annotations' });
   assert.equal(await annotations.getAttribute('aria-selected'), 'false');
   assert.equal(await panel.isVisible(), false);
@@ -321,11 +321,11 @@ async function checkAnnotationsTab(page, output) {
   await page.locator('#graph-region').waitFor({ state: 'hidden' });
   await panel.screenshot({ path: join(output, 'annotations-tab.png') });
   await annotations.press('Home');
-  assert.equal(await flow.getAttribute('aria-selected'), 'true');
+  assert.equal(await request.getAttribute('aria-selected'), 'true');
   assert.equal(await annotations.getAttribute('aria-selected'), 'false');
   await panel.waitFor({ state: 'hidden' });
   await page.locator('#graph-region').waitFor();
-  return { name: 'Annotations', reachedWithKeyboard: true, returnsToFlow: true };
+  return { name: 'Annotations', reachedWithKeyboard: true, returnsToRequest: true };
 }
 
 const referenceCount = (page) => page.locator('#issue-heading [data-incoming-reference-count]');
