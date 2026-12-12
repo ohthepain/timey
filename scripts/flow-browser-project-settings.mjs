@@ -272,17 +272,23 @@ async function checkAutoRestartSetting(page, screenshot) {
   await page.getByRole('button', { name: 'Factory settings', exact: true }).click();
   const dialog = page.locator('#project-settings-view');
   const toggle = dialog.getByRole('switch', { name: 'Auto-restart' });
+  const update = dialog.getByRole('switch', { name: 'Update', exact: true });
   await toggle.waitFor();
   assert.equal(await dialog.locator('[data-settings-page]').first().getAttribute('aria-current'), 'page');
   assert.equal(await toggle.isChecked(), false);
+  assert.equal(await update.isChecked(), false);
   const help = await dialog.locator('#auto-restart-help').innerText();
   assert.match(help, /drains running work and restarts/);
   assert.match(help, /installed checkout contains the confirmed issue or batch merge on its target branch/);
   await toggle.check();
+  await update.check();
   await clickSave(dialog);
   await page.reload();
   await dialog.locator('[name="autoRestart"]:checked').waitFor();
+  await dialog.locator('[name="update"]:checked').waitFor();
   await screenshot('boss-auto-restart-settings');
+  await update.uncheck();
+  await clickSave(dialog);
   await dialog.locator('[data-settings-close]').click();
   return help;
 }
@@ -339,7 +345,7 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
       JSON.stringify(
         {
           candidate,
-          setting: { first: true, default: false, persistedAfterReload: true, help },
+          setting: { first: true, default: false, persistedAfterReload: true, updatePersistedAfterReload: true, help },
           banner: { pending, blocked, healthyInstancePreserved: true, retryReturnedToPending: true },
           fixture: 'Browser uses the real settings and retry routes with controlled restart status.',
         },

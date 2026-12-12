@@ -10,6 +10,7 @@ import { runInNewContext } from 'node:vm';
 import { gitFixture } from './git-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
+import { applyFactoryUpdate, fetchFactoryUpdate } from './factory-ui/factory-source-update.mjs';
 import { controlServerAction } from './factory-ui/server-action.mjs';
 import { runtimeInfo } from './factory-ui/runtime.mjs';
 import { factoryEntry, uiDirectory } from './factory-ui/ui-source.mjs';
@@ -168,6 +169,31 @@ test('restart waits for project operations before stopping the server', async (t
     control.close();
     service.close();
   }
+});
+
+test('Factory Update preserves dirty and diverged checkout changes', async (t) => {
+  const checkout = gitFixture(t, 'factory-update-checkout-');
+  const upstream = gitFixture(t, 'factory-update-upstream-');
+  const source = join(checkout.root, 'source.txt');
+  writeFileSync(source, 'original\n');
+  checkout.git('add', 'source.txt');
+  checkout.git('commit', '-qm', 'Factory base');
+  const revision = checkout.git('rev-parse', 'HEAD');
+  checkout.git('remote', 'add', 'origin', upstream.root);
+  checkout.git('push', '-u', 'origin', 'HEAD:refs/heads/factory');
+  upstream.git('switch', 'factory');
+  upstream.git('commit', '--allow-empty', '-qm', 'Factory upstream update');
+  const candidate = await fetchFactoryUpdate({ checkout: checkout.root, revision });
+  assert.equal(candidate.revision, upstream.git('rev-parse', 'HEAD'));
+
+  writeFileSync(source, 'local edit\n');
+  assert.throws(() => applyFactoryUpdate(checkout.root, candidate), /Preserve local changes/);
+  assert.equal(readFileSync(source, 'utf8'), 'local edit\n');
+  assert.equal(checkout.git('rev-parse', 'HEAD'), revision);
+  checkout.git('commit', '-qam', 'Keep the local edit');
+  const local = checkout.git('rev-parse', 'HEAD');
+  await assert.rejects(fetchFactoryUpdate({ checkout: checkout.root, revision }), /have diverged/);
+  assert.equal(checkout.git('rev-parse', 'HEAD'), local);
 });
 
 test('restart counts actual work once, blocks new work and waits for chats, permissions and locks', async (t) => {

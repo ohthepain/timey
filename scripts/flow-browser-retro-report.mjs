@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { git } from './factory-ui/common.mjs';
 import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
-import { installBrowserHumanInput, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { installBrowserHumanInput, revealInboxRow, writeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const cases = [
@@ -73,7 +73,8 @@ export async function retroReportBrowserChecks({ page, project, service, output,
       await writeBrowserIssue(service, { id, title, body: request });
       const checkout = await addCheckout(flows, project, id);
       await page.goto('/');
-      await page.locator(`#open-issues [data-issue="${id}"]`).click();
+      const row = await revealInboxRow(page, { id });
+      await row.click();
       await page.locator('#issue-heading').getByRole('heading', { name: title, exact: true }).waitFor();
       await closeWithRetro(page);
       await retryTimedOutRetro(page, name);

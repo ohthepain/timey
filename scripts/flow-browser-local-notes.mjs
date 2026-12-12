@@ -5,7 +5,7 @@ import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
-import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { removeBrowserIssue, revealInboxRow, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 const uiChange = 'Add an Undo button above Archived issues that restores only the last archived issue.';
 const prototypePrompt = `Build a prototype of this change. ${uiChange}`;
@@ -54,7 +54,6 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
     const float = page.getByRole('button', { name: 'Float note' });
     const floating = page.getByRole('region', { name: 'Floating note' });
     const home = page.locator('.brand');
-    const origin = page.locator(`#issue-list a[data-issue="${issueId}"]`);
     const waitForOrigin = () =>
       poll(
         () => page.locator('#issue-title').innerText(),
@@ -96,6 +95,7 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
     await page.goto('/?projectTab=reports');
     assert.deepEqual(await floating.boundingBox(), resized);
     assert.equal(await field.inputValue(), text);
+    const origin = await revealInboxRow(page, { id: issueId });
     await origin.click();
     await waitForOrigin();
     assert.deepEqual(await floating.boundingBox(), resized);
@@ -462,7 +462,8 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   }
   const titles = [];
   for (const index of [1, 0]) {
-    await page.locator('#issue-list a[data-issue="' + issueIds[index] + '"]').click();
+    const row = await revealInboxRow(page, { id: issueIds[index] });
+    await row.click();
     await poll(
       () => page.locator('#issue-title').innerText(),
       (value) => value === issues[index],

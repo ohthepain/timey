@@ -20,6 +20,20 @@ to verify protected merges and both announcements on a deployed candidate.
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.
 
+**Update** is a saved General setting for a local Factory checkout. It starts
+off. When enabled, **Restart server** fetches the installed branch’s configured
+upstream and fast-forwards to it before restarting. A manual restart can still
+reload the current checkout when the upstream has no newer commit.
+
+Update checks for new commits after the Run dispatcher has tried to start
+queued work and the runner is clear to restart.
+It restarts automatically only to load a newer upstream commit. A dirty or
+diverged checkout leaves the local files and branch intact and shows an error
+in the header. Live permission prompts and active operations delay shutdown.
+The replacement restores saved Flow approval waits and per-issue pauses.
+If the operator paused Factory itself, playing routes resume when they press
+**Play Factory**.
+
 After a Retro or Cleanup finishes locally, the Actions list shows the result
 save while Factory retains evidence and confirms the result in shared storage.
 If shared storage is unavailable during that save,

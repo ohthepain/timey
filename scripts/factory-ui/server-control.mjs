@@ -114,7 +114,7 @@ export function serverControl(service, restart) {
     if (service.deploymentDraining) return 'deployment';
     return localPhase === 'idle' ? null : localPhase;
   }
-  const restartError = () => restartState()?.reason ?? error;
+  const restartError = () => restartState()?.reason ?? error ?? service.autoRestart?.updateProblem?.() ?? null;
   function status() {
     return {
       ...activity(),
@@ -143,7 +143,12 @@ export function serverControl(service, restart) {
   }
   function play() {
     const state = changeMode('running');
-    if (state.phase === 'idle') service.wakeBossRunQueue?.();
+    if (state.phase === 'idle') {
+      void service.autoRestart?.resume?.().catch((failure) => {
+        console.warn('Could not resume Flow routes: ' + failure.message);
+      });
+      service.wakeBossRunQueue?.();
+    }
     return state;
   }
   function saveMode(next) {
@@ -233,7 +238,13 @@ export function serverControl(service, restart) {
   async function drainRestart() {
     if (pollRestart()?.phase !== 'draining') return;
     if (!readyForRestart()) return;
-    await service.autoRestart.start(restart);
+    await service.autoRestart.start(restart, readyForRestart);
+  }
+  function canUpdate() {
+    return (
+      [localPhase === 'idle', !service.deploymentDraining, !service.flows?.runCapacity?.slots.size].every(Boolean) &&
+      readyForRestart()
+    );
   }
   function readyForRestart() {
     return !service.bossBusy?.() && ready(activity());
@@ -256,6 +267,7 @@ export function serverControl(service, restart) {
     allowNewBlock,
     actions: (runEntries = []) => actionItems(service, runEntries),
     request,
+    checkForUpdate: (signal) => service.autoRestart?.checkForUpdate?.(() => !signal.aborted && canUpdate()),
     pause: () => changeMode('paused'),
     play,
     pauseForDeployment,

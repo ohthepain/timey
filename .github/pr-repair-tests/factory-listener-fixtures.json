@@ -12,12 +12,14 @@
     "Factory header removes the Flow badge and copies the startup revision until restart",
     "user restart pauses immediately, drains active work and resumes queued work at the same revision",
     "batch restart waits for its own merge and pull, then drains and resumes saved work once",
-    "an issue request persists across a replacement and restarts only after the configured branch contains it"
+    "an issue request persists across a replacement and restarts only after the configured branch contains it",
+    "Restart server updates the installed branch when Update is enabled and retains Factory Pause",
+    "Update waits for work to finish and restarts only for a newer upstream revision"
   ],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:restart replaces a changed installed|Boss restart drains work and|restart runs the current working|restart waits for a held|restart discovers matching saved evidence|an unknown deployment lock is|real restart preserves Factory Pause|Factory header removes the Flow|user restart pauses immediately|batch restart waits for its own merge|an issue request persists across a replacement)",
+    "--test-name-pattern=^(?:restart replaces a changed installed|Boss restart drains work and|restart runs the current working|restart waits for a held|restart discovers matching saved evidence|an unknown deployment lock is|real restart preserves Factory Pause|Factory header removes the Flow|user restart pauses immediately|batch restart waits for its own merge|an issue request persists across a replacement|Restart server updates|Update waits for work)",
     "scripts/factory-restart.check.mjs",
     "scripts/factory-server-control.check.mjs",
     "scripts/factory-header.check.mjs",
