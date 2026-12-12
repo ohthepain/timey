@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { readIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { readProjectSettings } from './factory-ui/project-settings.mjs';
 import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { dragSidebarIssue } from './flow-browser-issue-folders.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 
 export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
@@ -709,13 +710,13 @@ async function dragLocalIssueGroup(page, calls, poll) {
   const selected = sidebar.locator('[data-drag-selected]');
   for (const id of ids) await row(id).click({ modifiers: ['Shift'] });
   const before = calls.filter(({ action }) => action === 'move').length;
-  await row(localId).dragTo(target);
+  await dragSidebarIssue(page, row(localId), target);
   await confirm.waitFor();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await selected.count(), 2);
   assert.equal(calls.filter(({ action }) => action === 'move').length, before);
-  await row(secondLocalId).dragTo(target);
+  await dragSidebarIssue(page, row(secondLocalId), target);
   await confirm.click();
   await page.getByText('Moved 2 issues to ' + folder + '.', { exact: true }).waitFor();
   await poll(

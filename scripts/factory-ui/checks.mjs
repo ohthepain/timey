@@ -255,11 +255,9 @@ function failedCheckpointSummaries(context, error) {
 }
 
 export function commandSummary(root, output) {
-  let path = output
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('Verification summary: '))
-    .at(-1)
-    ?.slice('Verification summary: '.length);
+  const marker = 'Verification summary: ';
+  const index = output.lastIndexOf(marker);
+  let path = index < 0 ? undefined : output.slice(index + marker.length).split(/\r?\n/, 1)[0];
   if (!path) {
     const legacy = [...output.matchAll(/^PASS fallow: (.+)-fallow\.log$/gm)]
       .map((match) => match[1] + '-summary.json')

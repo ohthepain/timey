@@ -952,8 +952,9 @@ attempt identity, and runtime identity directly against saved reports and files.
 only when lockfiles match, and deletes the clone afterward. Each command prints
 START, streams child stdout and stderr into the console while also retaining
 them in the evidence log, and emits a periodic running message during
-silence. Every verification command, including CI, has a 15-minute deadline;
+silence. Every verification command, including CI, has a 20-minute deadline;
 a heartbeat never extends it. Failed commands print their complete diagnostic output in a CI log group; Node test failures print the full final failure section, including assertions and source locations. Retained artifacts keep the complete command log.
+The verifier prints its summary path on a separate line. When stdout and stderr overlap, Factory reads the final summary marker and checks that the path belongs to the checkout’s evidence directory.
 Per-command logs are readable before completion; summaries retain the
 original pass/fail and separate audit-channel assessment. Evidence stays under
 `.issues/evidence/` with a JSON summary and per-command logs. Preserve relevant
@@ -1493,6 +1494,13 @@ Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps
 its literal whitespace.
 
+The pre-push hook checks each outgoing branch commit against its previous remote
+tip, including fast-forward updates. Fetch first if the tip is missing locally.
+For a new branch it compares with the merge base of the remote's local dev
+tracking ref, falling back to the root commit. A later PR may target a different
+base. The hook ignores tags and deletions. The verifier keeps full Fallow JSON
+in the evidence directory and prints a short failure summary.
+
 Before a commit, the pre-commit hook formats staged issue reports and checks
 formatting on other staged files. It updates a working copy of a report only
 when it matches the original staged contents, preserving unstaged edits. It
@@ -1514,7 +1522,7 @@ including an uncommitted step, run `pnpm run audit:step -- --base <step-start-co
 Use the recorded starting revision, not the new HEAD after committing (which could
 hide that step's changes). Full `verify -- --base REF` runs types, tests,
 build, and factory checks after formatting and Fallow pass. Fallow enforcement
-is opt-in outside staged, Flow, strategy, and CI checks. A successful audit
+is opt-in outside staged, push, Flow, strategy, and CI checks. A successful audit
 does not establish type/build/device success.
 
 A checkpoint fails on a nonzero Fallow process exit, a `fail` or `error` audit
