@@ -16,6 +16,8 @@ import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplace
 async function main() {
   await waitForPrevious(Number(optionValue('--after-pid') || 0));
   const { project, port } = options();
+  if (process.env.FACTORY_HOSTED === '1' && process.env.CODEX_HOME)
+    mkdirSync(process.env.CODEX_HOME, { recursive: true, mode: 0o700 });
   if (!process.argv.includes('--preview')) {
     recordFactoryFatalErrors(project);
     initializeProviderConfig(project);

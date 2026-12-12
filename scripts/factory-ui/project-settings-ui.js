@@ -1019,6 +1019,7 @@
           install: 'Opening installation in Terminal…',
           setup: 'Checking setup…',
           refresh: 'Checking native sign-in, models, and quota…',
+          'check-project-connection': 'Running a Codex test turn on the Factory host…',
           'test-antigravity': 'Testing Antigravity CLI…',
           'install-antigravity': 'Opening Antigravity installation in Terminal…',
         }[action];
