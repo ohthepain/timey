@@ -355,6 +355,14 @@ that ran. After a repair, Merge carries applicable focused commands, including t
 through each target refresh. Each replay identifies the exact commit and tree,
 command, exit status, environment, retained log, and originating repair turn.
 
+For a clean, unchanged repair, Merge can rerun a browser command whose process
+passed when the running parser missed named cases. It reads the committed
+candidate parser in a fresh process, checks the original log, and requires the
+same scenario order on replay. A required CI failure can also recover when a
+fresh GitHub readiness observation confirms the failed jobs passed on the same
+PR, head and target. The repair record retains both observations. Merge fetches
+the target and checks the checkout again before resuming its remaining gates.
+
 The delivery receipt preserves the original Work artifact under its original
 commit and tree. The receipt and Close show each focused check as passed,
 failed, or missing on the delivered commit and tree. Earlier proof remains linked to the revisions

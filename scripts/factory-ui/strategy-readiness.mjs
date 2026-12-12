@@ -139,7 +139,7 @@ function assertBlockedPR(view, checks, waitForChecks) {
   throw Error('GitHub reports that this PR is blocked. Open the PR to see the outstanding merge requirements.');
 }
 
-function checkIdentity(check) {
+export function checkIdentity(check) {
   const source = check.checkSuite ? checkSuiteSource(check.checkSuite) : legacyCheckSource(check);
   return [check.__typename, check.name ?? check.context, source].join(':');
 }

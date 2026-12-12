@@ -285,3 +285,45 @@ configuration outside the tracked checkout on both runners.
    the contribution's ancestry, each landed tree, passing required jobs and
    Factory's confirmation for the final PR head and target. Keep the fixture
    partition until the evidence is archived. Use a new UUID for another run.
+
+### Hosted batch recovery scenario
+
+Run this scenario on a disposable GitHub repository using the Actions, merge
+commit and protected branch setup above. Require the aggregate Verify job
+`test` as well as `Early checks` on `number_2`. Apply the strict
+`Batch contribution checks` rule to `boss/batch/**`, including the receiving
+batch. Keep the fixture branches and Factory evidence through collection.
+
+1. Create a healthy contribution and a separate fault contribution in the
+   disposable project. For a reproducible fault, add a failing assertion in
+   an existing full-suite test in the fault contribution. Choose a test outside
+   both contributions' focused Work commands. Confirm both contribution PRs
+   pass their normal required checks and land on the same batch. Record the
+   branches as `batch` and `receiving` (the successor) in CONFIG, with
+   `repository` and `target` as in the capacity fixture. Run
+   `node scripts/boss-recovery-hosted-proof.mjs preflight CONFIG`.
+2. Run the normal final batch Merge. During guarded repair, have the fixture
+   worker return the failed assertion unchanged. Allow Boss to reproduce it on
+   the combined tree and isolate it by omission. Keep the repair index, failed
+   log, isolation decision, probe reports and the saved Boss batch record.
+   After the rebuilt batch passes Verify and lands, export that batch record
+   as the JSON file named by `batchRecord` in CONFIG.
+3. Prepare the deferred issue for a replacement PR on the protected receiving
+   batch. Leave the assertion failing on this first attempt. With the PR still
+   open, keep its published head based on the receiving tip so the failing
+   local revision matches the PR. Set numeric `replacementPr` and the path `failedReplacementReport`
+   to the failed receiving-candidate verification summary. Save stdout from
+   `node scripts/boss-recovery-hosted-proof.mjs held CONFIG` to the file
+   named by `held` in CONFIG. This records the open GitHub PR and target
+   alongside the failing check.
+4. Fix the assertion on that replacement and run Merge again. Keep the
+   receiving target stable throughout the checkpoint and rejoin. Wait for
+   the original failed check and the normal contribution checks to pass, then
+   allow the protected merge. Save the replacement Merge attempt's `result`
+   object at `replacementResult`, its attempt ID in `replacementAttempt`,
+   and the issue’s Coordination `evidence/<issue-id>` manifest value at
+   `replacementManifest`. From the Factory runner with the retained
+   evidence files, save stdout from
+   `node scripts/boss-recovery-hosted-proof.mjs collect CONFIG`. It includes
+   the triggering logs, repair history, PRs, required Actions job results,
+   checked and landed trees, and the original check on the receiving target.
