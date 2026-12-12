@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
-import { writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { revealInboxRow, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 function entry(project, issue, index) {
   const marker = 'Long fixture conversation message ' + index;
@@ -83,7 +83,8 @@ export async function inboxChatBrowserChecks({ page, service, project, poll, scr
   await page.locator('#inspector-body').evaluate((element) => {
     element.scrollTop = 0;
   });
-  await page.locator('#issue-list [data-issue="' + other + '"]').click();
+  const otherRow = await revealInboxRow(page, { id: other });
+  await otherRow.click();
   await tab('Conversation').click();
   const switched = await bottom(page.locator('#inspector-body'), poll);
   writeFileSync(

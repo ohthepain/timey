@@ -104,6 +104,12 @@
       return `<form data-settings-form>
         <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
         <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch.</p>
+        ${
+          data.updateSupported === false
+            ? ''
+            : `<label data-settings-switch><input name="update" type="checkbox" role="switch" aria-describedby="update-help"${data.update ? ' checked' : ''} /> Update</label>
+        <p id="update-help">Restart server pulls from the installed branch’s upstream. Factory also checks for updates when no work can start and restarts when a newer commit is available.</p>`
+        }
         ${saveButton}
       </form>`;
     }
@@ -793,7 +799,11 @@
         const fields = values();
         const saves = {
           general: () =>
-            post('/api/project-settings', { action: 'save-auto-restart', autoRestart: fields.autoRestart === 'on' }),
+            post('/api/project-settings', {
+              action: 'save-auto-restart',
+              autoRestart: fields.autoRestart === 'on',
+              ...(data.updateSupported !== false && { update: fields.update === 'on' }),
+            }),
           providers: () => post('/api/ai-providers', window.factoryProviderSettings.input(data, fields)),
           app: () => post('/api/project-app', { action: 'save', revision: data.revision, settings: fields }),
           issues: () =>

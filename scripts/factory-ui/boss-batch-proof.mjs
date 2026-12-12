@@ -417,11 +417,14 @@ function matchesRequestedBrowser(record, childId, check) {
 }
 
 function matchesCommand(command, record) {
-  if (flowBrowserCommand(command)) {
-    if (record.kind !== 'browser') return false;
-    return (record.evidenceGap && sameCommand(command, record.command)) || matchingBrowserScenarios(command, record);
-  }
-  return sameCommand(command, record.command);
+  if (!flowBrowserCommand(command)) return sameCommand(command, record.command);
+  if (record.kind !== 'browser') return false;
+  return matchesBrowserCommand(command, record);
+}
+
+function matchesBrowserCommand(command, record) {
+  if (record.evidenceGap && sameCommand(command, record.command)) return true;
+  return matchingBrowserScenarios(command, record);
 }
 
 function coversChild({ id, status, observation, nextAction, check }, childId, required) {

@@ -7,7 +7,12 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { readAutoRestartSetting, readProjectSettings, saveAutoRestartSetting } from './project-settings.mjs';
+import {
+  readAutoRestartSetting,
+  readProjectSettings,
+  readUpdateSetting,
+  saveAutoRestartSetting,
+} from './project-settings.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { githubAppEnvironment, githubAppEnvironmentKeys } from './project-env.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from './shared-issue-config.mjs';
@@ -168,6 +173,8 @@ export function readProjectSettingsOverview(service) {
   return {
     ...settings,
     autoRestart: readAutoRestartSetting(service.root),
+    update: readUpdateSetting(service.root),
+    updateSupported: !service.hosted,
     humanInputSource: policySource,
     lifecycle: {
       ...settings.lifecycle,
@@ -295,7 +302,10 @@ async function openSource(path) {
 export function changeProjectSettings(service, input) {
   service.ownServer();
   const actions = {
-    'save-auto-restart': () => saveAutoRestartSetting(service.root, input.autoRestart),
+    'save-auto-restart': () => ({
+      ...saveAutoRestartSetting(service.root, input.autoRestart, service.hosted ? undefined : input.update),
+      updateSupported: !service.hosted,
+    }),
     'open-lifecycle': () => openProjectSource(service.root, '.issues/triage-labels.md'),
     'open-policy': () => openSource(policySource),
     'test-git': () => testGitConnection(service.root),

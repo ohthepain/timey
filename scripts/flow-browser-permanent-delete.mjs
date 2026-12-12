@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeBrowserIssue, removeBrowserIssues } from './flow-browser-fixture.mjs';
+import { revealInboxRow, writeBrowserIssue, removeBrowserIssues } from './flow-browser-fixture.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { cleanReleasedIssueUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -120,7 +120,7 @@ async function saveNoteAndOpenIssue({ page, notes, issue, text, poll }) {
   await page.locator('#local-note-form button[type="submit"]').click();
   await page.getByRole('button', { name: text, exact: true }).waitFor();
   assert.ok(notes.read().some((note) => note.text === text));
-  await page.locator(`#issue-list a[data-issue="${issue.id}"]`).click();
+  await (await revealInboxRow(page, issue)).click();
   await poll(
     () => page.locator('#issue-title').innerText(),
     (title) => title === issue.title,
@@ -158,8 +158,7 @@ async function runPermanentDelete({ page, service, project, stores, poll, screen
       writes: [{ key, value: { refs: [artifact] } }],
     });
     await page.goto('/?issue=' + target.id);
-    const sidebarIssue = page.locator(`#issue-list a[data-issue="${target.id}"]`);
-    await sidebarIssue.waitFor();
+    const sidebarIssue = await revealInboxRow(page, target);
     await page.getByRole('button', { name: 'Delete issue', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Permanently delete issue', exact: true });
     await dialog.getByText(target.title, { exact: false }).waitFor();

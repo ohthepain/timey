@@ -9,6 +9,7 @@ import { git } from './factory-ui/common.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
+import { revealInboxRow } from './flow-browser-fixture.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
 const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture', number: 9099 };
@@ -496,9 +497,8 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await batchLink.click();
   await page.waitForURL((url) => url.searchParams.get('issue') === batch.id);
   await heading.waitFor({ state: 'visible' });
-  const sidebarStatus = page.locator(
-    `#issue-list [data-issue="${regularIssue.id}"] [data-execution-status="implemented"]`
-  );
+  const sidebarRow = await revealInboxRow(page, regularIssue);
+  const sidebarStatus = sidebarRow.locator('[data-execution-status="implemented"]');
   const memberLink = links.and(page.locator(`[data-issue="${regularIssue.id}"]`));
   const includedStatus = memberLink.locator('[data-execution-status="implemented"]');
   await Promise.all([sidebarStatus.waitFor(), includedStatus.waitFor({ timeout: 5000 })]);

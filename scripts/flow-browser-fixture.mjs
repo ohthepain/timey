@@ -69,3 +69,29 @@ export async function removeBrowserIssues(project, ids) {
   }
   await stores.refresh({ issueIds: ids });
 }
+
+export function inboxRowSelector({ id }) {
+  return '#open-issues [data-issue="' + id + '"]';
+}
+
+export async function revealInboxRow(page, fixture) {
+  const row = page.locator(inboxRowSelector(fixture));
+  await row.waitFor({ state: 'attached' });
+  const list = page
+    .locator('#open-issues [data-sidebar-list-region]')
+    .filter({ has: page.locator(`[data-issue="${fixture.id}"]`) });
+  await list.waitFor();
+  const more = list.getByRole('button', { name: 'Show more…', exact: true });
+  while (await more.isVisible()) await more.click();
+  await row.waitFor();
+  return row;
+}
+
+export async function submitClose(dialog) {
+  const [response] = await Promise.all([
+    dialog.page().waitForResponse((response) => response.url().endsWith('/api/issue-decision')),
+    dialog.getByRole('button', { name: 'Close issue', exact: true }).click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  await dialog.waitFor({ state: 'hidden' });
+}

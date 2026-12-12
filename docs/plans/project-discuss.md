@@ -125,9 +125,10 @@ project issue folder.
 
 The read-only `retro_review` tool returns open issues in that focus. Discuss
 reads their scope and groups issues that share work. The tool ranks those groups
-by their number of overlaps, selects the newest idle Retro issue awaiting
-approval from each group, and returns up to five. When groups have the same
-number of overlaps, the newest selected issue ranks first.
+by their number of overlaps and returns up to five. From each group it selects
+the newest idle issue awaiting approval in **Retro items** or the older **Retro**
+folder. When groups have the same number of overlaps, the newest selected issue
+ranks first.
 
 Discuss presents the shortlist and proposed edits, closures, deletions, and
 approvals. Revise the proposal before authorizing changes. Discuss folds the

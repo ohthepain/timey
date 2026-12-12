@@ -204,9 +204,11 @@ The completed investigation response must keep its original bytes and checksum,
 so Generate report can verify and reuse its findings.
 
 `node --test scripts/boss-auto-restart.check.mjs` runs the restart lifecycle with
-disposable listeners and Git checkouts. It verifies all three request sources,
-the admission check for an existing Run reservation, and saved Flow progress
-after the replacement verifies its identity.
+disposable listeners and Git checkouts. It verifies manual and automatic
+restart requests, the admission check for an existing Run reservation, and
+saved Flow progress after the replacement verifies its identity. The Update
+cases use a local upstream and check that an unchanged revision stays running,
+a newer revision loads, and paused Flows and approval waits survive.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained Markdown
 and HTML reports in the actual reader. The editorial HTML fixture checks embedded
@@ -902,9 +904,9 @@ before their initial commit, so later queue reads preserve the clean source tree
 Deployment and restart fixtures copy `factory/system` with the server scripts.
 Deployment timeout tests advance the fixture clock after observing the expected
 readiness failure from a real localhost listener.
-The project Issues browser scenario imports its fixture reports before refreshing
-their display rows together. The archive and deletion actions still go through
-the live UI and stores.
+The project Issues browser scenario waits for store registration before importing
+its fixture reports and refreshing their display rows together. Archive
+and deletion still go through the live UI and stores.
 The legacy UI rendering fixture loads all inline scripts in document order,
 including both the embed setup and the application script.
 Chat startup tests use disposable project settings and wait for actual request
@@ -1913,10 +1915,12 @@ An already-running GitHub job keeps the verifier from its checked-out revision;
 new streaming behavior requires a run containing the updated verifier.
 
 The verifier runs the Flow browser scenarios in its disposable checkout.
-`verify-browser-evidence.mjs` retains screenshots, results, logs, and
-measurements in `.issues/evidence/` with SHA-256 hashes. Fixture repositories
-and browser runner internals stay in the disposable
-checkout. Standalone Flow runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
+`verify-browser-evidence.mjs` retains results and their indexed attachments in
+`.issues/evidence/`, including for Boss preflight. It preserves the relative
+paths and SHA-256 digests of screenshots, logs and measurements. Close and
+Retro report missing or changed attachments as proof gaps. Fixture repositories
+and browser runner internals stay in the disposable checkout. Standalone Flow
+runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
 HTTP error records include the response body and originating request. Unexpected
 browser errors fail verification.
 
@@ -2243,6 +2247,9 @@ The `flow-block-models` PR repair check runs storage recovery before the block
 model scenario and reports both results by name. The model scenario verifies
 that a click opens the native picker. It observes the open state during the
 gesture so Chrome can dismiss its popup before Playwright returns from the click.
+The interface refresh and stalled action scenarios run in separate browser
+contexts so their simulated clocks leave the native picker’s animation frames intact.
+Replay the sequence with `node scripts/flow-browser.mjs --ci-part=1b --interface-state --stalled-flow-action --block-models`.
 
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.

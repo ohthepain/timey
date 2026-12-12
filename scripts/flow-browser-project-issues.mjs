@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { activeGroupRequest, childRequestSection } from './factory-ui/flow-group-scope.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
@@ -341,6 +342,7 @@ async function assertProjectIssuesPolling(page, frame, issueId, response) {
 }
 
 export async function projectIssuesBrowserChecks({ page, project, root, output, service }) {
+  await ensureProjectStores(service);
   const { closed, titles, open, proposals, configuration } = await createFixtures(project, root);
   const deleted = new Set();
   try {

@@ -104,7 +104,7 @@ async function seedRoute(id) {
   const flow = newFlow(issue, { remote: 'origin', branch: 'number_2' });
   const request = requestBlock(flow);
   request.data.fields = { type: 'feature', goal: 'Exercise restart admission' };
-  const first = { ...makeBlock('understand', [request.id]), id: 'first' };
+  const first = { ...makeBlock(id === 'approval-route' ? 'delete-worktree' : 'understand', [request.id]), id: 'first' };
   const blocks = id === 'active-route'
     ? [first, { ...makeBlock('understand', [first.id]), id: 'second' }]
     : [first];
@@ -223,7 +223,10 @@ async function startFixture(t) {
     blocks: () => records(speechFile + '.blocks'),
     release: (name) => writeFileSync(speechFile + '.' + name, ''),
     replayOnBoot: (request) => writeFileSync(speechFile + '.replay', JSON.stringify(request)),
-    requests: () => JSON.parse(readFileSync(join(project, '.issues/factory-ui/boss-auto-restart.json'), 'utf8')),
+    requests() {
+      const path = join(project, '.issues/factory-ui/boss-auto-restart.json');
+      return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
+    },
   };
 }
 
@@ -258,6 +261,13 @@ async function post(fixture, path, body) {
   return result;
 }
 
+async function playback(f, issueId) {
+  const { sessionCookie } = await readRuntime(f.url);
+  const response = await fetch(f.url + '/api/flow?issue=' + issueId, { headers: { cookie: sessionCookie } });
+  assert.equal(response.status, 200);
+  return (await response.json()).autoplay;
+}
+
 async function replacement(f, expected, phase = 'idle') {
   let runtime;
   await waitFor(async () => {
@@ -282,6 +292,10 @@ function request(f, source) {
 function pull(f, source = branch) {
   git(f.checkout, 'fetch', f.upstream, source);
   git(f.checkout, 'merge', '--ff-only', 'FETCH_HEAD');
+}
+
+function useLocalUpstream(f) {
+  git(f.checkout, 'remote', 'set-url', 'origin', f.upstream);
 }
 
 async function startRoutes(f) {
@@ -423,4 +437,55 @@ test('automatic restart drains and restores an explicitly paused Factory', async
   const runtime = await replacement(f, f.revision, 'paused');
   assert.equal(runtime.server.mode, 'paused');
   assert.equal(f.requests()[0].phase, 'completed');
+});
+
+test('Restart server updates the installed branch when Update is enabled and retains Factory Pause', async (t) => {
+  const f = await startFixture(t);
+  useLocalUpstream(f);
+  for (const id of ['approval-route', 'paused-route', 'active-route']) await f.send({ route: id });
+  await post(f, '/api/flow-action', { issueId: 'approval-route', action: 'play' });
+  await waitFor(async () => (await playback(f, 'approval-route')).mode === 'waiting', 'saved confirmation');
+  await post(f, '/api/flow-action', { issueId: 'paused-route', action: 'pause' });
+  await post(f, '/api/flow-action', { issueId: 'active-route', action: 'play' });
+  await waitFor(() => f.blocks().some(({ issue }) => issue === 'active-route'), 'active Flow');
+  await post(f, '/api/server-pause', {});
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: false, update: true });
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: false });
+  assert.equal((await post(f, '/api/server-restart', {})).phase, 'draining');
+  f.release('finish-active');
+
+  const runtime = await replacement(f, f.revision, 'paused');
+  assert.equal(runtime.server.mode, 'paused');
+  const settings = await fetch(f.url + '/api/project-settings', { headers: { cookie: runtime.sessionCookie } });
+  assert.equal(settings.status, 200);
+  assert.equal((await settings.json()).update, true);
+  await waitFor(async () => (await playback(f, 'approval-route')).mode === 'waiting', 'restored confirmation');
+  assert.equal((await playback(f, 'paused-route')).userPaused, true);
+  assert.equal(f.blocks().length, 1);
+  assert.equal((await post(f, '/api/server-play', {})).phase, 'idle');
+  await waitFor(() => f.blocks().length === 2, 'previously playing Flow to continue');
+  assert.deepEqual(f.blocks()[1], { issue: 'active-route', block: 'second', pid: runtime.pid });
+});
+
+test('Update waits for work to finish and restarts only for a newer upstream revision', async (t) => {
+  const f = await startFixture(t);
+  useLocalUpstream(f);
+  git(f.upstream, 'update-ref', 'refs/heads/' + branch, f.initial);
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: false, update: true });
+  await delay(5500);
+  assert.equal((await readRuntime(f.url)).pid, f.child.pid);
+  assert.deepEqual(f.requests(), []);
+  await startRoutes(f);
+  git(f.upstream, 'update-ref', 'refs/heads/' + branch, f.revision);
+  f.release('release-reservation');
+  assert.equal((await readRuntime(f.url)).server.restartPhase, null);
+  f.release('finish-active');
+
+  const runtime = await replacement(f, f.revision);
+  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.revision);
+  assert.equal(runtime.server.restartPhase, null);
+  assert.deepEqual(
+    f.requests().map(({ source, phase }) => [source, phase]),
+    [['update', 'completed']]
+  );
 });

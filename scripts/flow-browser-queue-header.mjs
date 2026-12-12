@@ -6,7 +6,7 @@ import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { importBrowserIssues, removeBrowserIssues } from './flow-browser-fixture.mjs';
+import { revealInboxRow, importBrowserIssues, removeBrowserIssues } from './flow-browser-fixture.mjs';
 
 const fixture = [
   [143, 'Help panel'],
@@ -219,8 +219,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     await page.goto('/?issue=' + themePicker);
     const strip = page.locator('#factory-queue-strip');
     const updatedTile = strip.getByRole('link').filter({ hasText: 'Theme picker' });
-    const sidebarIssue = page.locator(`#open-issues [data-issue="${themePicker}"]`);
-    await sidebarIssue.waitFor();
+    await revealInboxRow(page, { id: themePicker });
     await strip.getByRole('link').filter({ hasText: 'Help panel' }).waitFor();
     assert.equal(await updatedTile.count(), 0, 'An unstarted issue belongs only in the sidebar.');
     await page.locator('#issue-playback[data-playback-mode="start"]').click();
@@ -257,7 +256,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
     await page.reload();
-    await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    await updatedTile.getByText('Waiting for Run slot', { exact: true }).waitFor();
     assert.equal(await strip.evaluate((element) => element.scrollLeft), 0);
     const refreshed = verifyOutlines(await queueRows(strip));
     assert.deepEqual(refreshed, light);
@@ -271,7 +270,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     );
     assert.equal(await service.flows.runCapacity.cancel(themePicker), true);
     await updatedTile.waitFor({ state: 'detached' });
-    await sidebarIssue.waitFor();
+    await revealInboxRow(page, { id: themePicker });
     writeFileSync(
       join(output, 'queue-header-proof.json'),
       JSON.stringify(

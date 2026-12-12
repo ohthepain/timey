@@ -7,6 +7,12 @@ import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
+import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
+import {
+  inspectCloseDeliveryRecord,
+  retainCloseDeliveryRecord,
+  retainProofAttachments,
+} from './factory-ui/close-delivery-record.mjs';
 import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
@@ -1999,6 +2005,259 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   assert.equal(laterWork.result.orderedBrowserReplay.exit, 0);
   assert.deepEqual(laterWork.result.orderedBrowserReplay.comparison.candidate, failed);
   assert.equal(laterWork.result.orderedBrowserReplay.comparison.exit, 1);
+});
+
+const attachmentScenarios = [
+  { selector: '--local-notes', name: 'Local notes capture and handoff preserve flow' },
+  {
+    selector: '--pinned-chat-composer',
+    name: 'Pinned chat composer retains its conversation across Factory navigation',
+  },
+];
+const attachmentCommand = ['node', 'scripts/flow-browser.mjs', ...attachmentScenarios.map(({ selector }) => selector)];
+const attachmentProofText = 'Separate Work proof remained available.\n';
+
+function attachmentFixtureFile(path, value) {
+  const bytes = typeof value === 'string' ? value : JSON.stringify(value);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+  return { path, sha256: digest(bytes) };
+}
+
+function browserAttachmentFixture(root, output, candidate, damage) {
+  const screenshotRef = 'screenshots/proof.png';
+  const screenshot = attachmentFixtureFile(join(output, screenshotRef), 'Fixture screenshot bytes');
+  const measurement = attachmentFixtureFile(join(output, 'fixture-proof.json'), {
+    measurements: { drawer: { screenshot: { ...screenshot, path: screenshotRef } } },
+  });
+  const trace = attachmentFixtureFile(join(output, 'trace.zip'), 'Fixture trace bytes');
+  const rawResults = {
+    candidate,
+    command: attachmentCommand,
+    output,
+    project: root,
+    results: attachmentScenarios.map(({ name }) => ({ name, passed: true })),
+    passed: true,
+    proof: { ...measurement, path: 'fixture-proof.json' },
+    files: [{ name: 'trace.zip', sha256: trace.sha256 }],
+  };
+  const path = join(output, 'results.json');
+  const index = retainProofAttachments(root, root, output, 'browser-attachments.json', rawResults, {
+    parent: path,
+    output,
+  });
+  const { attachments } = JSON.parse(readFileSync(index.path));
+  const { path: archivedScreenshot } = attachments.find(({ sha256 }) => sha256 === screenshot.sha256);
+  const results = attachmentFixtureFile(path, {
+    ...rawResults,
+    files: [
+      ...attachments.map(({ path: name, sha256 }) => ({ name, sha256 })),
+      { name: 'browser-attachments.json', sha256: index.sha256 },
+    ],
+    attachmentIndex: { path: 'browser-attachments.json', sha256: index.sha256 },
+  });
+  if (damage) {
+    rmSync(screenshot.path);
+    const archived = join(output, archivedScreenshot);
+    if (damage === 'missing') rmSync(archived);
+    else writeFileSync(archived, 'Changed screenshot bytes');
+  }
+  return { results, index, measurement, screenshot, trace, screenshotRef, damage };
+}
+
+async function workBrowserAttachmentFixture(f, damage) {
+  await f.run('understand');
+  const { checkout } = f.flow.workspace;
+  const gitAt = (...args) => f.git('-C', checkout, ...args);
+  const registry = Object.fromEntries(attachmentScenarios.map(({ selector, name }) => [selector, name]));
+  attachmentFixtureFile(
+    join(checkout, 'scripts/browser-scenario-policy.mjs'),
+    'const flowBrowserScenarioNames = ' + JSON.stringify(registry) + ';'
+  );
+  gitAt('add', 'scripts');
+  gitAt('commit', '-qm', 'Register browser proof scenarios');
+  const candidate = { head: gitAt('rev-parse', 'HEAD'), tree: gitAt('rev-parse', 'HEAD^{tree}') };
+  const browser = browserAttachmentFixture(
+    checkout,
+    join(checkout, '.issues/evidence/original-replay'),
+    { revision: candidate.head, tree: candidate.tree, clean: true },
+    damage
+  );
+  const text = attachmentFixtureFile(join(checkout, '.issues/replay-proof.txt'), attachmentProofText);
+  f.connection.turn = async () =>
+    '```flow-result\n' +
+    JSON.stringify({
+      files: { proof: '.issues/replay-proof.txt' },
+      focusedTests: [attachmentCommand],
+      orderedBrowserReplay: { results: '.issues/evidence/original-replay/results.json' },
+    }) +
+    '\n```';
+  const work = await f.run('work');
+  assert.equal(work.failure, undefined);
+  assert.deepEqual(work.result.orderedBrowserReplay.candidate, candidate);
+  rmSync(checkout, { recursive: true });
+  assertRetainedBrowserBundle(work.result.orderedBrowserReplay.results, browser);
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    after: [],
+    attempts: [{ ...work, id: 'work-attachment-fixture', status: 'completed' }],
+  });
+  const block = { after: ['work'] };
+  const workProof = deliveryWorkProof({ ...f, block, evidenceRoot: f.root }, candidate);
+  assert.equal(workProof.attempts[0].file.sha256, text.sha256);
+  return { ...browser, text, candidate, workProof };
+}
+
+function verificationBrowserAttachmentFixture(f, check, damage) {
+  const candidate = { head: f.git('rev-parse', 'HEAD'), tree: f.git('rev-parse', 'HEAD^{tree}') };
+  const output = join(f.root, '.issues/original-verification', check);
+  const browser = browserAttachmentFixture(
+    f.root,
+    join(output, 'flow'),
+    { revision: candidate.head, tree: candidate.tree, clean: true },
+    damage
+  );
+  const retained = join(f.root, '.issues/retained-verification', check);
+  const artifacts = retainBrowserEvidence(output, retained);
+  rmSync(output, { recursive: true });
+  assertRetainedBrowserBundle(
+    artifacts.find(({ sha256 }) => sha256 === browser.results.sha256),
+    browser
+  );
+  const evidence = attachmentFixtureFile(join(retained, 'verification.json'), {
+    revision: candidate.head,
+    snapshot_tree: candidate.tree,
+    checks: [{ name: check, command: attachmentCommand, passed: true, artifacts }],
+  });
+  const mergeEvidence = [{ candidate, evidence: [evidence] }];
+  return { ...browser, candidate, mergeEvidence };
+}
+
+function assertRetainedBrowserBundle(file, { results, index, screenshot, damage }) {
+  const resultBytes = readFileSync(file.path);
+  assert.equal(digest(resultBytes), results.sha256);
+  const { attachmentIndex } = JSON.parse(resultBytes);
+  const indexPath = join(dirname(file.path), attachmentIndex.path);
+  const indexBytes = readFileSync(indexPath);
+  assert.equal(digest(indexBytes), index.sha256);
+  for (const { path, sha256 } of JSON.parse(indexBytes).attachments) {
+    if (damage && sha256 === screenshot.sha256) continue;
+    assert.equal(digest(readFileSync(join(dirname(indexPath), path))), sha256);
+  }
+}
+
+async function retainedBrowserCloseAndRetro(f, { candidate: { head, tree }, workProof, mergeEvidence }) {
+  const testedIssueCandidate = { commit: head, tree };
+  const deliveryRecord = attachmentFixtureFile(join(f.root, '.issues/close-draft.json'), {
+    testedIssueCandidate,
+    delivered: testedIssueCandidate,
+    workProof,
+    mergeEvidence,
+  });
+  const directory = join(f.root, '.issues/close-proof');
+  mkdirSync(directory);
+  const saved = retainCloseDeliveryRecord(f.root, directory, { deliveryRecord, checkout: f.flow.workspace?.checkout });
+  const manifest = saved.at(-1);
+  const close = inspectCloseDeliveryRecord(manifest.path);
+  f.service.store.directory = join(f.root, '.issues');
+  f.service.codex = f.connection;
+  const retro = await runRetro(
+    f.service,
+    {
+      issue: f.issue,
+      flow: {
+        ...f.flow,
+        blocks: [...f.flow.blocks, { kind: 'close', attempts: [{ id: 'closed', evidence: [manifest] }] }],
+      },
+      signal: new AbortController().signal,
+      definition: { prompt: 'Review the retained browser attachments.' },
+    },
+    () => ({
+      async begin() {},
+      async ask() {
+        return JSON.stringify({ summary: 'Reviewed retained evidence.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  const { sections } = JSON.parse(readFileSync(retro.evidence[0].path));
+  const retroClose = JSON.parse(readFileSync(sections.closeDelivery.path));
+  return [
+    { ...close, read: (entry) => readFileSync(join(directory, entry.path)) },
+    {
+      testedIssueCandidate: retroClose.testedIssueCandidate,
+      attachments: retroClose.archive,
+      gaps: retroClose.attachmentGaps,
+      read: (entry) => readFileSync(entry.exported.path),
+    },
+  ];
+}
+
+function assertArchivedBrowserAttachments(archive, browser) {
+  const {
+    candidate: { head, tree },
+    results,
+    index,
+    measurement,
+    screenshot,
+    trace,
+    text,
+    screenshotRef,
+    damage,
+  } = browser;
+  assert.deepEqual(archive.testedIssueCandidate, { commit: head, tree });
+  const read = ({ sha256 }) => {
+    const attachment = archive.attachments.find((entry) => entry.sha256 === sha256);
+    assert.ok(attachment, 'Missing archived attachment ' + sha256);
+    assert.deepEqual({ revision: attachment.revision, tree: attachment.tree }, { revision: head, tree });
+    const bytes = archive.read(attachment);
+    assert.equal(digest(bytes), sha256);
+    return bytes;
+  };
+  const raw = JSON.parse(read(results));
+  assert.deepEqual(raw.candidate, { revision: head, tree, clean: true });
+  assert.deepEqual(raw.attachmentIndex, { path: 'browser-attachments.json', sha256: index.sha256 });
+  const originalIndex = JSON.parse(read(raw.attachmentIndex));
+  const { measurements } = JSON.parse(read(measurement));
+  assert.equal(measurements.drawer.screenshot.path, screenshotRef);
+  const indexedScreenshot = originalIndex.attachments.find(({ reference }) => reference === screenshotRef);
+  assert.equal(indexedScreenshot.sha256, measurements.drawer.screenshot.sha256);
+  assert.equal(read(trace).toString(), 'Fixture trace bytes');
+  if (text) assert.equal(read(text).toString(), attachmentProofText);
+  if (!damage) {
+    assert.equal(read(indexedScreenshot).toString(), 'Fixture screenshot bytes');
+    assert.deepEqual(archive.gaps, []);
+    return;
+  }
+  assert.ok(!archive.attachments.some(({ sha256 }) => sha256 === screenshot.sha256));
+  const reason = damage === 'missing' ? 'missing' : 'digest-mismatch';
+  const gap = archive.gaps.find((entry) => entry.sha256 === screenshot.sha256 && entry.reason === reason);
+  assert.ok(gap, JSON.stringify(archive.gaps));
+  assert.deepEqual({ revision: gap.revision, tree: gap.tree }, { revision: head, tree });
+  if (damage === 'altered') assert.equal(gap.actualSha256, digest('Changed screenshot bytes'));
+}
+
+test('Close and Retro retain browser attachments from Work, Flow verification and Boss preflight', async (t) => {
+  for (const workflow of ['ordered Work', 'browser', 'boss-preflight-browser-inbox']) {
+    for (const damage of [undefined, 'missing', 'altered']) {
+      await t.test(workflow + ' with ' + (damage ?? 'intact') + ' attachments', async (t) => {
+        const f = fixture(t);
+        const browser =
+          workflow === 'ordered Work'
+            ? await workBrowserAttachmentFixture(f, damage)
+            : verificationBrowserAttachmentFixture(f, workflow, damage);
+        for (const archive of await retainedBrowserCloseAndRetro(f, browser)) {
+          assertArchivedBrowserAttachments(archive, browser);
+        }
+        t.diagnostic(
+          damage
+            ? `Close and Retro recorded ${damage === 'missing' ? 'missing' : 'digest-mismatch'} for the indexed screenshot.`
+            : 'Close and Retro verified the retained result, index, nested screenshot and trace against the candidate.'
+        );
+      });
+    }
+  }
 });
 
 test('Merge reports the outstanding Folder Chat proof after external delivery on a different tree', async (t) => {

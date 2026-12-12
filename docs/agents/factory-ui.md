@@ -20,6 +20,20 @@ to verify protected merges and both announcements on a deployed candidate.
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.
 
+**Update** is a saved General setting for a local Factory checkout. It starts
+off. When enabled, **Restart server** fetches the installed branch’s configured
+upstream and fast-forwards to it before restarting. A manual restart can still
+reload the current checkout when the upstream has no newer commit.
+
+Update checks for new commits after the Run dispatcher has tried to start
+queued work and the runner is clear to restart.
+It restarts automatically only to load a newer upstream commit. A dirty or
+diverged checkout leaves the local files and branch intact and shows an error
+in the header. Live permission prompts and active operations delay shutdown.
+The replacement restores saved Flow approval waits and per-issue pauses.
+If the operator paused Factory itself, playing routes resume when they press
+**Play Factory**.
+
 After a Retro or Cleanup finishes locally, the Actions list shows the result
 save while Factory retains evidence and confirms the result in shared storage.
 If shared storage is unavailable during that save,
@@ -1168,13 +1182,13 @@ Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
 Submitting Close dismisses the confirmation dialog while Factory saves the
 decision, so you can navigate and queue other issues during that save.
-Close archives logs and browser attachments referenced by retained Work proof
-before Cleanup removes the issue checkout. It can resolve nested relative Work
-paths under the checkout's `.issues/evidence/` folder. The archive keeps the Work
-revision and tree, checks any recorded SHA-256, and hashes attachments that have
-no recorded digest. Missing files appear as gaps in the Close record. The Close
-browser fixture stores its replay receipts and logs alongside its observation so
-they can be opened after the temporary fixture checkout disappears.
+Work saves each ordered browser result with its attachment index and verified
+files before its checkout can be removed. Close and Retro can read that archive
+alongside the separately declared Work proof. The archive keeps the Work
+revision and tree, checks recorded SHA-256 digests, and reports missing or
+changed files as proof gaps. Close also resolves nested relative Work proof paths
+under the checkout's `.issues/evidence/` folder and hashes files that have no
+recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
 Cleanup**. Cleanup can also be retried from its block.
 Cleanup can remove a clean Stacked Master worktree when its registered path

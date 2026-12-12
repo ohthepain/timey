@@ -71,15 +71,14 @@ function recoveredRecords(read, { candidate, comparisonTarget }, histories, pr) 
 
 function recoveredAttempt(read, { id, timing, intervals }, { candidate, comparisonTarget, lineage }) {
   return intervals.flatMap((event) => {
-    const { revision, tree, target, phase, command } = event;
+    const { revision, tree, target, phase } = event;
     if (
-      event.status !== 'passed' ||
-      !Array.isArray(command) ||
-      !command.length ||
-      !Array.isArray(event.evidence) ||
-      target !== comparisonTarget ||
-      tree !== candidate.tree ||
-      !authorizedSource(revision, candidate.commit, lineage)
+      ![
+        passedReplay(event),
+        target === comparisonTarget,
+        tree === candidate.tree,
+        authorizedSource(revision, candidate.commit, lineage),
+      ].every(Boolean)
     )
       return [];
     const origin = recoveryOrigin(id, timing, event, candidate, lineage);
@@ -87,6 +86,11 @@ function recoveredAttempt(read, { id, timing, intervals }, { candidate, comparis
     if (phase === 'focused-replay') return [{ browser: recoveredBrowser(read, event, origin) }];
     return [];
   });
+}
+
+function passedReplay({ status, command, evidence }) {
+  if (!Array.isArray(command)) return false;
+  return [status === 'passed', command.length, Array.isArray(evidence)].every(Boolean);
 }
 
 function authorizedSource(revision, head, lineage = {}) {
