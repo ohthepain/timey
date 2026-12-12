@@ -654,7 +654,7 @@ deferred reopen guard in a disposable project. It saves a screenshot and
 live model work.
 
 `node --test scripts/shared-issue-claims.check.mjs scripts/shared-issue-queue.check.mjs scripts/shared-issue-atomic-archive.check.mjs scripts/source-issue-separation.check.mjs`
-uses independent clones and a disposable remote. It checks same-issue exclusion,
+uses independent clones and a disposable remote. If Work ends before the executor starts, the two-clone test reports the saved attempt summary. It checks same-issue exclusion,
 unrelated claim races, exact-owner release, unknown push outcomes, atomic report
 checkpoints, local file preservation, and legacy cutover guards. The direct status
 case refreshes another runner while preserving source HEAD, source tracking refs,

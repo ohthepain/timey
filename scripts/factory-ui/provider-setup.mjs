@@ -236,7 +236,7 @@ export function runProviderAction(root, { provider, action }) {
   const actions = {
     ...providerActions,
     ...(provider === 'google' ? googleActions : {}),
-    ...(provider === 'codex' ? { 'check-project-connection': checkCodexProjectConnection } : {}),
+    ...(provider === 'codex' ? { 'check-project-connection': (root) => checkCodexProjectConnection(root) } : {}),
   };
   requireThat(Object.hasOwn(actions, action), 'Choose a supported provider action.');
   return actions[action](root, provider);

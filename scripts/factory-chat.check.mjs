@@ -460,6 +460,19 @@ test('Stop during attachment prevents starting a turn; rejection is retryable an
   );
 });
 
+test('native Stop during account verification prevents the prompt from being sent', async () => {
+  const connection = createIssueChatConnection();
+  const verified = Promise.withResolvers();
+  connection.authentication = { verify: () => verified.promise };
+  const calls = [];
+  connection.call = async (method) => calls.push(method);
+  const reply = connection.turn('thread', '/fixture', 'Respond');
+  assert.deepEqual(await connection.interrupt('thread'), { interrupted: true });
+  verified.resolve();
+  await assert.rejects(reply, /stopped before its prompt was sent/);
+  assert.deepEqual(calls, []);
+});
+
 test('native Stop awaits the original start, targets its exact turn and ignores a completed/replaced turn', async () => {
   const connection = createIssueChatConnection();
   let start;
