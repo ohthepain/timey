@@ -236,13 +236,8 @@ export async function flowActionTimeoutBrowserChecks({ page, service, project })
   const flow = service.flows.read(service.flows.selected(issue.id));
   flow.blocks.find(({ kind }) => kind === 'work').attempts.push({ id: randomUUID(), status: 'stopped' });
   await service.flows.store.save(flow, flow.revision);
-  const fixture = await page.context().newPage();
-  try {
-    await fixture.clock.install();
-    await checkUnconfirmedResume(fixture, issue.id);
-  } finally {
-    await fixture.close();
-  }
+  await page.clock.install();
+  await checkUnconfirmedResume(page, issue.id);
 }
 
 async function checkUnconfirmedResume(page, issueId) {

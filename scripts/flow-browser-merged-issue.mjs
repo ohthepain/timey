@@ -1,4 +1,4 @@
-import { importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
+import { submitClose, importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -120,7 +120,9 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   assert.equal(await page.locator('#close-with-reason').isVisible(), true);
   assert.equal(await page.locator('#close-with-reason').isEnabled(), true);
   await page.locator('[data-block="request"]').click();
-  assert.equal(await page.locator('#request-form textarea').isDisabled(), true);
+  const fields = page.locator('#request-form textarea');
+  await fields.first().waitFor();
+  assert.equal(await page.locator('#request-form textarea:enabled').count(), 0);
   await page.locator('[data-block="merge"]').click();
   assert.equal(await page.locator('#run-block').isVisible(), false);
   assert.equal(await page.locator('[data-action="refresh-definition"]').isDisabled(), true);
@@ -163,8 +165,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.locator('#closure-reason').selectOption('duplicate');
-  await dialog.locator('#confirm-issue-closure').click();
-  await dialog.waitFor({ state: 'hidden' });
+  await submitClose(dialog);
   await poll(() => flows.selected(id).closed, Boolean, 'Merged issue did not close.');
   await poll(() => !flows.closureBusy(id), Boolean, 'Merged issue cleanup did not finish.');
   assert.equal(await recentError.isVisible(), false);
@@ -175,7 +176,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
     after.blocks.find((block) => block.kind === 'merge').attempts,
     saved.blocks.find((block) => block.kind === 'merge').attempts
   );
-  assert.equal(await page.locator('#reopen-issue').isVisible(), true);
+  await page.locator('#reopen-issue').waitFor();
   const reopen = await page.request.post('/api/issue-decision', {
     headers: { Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' },
     data: { issueId: id, kind: 'reopen' },
@@ -223,8 +224,8 @@ async function requireExistingProof({ page, proof, proofText, id, flows }) {
     await page.locator('#close-with-reason').click();
     await dialog.locator('#closure-reason').selectOption('fixed');
     await dialog.getByRole('button', { name: 'Close issue', exact: true }).click();
-    await dialog.getByText(error).waitFor();
-    await dialog.locator('#cancel-issue-closure').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('#error-message').filter({ hasText: error }).waitFor();
     assert.equal(flows.selected(id).closed, false);
     writeFileSync(proof, proofText);
     await page.reload();
@@ -390,8 +391,8 @@ async function closeDirectly({ page, flows, poll }, id, reason) {
   await page.locator(control).click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.locator('#closure-reason').selectOption(reason);
-  await dialog.getByRole('button', { name: 'Close issue', exact: true }).click();
-  await dialog.waitFor({ state: 'hidden' });
+  await submitClose(dialog);
+  await poll(() => flows.selected(id).closed, Boolean, 'Direct closure did not finish.');
   assert.equal(flows.selected(id).closure.reason, reason);
   await poll(() => !flows.closureBusy(id), Boolean, 'Direct closure cleanup did not finish.');
 }

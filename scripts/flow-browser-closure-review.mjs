@@ -7,7 +7,7 @@ import {
   seedClosureReview,
   withEarlierClosureDate,
 } from './flow-browser-closure-review-fixture.mjs';
-import { removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { removeBrowserIssue, submitClose } from './flow-browser-fixture.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
@@ -25,15 +25,6 @@ const original = (entry) => entry.getByRole('link', { name: 'Open original issue
 async function openReview(page) {
   await page.getByRole('tab', { name: 'Review', exact: true }).click();
   await closurePanel(page).getByRole('heading', { name: 'Daily closure review' }).waitFor();
-}
-
-async function submitClose(dialog) {
-  const [response] = await Promise.all([
-    dialog.page().waitForResponse((response) => response.url().endsWith('/api/issue-decision')),
-    dialog.getByRole('button', { name: 'Close issue', exact: true }).click(),
-  ]);
-  assert.ok(response.ok(), await response.text());
-  await dialog.waitFor({ state: 'hidden' });
 }
 
 async function checkOutstandingProof(dialog) {

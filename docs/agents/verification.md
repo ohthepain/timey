@@ -904,9 +904,9 @@ before their initial commit, so later queue reads preserve the clean source tree
 Deployment and restart fixtures copy `factory/system` with the server scripts.
 Deployment timeout tests advance the fixture clock after observing the expected
 readiness failure from a real localhost listener.
-The project Issues browser scenario imports its fixture reports before refreshing
-their display rows together. The archive and deletion actions still go through
-the live UI and stores.
+The project Issues browser scenario waits for store registration before importing
+its fixture reports and refreshing their display rows together. Archive
+and deletion still go through the live UI and stores.
 The legacy UI rendering fixture loads all inline scripts in document order,
 including both the embed setup and the application script.
 Chat startup tests use disposable project settings and wait for actual request
@@ -2241,6 +2241,9 @@ The `flow-block-models` PR repair check runs storage recovery before the block
 model scenario and reports both results by name. The model scenario verifies
 that a click opens the native picker. It observes the open state during the
 gesture so Chrome can dismiss its popup before Playwright returns from the click.
+The interface refresh and stalled action scenarios run in separate browser
+contexts so their simulated clocks leave the native picker’s animation frames intact.
+Replay the sequence with `node scripts/flow-browser.mjs --ci-part=1b --interface-state --stalled-flow-action --block-models`.
 
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.

@@ -10,7 +10,7 @@ import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs'
 
 async function seed(service) {
   const { flows } = service;
-  await flows.action({ action: 'create-folder', name: 'Retro', topLevel: true });
+  await flows.action({ action: 'create-folder', name: 'Retro items', topLevel: true });
   await flows.action({ action: 'create-folder', name: 'Maintenance', topLevel: true });
   const capture = async (title, folder, needsApproval = true, type = 'feature') =>
     (
@@ -23,19 +23,19 @@ async function seed(service) {
         storageProfile: inheritedIssueCaptureProfile(service),
       })
     ).issue;
-  const older = await capture('Retro search: add title matching (older)', 'Retro');
-  const selected = await capture('Retro search: add title matching', 'Retro');
-  const alreadyApproved = await capture('Retro search: add title matching (already approved)', 'Retro', false);
+  const older = await capture('Retro search: add title matching (older)', 'Retro items');
+  const selected = await capture('Retro search: add title matching', 'Retro items');
+  const alreadyApproved = await capture('Retro search: add title matching (already approved)', 'Retro items', false);
   const partial = await capture('Search: match titles and add keyboard shortcuts', 'Maintenance', false);
   const full = await capture('Search: match titles and normalize spacing', 'Inbox');
   const groups = [[older, selected, alreadyApproved, partial, full]];
   for (const topic of ['Exports', 'Filters', 'Totals', 'Labels', 'Themes', 'Shortcuts']) {
     groups.push([
-      await capture('Retro: improve ' + topic, 'Retro'),
+      await capture('Retro: improve ' + topic, 'Retro items'),
       await capture('Duplicate: improve ' + topic, 'Maintenance'),
     ]);
   }
-  const investigation = await capture('Retro: investigate search ranking', 'Retro', true, 'investigation');
+  const investigation = await capture('Retro: investigate search ranking', 'Retro items', true, 'investigation');
   const archive = await capture('Investigate search ranking by usage', 'Maintenance', false, 'investigation');
   return { selected, partial, full, groups, investigation, archive };
 }
@@ -91,7 +91,7 @@ async function propose(data, evidence, invoke, focus) {
   const { shortlist } = await invoke('retro_review', { focus, groups: ids.toReversed() });
   assert.equal(shortlist.length, investigation ? 1 : 5);
   assert.equal(shortlist[0].selected.id, investigation ? data.investigation.id : data.selected.id);
-  assert.ok(shortlist.every(({ selected }) => selected.folder === 'Retro'));
+  assert.ok(shortlist.every(({ selected }) => selected.folder === 'Retro items'));
   if (!investigation)
     assert.deepEqual(
       shortlist.slice(1).map(({ selected }) => selected.id),
@@ -166,7 +166,7 @@ async function archiveAndDelete(invoke, issue) {
 }
 
 async function respond(data, evidence, invoke, prompt) {
-  if (prompt.startsWith("Let's review retro items."))
+  if (prompt.startsWith(`Let's review issues in the "Retro items" folder.`))
     return propose(
       data,
       evidence,
@@ -191,7 +191,7 @@ async function respond(data, evidence, invoke, prompt) {
 async function openDraft(page) {
   await page.goto('/?projectTab=home');
   const button = page.getByRole('button', { name: 'Review retros' });
-  assert.equal(await button.locator('..').getByRole('button', { name: 'Start an investigation' }).isVisible(), true);
+  await button.locator('..').getByRole('button', { name: 'Start an investigation' }).waitFor();
   await button.click();
   await page.waitForURL(
     (url) => url.searchParams.get('projectTab') === 'discuss' && url.searchParams.has('conversation')

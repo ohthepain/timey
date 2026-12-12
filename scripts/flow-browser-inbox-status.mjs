@@ -7,7 +7,7 @@ import { bossDeliveryConfig } from './factory-ui/boss-checkpoint.mjs';
 import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { inboxRowSelector, revealInboxRow, removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 const fixtures = [
   { name: 'work', status: 'implemented', label: 'Implemented', completedWork: true },
@@ -54,23 +54,6 @@ async function seedFlow({ id, title, name, completedWork }, service, batch) {
   await flows.store.save(flow, flow.revision);
 }
 
-function rowSelector({ id }) {
-  return '#open-issues [data-issue="' + id + '"]';
-}
-
-async function revealInboxRow(page, fixture) {
-  const row = page.locator(rowSelector(fixture));
-  await row.waitFor({ state: 'attached' });
-  if (!(await row.isVisible())) {
-    const list = page
-      .locator('#open-issues [data-sidebar-list-region]')
-      .filter({ has: page.locator(`[data-issue="${fixture.id}"]`) });
-    await list.getByRole('button', { name: 'Show more…', exact: true }).click();
-  }
-  await row.waitFor();
-  return row;
-}
-
 async function readIcon(page, scope, status) {
   const selector = scope + ' [data-execution-status="' + status + '"] svg';
   const observation = await page.waitForFunction(
@@ -91,7 +74,7 @@ async function readIcon(page, scope, status) {
 async function checkPair(page, fixture) {
   const heading = '#issue-execution-status';
   await page.locator(heading).getByText(fixture.label, { exact: true }).waitFor();
-  const selector = rowSelector(fixture);
+  const selector = inboxRowSelector(fixture);
   const row = await revealInboxRow(page, fixture);
   const icon = await readIcon(page, selector, fixture.status);
   assert.equal(await row.getByRole('tooltip', { includeHidden: true }).textContent(), fixture.label);
@@ -115,7 +98,7 @@ async function checkHoverAndFocus(page, row, { status, label }) {
 
 async function checkSelection(page, fixture) {
   await page.goto('/');
-  const selector = rowSelector(fixture);
+  const selector = inboxRowSelector(fixture);
   const row = await revealInboxRow(page, fixture);
   const before = await readIcon(page, selector, fixture.status);
   const queueTile = page.locator(`#factory-queue-strip [data-queue-issue="${fixture.id}"]`);
@@ -180,7 +163,7 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     assert.equal(observed.run.shape, observed['implemented-merge'].shape);
     assert.notEqual(observed.run.shape, observed.work.shape);
     await screenshot('inbox-implemented');
-    const queuedRow = page.locator(rowSelector(fixtures[1]));
+    const queuedRow = page.locator(inboxRowSelector(fixtures[1]));
     const queued = queuedRow.locator('[data-execution-status="waiting-run"]');
     await queued.waitFor();
     assert.equal(await service.flows.runCapacity.cancel(fixtures[1].id), true);

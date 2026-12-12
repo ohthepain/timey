@@ -10,7 +10,12 @@ import { retainBlockingError } from './factory-ui/block-errors.mjs';
 import { digest, git } from './factory-ui/common.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
-import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import {
+  importBrowserIssue,
+  installBrowserHumanInput,
+  removeBrowserIssue,
+  revealInboxRow,
+} from './flow-browser-fixture.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import { assertChatCalendar } from './flow-browser-chat-calendar.mjs';
 import { assertChatMessageActions, installBroFixture } from './flow-browser-chat-message-actions.mjs';
@@ -142,7 +147,8 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
     'Sent draft was retained.'
   );
   await composer.fill('Remember the first draft');
-  await page.locator('#open-issues [data-issue="' + second + '"]').click();
+  const secondRow = await revealInboxRow(page, { id: second });
+  await secondRow.click();
   await page.getByRole('heading', { name: 'Second issue discussion' }).waitFor();
   await composer.waitFor({ state: 'hidden' });
   assert.equal(await flow.getAttribute('aria-selected'), 'true');
@@ -155,7 +161,8 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
     (status) => status === 'completed',
     'First response did not finish in its own conversation.'
   );
-  await page.locator('#open-issues [data-issue="' + first + '"]').click();
+  const firstRow = await revealInboxRow(page, { id: first });
+  await firstRow.click();
   await page.locator('#issue-tab-chat').click();
   await panel.getByText(firstReply, { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), 'Remember the first draft');

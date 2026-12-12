@@ -41,7 +41,10 @@ function reviewCandidate(service, workflow, issue, folders, focus) {
       created,
       folderId,
       folder,
-      eligible: folder?.toLowerCase() === 'retro' && state === 'needs-approval' && !issueHasActiveWork(service, id),
+      eligible:
+        ['retro items', 'retro'].includes(folder?.toLowerCase()) &&
+        state === 'needs-approval' &&
+        !issueHasActiveWork(service, id),
       wording: requestData(flow).wording,
     },
   ];

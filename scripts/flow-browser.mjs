@@ -1380,9 +1380,24 @@ try {
   await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
   await check(aiTextCheck, () => aiTextBrowserChecks({ page, project, service, poll, screenshot }));
-  await check(interfaceStateCheck, () => interfaceStateBrowserChecks({ page, project, service, poll, screenshot }));
+  async function withIsolatedClock(run) {
+    const isolated = await browser.newContext({ baseURL, viewport: page.viewportSize() });
+    try {
+      const fixture = await isolated.newPage();
+      observeBrowserPage(fixture);
+      await run({
+        page: fixture,
+        project,
+        service,
+        screenshot: (name) => fixture.screenshot({ path: join(output, name + '.png'), fullPage: true }),
+      });
+    } finally {
+      await isolated.close();
+    }
+  }
+  await check(interfaceStateCheck, () => withIsolatedClock(interfaceStateBrowserChecks));
   await check(flowBrowserScenarioNames['--stalled-flow-action'], () =>
-    flowActionTimeoutBrowserChecks({ page, project, service })
+    withIsolatedClock(flowActionTimeoutBrowserChecks)
   );
   await check('Issues and Local notes use matching text styles', async () => {
     const id = '20261126-sidebar-labels-fixture';
@@ -2316,6 +2331,7 @@ try {
     const release = Promise.withResolvers();
     const replied = Promise.withResolvers();
     const actionUrl = '**/api/flow-action';
+    expectedScenarioErrors.set(activeScenario, [['/api/flow-action', 503, 'Issue storage unavailable.']]);
     const failConfirmation = async (route) => {
       const input = route.request().postDataJSON();
       if (input.action !== 'folder-group-create') return route.fallback();
