@@ -86,6 +86,8 @@
     root.querySelector('.discuss-conversations').hidden = fixedConversation;
     const draft = byId('discuss-draft');
     const form = byId('discuss-form');
+    const connectionLabel = document.createElement('small');
+    form.prepend(connectionLabel);
     const log = byId('discuss-messages');
     const reopen = byId('discuss-reopen');
     const initialConversation = exactConversation || options.initialConversation;
@@ -574,7 +576,7 @@
     }
     function queuedEntry(entry, active) {
       const { model = '', effort = '' } = entry.settings || {};
-      return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
+      return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)} ${window.factoryConnectionLabel(entry.executionConnection)}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
     }
     function renderAttachments() {
       view.render(
@@ -647,6 +649,11 @@
         button.toggleAttribute('data-prompt-sending', submission?.id === button.dataset.promptId);
       }
     }
+    function labelConnection(current, active) {
+      const label = window.factoryConnectionLabel?.(current.executionConnection);
+      connectionLabel.textContent = label ? (active ? 'Running on ' : 'Continue on ') + label : '';
+      connectionLabel.hidden = !label;
+    }
     function updateControls() {
       const current = session() || {};
       const active = running(current.status);
@@ -663,6 +670,7 @@
       for (const tab of byId('discuss-conversation-tabs').querySelectorAll('button')) tab.disabled = busy;
       byId('discuss-resume').hidden = !['paused', 'interrupted', 'stopped'].includes(current.status);
       const send = byId('discuss-send');
+      labelConnection(current, active);
       send.disabled = !canAct() || busy;
       byId('discuss-resume').disabled = send.disabled;
       send.dataset.discussAction = active ? 'stop' : 'send';

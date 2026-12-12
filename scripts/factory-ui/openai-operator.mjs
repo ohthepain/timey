@@ -1,0 +1,311 @@
+import { readCodexQuota } from './codex-quota.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { digest, readJson, requireThat, writeJson } from './common.mjs';
+import { codexCredentialRef } from './codex-authentication.mjs';
+import { isolatedHostedCodex } from './codex-host-isolation.mjs';
+import { cachedRunnerChat, codexRunnerSettings } from './codex-runner-settings.mjs';
+import { checkCodexRunnerVersion } from './codex-runner-capabilities.mjs';
+import { readProviderConfig } from './provider-config.mjs';
+import { readStoreConfig } from './stores/config.mjs';
+
+export const openAiOperator = new AsyncLocalStorage();
+const isolation =
+  'ChatGPT sign-in requires a server with a private filesystem and process environment for this operator.';
+const methods = ['chatgpt', 'apiKey'];
+
+function preferences(service, operator) {
+  const projectId = readStoreConfig(service.root).projectId;
+  const path = join(
+    service.root,
+    '.issues/openai-operators',
+    digest(JSON.stringify([projectId, operator.operatorId, operator.browserId])) + '.json'
+  );
+  const saved = existsSync(path) ? readJson(path) : {};
+  const defaults = readProviderConfig(service.root)?.providers.codex.useProjectApiKey === false ? 'chatgpt' : 'apiKey';
+  return {
+    projectId,
+    path,
+    machine: saved.machine ?? 'remote',
+    methods: { local: 'chatgpt', remote: defaults, ...saved.methods },
+    runnerId: saved.runnerId,
+  };
+}
+
+function hostedChat(root, profile) {
+  if (!isolatedHostedCodex(root, profile)) return { available: false, message: isolation };
+  const chat = cachedRunnerChat(root, profile);
+  const available = chat.status === 'signed-in';
+  return {
+    available,
+    canSignIn: true,
+    maskedIdentity: chat.identity,
+    credentialVersion: chat.credentialVersion,
+    expired: chat.status === 'expired',
+    pendingVerification: chat.status === 'unverified',
+    credentialRef: codexCredentialRef(root, profile),
+  };
+}
+
+function target(service, operator, pref, machine) {
+  if (machine === 'local') {
+    const device = service.codexDevices?.local(operator.operatorId, operator.browserId);
+    if (!device) return { name: 'Local computer', online: false, paired: false, credentials: {} };
+    return {
+      runnerId: device.runnerId,
+      name: device.label,
+      online: device.online,
+      paired: true,
+      generation: device.generation,
+      credentials: device.credentials,
+    };
+  }
+  const runnerId = 'remote';
+  const credentialRef = codexCredentialRef(service.root, {
+    runnerId,
+    projectId: pref.projectId,
+    operatorId: operator.operatorId,
+    method: 'apiKey',
+  });
+  return {
+    runnerId,
+    name: 'Remote Factory server',
+    online: true,
+    paired: true,
+    credentials: {
+      apiKey: { available: Boolean(credentialRef), credentialRef },
+      chatgpt: hostedChat(service.root, {
+        runnerId,
+        projectId: pref.projectId,
+        operatorId: operator.operatorId,
+        machine,
+        method: 'chatgpt',
+      }),
+    },
+  };
+}
+
+const setupMessages = {
+  apiKey: 'Configure FACTORY_OPENAI_API_KEY on the selected machine.',
+  chatgpt: 'Verify your ChatGPT login on the selected machine.',
+};
+function ready(connection, method) {
+  requireThat(connection.paired, 'Connect this machine before starting local work.');
+  requireThat(connection.online, 'The selected computer is offline. Reconnect it to continue.');
+  requireThat(!connection.credentials.upgrade, connection.credentials.upgrade);
+  const credential = connection.credentials[method] ?? {};
+  requireThat(credential.available && credential.credentialRef, credential.message || setupMessages[method]);
+  return credential.credentialRef;
+}
+
+function readConnection(service, machine) {
+  const operator = openAiOperator.getStore();
+  requireThat(operator?.browserId, 'Open the hosted Factory page to identify this browser.');
+  const pref = preferences(service, operator);
+  machine ??= pref.machine;
+  requireThat(['local', 'remote'].includes(machine), 'Choose Local or Remote.');
+  const connection = target(service, operator, pref, machine);
+  return { operator, pref, machine, connection };
+}
+
+export function requireConnectionOwner(connection) {
+  const operator = openAiOperator.getStore();
+  if (operator && connection)
+    requireThat(
+      connection.operatorId === operator.operatorId,
+      'Only the operator who started this work can continue it.'
+    );
+}
+
+function launchCredential(connection, method) {
+  const credential = connection.credentials[method];
+  if (credential?.pendingVerification) return credential.credentialRef;
+  return ready(connection, method);
+}
+export function currentOperatorConnection(service) {
+  const request = openAiOperator.getStore();
+  if (!request) return null;
+  service ??= request.service;
+  const { operator, pref, machine, connection } = readConnection(service);
+  requireThat(
+    machine !== 'local' || pref.runnerId === connection.runnerId,
+    'Confirm this paired computer in OpenAI settings.'
+  );
+  const method = pref.methods[machine];
+  const credentialRef = launchCredential(connection, method);
+  return {
+    operatorId: operator.operatorId,
+    projectId: pref.projectId,
+    machine,
+    runnerId: connection.runnerId,
+    method,
+    credentialRef,
+  };
+}
+
+export function requireSavedOperatorConnection(service, connection) {
+  if (!connection) return connection;
+  requireConnectionOwner(connection);
+  requireThat(
+    connection.projectId === readStoreConfig(service.root).projectId,
+    'The saved connection belongs to another project.'
+  );
+  if (connection.machine === 'local') requireSavedDevice(service, connection);
+  else requireSavedRemote(service, connection);
+  return connection;
+}
+
+function requireSavedRemote(service, connection) {
+  requireThat(connection.method === 'apiKey' || isolatedHostedCodex(service.root, connection), isolation);
+  requireThat(
+    connection.runnerId === 'remote' && codexCredentialRef(service.root, connection) === connection.credentialRef,
+    'The saved remote credential is unavailable. Reconnect it to continue.'
+  );
+}
+
+function requireSavedDevice(service, connection) {
+  const device = service.codexDevices.byRunner(connection.operatorId, connection.runnerId);
+  requireThat(
+    device?.online && device.credentials[connection.method]?.credentialRef === connection.credentialRef,
+    'Reconnect the original computer and credential to continue.'
+  );
+}
+
+export function legacyRemoteConnection(service, binding) {
+  if (!openAiOperator.getStore()) return null;
+  requireThat(
+    binding?.accountType === 'apiKey',
+    'The original server thread has no verified billing method or login owner. Reconnect its original account before continuing.'
+  );
+  const { operator, pref, connection } = readConnection(service, 'remote');
+  return {
+    machine: 'remote',
+    method: 'apiKey',
+    legacyThreadHome: true,
+    operatorId: operator.operatorId,
+    projectId: pref.projectId,
+    runnerId: 'remote',
+    credentialRef: ready(connection, 'apiKey'),
+  };
+}
+
+export function openAiView(service, machine) {
+  const state = readConnection(service, machine);
+  const { pref, connection } = state;
+  const method = pref.methods[state.machine];
+  const credentials = Object.fromEntries(
+    methods.map((key) => {
+      const credential = connection.credentials[key] ?? {};
+      return [
+        key,
+        {
+          available: Boolean(credential.available),
+          maskedIdentity: credential.maskedIdentity,
+          expired: credential.expired,
+          canSignIn: credential.canSignIn,
+          message: credential.message,
+        },
+      ];
+    })
+  );
+  return {
+    machine: state.machine,
+    selected: pref.machine,
+    method,
+    selectedMethod: pref.methods[pref.machine],
+    name: connection.name,
+    online: connection.online,
+    paired: connection.paired,
+    upgrade: connection.credentials?.upgrade,
+    credentials,
+    version: digest(
+      JSON.stringify([connection.runnerId, connection.online, connection.credentials, connection.generation])
+    ),
+  };
+}
+
+async function inspectRunner(service, state, profile) {
+  if (state.machine === 'remote') {
+    try {
+      await codexRunnerSettings(service.root, profile, 'status');
+    } catch (error) {
+      return { ...openAiView(service, state.machine), upgrade: error.message };
+    }
+  }
+  return openAiView(service, state.machine);
+}
+
+async function testMethod(service, input, profile, invoke) {
+  const { machine, method, credentialRef } = profile;
+  const version = openAiView(service, machine).version;
+  requireThat(input.version === version, 'The credential changed. Reopen settings before testing.');
+  if (machine === 'local') await invoke('test', { method, credentialRef });
+  else {
+    const result = await codexRunnerSettings(service.root, profile, 'test');
+    requireThat(result.ready, result.message);
+  }
+  requireThat(
+    version === openAiView(service, machine).version,
+    'The connection changed during the test. Test the current credential again.'
+  );
+  return { checkedAt: new Date().toISOString(), version };
+}
+
+function runnerLoginAction(service, input, state, profile, invoke) {
+  if (state.machine === 'remote') {
+    requireThat(isolatedHostedCodex(service.root, profile), isolation);
+    return codexRunnerSettings(service.root, profile, input.action, input.loginId);
+  }
+  requireThat(state.connection.online, 'Reconnect this computer to sign in.');
+  return invoke(input.action, input.action === 'login' ? {} : { loginId: input.loginId });
+}
+
+export async function openAiAction(service, input) {
+  const state = readConnection(service, input.machine);
+  const { operator, pref, machine, connection } = state;
+  const profile = {
+    runnerId: connection.runnerId,
+    machine,
+    method: 'chatgpt',
+    operatorId: operator.operatorId,
+    projectId: pref.projectId,
+  };
+  const invoke = (action, payload) =>
+    service.codexDevices.invoke(operator.operatorId, operator.browserId, action, payload);
+  if (input.action === 'inspect') return inspectRunner(service, state, profile);
+  if (['login', 'cancel-login', 'login-status'].includes(input.action))
+    return runnerLoginAction(service, input, state, profile, invoke);
+  const selection = { select: pref.methods[machine], save: input.method, test: input.method };
+  const method = selection[input.action];
+  requireThat(methods.includes(method), 'Choose an OpenAI authentication method.');
+  const credentialRef = ready(connection, method);
+  if (input.action === 'test') return testMethod(service, input, { ...profile, method, credentialRef }, invoke);
+  return saveSelection(service, state, input.action, method);
+}
+
+async function saveSelection(service, state, action, method) {
+  const { operator, machine, connection } = state;
+  requireThat(['select', 'save'].includes(action), 'Unknown OpenAI settings action.');
+  if (machine === 'remote') await checkCodexRunnerVersion();
+  const current = preferences(service, operator);
+  mkdirSync(dirname(current.path), { recursive: true, mode: 0o700 });
+  writeJson(current.path, {
+    machine,
+    methods: { ...current.methods, [machine]: method },
+    runnerId: machine === 'local' ? connection.runnerId : current.runnerId,
+  });
+  return openAiView(service, machine);
+}
+
+export async function operatorQuota(service, force) {
+  const view = openAiView(service);
+  if (view.method === 'apiKey') return { status: 'api-key' };
+  if (!view.credentials.chatgpt.available) return { status: 'unavailable' };
+  const profile = currentOperatorConnection(service);
+  if (profile.machine === 'remote') return readCodexQuota({ root: service.root, profile, force });
+  return service.codexDevices.invoke(profile.operatorId, openAiOperator.getStore().browserId, 'quota', {
+    credentialRef: profile.credentialRef,
+    force,
+  });
+}

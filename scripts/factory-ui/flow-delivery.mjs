@@ -1,3 +1,4 @@
+import { withPullRequestFiles } from './close-delivery-record.mjs';
 import {
   deliveryProofRevisions,
   proofJson,
@@ -1000,7 +1001,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
   const record = {
-    ...delivered,
+    ...withPullRequestFiles(delivered),
     ...(boss && { bossDeliveryHistory: closeBossHistory(ctx.evidenceRoot, folder, boss.history) }),
     candidateTree: candidate.tree,
     testedIssueCandidate,

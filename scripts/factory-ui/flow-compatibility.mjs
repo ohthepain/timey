@@ -1,15 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import runningAction from '../../.github/pr-repair-tests/flow-running-action-output.json' with { type: 'json' };
-import classicDelivery from '../../.github/pr-repair-tests/flow-classic-delivery-retirement.json' with { type: 'json' };
-import hierarchy from '../../.github/pr-repair-tests/flow-master-hierarchy.json' with { type: 'json' };
-import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' with { type: 'json' };
-import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
-import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
 import { replayEnvironment } from '../verify-test-results.mjs';
 import { hasNodeReporter, withoutNodeReporters } from '../node-test-reporter-options.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
+import { readCompatibilityPlan, retainCompatibilityPlan } from './compatibility-repair-plan.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
@@ -17,6 +12,18 @@ import { commandLogError } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
+
+function installedCheck(name) {
+  const { record, plan } = readCompatibilityPlan('.github/pr-repair-tests/' + name + '.json');
+  return { ...record, plan };
+}
+
+const runningAction = installedCheck('flow-running-action-output');
+const classicDelivery = installedCheck('flow-classic-delivery-retirement');
+const hierarchy = installedCheck('flow-master-hierarchy');
+const sidebar = installedCheck('flow-sidebar-labels');
+const discussionSkills = installedCheck('temporary-discussion-skills');
+const blockModels = installedCheck('flow-block-models');
 
 const surfaces = [
   {
@@ -180,7 +187,7 @@ function namedNodeCases(args) {
   return cases;
 }
 
-function readRepairCheck(checkout, head, manifest, record = JSON.parse(git(checkout, 'show', `${head}:${manifest}`))) {
+function readRepairCheck(checkout, head, manifest, { record, plan } = readCompatibilityPlan(manifest, checkout, head)) {
   requireThat(
     typeof record.name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(record.name),
     `${manifest} must declare a single-line check name.`
@@ -193,6 +200,7 @@ function readRepairCheck(checkout, head, manifest, record = JSON.parse(git(check
   );
   const check = {
     name: record.name,
+    plan,
     source: record.source,
     command,
     environment: replayEnvironment(record.environment),
@@ -234,7 +242,7 @@ export function compatibilityChecks(checkout, originalHead, { head, target, jobs
     .filter(({ paths }) => matchesChangedPath(changedPaths, paths))
     .flatMap(({ checks }) => checks);
   const { snapshot, checks } = affectedCIRecords(checkout, { head, target }, [...changedPaths], jobs);
-  const retained = checks.map(({ path, record }) => readRepairCheck(checkout, head, path, record));
+  const retained = checks.map((input) => readRepairCheck(checkout, head, input.path, input));
   const standalone = standaloneChecks(checkout, changedPaths);
   const planned = [
     snapshot,
@@ -400,6 +408,16 @@ function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execut
   return runCompatibilityNode(ctx, workspace, folder, record, execute);
 }
 
+function compatibilityResult(check, candidate, directory, plan, started) {
+  return {
+    ...check,
+    candidate,
+    repairPlan: plan && retainCompatibilityPlan(directory, candidate, plan),
+    sha256: check.files.find((file) => file.path === check.log)?.sha256,
+    runtimeMs: Math.round(performance.now() - started),
+  };
+}
+
 function compatibilityReport(folder, report, evidence, attempt) {
   const { name, command, reasons, passed, log } = attempt;
   const path = join(folder, 'preflight.json');
@@ -433,13 +451,13 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
   const report = { candidate, target: comparison.target, originalHead, jobs: comparison.jobs, checks: [] };
   const evidence = [];
-  for (const [index, record] of records.entries()) {
+  for (const [index, { plan, ...record }] of records.entries()) {
     const directory = join(folder, String(index + 1));
     mkdirSync(directory, { recursive: true });
     ctx.onProgress('Running ' + record.name + '\n', true);
     const started = performance.now();
     const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
-    const result = { ...check, runtimeMs: Math.round(performance.now() - started) };
+    const result = compatibilityResult(check, candidate, directory, plan, started);
     report.checks.push(result);
     evidence.push(...result.files);
     if (!result.passed) return compatibilityReport(folder, report, evidence, result);

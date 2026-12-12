@@ -1,0 +1,324 @@
+window.factoryConnectionLabel = (connection) =>
+  connection
+    ? (connection.machine === 'local' ? 'Local' : 'Remote') +
+      ' · ' +
+      (connection.method === 'apiKey' ? 'API key' : 'ChatGPT')
+    : '';
+(() => {
+  const initial = document.getElementById('openai-initial');
+  if (!initial) return;
+  const header = document.getElementById('openai-header');
+  header.closest('.factory-header')?.setAttribute('data-openai-ready', '');
+  const dialog = document.getElementById('openai-dialog');
+  const options = document.getElementById('openai-options');
+  const message = document.getElementById('openai-message');
+  const save = dialog.querySelector('[data-openai-action="save"]');
+  const methods = { chatgpt: 'ChatGPT', apiKey: 'API key' };
+  let selected = JSON.parse(initial.textContent);
+  let draft;
+  let generation = 0;
+  let loginId;
+  let loginMachine;
+  let pairing;
+  let loginTimer;
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+  async function post(url, input) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Factory-Action': 'manual' },
+      body: JSON.stringify(input),
+    });
+    const result = await r.json();
+    if (!r.ok || result.error) throw Error(result.error || 'Factory could not complete this request.');
+    return result;
+  }
+  function connection(action, machine, extras = {}) {
+    return post('/api/openai-connection', { action, machine, ...extras });
+  }
+  function device(action, extras = {}) {
+    return post('/api/codex-device', { action, ...extras });
+  }
+  function health(view) {
+    if (!view.online) return 'Offline';
+    return view.credentials[view.selectedMethod]?.available ? 'Connected' : 'Setup required';
+  }
+  function canUse(view, method) {
+    return view.credentials[method].available && !view.upgrade;
+  }
+  function setupMessage(view) {
+    if (view.upgrade) return view.upgrade;
+    return view.online ? '' : 'This computer is offline. Reconnect it to start work.';
+  }
+  function renderHeader(view) {
+    selected = view;
+    header.hidden = false;
+    for (const button of header.querySelectorAll('[data-openai-machine]'))
+      button.setAttribute('aria-pressed', String(button.dataset.openaiMachine === view.selected));
+    header.querySelector('#openai-settings span').textContent = methods[view.selectedMethod];
+    document.getElementById('openai-health').textContent = health(view);
+  }
+  function actionButton(parent, label, callback) {
+    const button = element('button', label);
+    button.type = 'button';
+    button.onclick = async () => {
+      button.disabled = true;
+      const ticket = generation;
+      try {
+        await callback();
+      } catch (error) {
+        if (ticket === generation) message.textContent = error.message;
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+    parent.append(button);
+    return button;
+  }
+  async function inspect(machine) {
+    const ticket = ++generation;
+    const view = await connection('inspect', machine);
+    if (ticket === generation) show(view);
+  }
+  function show(view) {
+    draft = view;
+    dialog.dataset.machine = view.machine;
+    pairing = null;
+    options.replaceChildren();
+    message.textContent = '';
+    document.getElementById('openai-title').textContent = view.paired
+      ? 'OpenAI settings · ' + view.name
+      : 'Connect this machine';
+    save.hidden = !view.paired;
+    if (!view.paired) renderPairing();
+    else renderSettings(view);
+    if (!dialog.open) dialog.showModal();
+  }
+  function renderSettings(view) {
+    for (const [method, label] of Object.entries(methods)) renderMethod(view, method, label);
+    if (view.machine === 'local')
+      actionButton(options, 'Disconnect', async () => {
+        await device('disconnect');
+        await inspect('local');
+        renderHeader(await connection('inspect', selected.selected));
+      });
+    save.disabled = !canUse(view, view.method);
+    message.textContent = setupMessage(view);
+  }
+  function renderPairing() {
+    options.append(
+      element(
+        'p',
+        'Pair the computer with the project checkout. Factory can run approved tasks there and return their logs and changes to the hosted server.'
+      )
+    );
+    actionButton(options, 'Get pairing code', async () => {
+      pairing = await device('start');
+      options.replaceChildren(
+        element('p', 'Operator ' + pairing.operator + ' · Project ' + pairing.project),
+        element(
+          'p',
+          'From the approved checkout run node scripts/factory-device.mjs pair ' +
+            location.origin +
+            ' . and enter this code when prompted.'
+        ),
+        element('code', pairing.code)
+      );
+      actionButton(options, 'Check fingerprint', confirmPairing);
+    });
+  }
+  async function confirmPairing() {
+    const { device: pending } = await device('inspect');
+    if (!pending?.fingerprint) {
+      message.textContent = 'Waiting for the local runner to redeem the code.';
+      return;
+    }
+    options.replaceChildren(
+      element('p', pending.label + ' · ' + pending.checkout),
+      element('p', 'Confirm this fingerprint matches the one on the computer.'),
+      element('code', pending.fingerprint)
+    );
+    actionButton(options, 'Confirm computer', async () => {
+      await device('confirm', { fingerprint: pending.fingerprint });
+      await inspect('local');
+      message.textContent =
+        'Start the paired runner from the approved checkout with node scripts/factory-device.mjs run ' +
+        location.origin +
+        ' .';
+    });
+  }
+  function renderMethod(view, method, label) {
+    const credential = view.credentials[method];
+    const section = element('fieldset', '');
+    const radio = element('input', '');
+    radio.type = 'radio';
+    radio.name = 'openai-method';
+    radio.value = method;
+    radio.checked = view.method === method;
+    radio.onchange = () => {
+      save.disabled = !canUse(view, method);
+    };
+    const caption = element('label', ' ' + label);
+    caption.prepend(radio);
+    section.append(caption);
+    renderCredential(section, view, method, credential);
+    renderTest(section, view, method, label, credential);
+    options.append(section);
+  }
+  function keyStatus(view, credential) {
+    if (!view.online) return 'Unknown';
+    return credential.available ? 'Found' : 'Missing';
+  }
+  function renderCredential(section, view, method, credential) {
+    if (method === 'apiKey') {
+      section.append(element('p', 'FACTORY_OPENAI_API_KEY · ' + keyStatus(view, credential)));
+      section.append(
+        element(
+          'p',
+          view.machine === 'local'
+            ? 'Configure the key in the project’s ignored .env file.'
+            : 'Configure the SecureString in Systems Manager and replace the ECS task to load a rotated key.'
+        )
+      );
+    } else renderChatLogin(section, view, credential);
+  }
+  function loginDescription(credential) {
+    if (credential.message) return credential.message;
+    return credential.available
+      ? 'Signed in · ' + (credential.maskedIdentity || 'verified account')
+      : 'Sign-in required';
+  }
+  function canSignIn(view, credential) {
+    return view.online && !credential.available && (view.machine === 'local' || credential.canSignIn);
+  }
+  function renderChatLogin(section, view, credential) {
+    section.append(element('p', loginDescription(credential)));
+    if (canSignIn(view, credential))
+      actionButton(section, credential.expired ? 'Sign in again' : 'Sign in with ChatGPT', startLogin);
+  }
+  function testResult(view, result) {
+    return result.version === view.version
+      ? 'Passed · ' + new Date(result.checkedAt).toLocaleString()
+      : 'Credential changed. Test again.';
+  }
+  function renderTest(section, view, method, label, credential) {
+    section.append(
+      element(
+        'small',
+        method === 'apiKey'
+          ? 'Testing sends a short request that consumes API credits.'
+          : 'Testing sends a short request that consumes ChatGPT allowance.'
+      )
+    );
+    const output = element('p', '');
+    output.setAttribute('role', 'status');
+    const test = actionButton(section, 'Test ' + label, async () => {
+      const ticket = generation;
+      output.textContent = 'Testing ' + label + '…';
+      try {
+        const result = await connection('test', view.machine, { method, version: view.version });
+        if (ticket === generation) output.textContent = testResult(view, result);
+      } catch (error) {
+        if (ticket === generation) output.textContent = error.message;
+      }
+    });
+    test.disabled = !canUse(view, method);
+    section.append(output);
+  }
+  async function startLogin() {
+    const ticket = generation;
+    const machine = draft.machine;
+    const result = await connection('login', machine);
+    if (ticket !== generation) {
+      await connection('cancel-login', machine, { loginId: result.loginId });
+      return;
+    }
+    loginMachine = machine;
+    loginId = result.loginId;
+    message.textContent = 'Finish signing in on the paired computer.';
+    if (result.verificationUrl && result.userCode) {
+      const link = element('a', 'Open OpenAI device sign-in');
+      link.href = result.verificationUrl;
+      link.target = '_blank';
+      link.rel = 'noreferrer';
+      message.replaceChildren(link, element('p', 'Enter this one-time code: ' + result.userCode));
+    }
+    scheduleLoginCheck(ticket, machine, loginId);
+  }
+  function scheduleLoginCheck(ticket, machine, id) {
+    loginTimer = setTimeout(() => {
+      void pollLogin(ticket, machine, id).catch((error) => {
+        if (ticket === generation) message.textContent = error.message;
+      });
+    }, 1500);
+  }
+  async function pollLogin(ticket, machine, id) {
+    if (ticket !== generation) return;
+    const { status } = await connection('login-status', machine, { loginId: id });
+    if (ticket === generation) await displayLoginStatus(status, ticket, machine, id);
+  }
+  async function displayLoginStatus(status, ticket, machine, id) {
+    if (status === 'pending') return scheduleLoginCheck(ticket, machine, id);
+    loginId = null;
+    await inspect(machine);
+    if (status !== 'completed') message.textContent = 'Sign-in expired or failed. Try again.';
+  }
+  dialog.addEventListener('close', () => {
+    generation++;
+    clearTimeout(loginTimer);
+    if (loginId) void connection('cancel-login', loginMachine, { loginId }).catch(() => {});
+    loginId = null;
+    draft = null;
+    message.replaceChildren();
+    options.replaceChildren();
+  });
+  dialog.querySelector('[data-openai-action="cancel"]').onclick = () => dialog.close();
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      renderHeader(await connection('save', draft.machine, { method: options.querySelector(':checked').value }));
+      dialog.close();
+    } catch (error) {
+      message.textContent = error.message;
+      save.disabled = false;
+    }
+  };
+  async function chooseMachine(machine) {
+    if (!machine) return inspect(selected.selected);
+    try {
+      renderHeader(await connection('select', machine));
+    } catch {
+      await inspect(machine);
+    }
+  }
+  header.onclick = async (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    try {
+      await chooseMachine(button.dataset.openaiMachine);
+    } catch (error) {
+      document.getElementById('openai-health').textContent = error.message;
+    }
+  };
+  function panelCanRefresh() {
+    return dialog.open && !loginId;
+  }
+  function updateOpenPanel(view) {
+    if (!panelCanRefresh()) return;
+    if (draft.machine !== view.machine) return;
+    if (draft.version !== view.version) {
+      generation++;
+      show(view);
+    }
+  }
+  window.addEventListener('factory-openai-panel', ({ detail }) => updateOpenPanel(detail));
+  window.addEventListener('factory-openai-status', ({ detail }) => {
+    updateOpenPanel(detail);
+    renderHeader(detail);
+  });
+  renderHeader(selected);
+})();

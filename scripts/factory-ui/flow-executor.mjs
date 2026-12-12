@@ -1,3 +1,4 @@
+import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
 import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
@@ -700,7 +701,7 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
     };
   }
   retained.evidence.push(...[file, comparison].filter(Boolean));
-  return { orderedBrowserReplay: replay };
+  return { orderedBrowserReplay: replay, diagnostic: replay.comparisonUnavailable };
 }
 
 function reportedFactoryBug(ctx, recorded) {
@@ -973,7 +974,7 @@ function modelPrompt(ctx, options) {
       destinationRevision: options.destinationRevision,
       formatAndAuditCommand: [
         'node',
-        workVerificationScript,
+        ctx.attempt.executionConnection?.machine === 'local' ? 'scripts/verify.mjs' : workVerificationScript,
         '--work-checks',
         '--write-format',
         '--base',
@@ -1338,6 +1339,10 @@ async function modelIterations(block, connection, settings, root) {
   if (block.kind !== 'sol') return 1;
   const rounds = block.iterations;
   requireThat(Number.isInteger(rounds) && rounds >= 1 && rounds <= 10, 'Choose between one and ten Sol iterations.');
+  if (connection.device) {
+    requireThat(/\bsol\b/i.test(settings.model), 'Select an available Sol model on the paired computer.');
+    return rounds;
+  }
   const available = await connection.call('model/list', { limit: 100 });
   const model = (available.data || []).find(
     (item) =>
@@ -1354,10 +1359,28 @@ async function modelIterations(block, connection, settings, root) {
 }
 
 async function blockModelSkills(connection, root, workspace, name) {
-  if (!name) return [];
+  if (!name || connection.device) return [];
   const skills = await listAvailableSkills(connection, workspace.temporary ? root : workspace.checkout);
   if (!workspace.temporary && !skills.some((skill) => skill.name === name)) skills.push(...projectUserSkills(root));
   return selectedSkills(skills, [name]);
+}
+
+function flowModelConnection(service, ctx, threadId, settings, tools, notifications, remoteCreate) {
+  const profile = ctx.attempt.executionConnection;
+  const local = profile?.machine === 'local';
+  const create = local ? (input) => new DeviceTurnConnection(input) : remoteCreate;
+  return create({
+    root: service.root,
+    profile,
+    issueId: ctx.issue.id,
+    skills: [ctx.block.skill].filter(Boolean),
+    work: ctx.block.kind === 'work',
+    ...(ctx.block.kind === 'sol' ? {} : settings),
+    threadId,
+    experimentalApi: Boolean(tools),
+    declineMcpElicitation: ctx.block.kind === 'work',
+    onEvent: notifications.onEvent,
+  });
 }
 
 async function runModel(service, ctx, owned, options, preparedWorkspace) {
@@ -1420,14 +1443,16 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
   const notifications = modelNotifications(service, ctx, owned, outputPath);
   const { progress, inputRequired } = notifications;
   const settings = executionModels(service, ctx);
-  const connection = options.create({
-    root: service.root,
-    ...(ctx.block.kind === 'sol' ? {} : settings),
-    threadId: binding.threadId,
-    experimentalApi: Boolean(tools),
-    declineMcpElicitation: ctx.block.kind === 'work',
-    onEvent: notifications.onEvent,
-  });
+  const profile = ctx.attempt.executionConnection;
+  const connection = flowModelConnection(
+    service,
+    ctx,
+    binding.threadId,
+    settings,
+    tools,
+    notifications,
+    options.create
+  );
   owned.connection = connection;
   const skills = await blockModelSkills(connection, service.root, workspace, ctx.block.skill);
   let rounds = await modelIterations(ctx.block, connection, settings, service.root);
@@ -1436,6 +1461,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     state.flowBlocks = { ...state.flowBlocks, [ctx.block.id]: binding };
     saveConversationState(service.root, ctx.issue.id, state);
   };
+  const attach = connection.device ? (_connection, ...args) => connection.attach(...args) : options.attach;
   const scope = ctx.block.kind === 'work' ? workScope(ctx, workspace) : {};
   const prompt = modelPrompt(ctx, { ...options, ...scope });
   const instructions = modelInstructions(ctx, workspace, outputExecution, inquiry);
@@ -1483,18 +1509,19 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       'Recover the original Codex conversation before continuing this block.'
     );
     if (recover?.threadId && recover.threadId !== binding.threadId) {
-      await Promise.race([stopped, options.attach(connection, workspace.checkout, recover, () => {}, sandbox)]);
+      await Promise.race([stopped, attach(connection, workspace.checkout, recover, () => {}, sandbox)]);
       ctx.signal.throwIfAborted();
     }
     threadId = await Promise.race([
       stopped,
-      options.attach(connection, workspace.checkout, binding, retain, sandbox, instructions, tools),
+      attach(connection, workspace.checkout, binding, retain, sandbox, instructions, tools),
     ]);
     ctx.signal.throwIfAborted();
     await ctx.onReconciled?.();
     retain({
       threadId,
       status: 'responding',
+      ...(profile && { executionConnection: profile }),
       messageId: ctx.attempt.id,
       skill: ctx.block.skill || null,
     });

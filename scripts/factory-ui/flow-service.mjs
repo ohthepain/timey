@@ -1,3 +1,10 @@
+import {
+  requireConnectionOwner,
+  currentOperatorConnection,
+  legacyRemoteConnection,
+  requireSavedOperatorConnection,
+} from './openai-operator.mjs';
+import { agentModel } from './agent-models.mjs';
 import { finishInputWait } from './project-work-intervals.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
@@ -2553,6 +2560,7 @@ class IssueFlows {
         const { runId } = this.autoplay.get(issueId);
         const ticket = {
           kind: 'route',
+          ...this.connectionForTicket(issue, flow, next.id),
           issueId,
           issueNumber: issue.issueNumber,
           title: issue.title,
@@ -3092,6 +3100,7 @@ class IssueFlows {
     await requireOpenGitHubWorkflow(this.service, issue);
     const ticket = {
       kind: 'action',
+      ...this.connectionForTicket(issue, flow, input.blockId),
       issueId: issue.id,
       issueNumber: issue.issueNumber,
       title: issue.title,
@@ -3241,6 +3250,8 @@ class IssueFlows {
         'This block changed or stopped. Review its current permission request.'
       );
     }
+    const claimed = flow.blocks.find((row) => row.id === blockId)?.attempts.find((row) => row.id === attemptId);
+    requireConnectionOwner(claimed?.executionConnection);
     await this.resumeAgent(issue.id, blockId, attemptId, requestId, response);
     if (!this.agentApprovals(issue.id).length) {
       this.changeAttempt(issue, blockId, attemptId, (attempt) => finishInputWait(attempt, new Date().toISOString()));
@@ -4076,7 +4087,7 @@ class IssueFlows {
     );
     const current = requestBlock(flow);
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(current));
-    await assertBlockModelAvailable(this.service, issue, flow, current);
+    await this.checkAttemptModel(issue, flow, current);
     const attempt = this.makeAttempt(flow, issue, current, catalog, undefined, nightOwner);
     if (githubContext) addGitHubContext(attempt, githubContext);
     if (priorFields) {
@@ -4527,10 +4538,15 @@ class IssueFlows {
     flow.resolvedBranch = settings.values.branch;
   }
 
+  async checkAttemptModel(issue, flow, block) {
+    if (!this.executionProfile(issue, block, undefined, flow))
+      await assertBlockModelAvailable(this.service, issue, flow, block);
+  }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
         kind: 'internal',
+        ...this.connectionForTicket(issue, flow, input.blockId),
         issueId: issue.id,
         issueNumber: issue.issueNumber,
         title: issue.title,
@@ -4592,7 +4608,7 @@ class IssueFlows {
       requireThat(!blocked, blocked);
     }
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
-    if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
+    if (!builtInStackWork) await this.checkAttemptModel(issue, flow, block);
     if (builtInStackWork)
       requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
     this.freezeExecutionSettings(issue, flow, block, input.closureId);
@@ -4729,6 +4745,34 @@ class IssueFlows {
       else this.pause(issueId, 'A different block was started.');
     }
   }
+  executionProfile(issue, block, model, flow) {
+    if (!block || blockModelKind(block) === 'none') return null;
+    const selected = model ?? blockExecutionSettings(this.service, issue, flow, block).model;
+    if (agentModel(selected).provider !== 'codex') return null;
+    const previous = latestCurrentAttempt(block);
+    const binding = conversationState(this.service.root, issue.id).flowBlocks?.[block.id];
+    const saved =
+      previous?.executionConnection ??
+      binding?.executionConnection ??
+      this.runCapacity.slots.get(issue.id)?.executionConnection;
+    if (saved) return requireSavedOperatorConnection(this.service, saved);
+    return binding?.threadId ? legacyRemoteConnection(this.service, binding) : currentOperatorConnection(this.service);
+  }
+  connectionForTicket(issue, flow, blockId) {
+    const block = flow.blocks.find((row) => row.id === blockId);
+    const executionConnection = this.executionProfile(issue, block, undefined, flow);
+    return executionConnection ? { executionConnection } : {};
+  }
+  bindAttemptProfile(issue, flow, block, attempt) {
+    const profile = this.executionProfile(issue, block, attempt.modelSettings?.model, flow);
+    if (profile) {
+      attempt.executionConnection = profile;
+      attempt.executionIssueId = issue.id;
+      attempt.baseCommit = flow.workspace?.checkout
+        ? git(flow.workspace.checkout, 'rev-parse', 'HEAD')
+        : (flow.startingPoint?.commit ?? git(this.service.root, 'rev-parse', 'HEAD'));
+    }
+  }
   async admitAttempt(issue, flow, block, attempt, controller, purpose = 'edit', route = false) {
     if (!['detach-blocked-child', 'reattach-child', 'attach-child'].includes(block.operation)) {
       this.groups.requireScopeStable(issue.id);
@@ -4738,6 +4782,7 @@ class IssueFlows {
       );
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
+    this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
     this.active.set(issue.id, owned);
@@ -4954,7 +4999,7 @@ class IssueFlows {
       const stackedWork = stackedMaster(issue) && block.kind === 'work';
       if (!stackedWork) providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
       if (!owner && !['request', 'retro', 'cleanup', 'close'].includes(block.kind))
-        claim = queue?.acquireFlowBlock(issue, blockId, input.action === 'continue');
+        claim = queue?.acquireFlowBlock(issue, blockId, input.action === 'continue', attempt);
       const tools = issueRunTools(
         this.service,
         issue,
@@ -5223,7 +5268,7 @@ class IssueFlows {
     });
   }
   guardAttemptProvider(issue, flow, block, attempt, controller) {
-    if (attempt.verificationOrigin) return;
+    if (attempt.verificationOrigin || attempt.executionConnection) return;
     const model = attempt.modelSettings?.model || this.issueSettings(issue, flow).values.model;
     return guardProviderWork(this.service.root, model, (error) => {
       const owned = this.active.get(issue.id);

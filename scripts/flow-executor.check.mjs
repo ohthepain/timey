@@ -1884,6 +1884,9 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
       /actual tree/
     );
   });
+  await t.test('rejects inconsistent scenario and run outcomes', async () => {
+    await assert.rejects(submit({ results: [{ name, passed: false }] }), /record the registered scenario as passing/);
+  });
   await t.test('rejects a failed single scenario', async () => {
     await assert.rejects(
       submit({ passed: false, results: [{ name, passed: false }], failure: 'Unexpected HTTP 400' }),
@@ -1940,14 +1943,14 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   gitAt(checkout, 'add', 'scripts');
   gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
   const failed = identity(checkout);
-  function workReport(passed, comparison) {
+  function workReport(passed, comparison, replayCommand = command) {
     const { head, tree } = identity(checkout);
     const results = `.issues/replay-${head}.json`;
     writeFileSync(
       join(checkout, results),
       JSON.stringify({
         candidate: { revision: head, tree, clean: true },
-        command,
+        command: replayCommand,
         results: [
           { name: emitter, passed: true },
           { name: observer, passed },
@@ -1960,6 +1963,23 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
       '```flow-result\n' + JSON.stringify({ focusedTests, orderedBrowserReplay: { results, comparison } }) + '\n```'
     );
   }
+  f.connection.turn = async () => workReport(true, baselineResults);
+  const passing = await f.run('work');
+  const unavailable = `Comparison revision ${baseline.head} does not register --pinned-chat-composer.`;
+  assert.equal(passing.status, undefined);
+  assert.equal(passing.result.orderedBrowserReplay.exit, 0);
+  assert.deepEqual(passing.result.orderedBrowserReplay.candidate, failed);
+  assert.equal(passing.result.orderedBrowserReplay.comparisonUnavailable, unavailable);
+  assert.ok(passing.summary.includes(unavailable));
+
+  f.connection.turn = async () => workReport(true, baselineResults, [...command, '--unregistered']);
+  await assert.rejects(f.run('work'), /--unregistered/);
+  const mismatch = '.issues/replay-mismatch.json';
+  const baseRun = JSON.parse(readFileSync(join(checkout, baselineResults)));
+  writeFileSync(join(checkout, mismatch), JSON.stringify({ ...baseRun, command: command.slice(0, -1) }));
+  f.connection.turn = async () => workReport(true, mismatch);
+  await assert.rejects(f.run('work'), /same ordered replay command/);
+
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
   const replay = work.result.orderedBrowserReplay;
@@ -5405,6 +5425,8 @@ for (const retrieval of ['job API', 'run fallback']) {
     const direct = retrieval === 'job API';
     const assertion = 'AssertionError: expected 2, received 1';
     const formatted = '\x1b[31mAssertionError:\x1b[0m expected \x1b[1m2\x1b[0m, received 1';
+    const prefix = ('x'.repeat(1023) + '\n').repeat(8192);
+    const expected = prefix + assertion;
     const job = {
       id: 89,
       run_id: 77,
@@ -5439,7 +5461,7 @@ for (const retrieval of ['job API', 'run fallback']) {
               throw Error(
                 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway'
               );
-            return formatted;
+            return prefix + formatted;
           case 'download':
             throw Error('No verification artifact was uploaded.');
           case 'view':
@@ -5447,7 +5469,7 @@ for (const retrieval of ['job API', 'run fallback']) {
             assert.equal(args[2], '77');
             assert.equal(args[args.indexOf('--attempt') + 1], '2');
             assert.ok(args.includes('--log-failed'));
-            return formatted;
+            return prefix + formatted;
           default:
             assert.fail('Unexpected GitHub operation: ' + args.join(' '));
         }
@@ -5466,16 +5488,17 @@ for (const retrieval of ['job API', 'run fallback']) {
       ]);
       const [log] = input.evidence;
       const output = readFileSync(log.path, 'utf8');
-      assert.equal(output, assertion);
-      assert.equal(readFileSync(log.originalPath, 'utf8'), assertion);
-      assert.equal(digest(output), log.sha256);
+      assert.equal(output, expected);
+      assert.equal(readFileSync(log.originalPath, 'utf8'), expected);
+      assert.equal(digest(expected), log.sha256);
       assert.deepEqual(input.failedChecks, []);
       t.diagnostic(
         JSON.stringify({
           retrieval,
           failedRevision: input.failedRevision,
           ciRuns: input.ciRuns,
-          output,
+          bytes: Buffer.byteLength(output),
+          assertion: output.slice(prefix.length),
           sha256: log.sha256,
         })
       );

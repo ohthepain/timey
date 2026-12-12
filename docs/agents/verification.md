@@ -1372,8 +1372,8 @@ Register flags as quoted keys in the `flowBrowserScenarioNames` object. Factory
 reads that declaration and the quoted flags in the candidate's
 `flowBrowserCiParts = new Set([...])` during Work and publication validation.
 An optional ordered Work replay comparison must support the same command. If
-its revision lacks a scenario or CI-part flag, Work records the reason it
-cannot compare the runs and retains the candidate replay with its actual outcome.
+its revision lacks a scenario or CI-part flag, the Work summary names the
+comparison revision and the missing flags. Work retains the candidate replay with its actual outcome.
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
