@@ -15,7 +15,10 @@ For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip
 before its first push and PR. The contribution PR opens against the
-integration branch. The final batch PR delivers the combined work to the
+integration branch. If required checks pass while GitHub still reports
+`BLOCKED`, Merge keeps polling until GitHub clears the block or the existing
+wait expires. A required review or a failed required check still interrupts
+the wait. The final batch PR delivers the combined work to the
 configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
 Boss creates the batch issue with the **Boss Batch** issue type and its Request,
