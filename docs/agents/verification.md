@@ -1146,6 +1146,10 @@ or a file path in its command. The version 1 manifest remains readable for
 historic entries and follows the same selection rule.
 The `flow-route-start-pause` repair check holds Request through the Start response
 and observes Work start and route pauses before checking the block order.
+The `boss-batch-f0a33c34-factory` repair check covers Close with older batch
+delivery records and with an out-of-date target checkout. The hosted supervisor
+fixture waits until the web process installs its shutdown handler before the
+Factory process exits.
 The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
@@ -1911,10 +1915,12 @@ An already-running GitHub job keeps the verifier from its checked-out revision;
 new streaming behavior requires a run containing the updated verifier.
 
 The verifier runs the Flow browser scenarios in its disposable checkout.
-`verify-browser-evidence.mjs` retains screenshots, results, logs, and
-measurements in `.issues/evidence/` with SHA-256 hashes. Fixture repositories
-and browser runner internals stay in the disposable
-checkout. Standalone Flow runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
+`verify-browser-evidence.mjs` retains results and their indexed attachments in
+`.issues/evidence/`, including for Boss preflight. It preserves the relative
+paths and SHA-256 digests of screenshots, logs and measurements. Close and
+Retro report missing or changed attachments as proof gaps. Fixture repositories
+and browser runner internals stay in the disposable checkout. Standalone Flow
+runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
 HTTP error records include the response body and originating request. Unexpected
 browser errors fail verification.
 

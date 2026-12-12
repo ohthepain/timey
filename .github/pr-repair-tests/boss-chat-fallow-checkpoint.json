@@ -1,10 +1,19 @@
 {
   "version": 2,
   "name": "Boss chat changed-file formatting and Fallow audit against the failed checkpoint base",
-  "command": ["node", "scripts/verify.mjs", "--work-checks", "--base", "ebfe54df24483093ee6eb3a047081fd274c6b7eb"],
+  "command": [
+    "node",
+    "scripts/verify.mjs",
+    "--work-checks",
+    "--base",
+    "ebfe54df24483093ee6eb3a047081fd274c6b7eb",
+    "--checkpoint-only"
+  ],
+  "environment": { "CI": "true" },
   "source": {
-    "attemptId": "c015b798-2a00-4c43-86f9-e2eb9eb0043e",
-    "checkout": "ceb50227a1f57879987f3c88259daa3519907e29",
-    "tree": "98ba1ee61813d5bc60e3941666614dc4092f587b"
+    "runId": "48960601009",
+    "jobId": "150588701026",
+    "checkout": "7889ab8b77f27b1d10a6739f87f6cf92e1b1673e",
+    "tree": "3d6a93359f3b2abcf343beb108b0a27abc6ad866"
   }
 }

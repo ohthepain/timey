@@ -1184,13 +1184,13 @@ Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
 Submitting Close dismisses the confirmation dialog while Factory saves the
 decision, so you can navigate and queue other issues during that save.
-Close archives logs and browser attachments referenced by retained Work proof
-before Cleanup removes the issue checkout. It can resolve nested relative Work
-paths under the checkout's `.issues/evidence/` folder. The archive keeps the Work
-revision and tree, checks any recorded SHA-256, and hashes attachments that have
-no recorded digest. Missing files appear as gaps in the Close record. The Close
-browser fixture stores its replay receipts and logs alongside its observation so
-they can be opened after the temporary fixture checkout disappears.
+Work saves each ordered browser result with its attachment index and verified
+files before its checkout can be removed. Close and Retro can read that archive
+alongside the separately declared Work proof. The archive keeps the Work
+revision and tree, checks recorded SHA-256 digests, and reports missing or
+changed files as proof gaps. Close also resolves nested relative Work proof paths
+under the checkout's `.issues/evidence/` folder and hashes files that have no
+recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
 Cleanup**. Cleanup can also be retried from its block.
 Cleanup can remove a clean Stacked Master worktree when its registered path

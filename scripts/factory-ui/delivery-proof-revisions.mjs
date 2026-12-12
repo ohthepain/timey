@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { digest } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { flowBrowserCommand } from './flow-focused-evidence.mjs';
@@ -49,56 +50,177 @@ function browserSource({ candidate, sourceCommit, sourceTree } = {}) {
   return proofRevision(candidate ?? { commit: sourceCommit, tree: sourceTree });
 }
 
+export function receiptBrowserSources(receipt = {}) {
+  const { candidate, fullSuite, featureProof } = receipt;
+  const { batchCandidate, verificationCandidate } = batchRevisions(fullSuite);
+  return [proofRevision(candidate), batchCandidate, verificationCandidate, ...repairSources(featureProof)];
+}
+
+export function receiptBrowserReplays({
+  browser,
+  browserReplays = [],
+  orderedBrowserReplays = [],
+  focusedReplays = [],
+  bossChecks = [],
+  featureProof,
+} = {}) {
+  const prior = receiptRepairs(featureProof).flatMap(repairReplays);
+  const replays = [...prior, browser, ...browserReplays, ...orderedBrowserReplays, ...focusedReplays, ...bossChecks];
+  const unique = new Map();
+  for (const replay of replays.filter(Boolean).filter(isBrowserReplay)) {
+    const key = receiptReplayKey(replay);
+    if (!unique.has(key)) unique.set(key, replay);
+  }
+  return [...unique.values()];
+}
+
+function repairReplays({ replays = [], repairOrigin }) {
+  return replays.map((replay) => ({ repairOrigin, ...replay }));
+}
+
+function receiptReplayKey({ results, log, candidate, command }) {
+  return JSON.stringify([results?.sha256, log?.sha256, candidate, command]);
+}
+
+function repairSources({ repairs = [] } = {}) {
+  return repairs.map(({ candidate }) => proofRevision(candidate));
+}
+
+export function browserReplayBelongs(replay, sources) {
+  const candidate = browserSource(replay);
+  return sources.some((source) => relationship(candidate, source) === 'exact-commit');
+}
+
+export function deliveryBrowserReplay(read, receipt, delivered, replay) {
+  if (!eligibleDeliveryReplay(receipt, delivered, replay)) return false;
+  return retainedBrowserReplay(read, replay).status === 'passed';
+}
+
+function eligibleDeliveryReplay(receipt, delivered, replay) {
+  return hasReplayEvidence(replay) && deliveredBrowserSource(receipt, delivered, replay);
+}
+
+function deliveredBrowserSource(receipt, delivered, replay) {
+  return [
+    browserSource(replay)?.tree === delivered?.tree,
+    browserReplayBelongs(replay, [delivered, ...receiptBrowserSources(receipt)]),
+  ].every(Boolean);
+}
+
+function hasReplayEvidence({ results, log, file, sourceCommit, repairFixture }) {
+  if (results) return Boolean(log);
+  return Boolean(file && sourceCommit && !repairFixture);
+}
+
 function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, recoveredFrom, attemptId, round }) {
   return {
     comparisonTarget,
     repairAttemptId,
-    attemptId: repairOrigin.attemptId ?? recoveredFrom?.attemptId ?? attemptId,
+    attemptId: [repairOrigin.attemptId, recoveredFrom?.attemptId].find((id) => id != null) ?? attemptId,
     round: repairOrigin.round ?? round,
   };
 }
 
 function replayProof(read, replay, delivered) {
-  const { command, log, results, file, files = [], repairFixture } = replay;
-  const result = results ?? file;
-  const browser = result || isFocusedBrowserReplay(replay);
-  const { source, expected, status, scenarios, runner } = replayResult(read, replay, result);
+  const { command, repairFixture, scope } = replay;
+  const browser = isBrowserReplay(replay);
+  const details = browser ? retainedBrowserReplay(read, replay) : focusedCommandReplay(read, replay);
   return {
+    ...details,
     kind: browser ? 'browser' : 'focused-command',
     repairFixture,
-    command,
-    source,
-    expected,
-    relationship: relationship(source, delivered),
-    status,
-    scenarios,
-    ...replayCoverage(replay, runner, scenarios),
+    scope,
+    command: details.command ?? command,
+    relationship: relationship(details.source, delivered),
     recoveredFrom: replay.recoveredFrom,
     ...replayOrigin(replay),
-    evidence: [result, log, ...files].filter(Boolean),
-    attachmentGaps: files
-      .map((file) => ({ file, status: read(file).status }))
-      .filter(({ status }) => status !== 'verified'),
   };
 }
 
-function replayResult(read, replay, result) {
-  if (isFocusedBrowserReplay(replay)) return focusedBrowserResult(read, replay);
-  if (result) return browserResult(read, replay, result);
-  return { source: browserSource(replay), status: commandStatus(read, replay) };
+function isBrowserReplay(replay) {
+  const { command = [], results, file } = replay;
+  return [results, file, flowBrowserCommand(command), isFocusedBrowserReplay(replay)].some(Boolean);
+}
+
+function focusedCommandReplay(read, replay) {
+  const { log, files = [] } = replay;
+  return {
+    source: browserSource(replay),
+    status: commandStatus(read, replay),
+    evidence: [log, ...files].filter(Boolean),
+  };
+}
+
+export function retainedBrowserReplay(read, replay) {
+  const { results, file, log } = replay;
+  const result = results ?? file;
+  const observed = proofJson(read, result);
+  const data = observed.data ?? {};
+  const attachments = browserAttachments(read, replay, result, data);
+  const attachmentGaps = browserAttachmentGaps(read, attachments);
+  const browser = browserResult(read, replay, observed.status, data);
+  return {
+    ...browser,
+    status: replayAttachmentStatus(browser.status, attachmentGaps),
+    evidence: [result, log, ...attachments].filter((file) => file?.path),
+    attachmentGaps,
+  };
+}
+
+function browserAttachmentGaps(read, attachments) {
+  return attachments.map((file) => ({ file, status: read(file).status })).filter(({ status }) => status !== 'verified');
+}
+
+function replayAttachmentStatus(status, [gap]) {
+  return status === 'passed' && gap ? gap.status : status;
+}
+
+function browserAttachments(read, { files = [], recoveredFrom = {} }, result, observed) {
+  const index = browserAttachmentIndex(result, observed.attachmentIndex);
+  const attachments = [
+    ...files,
+    ...observedBrowserFiles(result, observed, files),
+    ...indexedBrowserFiles(read, index),
+    recoveredFrom.timing,
+    recoveredFrom.headConfirmation,
+  ];
+  return [
+    ...new Map(attachments.filter(Boolean).map((file) => [JSON.stringify([file.path, file.sha256]), file])).values(),
+  ];
+}
+
+function browserAttachmentIndex(result, declared) {
+  if (result?.attachmentIndex) return result.attachmentIndex;
+  if (declared) return namedBrowserFile(result, declared.path, declared.sha256);
+}
+
+function indexedBrowserFiles(read, index) {
+  if (!index) return [];
+  const { data } = proofJson(read, index);
+  const entries = Array.isArray(data?.attachments) ? data.attachments : [];
+  return [index, ...entries.map((file) => namedBrowserFile(index, file?.path, file?.sha256))];
+}
+
+function observedBrowserFiles(result, { files }, retained) {
+  const listed = Array.isArray(files) ? files : [];
+  return listed
+    .map((file) => ({ name: file?.name, sha256: file?.sha256 }))
+    .filter(({ name, sha256 }) => !retained.some((file) => retainedBrowserFile(file, name, sha256)))
+    .map(({ name, sha256 }) => namedBrowserFile(result, name, sha256));
+}
+
+function retainedBrowserFile(file, name, sha256) {
+  return file?.path && basename(file.path) === name && file.sha256 === sha256;
+}
+
+function namedBrowserFile({ path, issueId } = {}, name, sha256) {
+  if ([path, typeof name === 'string'].every(Boolean) && basename(name) === name)
+    return { path: join(dirname(path), name), sha256, issueId };
+  return {};
 }
 
 export function isFocusedBrowserReplay({ focusedBrowser, command: [tool, mode, ...args] = [] } = {}) {
   return focusedBrowser || (tool === 'node' && mode === '--test' && args.includes('scripts/fixer-browser.check.mjs'));
-}
-
-export function focusedBrowserResult(read, replay) {
-  if (!replay.results) return { source: browserSource(replay), status: 'missing' };
-  const result = browserResult(read, replay, replay.results);
-  if (result.status !== 'passed') return result;
-  const { data } = proofJson(read, replay.results);
-  const status = focusedArchiveStatus(read, data, replay.files ?? []);
-  return { ...result, status };
 }
 
 function focusedArchiveStatus(read, data, files) {
@@ -115,20 +237,16 @@ function verifiedArchiveStatus(read, file, archive) {
 }
 
 function qualifiedFocusedBrowser(data) {
-  const scenarios = scenarioResults(data);
-  return [
-    data.candidate?.clean === true,
-    data.passed === true,
-    scenarios.length,
-    scenarios.every(passingNamedScenario),
-  ].every(Boolean);
+  return data.candidate?.clean === true && data.passed === true;
 }
 
-function replayCoverage(replay, runner, scenarios = []) {
-  return {
-    environment: [replay.environment, replay.sourceEnvironment, fixtureEnvironment(runner)].find(Boolean),
-    coverage: replay.coverage ?? scenarios.filter(({ passed }) => passed).map(({ name }) => name),
-  };
+function replayCoverage({ coverage }, scenarios) {
+  return coverage ?? scenarios.filter(({ passed }) => passed).map(({ name }) => name);
+}
+
+function browserEnvironment(replay, { fixture, sourceEnvironment, runner }) {
+  if (fixture) return { ...sourceEnvironment, ...replay.environment, fixture };
+  return [replay.environment, replay.sourceEnvironment, sourceEnvironment, fixtureEnvironment(runner)].find(Boolean);
 }
 
 function fixtureEnvironment(runner) {
@@ -141,60 +259,76 @@ function scenarioResults(data) {
   return rows.map((row) => ({ name: row?.name, passed: row?.passed }));
 }
 
-function browserResult(read, replay, file) {
-  const { status, data: parsed } = proofJson(read, file);
-  const data = parsed ?? {};
+function browserResult(read, replay, status, data) {
   const tested = browserSource(data);
   const expected = browserSource(replay);
+  const scenarios = scenarioResults(data);
+  const identity = resultIdentityStatus(replay.command, data.command, status, relationship(tested, expected));
   return {
     source: tested ?? expected,
     expected,
-    runner: data.runner ?? data.sourceEnvironment,
-    status: browserStatus(read, { replay, data, status, joined: relationship(tested, expected) }),
-    scenarios: scenarioResults(data),
+    command: replay.command ?? data.command,
+    status: identity === 'verified' ? browserStatus(read, replay, data, scenarios) : identity,
+    scenarios,
+    environment: browserEnvironment(replay, data),
+    coverage: replayCoverage(replay, scenarios),
   };
 }
 
-function browserStatus(read, { replay, data, status, joined }) {
+function resultIdentityStatus(expectedCommand, command, status, joined) {
   if (status !== 'verified') return status;
   if (joined !== 'exact-commit') return 'different-candidate';
-  return browserLogGap(read, replay.log) ?? browserOutcome(data, replay);
+  return matchingBrowserCommand(expectedCommand, command) ? status : 'different-command';
 }
 
-function browserLogGap(read, log) {
-  if (!log) return;
+function matchingBrowserCommand(expected, command) {
+  return !expected || !command || isDeepStrictEqual(expected, command);
+}
+
+function browserStatus(read, replay, data, scenarios) {
+  if (unqualifiedBrowser(data, replay)) return 'unqualified';
+  if (browserFailed(data, replay, scenarios)) return 'failed';
+  const outcome = browserOutcome(data, scenarios);
+  return outcome === 'passed' ? passingBrowserStatus(read, replay, data) : outcome;
+}
+
+function passingBrowserStatus(read, replay, data) {
+  const gap = browserLogGap(read, replay);
+  if (gap) return gap;
+  if (isFocusedBrowserReplay(replay)) return focusedArchiveStatus(read, data, replay.files ?? []);
+  return 'passed';
+}
+
+function browserLogGap(read, { log, ...replay }) {
+  if (!log) return optionalBrowserLog(replay) ? undefined : 'missing';
   const { status } = read(log);
   if (status !== 'verified') return status;
 }
 
-function browserOutcome(data, replay) {
-  if (unqualifiedBrowser(data, replay)) return 'unqualified';
-  if ([data.passed === false, replay.exit > 0].some(Boolean)) return 'failed';
-  if ([replay.repairFixture, data.sourceCommit].some(Boolean)) return fixtureOutcome(data);
-  return recordedBrowserPass(data, replay);
+function optionalBrowserLog({ file, results, repairFixture, scope }) {
+  return [file && !results, repairFixture, scope === 'work'].some(Boolean);
 }
 
-function recordedBrowserPass(data, replay) {
-  return [data.passed === true, replay.exit === 0].some(Boolean) ? 'passed' : 'unavailable';
+function browserFailed({ passed, failure }, { exit }, scenarios) {
+  return passed === false || Boolean(failure) || Boolean(exit) || scenarios.some(({ passed }) => passed === false);
+}
+
+function browserOutcome(data, scenarios) {
+  if (scenarios.length && scenarios.every(passingNamedScenario)) return 'passed';
+  return legacyBrowserOutcome(data);
+}
+
+function legacyBrowserOutcome({ sourceCommit, observations }) {
+  if ([sourceCommit, Array.isArray(observations), observations?.length].every(Boolean)) return 'observed';
+  return 'unavailable';
 }
 
 function unqualifiedBrowser({ candidate = {}, sourceClean, sourceDiff }, replay) {
   return [replay.qualification, candidate.clean === false, sourceClean === false, sourceDiff].some(Boolean);
 }
 
-function fixtureOutcome(data) {
-  const scenarios = scenarioResults(data);
-  if (scenarios.some(({ passed }) => passed === false)) return 'failed';
-  if (scenarios.length && scenarios.every(passingNamedScenario)) return 'passed';
-  return legacyFixtureOutcome(data.observations);
-}
-
 function passingNamedScenario({ name, passed }) {
   return [typeof name === 'string', String(name).trim(), passed === true].every(Boolean);
-}
-
-function legacyFixtureOutcome(observations) {
-  return Array.isArray(observations) && observations.length ? 'observed' : 'unavailable';
 }
 
 function commandStatus(read, { log, exit }) {
@@ -205,25 +339,26 @@ function commandStatus(read, { log, exit }) {
 }
 
 function timelineRows({ repairs = [] } = {}) {
-  return repairs.flatMap(({ replays = [], browserProof, browserFixture }) => [
-    ...replays,
+  return repairs.flatMap(({ browserProof, browserFixture, ...repair }) => [
+    ...repairReplays(repair),
     browserProof,
     browserFixture,
   ]);
 }
 
 function workBrowserRows({ attempts = [] } = {}) {
-  return attempts.flatMap(({ orderedBrowserReplay }) => [
-    orderedBrowserReplay,
-    (orderedBrowserReplay ?? {}).comparison,
-  ]);
+  return attempts.flatMap(({ orderedBrowserReplay }) =>
+    [orderedBrowserReplay, orderedBrowserReplay?.comparison]
+      .filter(Boolean)
+      .map((replay) => ({ ...replay, scope: 'work' }))
+  );
 }
 
 function recoveredRows({ browserReplays = [], bossChecks = [] } = {}) {
   return [...browserReplays, ...bossChecks];
 }
 
-function replayRows(record, receipt) {
+function replayRows(record, receipt, batch) {
   const { repairBrowserFixtures = [] } = record;
   const {
     browser,
@@ -234,8 +369,9 @@ function replayRows(record, receipt) {
     repairBrowserProof,
   } = receipt;
   return [
-    browser,
     record.browser,
+    ...batchBrowserRows(record, batch),
+    browser,
     ...recoveredRows(record.recoveryProof),
     ...browserReplays,
     ...orderedBrowserReplays,
@@ -250,19 +386,71 @@ function replayRows(record, receipt) {
   ].filter(Boolean);
 }
 
+function batchBrowserRows({ batchBrowserReplays, batchReceipt }, batch = {}) {
+  return (
+    batchBrowserReplays ?? receiptBrowserReplays(batch).map((replay) => archivedBatchBrowser(replay, batchReceipt))
+  );
+}
+
+function archivedBatchBrowser({ results, log, files = [], ...replay }, { issueId }) {
+  const owned = (file) => file && { issueId, ...file };
+  return { ...replay, scope: 'boss-batch', results: owned(results), log: owned(log), files: files.map(owned) };
+}
+
 function replayId({ evidence: [file = {}], kind, command, source }) {
   if (kind === 'browser' && file.sha256) return file.sha256;
   return JSON.stringify([file.sha256, kind, command, source]);
 }
 
 function preferReplay(prior, row) {
-  return !prior || (prior.status === 'passed' && row.status !== 'passed');
+  if (!prior) return true;
+  if (prior.finalCandidate !== row.finalCandidate) return Boolean(row.finalCandidate);
+  return prior.status === 'passed' && row.status !== 'passed';
+}
+
+function batchReplayReceipt(read, { batchReceipt, batchDelivery, batchRepairs = [] }) {
+  const data = matchingBatchReceipt(read, batchReceipt, batchDelivery?.tested);
+  if (!data) return;
+  return {
+    ...data,
+    fullSuite: batchDelivery,
+    featureProof: { repairs: [...batchRepairs, ...receiptRepairs(data.featureProof)] },
+  };
+}
+
+function receiptRepairs({ repairs = [] } = {}) {
+  return repairs;
+}
+
+function matchingBatchReceipt(read, file, tested) {
+  const { data } = proofJson(read, file);
+  if (relationship(proofRevision(data?.candidate), proofRevision(tested)) === 'exact-commit') return data;
+}
+
+function projectedReplay(read, replay, delivered, { receipt, batch }) {
+  const row = replayProof(read, replay, delivered);
+  if (row.kind !== 'browser') return row;
+  const owner = replay.scope === 'boss-batch' ? batch : receipt;
+  return {
+    ...row,
+    scope: receiptBrowserScope(receipt, replay),
+    finalCandidate: isFinalReplay(owner, delivered, replay, row.status),
+  };
+}
+
+function isFinalReplay(owner, delivered, replay, status) {
+  return Boolean(owner && status === 'passed' && eligibleDeliveryReplay(owner, delivered, replay));
+}
+
+function receiptBrowserScope({ fullSuite }, { results, scope }) {
+  return scope ?? (fullSuite && results ? 'boss-batch' : undefined);
 }
 
 function distinctReplays(read, record, receipt, delivered) {
   const rows = new Map();
-  for (const replay of replayRows(record, receipt)) {
-    const row = replayProof(read, replay, delivered);
+  const batch = batchReplayReceipt(read, record);
+  for (const replay of replayRows(record, receipt, batch)) {
+    const row = projectedReplay(read, replay, delivered, { receipt, batch });
     const id = replayId(row);
     if (preferReplay(rows.get(id), row)) rows.set(id, { id, ...row });
   }
@@ -353,20 +541,19 @@ function ciRows(record, receipt, { delivered, issueCandidate }) {
     jobs: receipt.jobs,
     evidence: record.deliveryReceipt,
   };
-  if (receipt.fullSuite)
-    return ciRow('batch-ci', { ...issueCI, candidate: verificationSource(receipt.fullSuite.tested) }, delivered);
+  if (receipt.fullSuite) return ciRow('batch-ci', retainedBatchCI(receipt, issueCI), delivered);
   return [
     ...ciRow('issue-ci', issueCI, delivered),
-    ...ciRow('batch-ci', batchVerificationCI(record.batchCI ?? observedBatch(record)), delivered),
+    ...ciRow('batch-ci', record.batchCI ?? observedBatch(record), delivered),
   ];
+}
+
+function retainedBatchCI({ batchCI, fullSuite }, fallback) {
+  return batchCI ? { ...fallback, ...batchCI } : { ...fallback, candidate: verificationSource(fullSuite.tested) };
 }
 
 function verificationSource(candidate = {}) {
   return { ...candidate, commit: candidate.verificationCommit ?? candidate.commit };
-}
-
-function batchVerificationCI(ci) {
-  if (ci) return { ...ci, candidate: verificationSource(ci.candidate) };
 }
 
 function observedBatch({ batchDelivery, checks }) {
@@ -382,7 +569,6 @@ function proofItems(read, record, receipt, revisions) {
   ].map((row) => ({
     ...row,
     batchRelationship: relationship(row.source, batchCandidate),
-    ...(row.kind === 'browser' && { finalCandidate: onDeliveredTree(row) }),
   }));
 }
 
@@ -394,23 +580,13 @@ function featureChecks({ current = {}, outstandingHosted, outstandingBrowser } =
   };
 }
 
-function onDeliveredTree({ kind, status, relationship, attachmentGaps = [], repairFixture }) {
-  return [
-    kind === 'browser',
-    status === 'passed',
-    ['exact-commit', 'same-tree'].includes(relationship),
-    attachmentGaps.length === 0,
-    !repairFixture,
-  ].every(Boolean);
-}
-
 function deliveryReplayGap(delivered, items, { checks, outstandingBrowser = [] }) {
   const expected = [
     outstandingBrowser.length,
     checks.some(({ command }) => flowBrowserCommand(command)),
     items.some(({ kind, repairFixture }) => kind === 'browser' && !repairFixture),
   ].some(Boolean);
-  if ([expected, delivered?.tree, !items.some(onDeliveredTree)].every(Boolean))
+  if ([expected, delivered?.tree, !items.some(({ finalCandidate }) => finalCandidate)].every(Boolean))
     return 'No retained passing browser replay covers the delivered tree.';
 }
 

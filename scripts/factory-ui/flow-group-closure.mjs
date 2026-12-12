@@ -253,7 +253,7 @@ function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, deliv
 function previewProofRevisions(root, receipt, record) {
   const read = (file) => readProofAttachment(root, file);
   const data = proofJson(read, receipt).data;
-  if (!data) return;
+  if (!data && !record.batchReceipt) return;
   const observedCheckout = localDeliveryIdentity(root, checkoutHead(root));
   return deliveryProofRevisions(read, { observedCheckout, verificationRerun: false, ...record }, data);
 }
@@ -275,13 +275,20 @@ function closureProof(
   }
 ) {
   const featureProof = bossFocusedProof ?? closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
-  if (![children.length, featureProof, receipt, proofRevisions].some(Boolean)) return null;
+  const batchPreview = batchPreviewProof(bossBatchEvidence);
+  if (![children.length, featureProof, receipt, proofRevisions, batchPreview.batchReceipt].some(Boolean)) return null;
   return {
     candidate: closureTarget(delivered, candidate),
     featureProof,
     proofRevisions:
       proofRevisions ??
-      previewProofRevisions(root, receipt, { delivered, featureProof, contributionMerge, batchDelivery }),
+      previewProofRevisions(root, receipt, {
+        delivered,
+        featureProof,
+        contributionMerge,
+        batchDelivery,
+        ...batchPreview,
+      }),
     ...batchProofReferences(batchDelivery, receipt, bossBatchEvidence),
     delivered,
     children: closureRequirementRows(root, {
@@ -295,6 +302,10 @@ function closureProof(
       bossBatchEvidence,
     }),
   };
+}
+
+function batchPreviewProof({ file, repairs, receipt = {} } = {}) {
+  return { batchReceipt: file, batchRepairs: repairs, batchBrowserReplays: receipt.browserReplays };
 }
 
 function closureRequirementRows(root, { candidate, delivered, batchDelivery, ...scope }) {
