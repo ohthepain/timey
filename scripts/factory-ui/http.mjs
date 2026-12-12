@@ -298,6 +298,7 @@ const pauseSafeActions = {
     'agent-answer',
   ],
   '/api/project-home-action': ['investigation-stop', 'automate-stop'],
+  '/api/project-settings': ['save-auto-restart'],
 };
 function mayFinishWhilePaused(path, value) {
   return pauseSafeActions[path]?.includes(value.action);
@@ -579,7 +580,7 @@ const independentActions = new Set([
 const localActions = new Map([
   ['/api/github-issues', ['view-all']],
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
-  ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity']],
+  ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity', 'save-auto-restart']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
 ]);

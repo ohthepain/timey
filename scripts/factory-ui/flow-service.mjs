@@ -2497,14 +2497,14 @@ class IssueFlows {
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
   }
   restartPlaybacks() {
-    return [...this.autoplay].filter(([, state]) => ['playing', 'waiting'].includes(state.mode));
+    return [...this.autoplay].filter(([, state]) => state.userPaused || ['playing', 'waiting'].includes(state.mode));
   }
   async resumeRestartPlaybacks(playbacks) {
     await ensureProjectStores(this.service);
     const queue = this.runCapacity.queue();
     for (const [issueId, playback] of playbacks) {
       if (this.autoplay.get(issueId)?.userPaused) continue;
-      if (await queue?.find(issueId)) continue;
+      if (!playback.userPaused && (await queue?.find(issueId))) continue;
       this.autoplay.set(issueId, playback);
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }

@@ -225,17 +225,19 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
-    pending.set(
-      key,
-      Promise.resolve()
-        .then(work)
-        .catch(reportBossError)
-        .finally(() => pending.delete(key))
-    );
+    const task = Promise.resolve()
+      .then(work)
+      .catch(reportBossError)
+      .finally(() => pending.delete(key));
+    pending.set(key, task);
+    return task;
   };
   const { signal } = controller;
   const runQueue = () => {
-    if (!signal.aborted) dispatch('run-queue', () => dispatchRunQueue(service, openFlows));
+    if (signal.aborted) return;
+    void dispatch('run-queue', () => dispatchRunQueue(service, openFlows))
+      ?.then(() => service.serverControl.checkForUpdate?.(signal))
+      .catch(reportBossError);
   };
   service.wakeBossRunQueue = () => {
     const active = pending.get('run-queue');

@@ -9,16 +9,25 @@ const lifecycleFile = '.issues/triage-labels.md';
 const autoRestartFile = '.issues/factory-ui/auto-restart-settings.json';
 
 export function readAutoRestartSetting(root) {
-  const file = join(root, autoRestartFile);
-  return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).autoRestart === true;
+  return readRestartSettings(root).autoRestart === true;
 }
 
-export function saveAutoRestartSetting(root, autoRestart) {
+export function readUpdateSetting(root) {
+  return readRestartSettings(root).update === true;
+}
+
+function readRestartSettings(root) {
+  const file = join(root, autoRestartFile);
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+}
+
+export function saveAutoRestartSetting(root, autoRestart, update = readUpdateSetting(root)) {
   requireThat(typeof autoRestart === 'boolean', 'Auto-restart must be on or off.');
+  requireThat(typeof update === 'boolean', 'Update must be on or off.');
   const file = join(root, autoRestartFile);
   mkdirSync(dirname(file), { recursive: true });
-  writeJson(file, { autoRestart });
-  return { autoRestart };
+  writeJson(file, { autoRestart, update });
+  return { autoRestart, update };
 }
 
 export function readProjectSettings(root) {

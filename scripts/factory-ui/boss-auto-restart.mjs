@@ -6,20 +6,11 @@ import { promisify } from 'node:util';
 import { redactValue } from './activity.mjs';
 import { recordAutoRestartAnnouncement } from './boss-chat.mjs';
 import { cleanEnvironment, git, requireThat, writeJson } from './common.mjs';
-import { readAutoRestartSetting } from './project-settings.mjs';
+import { applyFactoryUpdate, containsFactoryRevision, fetchFactoryUpdate } from './factory-source-update.mjs';
+import { readAutoRestartSetting, readUpdateSetting } from './project-settings.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
 
 const exec = promisify(execFile);
-
-function containsRevision(checkout, revision, head) {
-  try {
-    git(checkout, 'merge-base', '--is-ancestor', revision, head);
-    return true;
-  } catch (error) {
-    if ([1, 128].includes(error.status)) return false;
-    throw error;
-  }
-}
 
 function checkoutHead({ checkout }) {
   return git(checkout, 'rev-parse', 'HEAD');
@@ -29,7 +20,7 @@ function pulledRevision(identity, request) {
   const { checkout } = identity;
   if (git(checkout, 'branch', '--show-current') !== request.branch) return;
   const head = checkoutHead(identity);
-  if (containsRevision(checkout, request.revision, head)) return head;
+  if (containsFactoryRevision(checkout, request.revision, head)) return head;
 }
 
 async function speakOnHost(message) {
@@ -60,7 +51,12 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   let queue = saved.map((request) => restoreRequest(request, identity.revision));
   let preparing = false;
   let restoring = false;
+  let checking = false;
+  let nextCheck = 0;
+  let updateError = null;
+  let resumePlaybacks;
   const enabled = () => readAutoRestartSetting(service.root);
+  const updateEnabled = () => !service.hosted && readUpdateSetting(service.root);
   const active = () =>
     queue.find(
       ({ phase, previousPid }) => ['draining', 'restarting'].includes(phase) || (phase === 'blocked' && previousPid)
@@ -105,8 +101,48 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     const current = active() ?? {};
     if (current.phase === 'restarting') return;
     if (current.source === 'user') return retryUser(current);
-    const request = { id: randomUUID(), source: 'user', branch: identity.branch, ...drainState() };
+    const request = {
+      id: randomUUID(),
+      source: 'user',
+      branch: identity.branch,
+      pull: updateEnabled(),
+      ...drainState(),
+    };
     save([...queue.map((entry) => yieldToManualRestart(entry, current)), request]);
+  }
+
+  function setUpdateError(reason) {
+    if (updateError === reason) return;
+    updateError = reason;
+    service.flowChanges?.notify('actions');
+  }
+
+  function canCheck(canAdmit) {
+    return !restoring && !active() && updateEnabled() && canAdmit();
+  }
+
+  async function checkForUpdate(canAdmit) {
+    if ([checking, Date.now() < nextCheck, !canCheck(canAdmit)].some(Boolean)) return;
+    checking = true;
+    nextCheck = Date.now() + 15_000;
+    try {
+      service.ownServer();
+      const candidate = await fetchFactoryUpdate(identity);
+      setUpdateError(null);
+      if ([!candidate, !canCheck(canAdmit), updateCancelled(candidate)].some(Boolean)) return;
+      save([...queue, { id: randomUUID(), source: 'update', candidate, ...drainState() }]);
+    } catch (error) {
+      setUpdateError('Update could not check the installed branch. ' + failureReason(error));
+    } finally {
+      checking = false;
+    }
+  }
+
+  function updateCancelled(candidate) {
+    return (
+      candidate &&
+      queue.some((entry) => entry.candidate?.revision === candidate.revision && entry.phase === 'cancelled')
+    );
   }
 
   function retryUser(request) {
@@ -140,7 +176,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   async function announce(request, phase, message) {
-    if (request.source === 'user') return;
+    if (['user', 'update'].includes(request.source)) return;
     try {
       const { coordination } = await ensureProjectStores(service, { display: true });
       await recordAutoRestartAnnouncement(coordination, request.id, phase, message);
@@ -151,7 +187,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function revisionForRestart(request) {
-    if (request.source === 'user') return checkoutHead(identity);
+    if (['user', 'update'].includes(request.source)) return checkoutHead(identity);
     const revision = pulledRevision(identity, request);
     requireThat(revision, 'Pull the confirmed merge into the Factory checkout before retrying.');
     requireThat(
@@ -162,7 +198,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   async function prepareDependencies(request, revision) {
-    if (request.source === 'user') return;
+    if (request.source === 'user' && !request.pull) return;
     const { checkout } = identity;
     if (!git(checkout, 'diff', '--name-only', identity.revision, revision, '--', 'pnpm-lock.yaml')) return;
     await exec('pnpm', ['install', '--frozen-lockfile'], {
@@ -172,12 +208,19 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     });
   }
 
-  async function handoff(request, restart) {
-    const revision = revisionForRestart(request);
+  async function prepareRevision(request, readyToRestart) {
+    const candidate = request.pull ? await fetchFactoryUpdate(identity) : request.candidate;
+    if (![isActive(request), readyToRestart()].every(Boolean)) return;
+    const revision = candidate ? applyFactoryUpdate(identity.checkout, candidate) : revisionForRestart(request);
     await prepareDependencies(request, revision);
-    if (!isActive(request)) return;
+    return revision;
+  }
+
+  async function handoff(request, restart, readyToRestart) {
+    const revision = await prepareRevision(request, readyToRestart);
+    if (![revision, isActive(request), readyToRestart()].every(Boolean)) return;
     await announce(request, 'shutdown', 'The Boss here. Factory is restarting now.');
-    if (!isActive(request)) return;
+    if (![isActive(request), readyToRestart()].every(Boolean)) return;
     requireThat(revisionForRestart(request) === revision, 'The Factory checkout moved during restart preparation.');
     update(request, {
       phase: 'restarting',
@@ -195,8 +238,17 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     return active()?.id === request.id;
   }
 
-  function fail(request, error) {
-    if (isActive(request)) update(request, { phase: 'blocked', reason: failureReason(error) });
+  async function fail(request, error) {
+    if (!isActive(request)) return;
+    const reason = failureReason(error);
+    if (request.source !== 'update') {
+      update(request, { phase: 'blocked', reason });
+      return;
+    }
+    update(request, { phase: 'failed', reason });
+    setUpdateError('Factory could not finish updating. ' + reason);
+    await resumePlaybacks(currentPlaybacks(request));
+    service.wakeBossRunQueue?.();
   }
 
   function canHandoff(request) {
@@ -204,21 +256,23 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     return request.previousPid === process.pid;
   }
 
-  async function start(restart) {
+  async function start(restart, readyToRestart) {
     const request = active();
-    if (preparing || !canHandoff(request)) return;
+    if ([checking, preparing, !canHandoff(request)].some(Boolean)) return;
     preparing = true;
     try {
-      await handoff(request, restart);
+      await handoff(request, restart, readyToRestart);
     } catch (error) {
-      fail(request, error);
+      await fail(request, error);
     } finally {
       preparing = false;
     }
   }
 
   function replacementMatches(request) {
-    const head = request.source === 'user' ? checkoutHead(identity) : pulledRevision(identity, request);
+    const head = ['user', 'update'].includes(request.source)
+      ? checkoutHead(identity)
+      : pulledRevision(identity, request);
     const { replacementRevision } = request;
     return [
       replacementRevision === identity.revision,
@@ -252,27 +306,62 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     );
   }
 
-  async function ready(resume) {
+  function savedPlaybacks({ phase, playbacks }) {
+    return phase === 'completed' && playbacks?.length;
+  }
+
+  async function restoreRequestPlaybacks(request, paused) {
+    const deferred = paused ? request.playbacks.filter(([, state]) => state.mode === 'playing') : [];
+    const ready = request.playbacks.filter((playback) => !deferred.includes(playback));
+    if (!ready.length) return;
+    await resumePlaybacks(ready);
+    const saved = update(request, { playbacks: deferred });
+    if (![deferred.length, service.serverControl.phase() === 'idle'].every(Boolean)) return;
+    await resumePlaybacks(deferred);
+    update(saved, { playbacks: [] });
+  }
+
+  async function resume() {
+    if ([restoring, !resumePlaybacks, active()].some(Boolean)) return;
     restoring = true;
-    let replaced;
     try {
-      replaced = verifyReplacement();
-      for (const request of queue.filter(({ phase, playbacks }) => phase === 'completed' && playbacks?.length)) {
-        await resume(request.playbacks);
-        update(request, { playbacks: [] });
+      for (const request of queue.filter(savedPlaybacks)) {
+        await restoreRequestPlaybacks(request, service.serverControl.phase() !== 'idle');
       }
     } finally {
       restoring = false;
+    }
+  }
+
+  async function ready(restorePlaybacks) {
+    resumePlaybacks = restorePlaybacks;
+    const replaced = verifyReplacement();
+    try {
+      await resume();
+    } finally {
       if (replaced) service.wakeBossRunQueue?.();
     }
   }
 
   function status() {
     const request = active() ?? pending();
-    if (!request || request.source === 'user') return null;
+    if (!request || ['user', 'update'].includes(request.source)) return null;
     const { branch, phase, reason } = request;
     return { branch, phase, reason };
   }
 
-  return { enqueue, poll, requestUser, active, ready, retry, start, status, cancel };
+  return {
+    enqueue,
+    poll,
+    requestUser,
+    active,
+    ready,
+    resume,
+    retry,
+    start,
+    status,
+    cancel,
+    checkForUpdate,
+    updateProblem: () => (updateError && updateEnabled() ? updateError : null),
+  };
 }

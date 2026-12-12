@@ -204,9 +204,11 @@ The completed investigation response must keep its original bytes and checksum,
 so Generate report can verify and reuse its findings.
 
 `node --test scripts/boss-auto-restart.check.mjs` runs the restart lifecycle with
-disposable listeners and Git checkouts. It verifies all three request sources,
-the admission check for an existing Run reservation, and saved Flow progress
-after the replacement verifies its identity.
+disposable listeners and Git checkouts. It verifies manual and automatic
+restart requests, the admission check for an existing Run reservation, and
+saved Flow progress after the replacement verifies its identity. The Update
+cases use a local upstream and check that an unchanged revision stays running,
+a newer revision loads, and paused Flows and approval waits survive.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained Markdown
 and HTML reports in the actual reader. The editorial HTML fixture checks embedded
