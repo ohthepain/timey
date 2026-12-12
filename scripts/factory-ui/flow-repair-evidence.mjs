@@ -851,7 +851,7 @@ function retainedProofFile(root, file) {
   }
 }
 
-export function mergeRepairHistory(folder, attemptId, log) {
+export function createMergeRepairRecorder(folder, attemptId, log) {
   const attempts = [];
   const attachments = new Map();
   let delivery;

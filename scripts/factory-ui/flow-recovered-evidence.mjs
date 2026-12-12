@@ -110,13 +110,16 @@ function requireRecoveredPR(observed, result) {
   );
 }
 
+function recoveredCommitDetails(provider, workspace, { head, revision, batchDelivery }) {
+  return Promise.all([
+    commitDetails(provider, workspace, head),
+    batchDelivery?.merge ?? commitDetails(provider, workspace, revision),
+  ]);
+}
+
 async function recoverReceipt(flows, flow, workspace, folder, result, attempt) {
   const provider = flows.deliveryProvider(flow, workspace);
-  const { head, revision } = result;
-  const [candidate, delivered] = await Promise.all([
-    commitDetails(provider, workspace, head),
-    result.batchDelivery?.merge ?? commitDetails(provider, workspace, revision),
-  ]);
+  const [candidate, delivered] = await recoveredCommitDetails(provider, workspace, result);
   const [comparisonTarget] = delivered.parents;
   const path = join(folder, 'delivery-receipt.json');
   const saved = readCheckpoint(path);
@@ -124,7 +127,7 @@ async function recoverReceipt(flows, flow, workspace, folder, result, attempt) {
     return { candidate, comparisonTarget, path, checks: saved.checks };
   const pr = await lookupFlowPR(provider, workspace.branch, result.pr, { metadataOnly: true });
   requireRecoveredPR(pr, result);
-  const { checks } = await provider.ready(pr, workspace.branch, head);
+  const { checks } = await provider.ready(pr, workspace.branch, result.head);
   const receipt = {
     candidate,
     delivered,

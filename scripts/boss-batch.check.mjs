@@ -4631,6 +4631,23 @@ test('Boss suite reuse requires a complete summary and unchanged retained files'
   assert.equal(read(), undefined, 'A missing summary invalidates the suite');
 });
 
+test('Boss suite reuse verifies the retained browser attachment manifest', (t) => {
+  const { save, read } = savedSuiteFixture(t);
+  const manifest = '{"kind":"proof-attachments","version":1,"attachments":[],"gaps":[]}';
+  let path;
+  save(({ checks }) => {
+    const [result] = checks.find(({ name }) => name === 'browser').artifacts;
+    path = join(dirname(result.path), 'results.json-attachments.json');
+    writeFileSync(path, manifest);
+    result.attachmentIndex = { path, sha256: digest(manifest) };
+  });
+  assert.ok(read());
+  writeFileSync(path, 'Changed attachment manifest');
+  assert.equal(read(), undefined);
+  rmSync(path);
+  assert.equal(read(), undefined);
+});
+
 test('Boss suite reuse requires the original environment and installed dependency lock', (t) => {
   const { checkout, originalInputs, inputs, save, read } = savedSuiteFixture(t);
   save();

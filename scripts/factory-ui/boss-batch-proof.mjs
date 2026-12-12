@@ -470,11 +470,14 @@ function matchesRequestedBrowser(record, childId, check) {
 }
 
 function matchesCommand(command, record) {
-  if (flowBrowserCommand(command)) {
-    if (record.kind !== 'browser') return false;
-    return (record.evidenceGap && sameCommand(command, record.command)) || matchingBrowserScenarios(command, record);
-  }
-  return sameCommand(command, record.command);
+  if (!flowBrowserCommand(command)) return sameCommand(command, record.command);
+  if (record.kind !== 'browser') return false;
+  return matchesBrowserCommand(command, record);
+}
+
+function matchesBrowserCommand(command, record) {
+  if (record.evidenceGap && sameCommand(command, record.command)) return true;
+  return matchingBrowserScenarios(command, record);
 }
 
 function coversChild({ id, status, observation, nextAction, check }, childId, required) {
@@ -488,15 +491,10 @@ function coversChild({ id, status, observation, nextAction, check }, childId, re
 function proofResult(record) {
   if (!record) return {};
   const { candidate, command, exit, evidence, repairOrigin, comparisonTarget, recoveredFrom } = record;
-  const result = {
-    candidate,
-    command,
-    exit,
-    ...(repairOrigin && { repairOrigin }),
-    ...(comparisonTarget && { comparisonTarget }),
-    ...(recoveredFrom && { recoveredFrom }),
-  };
-  return { result: { ...result, evidence }, evidence };
+  const provenance = Object.fromEntries(
+    Object.entries({ repairOrigin, comparisonTarget, recoveredFrom }).filter(([, value]) => value)
+  );
+  return { result: { candidate, command, exit, ...provenance, evidence }, evidence };
 }
 
 function requirementVerdict(requirement, records, candidate, childId) {
@@ -553,6 +551,10 @@ function recordedRequirementGap({ source, liveStatus, reason = hostedGap }) {
 
 function matchesVerifiedCandidate({ repairArtifact, recoveredFrom, candidate: observed }, candidate) {
   if (recoveredFrom) return recoveredFrom.head === candidate.head && observed?.tree === candidate.tree;
+  return matchesRecordedCandidate(observed, candidate, repairArtifact);
+}
+
+function matchesRecordedCandidate(observed, candidate, repairArtifact) {
   const verified = { ...candidate, head: candidate.verificationCommit ?? candidate.head };
   if (repairArtifact) return matchesCandidate(observed, verified);
   return matchesCandidate(observed, candidate) || matchesCandidate(observed, verified);

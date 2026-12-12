@@ -194,9 +194,11 @@ function verificationFiles(workspace, path, completed) {
   for (const check of report.checks) validateBrowserCoverage(workspace, check, report);
   const files = report.checks.flatMap(({ log, artifacts = [] }) => [
     { path: log, sha256: digest(evidenceBody(workspace, log)) },
-    ...artifacts.map((file) => {
-      if (digest(evidenceBody(workspace, file.path)) !== file.sha256) throw Error('Boss suite artifact changed.');
-      return file;
+    ...artifacts.flatMap((file) => {
+      const entries = [file, file.attachmentIndex].filter(Boolean);
+      for (const { path, sha256 } of entries)
+        if (digest(evidenceBody(workspace, path)) !== sha256) throw Error('Boss suite artifact changed.');
+      return entries;
     }),
   ]);
   return { report: { path, sha256: digest(body) }, files };
