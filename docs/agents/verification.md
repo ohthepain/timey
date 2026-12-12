@@ -1142,9 +1142,11 @@ reporter options when it assigns reporters for its own per-case results.
 Test workers remove those options from the environment they pass to child
 processes, so nested Node suites cannot overwrite the outer suite's results.
 `pnpm run test:pr-repair` runs checks by name and stops at the first failure.
-Early CI runs a saved check when the PR's committed changes touch its record
-or a file path in its command. The version 1 manifest remains readable for
-historic entries and follows the same selection rule.
+Early CI selects changed repair records and checks whose Node, Vitest or
+standalone browser test file changed. Shared Flow and verification runners
+serve many unrelated checks. Their saved sequences run when the record changes.
+The version 1 manifest follows the same rule. Run `pnpm run test:pr-repair:control`
+to check selection against the historical Boss batch replays.
 The `flow-route-start-pause` repair check holds Request through the Start response
 and observes Work start and route pauses before checking the block order.
 The `boss-batch-f0a33c34-factory` repair check covers Close with older batch
@@ -2265,8 +2267,8 @@ Verify also includes the replay's available coverage in the report. The parallel
 test suites collect their own coverage and upload it with their suite evidence.
 With no changed repair plan, the focused step skips.
 Work runs affected PR repair checks against its staged verification snapshot.
-It selects a replay when its manifest or a file named in its command changed
-since the comparison base. Other saved replays remain available to delivery
+It uses the same selection rule, running only records with named Node cases.
+Other saved replays remain available to delivery
 verification.
 Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from

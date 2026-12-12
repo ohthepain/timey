@@ -54,6 +54,10 @@ runs:
           AUDIT_BASE="$(git rev-list --max-parents=0 HEAD | tail -1)"
         fi
         echo "revision=$(git rev-parse "$AUDIT_BASE^{commit}")" >> "$GITHUB_OUTPUT"
+    - name: Check PR repair selection
+      if: inputs.suite == 'early'
+      shell: bash
+      run: pnpm run test:pr-repair:control
     - name: Previously failing PR tests first
       id: repair
       if: inputs.suite == 'early'
