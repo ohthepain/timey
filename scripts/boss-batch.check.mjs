@@ -3622,10 +3622,11 @@ test('a legacy batch conflict names its contribution and leaves other batches de
   const repaired = await runMerge(f, world, nextPR, 'recover-later', runs, {
     batch: next,
     previous: [{ id: 'conflicting-later', status: 'failed', evidence: missingRepair.evidence }],
-    repair() {
-      writeFileSync(join(independentCheckout, 'later.txt'), 'upstream and later\n');
-      git(independentCheckout, 'add', '--', 'later.txt');
-      git(independentCheckout, 'commit', '--no-edit');
+    repair(_error, _round, { workspace }) {
+      assert.equal(workspace?.checkout, independentCheckout, 'The repair must run in the final batch checkout.');
+      writeFileSync(join(workspace.checkout, 'later.txt'), 'upstream and later\n');
+      git(workspace.checkout, 'add', '--', 'later.txt');
+      git(workspace.checkout, 'commit', '--no-edit');
       return {};
     },
   });

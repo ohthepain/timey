@@ -797,7 +797,7 @@ async function runMergeTestRepair(service, ctx, owned, options, error, round, re
 
 async function runMergeModel(service, ctx, owned, options) {
   try {
-    return await runModel(service, ctx, owned, options);
+    return await runModel(service, ctx, owned, options, options.repair.workspace);
   } finally {
     owned.connection?.close();
     owned.connection = null;
