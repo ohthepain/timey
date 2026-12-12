@@ -227,14 +227,11 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     ].every(Boolean);
   }
 
-  async function verifyReplacement(healthy) {
+  function verifyReplacement() {
     const request = active();
     if (!request || request.previousPid === process.pid) return;
     try {
-      requireThat(
-        [await healthy(), replacementMatches(request)].every(Boolean),
-        'The replacement did not confirm a healthy process running the expected revision.'
-      );
+      requireThat(replacementMatches(request), 'The replacement is not running the expected Factory revision.');
     } catch (error) {
       update(request, { phase: 'blocked', reason: failureReason(error) });
       return;
@@ -255,11 +252,11 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     );
   }
 
-  async function ready(healthy, resume) {
+  async function ready(resume) {
     restoring = true;
     let replaced;
     try {
-      replaced = await verifyReplacement(healthy);
+      replaced = verifyReplacement();
       for (const request of queue.filter(({ phase, playbacks }) => phase === 'completed' && playbacks?.length)) {
         await resume(request.playbacks);
         update(request, { playbacks: [] });

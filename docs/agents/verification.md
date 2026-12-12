@@ -1165,6 +1165,8 @@ through their own records.
 Merge preflight and CI accept the same checkpoint command. If the replay fails
 or is interrupted, the Merge blocker and repair request include the replay name,
 the observed phase and outcome, and a link to the retained replay log.
+For an independent Boss batch, the repair worker uses the final candidate
+checkout. Factory resolves the worker’s relative evidence paths in that checkout.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
