@@ -195,7 +195,7 @@ function publicationBlocker(pr, identity, target, draft = false) {
   return null;
 }
 
-function publicationCommitAvailable(workspace, revision) {
+export function publicationCommitAvailable(workspace, revision) {
   try {
     git(workspace.checkout, 'cat-file', '-e', revision + '^{commit}');
     return true;

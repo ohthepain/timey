@@ -101,6 +101,7 @@ import {
   deliveryWorkProof,
   flowDeliveryProvider,
   lookupFlowPR,
+  publicationCommitAvailable,
   requireOpenDeliveryIssues,
 } from './flow-delivery.mjs';
 import { blockerKey, permissionFailure, repairableBlocker } from './strategy-repair.mjs';
@@ -2698,12 +2699,22 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
       onProgress: ctx.onProgress,
     });
   const target = await fetchIssueTarget(workspace.checkout, destination, invoke);
+  await ensureBatchTip(workspace, destination.remote, batch, invoke);
   await fetchImportedContributions(workspace, destination, batch, invoke);
   const { head, conflict } = projectBatchHead(workspace.checkout, batch, target);
   if (conflict) ctx.onProgress(conflict + '\n', true);
   ctx.signal.throwIfAborted();
   mkdirSync(join(checkout, '..'), { recursive: true });
   git(workspace.checkout, 'worktree', 'add', '-b', branch, checkout, head);
+}
+
+async function ensureBatchTip(workspace, remote, batch, invoke) {
+  if (!batch.tip || publicationCommitAvailable(workspace, batch.tip)) return;
+  const { branch } = batch.carriedFrom ?? batch;
+  const head = await fetchIssueTarget(workspace.checkout, { remote, branch }, invoke);
+  const missing = `The saved Boss batch revision ${batch.tip} is missing from ${branch}. Reconcile the integration branch before retrying Merge.`;
+  requireThat(publicationCommitAvailable(workspace, batch.tip), missing);
+  requireThat(includesCommit(workspace, head, batch.tip), missing);
 }
 
 async function fetchImportedContributions(workspace, destination, batch, invoke) {

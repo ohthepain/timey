@@ -6216,6 +6216,45 @@ test('preparing a deferred Boss contribution preserves its original delivery and
   );
 });
 
+test('final Merge fetches a sealed contribution that landed while the batch checkout waited', async (t) => {
+  const f = await fixture(t);
+  const { root } = f;
+  const base = git(root, 'rev-parse', 'HEAD');
+  const batch = generateBatch('waiting', { base, included: {} });
+  const checkout = join(root, '.issues', batch.issue);
+  git(root, 'worktree', 'add', '-b', batch.branch, checkout, base);
+  const remote = join(root, '.issues', 'other-runner');
+  git(root, 'clone', '--no-local', '--branch', batch.branch, root, remote);
+  git(remote, 'config', 'user.name', 'Second runner');
+  git(remote, 'config', 'user.email', 'second@example.invalid');
+  batch.tip = addChange(remote, 'late.txt');
+  const advanced = addChange(remote, 'after-sealing.txt');
+  batch.included.late = { pr: 1, head: batch.tip, revision: batch.tip };
+  await f.boss.update((record) => {
+    record.batches = [batch];
+  });
+  const world = repositoryWorld(root);
+  world.refs.set(batch.branch, advanced);
+  const execute = world.execute;
+  world.execute = (input) => {
+    const { cwd, args } = input;
+    if (args[0] === 'fetch' && args.at(-1).startsWith('+refs/heads/' + batch.branch + ':'))
+      return git(cwd, 'fetch', '--no-tags', remote, args.at(-1));
+    return execute(input);
+  };
+  assert.throws(() => git(checkout, 'cat-file', '-e', batch.tip));
+  const { result } = await runMerge(
+    f,
+    world,
+    { issue: batch.issue, checkout, base, branch: batch.branch },
+    'waiting',
+    [],
+    { batch }
+  );
+  assert.equal(git(root, 'diff', '--name-only', base, result.revision), 'late.txt');
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), base);
+});
+
 test('Boss projects the exact edited membership while preserving the original Git contributions', async (t) => {
   const f = await fixture(t);
   const { root } = f;

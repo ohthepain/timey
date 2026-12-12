@@ -1157,7 +1157,7 @@ The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
 Work and local branch verification use the candidate snapshot index to select
-records whose manifest or command path changed. They validate replay arguments
+records whose manifest or test file changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
 and missing cases have separate diagnostics, including when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
@@ -1170,7 +1170,10 @@ through their own records.
 Merge preflight and CI accept the same checkpoint command. If the replay fails
 or is interrupted, the Merge blocker and repair request include the replay name,
 the observed phase and outcome, and a link to the retained replay log.
-For an independent Boss batch, the repair worker uses the final candidate
+For an independent Boss batch, Merge fetches a missing sealed tip from its
+integration branch before ordering contributions. A newer branch head must
+contain the saved tip. Only the sealed contributions enter the candidate.
+The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
