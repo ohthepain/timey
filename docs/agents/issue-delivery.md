@@ -73,6 +73,11 @@ checks the original summary, logs, and browser artifacts in the batch checkout
 and links the original summary to the new attempt. A changed input or missing,
 incomplete, or modified evidence triggers a fresh compatibility run.
 
+Close keeps the PR’s changed filenames in `changedFiles`. Evidence attachments carry their own paths and digests.
+Merge stores the original PR repair plan alongside each compatibility result that used one.
+The result identifies the checked commit and tree, the source manifest, and the SHA-256
+of the retained copy. Close follows that copy after the test checkout is removed.
+
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the
 refreshed candidate under the existing Merge rules. These checks cover

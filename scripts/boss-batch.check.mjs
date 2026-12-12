@@ -1309,6 +1309,13 @@ test('Auto-restart receives only confirmed Boss target merges, including one-ite
         source: 'batch',
         trigger: batch.id,
         revision: result.result.revision,
+        delivery: {
+          pr: pr.number,
+          issues: [
+            { id: batch.issue, title: 'Disposable Boss issue' },
+            ...contributions.map(({ issue }) => ({ id: issue, title: issue })),
+          ],
+        },
       },
     ]);
     const observed = await runMerge(f, world, pr, 'observe-merged', [], { ...options, batch });

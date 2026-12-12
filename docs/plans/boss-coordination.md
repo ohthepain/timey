@@ -241,3 +241,48 @@ its saved Factory mode and checks the queue on startup if Running. A local marke
 enables polling for saved Run requests. An interrupted attempt keeps its existing
 recovery requirements. A different runner's live claim continues to protect its
 issue. No capacity split or production limit is configured by default.
+
+### Hosted capacity acceptance fixture
+
+Use a disposable repository containing the candidate and its GitHub Actions
+workflows. Enable Actions, allow merge commits, and configure strict required
+status checks on the batch branch (`Batch contribution checks`) and the
+`number_2` Merge target (`Early checks`). Use the same repository and
+branch setup for guarded repair scenarios. The collector reads active GitHub
+rulesets, merged PRs and their Actions jobs using authenticated `gh`.
+
+Give two Fargate tasks the same clean checkout and access to a DynamoDB
+Coordination table. The fixture derives a separate store partition from a fresh
+UUID and the repository. Only that partition has capacity one. Put this JSON
+configuration outside the tracked checkout on both runners.
+
+```json
+{
+  "nonce": "REPLACE-WITH-FRESH-UUID",
+  "region": "eu-central-1",
+  "table": "fixture-coordination",
+  "repository": "OWNER/DISPOSABLE-REPO",
+  "batch": "boss/batch/FIXTURE",
+  "target": "number_2"
+}
+```
+
+1. Run `node scripts/boss-capacity-hosted-proof.mjs preflight CONFIG` to
+   verify both branch rules. Run the same script with `race CONFIG a` on
+   the first task and `race CONFIG b` on the second, concurrently. Each prints
+   the outcome for its role. Their runner records include the task ARNs and
+   checkout identities.
+2. After both processes exit, start a fresh process with `restart CONFIG ROLE`
+   for the winning role. It reconciles the interrupted reservation and checks
+   that the stopped request stayed withdrawn. Run `merge-order CONFIG a` to
+   exercise the Boss Merge queue separately.
+3. In the disposable Factory project, land a contribution on the protected
+   batch, then use human-first Merge for the final candidate on the protected
+   target. Approve the exact candidate in Factory after the checks pass. Use
+   the candidate tree tested by the two tasks. Add numeric `batchPr` and
+   `finalPr` fields and the path to the completed Merge attempt's timing JSON
+   as `mergeTiming` in CONFIG.
+4. Save stdout from `collect CONFIG a` as issue evidence. The collector checks
+   the contribution's ancestry, each landed tree, passing required jobs and
+   Factory's confirmation for the final PR head and target. Keep the fixture
+   partition until the evidence is archived. Use a new UUID for another run.

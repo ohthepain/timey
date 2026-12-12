@@ -700,7 +700,7 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
     };
   }
   retained.evidence.push(...[file, comparison].filter(Boolean));
-  return { orderedBrowserReplay: replay };
+  return { orderedBrowserReplay: replay, diagnostic: replay.comparisonUnavailable };
 }
 
 function reportedFactoryBug(ctx, recorded) {
