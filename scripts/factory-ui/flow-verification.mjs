@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,21 +35,29 @@ export async function resumeWorkDependencies(ctx, workspace, folder, execute) {
   await installWorkDependencies(ctx, checkout, folder, execute, recovery);
 }
 
-async function installWorkDependencies(ctx, checkout, folder, execute, recovery = null) {
+async function installWorkDependencies(
+  ctx,
+  checkout,
+  folder,
+  execute,
+  recovery = null,
+  preflight = dependencyPreflight
+) {
   const path = dependencyRecoveryPath(checkout);
   const record = recovery ?? { retryLimit: dependencyRetryLimit, attempts: [], status: 'installing' };
-  const workspaces = workspacePackages(checkout);
+  const check = () => preflight(checkout, checkout, workspacePackages(checkout));
   while (record.attempts.length < record.retryLimit) {
-    if (await runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, workspaces)) return;
+    if (await runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, check)) return;
   }
   throw Error(`Dependency recovery exhausted its ${record.retryLimit}-attempt limit. See ${path}.`);
 }
 
-async function runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, workspaces) {
+async function runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, check) {
   ctx.signal.throwIfAborted();
   const attempt = beginDependencyAttempt(record, folder, path);
   try {
-    await executeDependencyInstall(ctx, checkout, workspaces, execute, attempt, record.retryLimit);
+    await executeDependencyInstall(ctx, checkout, execute, attempt, record.retryLimit);
+    check();
     recordDependencyReadiness(path, record, attempt);
     return true;
   } catch (error) {
@@ -80,7 +89,7 @@ function beginDependencyAttempt(record, folder, path) {
   return attempt;
 }
 
-async function executeDependencyInstall(ctx, checkout, workspaces, execute, attempt, retryLimit) {
+async function executeDependencyInstall(ctx, checkout, execute, attempt, retryLimit) {
   await execute({
     command: 'pnpm',
     args: ['install', '--frozen-lockfile'],
@@ -91,7 +100,6 @@ async function executeDependencyInstall(ctx, checkout, workspaces, execute, atte
     onProgress: ctx.onProgress,
   });
   ctx.signal.throwIfAborted();
-  dependencyPreflight(checkout, checkout, workspaces);
 }
 
 function recordDependencyReadiness(path, record, attempt) {
@@ -123,16 +131,37 @@ function retryableDependencyFailure(error) {
   );
 }
 
-export async function ensureWorkDependencies(ctx, checkout, folder, execute) {
+export async function ensureWorkDependencies(ctx, checkout, folder, execute, preflight = dependencyPreflight) {
   const workspaces = workspacePackages(checkout);
   ctx.signal.throwIfAborted();
   try {
-    dependencyPreflight(checkout, checkout, workspaces);
+    preflight(checkout, checkout, workspaces);
     ctx.onProgress('Reusing matching dependencies in the issue worktree.\n');
   } catch (error) {
     if (error.code !== 'PREFLIGHT_DEPENDENCIES') throw error;
     ctx.onProgress('Installing dependencies in the issue worktree with pnpm install --frozen-lockfile.\n');
-    await installWorkDependencies(ctx, checkout, folder, execute);
+    await installWorkDependencies(ctx, checkout, folder, execute, null, preflight);
+  }
+}
+
+export async function ensureFinalBatchDependencies(ctx, checkout, folder, execute) {
+  try {
+    await ensureWorkDependencies(ctx, checkout, folder, execute, finalBatchDependencyPreflight);
+  } catch (error) {
+    if (!ctx.signal.aborted)
+      error.message = 'Staged formatter preflight for node_modules/.bin/vp failed. ' + error.message;
+    throw error;
+  }
+}
+
+function finalBatchDependencyPreflight(checkout, snapshot, workspaces) {
+  dependencyPreflight(checkout, snapshot, workspaces);
+  try {
+    execFileSync(join(checkout, 'node_modules/.bin/vp'), ['fmt', '--help'], { cwd: checkout, stdio: 'pipe' });
+  } catch (cause) {
+    throw Object.assign(Error('Cannot run node_modules/.bin/vp fmt --help. ' + cause.message, { cause }), {
+      code: 'PREFLIGHT_DEPENDENCIES',
+    });
   }
 }
 

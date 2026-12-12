@@ -40,14 +40,14 @@ export async function* replayFocusedCommands(
   candidate,
   plans,
   execute,
-  { repair, timing, target }
+  { repair, timing, target, readPasses = observedFocusedPasses, offset = 0 }
 ) {
   const { repairAttemptId } = repair ?? {};
   for (const [index, records] of plans.entries()) {
     const [record] = records;
     const { command } = record;
-    const log = join(folder, `focused-${index + 1}.log`);
-    const outputFolder = join(folder, `focused-${index + 1}-files`);
+    const log = join(folder, `focused-${offset + index + 1}.log`);
+    const outputFolder = join(folder, `focused-${offset + index + 1}-files`);
     const selectedCases = selectedNames(records);
     const runner = replayRunner(checkout, command, record, outputFolder);
     const identity = {
@@ -57,15 +57,20 @@ export async function* replayFocusedCommands(
       repairAttemptId,
       command,
     };
-    const exit = await timing.measure(
+    const verification = await timing.measure(
       'focused-command',
       identity,
-      () => focusedExit(ctx, checkout, runner, log, execute, selectedCases),
-      (exitCode) => focusedTimingResult(exitCode, log)
+      async () => {
+        const commandExit = await focusedExit(ctx, checkout, runner, log, execute);
+        const observed = readPasses(focusedOutput(log) ?? '');
+        const exit = commandExit === 0 ? checkFocusedResult(log, selectedCases, observed) : commandExit;
+        return { commandExit, exit, observed };
+      },
+      ({ exit }) => focusedTimingResult(exit, log)
     );
     requireReplayCandidate(checkout, candidate);
     const output = focusedOutput(log);
-    const observed = observedFocusedPasses(output ?? '');
+    const { commandExit, exit, observed } = verification;
     const result = {
       command,
       replayKey: focusedReplayKey(record),
@@ -73,13 +78,15 @@ export async function* replayFocusedCommands(
       caseResults: selectedCases.map((name) => ({ name, passed: observed.has(name) })),
       runner,
       candidate,
+      comparisonTarget: target,
+      commandExit,
       repairAttemptId,
       environment: { ...focusedEnvironment, kind: 'local' },
       exit,
       log: focusedLog(log, output),
       ...focusedTestEvidence(outputFolder),
     };
-    const path = join(folder, `focused-${index + 1}.json`);
+    const path = join(folder, `focused-${offset + index + 1}.json`);
     const serialized = JSON.stringify(result, null, 2) + '\n';
     writeFileSync(path, serialized, { mode: 0o600 });
     yield { ...result, record: { path, sha256: digest(serialized), label: 'Focused Merge replay result' } };
@@ -150,7 +157,7 @@ function replayRunner(cwd, command, record, outputFolder) {
   };
 }
 
-async function focusedExit(ctx, checkout, runner, log, execute, expectedCases) {
+async function focusedExit(ctx, checkout, runner, log, execute) {
   const [command, ...args] = runner.command;
   try {
     await execute({
@@ -164,7 +171,7 @@ async function focusedExit(ctx, checkout, runner, log, execute, expectedCases) {
       environment: runner.environment,
       timeoutMs: runner.timeoutMs,
     });
-    return checkFocusedResult(log, expectedCases);
+    return 0;
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (error.name === 'AbortError') throw error;
@@ -176,8 +183,7 @@ async function focusedExit(ctx, checkout, runner, log, execute, expectedCases) {
   }
 }
 
-function checkFocusedResult(log, expectedCases) {
-  const observed = observedFocusedPasses(focusedOutput(log) ?? '');
+function checkFocusedResult(log, expectedCases, observed) {
   const missing = expectedCases.filter((name) => !observed.has(name));
   if (!missing.length) return 0;
   writeFileSync(log, `Focused replay did not report a pass for: ${missing.join(', ')}\n`, { flag: 'a' });
