@@ -60,7 +60,9 @@ const { retainBrowserEvidence } = auditOnly ? {} : await import('./verify-browse
 const workChecks = args.includes('--work-checks');
 const checkpointOnly = workChecks && args.includes('--checkpoint-only');
 const workMerge = workChecks && args.includes('--work-merge-checks');
-const requiredAudit = staged || workChecks;
+const pushIndex = args.indexOf('--push-commit');
+const pushing = pushIndex >= 0;
+const requiredAudit = staged || workChecks || pushing;
 const writeFormat = workChecks && args.includes('--write-format');
 const step = args.includes('--step');
 const bossCompatibility = args.includes('--boss-compatibility');
@@ -106,7 +108,7 @@ const git = (cwd, ...command) =>
     env: cwd === root ? sourceEnv : isolatedEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
-const head = git(root, 'rev-parse', 'HEAD').trim();
+const head = git(root, 'rev-parse', '--verify', (pushing ? args[pushIndex + 1] : 'HEAD') + '^{commit}').trim();
 const snapshot = mkdtempSync(join(tmpdir(), 'timey-verify-'));
 const reportDir = join(root, '.issues', 'evidence');
 mkdirSync(reportDir, { recursive: true });
@@ -115,10 +117,11 @@ const testResultOutput = join(snapshot, '.issues/evidence', stamp + '-tests');
 const browserOutput = join(snapshot, '.issues/evidence', stamp + '-browser');
 const browserOutputFor = (output, name) =>
   stackBrowserNames.has(name) || preflightBrowser(name) ? join(output, name) : output;
+const checkpoint = ciSuite ? 'ci-suite' : workChecks ? 'work' : staged ? 'commit' : step ? 'step' : 'verification';
 const report = {
   revision: head,
-  checkpoint: ciSuite ? 'ci-suite' : workChecks ? 'work' : staged ? 'commit' : step ? 'step' : 'verification',
-  snapshot: staged ? 'index' : 'working-tree',
+  checkpoint: pushing ? 'push' : checkpoint,
+  snapshot: pushing ? 'commit' : staged ? 'index' : 'working-tree',
   startedAt: new Date().toISOString(),
   phases: [],
   checks: [],
@@ -205,7 +208,7 @@ function recordCheck(name, command, result, runner) {
   report.checks.push(check);
   const checkName = evidence.failedScenarios?.join(', ') || name;
   console.log(`${details.passed ? 'PASS' : 'FAIL'} ${checkName}: ${log}`);
-  if (!details.passed) printCheckFailure(checkName, output, log, details.reasons);
+  if (!details.passed) printCheckFailure(checkName, output, log, details.reasons, audit);
   return { check, output };
 }
 
@@ -238,7 +241,18 @@ function actionableCheckFailure(check, output) {
   return !check.passed && Number.isInteger(check.exit) && !hasVerificationPreflightError(output);
 }
 
-function printCheckFailure(name, output, log, reasons = []) {
+function printCheckFailure(name, output, log, reasons = [], audit) {
+  if (name === 'fallow') {
+    const warnings = (audit?.complexity?.findings ?? [])
+      .filter((item) => item.introduced && item.effective_severity === 'warn')
+      .map((item) => item.path + ':' + item.line + ' ' + item.name + ' exceeds ' + item.exceeded);
+    console.error([...reasons, ...warnings].slice(0, 10).join('\n').slice(0, 3000));
+    return;
+  }
+  printTestFailure(name, output, log, reasons);
+}
+
+function printTestFailure(name, output, log, reasons) {
   // Node's spec reporter repeats failures with assertions and locations at the end.
   const detailStart = output.indexOf('✖ failing tests:');
   const details = detailStart < 0 ? output : output.slice(detailStart);
@@ -295,7 +309,7 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
     {
       cwd: snapshot,
       signal: cancellation.signal,
-      streamOutput: true,
+      streamOutput: name !== 'fallow',
       timeoutMs,
       encoding: 'utf8',
       env: { ...verificationEnvironment(name), ...environment },
@@ -317,6 +331,18 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
     throw Error(
       `${name} timed out after 15 minutes: ${[command, ...commandArgs].join(' ')}. See its verification log.`
     );
+}
+
+function exportSource() {
+  if (staged) {
+    git(root, 'checkout-index', '--all', `--prefix=${snapshot}/`);
+  } else {
+    for (const name of git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+      .split('\0')
+      .filter(Boolean)) {
+      copySourceFile(name);
+    }
+  }
 }
 
 function copySourceFile(name) {
@@ -514,15 +540,10 @@ try {
   }
   report.phases.push({ name: 'snapshot', startedAt: new Date().toISOString() });
   execFileSync('git', ['clone', '--shared', '--no-checkout', '--quiet', root, snapshot], { env: isolatedEnv });
-  git(snapshot, 'reset', '--mixed', head);
-  if (staged) {
-    git(root, 'checkout-index', '--all', `--prefix=${snapshot}/`);
-  } else {
-    for (const name of git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
-      .split('\0')
-      .filter(Boolean)) {
-      copySourceFile(name);
-    }
+  if (pushing) git(snapshot, 'checkout', '--detach', head);
+  else {
+    git(snapshot, 'reset', '--mixed', head);
+    exportSource();
   }
   const lockfile = 'pnpm-lock.yaml';
   const installedLock = join(root, lockfile);
@@ -544,7 +565,7 @@ try {
   // Workspace-local dependency versions must follow the exported source too.
   for (const workspace of workspaces)
     if (existsSync(join(root, workspace, 'node_modules'))) exportDependencies(workspace);
-  git(snapshot, 'add', '--all');
+  if (!pushing) git(snapshot, 'add', '--all');
   report.snapshot_tree = git(snapshot, 'write-tree').trim();
   report.changed_files = git(snapshot, 'diff', '--cached', '--name-only', '-z', base).split('\0').filter(Boolean);
   git(snapshot, 'cat-file', '-e', base + '^{commit}');

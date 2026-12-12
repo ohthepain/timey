@@ -1493,6 +1493,13 @@ Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps
 its literal whitespace.
 
+The pre-push hook checks each outgoing branch commit against its previous remote
+tip, including fast-forward updates. Fetch first if the tip is missing locally.
+For a new branch it compares with the merge base of the remote's local dev
+tracking ref, falling back to the root commit. A later PR may target a different
+base. The hook ignores tags and deletions. The verifier keeps full Fallow JSON
+in the evidence directory and prints a short failure summary.
+
 Before a commit, the pre-commit hook formats staged issue reports and checks
 formatting on other staged files. It updates a working copy of a report only
 when it matches the original staged contents, preserving unstaged edits. It
@@ -1514,7 +1521,7 @@ including an uncommitted step, run `pnpm run audit:step -- --base <step-start-co
 Use the recorded starting revision, not the new HEAD after committing (which could
 hide that step's changes). Full `verify -- --base REF` runs types, tests,
 build, and factory checks after formatting and Fallow pass. Fallow enforcement
-is opt-in outside staged, Flow, strategy, and CI checks. A successful audit
+is opt-in outside staged, push, Flow, strategy, and CI checks. A successful audit
 does not establish type/build/device success.
 
 A checkpoint fails on a nonzero Fallow process exit, a `fail` or `error` audit

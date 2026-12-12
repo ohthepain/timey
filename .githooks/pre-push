@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+. "$(dirname "$0")/node-path"
+
+while read -r local_ref candidate remote_ref base; do
+  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+  case "$candidate" in *[!0]*) ;; *) continue ;; esac
+  case "$base" in
+    *[!0]*)
+      git cat-file -e "$base^{commit}" || {
+        echo "Fetch $1 $remote_ref before pushing so Fallow can compare the remote tip." >&2
+        exit 1
+      } ;;
+    *)
+      # New branches have no previous remote tip.
+      base=$(git merge-base "$candidate" "refs/remotes/$1/dev" 2>/dev/null ||
+        git rev-list --max-parents=0 "$candidate" | tail -1) ;;
+  esac
+  echo "Checking $remote_ref before push"
+  node scripts/verify.mjs --audit-only --push-commit "$candidate" --base "$base" </dev/null
+done
