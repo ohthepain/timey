@@ -1,3 +1,4 @@
+import { isCodexWriterConflict } from './codex-thread-writer.mjs';
 import { checkCodexRunnerVersion } from './codex-runner-capabilities.mjs';
 import { codexApiAuthentication, usesCodexProjectApiKey } from './codex-authentication.mjs';
 import { nativeAgentCommand } from './native-agent-command.mjs';
@@ -14,6 +15,10 @@ import { createInterface } from 'node:readline';
 import { cleanEnvironment, requireThat, digest } from './common.mjs';
 import { newChatModelSettings } from './model-settings.mjs';
 import { agentModel } from './agent-models.mjs';
+
+function retryWriterConflict(error, attempt) {
+  return attempt < 9 && isCodexWriterConflict(error.message);
+}
 
 // One local RPC connection. It never starts a thread or turn on construction.
 export class CodexConnection {
@@ -344,9 +349,29 @@ export class CodexConnection {
         turnRejected: true,
       });
   }
-  async verifyTurnAuthentication() {
+  verifyTurnAuthentication() {
     this.assertAuthenticationCurrent();
-    await this.authentication?.verify?.((method, params) => this.call(method, params));
+    return this.authentication?.verify?.((method, params) => this.call(method, params));
+  }
+  async dispatchTurn(root, threadId, turn, request) {
+    assertProviderActive(root, 'codex');
+    const verification = this.verifyTurnAuthentication();
+    if (verification) await verification;
+    if (this.turns.get(threadId) !== turn) return;
+    turn.started = request();
+    return turn.started;
+  }
+  async startTurn(root, threadId, turn, request) {
+    for (let attempt = 0; this.turns.get(threadId) === turn; attempt++) {
+      try {
+        return await this.dispatchTurn(root, threadId, turn, request);
+      } catch (error) {
+        if (!retryWriterConflict(error, attempt)) throw error;
+        turn.admitting = true;
+        turn.meter.retry();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
   }
   turnModel(settings, threadId, root) {
     return (
@@ -384,11 +409,12 @@ export class CodexConnection {
       if (this.profile || readProviderConfig(root)) {
         const model = this.turnModel(settings, threadId, root);
         turn.guard = await guardProviderWork(root, model, () => interruptCodexTurn(this, threadId), this);
-        if (this.turns.get(threadId) !== turn) return await completion.finally(() => turn.guard.close());
       }
-      turn.admitting = false;
-      const request = () =>
-        this.call('turn/start', {
+      const request = () => {
+        turn.guard?.assert();
+        this.requireTurnAdmission?.();
+        turn.admitting = false;
+        return this.call('turn/start', {
           threadId,
           cwd,
           ...(receipt ? { clientUserMessageId: receipt.clientId } : {}),
@@ -397,26 +423,12 @@ export class CodexConnection {
           outputSchema,
           ...(settings ? { model: settings.model, effort: settings.effort } : {}),
         });
-      let started;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          assertProviderActive(root, 'codex');
-          await this.verifyTurnAuthentication();
-          turn.guard?.assert();
-          this.requireTurnAdmission?.();
-          turn.started = request();
-          started = await turn.started;
-          break;
-        } catch (error) {
-          if (!/already has an active writer/i.test(error.message) || attempt >= 9) throw error;
-          meter.retry();
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-      }
+      };
+      const started = await this.startTurn(root, threadId, turn, request);
       if (this.turns.get(threadId) === turn) turn.id = started.turn.id;
-      receipt?.accepted({ threadId, turnId: started.turn.id });
+      if (started) receipt?.accepted({ threadId, turnId: started.turn.id });
     } catch (error) {
-      this.turns.delete(threadId);
+      if (this.turns.get(threadId) === turn) this.turns.delete(threadId);
       meter.finish('dispatch failed');
       reject(error);
     }
