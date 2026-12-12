@@ -2,6 +2,7 @@
   "version": 2,
   "name": "Investigations use ordinary flows and independent retained outputs after issue annotations",
   "command": ["node", "scripts/flow-browser.mjs", "--issue-annotations", "--investigation-flows"],
+  "environment": { "CI": "true" },
   "source": {
     "attemptId": "e5941460-f7d7-4be2-8ef8-63cd59601dfd",
     "checkout": "adc148ffc4302fe6afc57eff6581d4534705a1e1",

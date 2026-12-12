@@ -50,6 +50,7 @@
       ? 'Project API key'
       : 'Codex CLI sign-in';
     return `<label data-provider-model><input type="checkbox" name="useProjectApiKey:codex" value="true"${useProjectKey ? ' checked' : ''} /><span>Use project API key when available<small>When enabled, Factory uses FACTORY_OPENAI_API_KEY if it is configured. API-key sessions cannot report your ChatGPT quota.</small><small>Turn this off to use the Codex CLI’s existing sign-in on the Factory host. The stored key stays in place. Sign in with ChatGPT in the Codex CLI to check your ChatGPT quota.</small></span></label>
+    <div data-provider-actions><button type="button" class="small-button" data-provider-action="check-project-connection" data-provider-id="codex">Check project API key connection</button></div>
     <p>Saved sign-in choice: <strong>${current}</strong>. After changing it, save, let running work finish, restart Factory to reconnect Codex, then refresh models and quota.</p>`;
   }
   function providerConfiguration(provider, esc) {

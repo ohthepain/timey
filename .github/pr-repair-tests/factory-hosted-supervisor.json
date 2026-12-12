@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "either process exiting fails the container, while a provider error does not",
+  "expectedTests": ["either process exiting fails the container, while a provider error does not"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^either process exiting fails the container, while a provider error does not$",
+    "scripts/factory-hosted.check.mjs"
+  ],
+  "source": {
+    "attemptId": "140aee5f-49e3-4494-8197-48e787d098b6",
+    "checkout": "e19f2c71634ec4a66376573dfc94d0333ad86179",
+    "tree": "0bb1cb73bc324f76888388bda1f6061fe5573432"
+  }
+}

@@ -352,20 +352,22 @@ test('the workspace lock rejects a second holder and releases when the owner sto
 
 test('either process exiting fails the container, while a provider error does not', { timeout: 10_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-supervisor-'));
-  const ready = join(root, 'web-ready');
   const marker = join(root, 'web-stopped');
+  const ready = join(root, 'web-ready');
   const web = {
     name: 'web',
     command: process.execPath,
     args: [
       '-e',
-      `const fs = require('node:fs');
-      process.on('SIGTERM', () => {
-        fs.writeFileSync(process.env.MARKER, 'stopped');
-        process.exit(0);
-      });
-      fs.writeFileSync(process.env.READY, '');
-      setInterval(() => {}, 1000);`,
+      `
+        const { writeFileSync } = require('node:fs');
+        process.on('SIGTERM', () => {
+          writeFileSync(process.env.MARKER, 'stopped');
+          process.exit(0);
+        });
+        writeFileSync(process.env.READY, '');
+        setInterval(() => {}, 1000);
+      `,
     ],
     env: { ...process.env, MARKER: marker, READY: ready },
   };
@@ -376,12 +378,18 @@ test('either process exiting fails the container, while a provider error does no
       command: process.execPath,
       args: [
         '-e',
-        `const fs = require('node:fs');
-        setInterval(() => {
-          if (!fs.existsSync(process.env.READY)) return;
-          console.error('codex failed');
-          process.exit(1);
-        }, 10);`,
+        `
+          const { existsSync } = require('node:fs');
+          setInterval(() => {
+            if (!existsSync(process.env.READY)) return;
+            console.error('codex failed');
+            process.exit(1);
+          }, 10);
+          setTimeout(() => {
+            console.error('web fixture did not become ready');
+            process.exit(2);
+          }, 5000).unref();
+        `,
       ],
       env: { ...process.env, READY: ready },
     },
