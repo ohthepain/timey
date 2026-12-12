@@ -222,6 +222,19 @@ test('verification report selection follows command output rather than an unrela
   assert.throws(() => commandSummary(root, 'Verification summary: /unrelated/report.json\n'), /identify its own/);
 });
 
+test('verification finds its final summary when stderr splits a diagnostic around it', async () => {
+  const { commandSummary } = await import('./factory-ui/checks.mjs');
+  const summary = '/project/.issues/evidence/owned-summary.json';
+  const output =
+    'Verification summary: /fixture/nested-summary.json\n' +
+    `{"repairAttemptId":"attempt-3-repairVerification summary: ${summary}\r\n-1"}\n`;
+  assert.equal(commandSummary('/project', output), summary);
+  assert.throws(
+    () => commandSummary('/project', output.replace(summary, '/unrelated/report.json')),
+    /identify its own/
+  );
+});
+
 test('candidate verification ignores a concurrent commit-hook report and retains only its own command reports', async (t) => {
   const { deliveryFixture } = await import('./factory-workflow-fixture.mjs');
   const { checkCandidate } = await import('./factory-ui/checks.mjs');
