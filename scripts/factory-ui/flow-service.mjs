@@ -1992,10 +1992,9 @@ class IssueFlows {
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const bossBatchEvidence =
-      batchDelivery && issue.issue_group
-        ? await batchCloseEvidence(this.service, mergedDelivery(flow)?.batch?.issue, batchDelivery)
-        : undefined;
+    const bossBatchEvidence = batchDelivery
+      ? await batchCloseEvidence(this.service, bossBatch.issue, batchDelivery)
+      : undefined;
     const { groupProof } = groupClosureSnapshot(
       this.service.root,
       issue,

@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "Boss batch f0a33c34 Close proof and hosted supervisor shutdown",
+  "timeoutMs": 120000,
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(the workspace lock rejects a second holder and releases when the owner stops|either process exiting fails the container, while a provider error does not|an open Boss batch has a numbered issue that shows its integrated contributions|Boss batch Close retains its one child with (missing|matching|reused|refreshed-replay) feature proof|Close retains exact delivery evidence when the local target checkout lags)$",
+    "scripts/factory-hosted.check.mjs",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "expectedTests": [
+    "the workspace lock rejects a second holder and releases when the owner stops",
+    "either process exiting fails the container, while a provider error does not",
+    "an open Boss batch has a numbered issue that shows its integrated contributions",
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with matching feature proof",
+    "Boss batch Close retains its one child with reused feature proof",
+    "Boss batch Close retains its one child with refreshed-replay feature proof",
+    "Close retains exact delivery evidence when the local target checkout lags"
+  ],
+  "source": {
+    "attemptId": "113d6485-4696-4cb0-96de-003690be587b",
+    "checkout": "fdd95c3354c944851c430e8b36b681a2cf0a8ff8",
+    "tree": "95ccd92c16015b528047b32ec8facdc736a8f2d9"
+  }
+}

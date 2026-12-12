@@ -1,4 +1,4 @@
-import { localDeliveryIdentity, receiptBrowserReplay, resolveDeliveryReceipt } from './flow-repair-evidence.mjs';
+import { localDeliveryIdentity, repairRoundReplay, resolveDeliveryReceipt } from './flow-repair-evidence.mjs';
 import { bossDeliveryTiming, recordedBossSlotWait } from './flow-merge-timing.mjs';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -73,11 +73,11 @@ function originMatches({ round, conversation = {} }, origin) {
 }
 
 function linkedRepair(index, { attemptId, origins, contribution, receipt }) {
-  const rounds = matchingRepairRounds(index, origins);
+  const rounds = matchingRepairRounds(index, origins, receipt.attemptId === attemptId);
   if (rounds.length)
     return {
       ...index,
-      attempts: rounds.map((round) => retainRoundReplays(round, receipt)),
+      attempts: rounds.map((round) => retainRoundReplays(round, receipt, attemptId)),
       receipt: receipt.file,
     };
   return repairOriginGap(index, attemptId, contribution, origins);
@@ -93,8 +93,8 @@ function repairOriginGap(index, attemptId, contribution, origins) {
     };
 }
 
-function matchingRepairRounds({ attempts = [] } = {}, origins) {
-  if (!origins.length) return attempts;
+function matchingRepairRounds({ attempts = [] } = {}, origins, ownsReceipt) {
+  if (ownsReceipt || !origins.length) return attempts;
   return attempts.filter((entry) => origins.some((origin) => originMatches(entry, origin)));
 }
 
@@ -118,18 +118,24 @@ function deliveryRepairs(root, flow, { attempt, data, file }, contribution) {
         attemptId,
         origins,
         contribution,
-        receipt: { root, data, file },
+        receipt: { root, data, file, attemptId: attempt?.id },
       }) ?? []
   );
 }
 
-function retainRoundReplays(round, { root, data, file }) {
+function retainRoundReplays(round, { root, data }, attemptId) {
   const { repairedRevision: candidate, replays: recorded = [] } = round;
   if (!candidate?.tree) return round;
-  const replays = [...recorded, ...receiptReplays(data)].filter((entry) => replayMatches(entry.candidate, candidate));
-  const unique = new Map(replays.map((entry) => [replayDigest(entry), entry]));
-  const passingBrowser = receiptBrowserReplay(root, file, { head: candidate.commit, tree: candidate.tree });
+  const replays = receiptReplays(data).filter(
+    (entry) => replayMatches(entry.candidate, candidate) && replayRoundMatches(entry, attemptId, round.round)
+  );
+  const unique = new Map([...replays, ...recorded].map((entry) => [replayDigest(entry), entry]));
+  const passingBrowser = repairRoundReplay(root, { ...round, replays: [...unique.values()] }, attemptId);
   return { ...round, replays: [...unique.values()], passingBrowser };
+}
+
+function replayRoundMatches({ repairOrigin }, attemptId, round) {
+  return !repairOrigin || (repairOrigin.attemptId === attemptId && repairOrigin.round === round);
 }
 
 function replayDigest({ results = {}, log = {}, command }) {
@@ -282,9 +288,9 @@ async function enclosingDelivery(service, issueId, delivery) {
   }
 }
 
-function enclosingHistory(root, flow, { pr, revision, tested = {} } = {}) {
+function enclosingHistory(root, flow, { pr, revision, receiptSha256, tested = {} } = {}) {
   if (!tested.tree) return { history: { unavailable: 'The batch verification commit and tree were not recorded.' } };
-  return deliveryHistory(root, flow, { head: tested.commit, tree: tested.tree, pr, revision });
+  return deliveryHistory(root, flow, { head: tested.commit, tree: tested.tree, pr, revision, receiptSha256 });
 }
 
 function retainedBatchDelivery(root, flow) {
