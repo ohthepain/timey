@@ -403,6 +403,7 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
         evidence: failure.evidence,
         failedChecks: failure.failedChecks,
         ...record,
+        workspace,
       });
       retainRepairWorkerSettings(outcome, repair);
       outcome.liveProofRequirements = repair.result?.liveProofRequirements;

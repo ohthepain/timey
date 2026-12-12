@@ -8,10 +8,10 @@ Other issues and batches can continue during that wait.
 
 Update the installed checkout on the destination branch. Once it contains the
 confirmed merge, Factory pauses new Flow blocks and lets active work finish.
-Boss speaks on the Factory host before shutdown and after the replacement passes
-its health and revision checks. Speech uses `say` on macOS and `espeak` on other
-hosts. If local changes block the restart, preserve them before choosing
-**Retry restart**.
+Boss speaks on the Factory host before shutdown and after the replacement starts
+listening on the Factory port with the expected revision. Speech uses `say` on
+macOS and `espeak` on other hosts. If local changes block the restart, preserve
+them before choosing **Retry restart**.
 
 Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-deployed-factory-host)
 to verify protected merges and both announcements on a deployed candidate.
@@ -1081,8 +1081,9 @@ Play and Pause for this runner and restores that choice on restart.
 A server restart holds new actions while current work finishes. The header
 shows the restart status separately from Play or Pause. You can list Git branches
 in the Destination dialog during the wait. Saving a new branch requires Factory
-to admit changes again. The replacement server
-checks the queue on startup when the saved choice is Running.
+to admit changes again. The replacement clears the restart drain once it starts
+listening with the expected revision. It checks the queue when the saved choice
+is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
 it reconnects. A response from the same server refreshes the issue in place.

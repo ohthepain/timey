@@ -354,22 +354,45 @@ test('either process exiting fails the container, while a provider error does no
   const root = mkdtempSync(join(tmpdir(), 'factory-supervisor-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const marker = join(root, 'web-stopped');
+  const ready = join(root, 'web-ready');
   const web = {
     name: 'web',
     command: process.execPath,
     args: [
       '-e',
-      'process.on("SIGTERM",()=>{require("fs").writeFileSync(process.env.MARKER,"stopped");process.exit(0)});setInterval(()=>{},1000);',
+      `
+        const { writeFileSync } = require('node:fs');
+        process.on('SIGTERM', () => {
+          writeFileSync(process.env.MARKER, 'stopped');
+          process.exit(0);
+        });
+        writeFileSync(process.env.READY, '');
+        setInterval(() => {}, 1000);
+      `,
     ],
-    env: { ...process.env, MARKER: marker },
+    env: { ...process.env, MARKER: marker, READY: ready },
   };
   const crashed = supervise({
     web,
     factory: {
       name: 'factory',
       command: process.execPath,
-      args: ['-e', 'console.error("codex failed");process.exit(1)'],
-      env: process.env,
+      args: [
+        '-e',
+        `
+          const { existsSync } = require('node:fs');
+          setInterval(() => {
+            if (!existsSync(process.env.READY)) return;
+            console.error('codex failed');
+            process.exit(1);
+          }, 10);
+          setTimeout(() => {
+            console.error('web fixture did not become ready');
+            process.exit(2);
+          }, 5000).unref();
+        `,
+      ],
+      env: { ...process.env, READY: ready },
     },
     graceMs: 1000,
   });

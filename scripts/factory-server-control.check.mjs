@@ -296,6 +296,17 @@ test('real restart preserves Factory Pause, chat, and progress on the replacemen
   const installed = gitFixture(t, 'restart-installed-');
   installed.root = realpathSync(installed.root);
   copyFactoryInstallation(installed.root);
+  const entry = join(installed.root, 'scripts/factory-ui.mjs');
+  writeFileSync(
+    entry,
+    `if (process.argv.includes('--after-pid')) {
+      const fetchFromHost = globalThis.fetch;
+      globalThis.fetch = (url, options) => String(url).endsWith('/api/health')
+        ? Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+        : fetchFromHost(url, options);
+    }
+    ` + readFileSync(entry, 'utf8')
+  );
   writeFileSync(join(installed.root, 'package.json'), '{"type":"module"}');
   writeFileSync(join(installed.root, '.gitignore'), 'node_modules\n');
   symlinkSync(installedDependencies(), join(installed.root, 'node_modules'), 'dir');
@@ -354,10 +365,23 @@ test('real restart preserves Factory Pause, chat, and progress on the replacemen
   newPid = ready.pid;
   assert.equal(ready.mode, 'paused');
   assert.equal(ready.actions, 0);
+  assert.equal((await fetch(url + '/api/health')).status, 204);
+  const dom = loadServerControlDom();
+  t.after(() => dom.window.close());
+  dom.window.controls.show(ready, () => assert.fail('Rendering made a request.'));
+  assert.equal(dom.window.document.querySelector('[data-server-restart]').textContent, 'Restart server');
   const playHeaders = await session(url);
   const played = await fetch(url + '/api/server-play', { method: 'POST', headers: playHeaders, body: '{}' });
   assert.equal(played.status, 200);
-  assert.equal((await played.json()).mode, 'running');
+  const running = await played.json();
+  assert.equal(running.mode, 'running');
+  assert.equal(running.phase, 'idle');
+  const admitted = await fetch(url + '/api/project-settings', {
+    method: 'POST',
+    headers: playHeaders,
+    body: JSON.stringify({ action: 'save-auto-restart', autoRestart: false }),
+  });
+  assert.equal(admitted.status, 200, await admitted.text());
   assert.equal(readFileSync(history, 'utf8'), saved);
   assert.equal(readFileSync(progress, 'utf8'), ledger);
   assert.equal(readFileSync(classicReceipt, 'utf8'), oldReceipt);
