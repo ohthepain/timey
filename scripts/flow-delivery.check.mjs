@@ -181,6 +181,18 @@ function fixture(t, { sourceChange = true } = {}) {
   };
 }
 
+test('Publish marks a direct master for full Verify on number_2', async (t) => {
+  const f = fixture(t);
+  f.ctx.flow.destination = { branch: 'number_2' };
+  f.provider.gh = async () => `number_2\t${f.input.base}`;
+  const ordinary = await f.preview();
+  assert.equal(ordinary.status, 'confirm', ordinary.message);
+  f.ctx.issue.issue_group = { children: [{ id: 'child', wording: 'Child request' }] };
+  const master = await f.preview();
+  assert.equal(master.body, '<!-- timey:direct-master -->\n\n' + ordinary.body);
+  assert.notEqual(master.token, ordinary.token);
+});
+
 test('Publish previews and publishes the exact commit without running full Verify', async (t) => {
   const f = fixture(t);
   const verification = f.ctx.flow.blocks.pop().attempts[0].result;

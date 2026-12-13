@@ -295,7 +295,10 @@ merge commit and parents.
 3. Enable Boss coordination for `number_2` after the disposable checks pass.
    To suppress Verify's full suite before assignment, set the Actions
    repository variable `BOSS_BATCH_APP_LOGIN` to the Factory App's bot login.
-   A matching issue PR still targeting `number_2` fails the existing `test`
+   Factory prefixes a direct Master PR body with `<!-- timey:direct-master -->`
+   so Verify runs the full suite on `number_2`. Keep that marker at the start
+   of the description when editing the PR. An ordinary matching issue PR
+   still targeting `number_2` fails the existing `test`
    gate until Factory retargets it. A final PR uses a reserved
    `boss/batch/` source and still runs the full Verify workflow. Leave the
    variable unset during rollout until the integration branch rule is active.

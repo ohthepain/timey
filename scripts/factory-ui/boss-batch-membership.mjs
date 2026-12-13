@@ -5,6 +5,7 @@ import {
   canEditBatchMembership,
   clearPendingBatchAssignment,
   contributionOrigin,
+  directMaster,
   manualBatchForIssue,
   pendingBatchIssueIds,
   removedBossContribution,
@@ -94,7 +95,7 @@ export function bossBatchAssignable(target, issue, flow, masterId) {
 }
 
 function eligibleSourceIssue(issue, flow) {
-  const issueKind = [issue.closed, flow.bossBatch, flow.bossRepair];
+  const issueKind = [issue.closed, flow.bossBatch, flow.bossRepair, directMaster(issue, flow)];
   return !issueKind.some(Boolean) && deliveryTarget(flow).branch === bossBatchTarget;
 }
 

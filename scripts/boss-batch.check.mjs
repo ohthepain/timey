@@ -362,6 +362,7 @@ function mergeContext(
 
 function runMerge(f, world, pr, id, runs, setup) {
   const ctx = mergeContext(f, pr, id, setup);
+  if (setup?.group) ctx.issue.issue_group = setup.group;
   if (setup?.githubIssue) ctx.issue.github_issue = setup.githubIssue;
   const service = {
     root: f.root,
@@ -1362,6 +1363,38 @@ test('a confirmed final Boss PR completes Merge without rerunning the local suit
   assert.equal(delivery.tested, undefined);
   assert.equal((await f.boss.contribution(contribution.issue)).status, 'Delivered');
 });
+
+for (const mode of ['single', 'sequential', 'stacked']) {
+  test(`Boss merges a ${mode} master directly into number_2 under the delivery slot`, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const pr = pullRequest(f, world, 'master', 1, published[0]);
+    const group = { children: [{ id: 'child', title: 'Child', wording: 'Do the work' }] };
+    if (mode !== 'single') group[mode] = true;
+    const workResult = { focusedTests: [testCommand] };
+    if (mode === 'stacked')
+      workResult.stackedVerification = {
+        head: git(pr.checkout, 'rev-parse', 'HEAD'),
+        target: pr.base,
+        children: ['child'],
+      };
+    const requests = [];
+    world.onReady(async () => {
+      assert.equal((await current(f)).holder, 'master-merge');
+    });
+    const { result } = await runMerge(f, world, pr, 'master-merge', [], {
+      group,
+      workResult,
+      autoRestart: { enqueue: (request) => requests.push(request) },
+    });
+    assert.equal(result.revision, world.refs.get(target));
+    assert.equal(world.prs.get(pr.number).base.ref, target);
+    assert.deepEqual(world.retargeted, []);
+    assert.equal(await f.boss.contribution(pr.issue), undefined);
+    assert.equal((await current(f)).holder, null);
+    assert.equal(requests[0].revision, result.revision);
+  });
+}
 
 test('Auto-restart names the issue and exact revision of a confirmed direct Boss merge', async (t) => {
   const destination = 'dev';
@@ -4381,6 +4414,10 @@ test('GitHub workflow routing retains Verify on the final PR and on other target
   const gate = verify.jobs.test.steps.find(({ name }) => name === 'Require all suites to pass');
   assert.ok(gate, 'Verify needs a required suite gate.');
   assert.match(gate.env.BOSS_MERGE_REQUIRED, /!startsWith\(github\.head_ref, 'boss\/final\/'\)/);
+  const master = "startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->')";
+  assert.ok(verify.jobs.early.if.includes(master));
+  assert.ok(verify.jobs.terraform.if.includes(master));
+  assert.ok(gate.env.BOSS_MERGE_REQUIRED.includes('!' + master));
   assert.match(gate.run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
 });
 

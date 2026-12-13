@@ -1,7 +1,7 @@
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
-import { batchFinalBranch, usesBossBatches } from './boss-batches.mjs';
+import { batchFinalBranch, directMaster } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
@@ -2914,6 +2914,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       nightRunId: ctx.attempt.nightRunId,
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
+      directMaster: directMaster(ctx.issue, ctx.flow),
       batchBranch: ctx.flow.bossContribution?.branch,
     };
     let preparedMerge;
@@ -3066,7 +3067,7 @@ async function reportBossMerge(service, boss, ctx, result, repository) {
   const target = await boss.store.get(boss.key);
   if (!target?.value.managed) return;
   const { issue, block, attempt } = ctx;
-  if (qualifiesForAutoRestart(target.value, result.result))
+  if (qualifiesForAutoRestart(result.result))
     queueBossRestart(service.autoRestart, { ...boss.scope, repository }, ctx, result.result);
   const params = new URLSearchParams({ issue: issue.id, block: block.id });
   await recordDeliveryMessage(boss.store, {
@@ -3077,9 +3078,8 @@ async function reportBossMerge(service, boss, ctx, result, repository) {
   });
 }
 
-function qualifiesForAutoRestart(target, { revision, mergeOrigin, batchDelivery }) {
-  if (mergeOrigin !== 'factory-confirmed' || !revision) return false;
-  return Boolean(batchDelivery || !usesBossBatches(target));
+function qualifiesForAutoRestart({ revision, mergeOrigin, batch }) {
+  return mergeOrigin === 'factory-confirmed' && revision && !batch;
 }
 
 function queueBossRestart(autoRestart, scope, ctx, { revision, pr, bossContributions = [] }) {
