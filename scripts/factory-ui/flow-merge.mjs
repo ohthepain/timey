@@ -2260,6 +2260,7 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
     requireCleanCandidate(workspace, failure.head);
   };
   ctx.onProgress('Checking which contribution caused the combined suite failure.\n', true);
+  await ensureBatchTip(workspace, deliveryTarget(ctx.flow).remote, batch, state.invoke);
   return isolateBatchFailure({
     workspace: { ...workspace, base: failure.target },
     batch,
@@ -2746,6 +2747,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
       onProgress: ctx.onProgress,
     });
   const state = {
+    invoke,
     connection,
     workflow,
     boss,

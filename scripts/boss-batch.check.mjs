@@ -6253,7 +6253,7 @@ test('preparing a deferred Boss contribution preserves its original delivery and
   );
 });
 
-test('final Merge fetches a sealed contribution that landed while the batch checkout waited', async (t) => {
+async function waitingBatch(t) {
   const f = await fixture(t);
   const { root } = f;
   const base = git(root, 'rev-parse', 'HEAD');
@@ -6280,6 +6280,32 @@ test('final Merge fetches a sealed contribution that landed while the batch chec
     return execute(input);
   };
   assert.throws(() => git(checkout, 'cat-file', '-e', batch.tip));
+  return { f, world, batch, base, checkout };
+}
+
+test('resumed final Merge fetches a missing sealed contribution before isolating a failure', async (t) => {
+  const { f, world, batch, base, checkout } = await waitingBatch(t);
+  const branch = batchFinalBranch(batch.id);
+  git(checkout, 'switch', '-c', branch);
+  addChange(checkout, 'late.txt');
+  git(checkout, 'commit', '--amend', '-m', 'Prepare isolated Boss batch ' + batch.id);
+  const prepared = git(checkout, 'rev-parse', 'HEAD');
+  world.refs.set(branch, prepared);
+  await assert.rejects(
+    runMerge(f, world, { issue: batch.issue, checkout, base: prepared, branch }, 'resume', [], {
+      batch,
+      verifySuite: disposableSuite(() => true),
+      repair: () => ({}),
+    }),
+    /could not be isolated/
+  );
+  assert.equal(git(checkout, 'cat-file', '-t', batch.tip), 'commit');
+  assert.equal(world.refs.get(target), base);
+});
+
+test('final Merge fetches a sealed contribution that landed while the batch checkout waited', async (t) => {
+  const { f, world, batch, base, checkout } = await waitingBatch(t);
+  const { root } = f;
   const { result } = await runMerge(
     f,
     world,

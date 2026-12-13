@@ -1171,7 +1171,9 @@ Merge preflight and CI accept the same checkpoint command. If the replay fails
 or is interrupted, the Merge blocker and repair request include the replay name,
 the observed phase and outcome, and a link to the retained replay log.
 For an independent Boss batch, Merge fetches a missing sealed tip from its
-integration branch before ordering contributions. A newer branch head must
+integration branch before ordering contributions. When Merge resumes in an
+already prepared checkout, it also checks for the sealed tip before isolating
+a failed check and fetches it if missing. A newer branch head must
 contain the saved tip. Only the sealed contributions enter the candidate.
 The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
