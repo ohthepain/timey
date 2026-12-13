@@ -1142,9 +1142,11 @@ reporter options when it assigns reporters for its own per-case results.
 Test workers remove those options from the environment they pass to child
 processes, so nested Node suites cannot overwrite the outer suite's results.
 `pnpm run test:pr-repair` runs checks by name and stops at the first failure.
-Early CI runs a saved check when the PR's committed changes touch its record
-or a file path in its command. The version 1 manifest remains readable for
-historic entries and follows the same selection rule.
+Early CI selects changed repair records and checks whose Node, Vitest or
+standalone browser test file changed. Shared Flow and verification runners
+serve many unrelated checks. Their saved sequences run when the record changes.
+The version 1 manifest follows the same rule. Run `pnpm run test:pr-repair:control`
+to check selection against the historical Boss batch replays.
 The `flow-route-start-pause` repair check holds Request through the Start response
 and observes Work start and route pauses before checking the block order.
 The `boss-batch-f0a33c34-factory` repair check covers Close with older batch
@@ -1155,7 +1157,7 @@ The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
 Work and local branch verification use the candidate snapshot index to select
-records whose manifest or command path changed. They validate replay arguments
+records whose manifest or test file changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
 and missing cases have separate diagnostics, including when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
@@ -1168,7 +1170,12 @@ through their own records.
 Merge preflight and CI accept the same checkpoint command. If the replay fails
 or is interrupted, the Merge blocker and repair request include the replay name,
 the observed phase and outcome, and a link to the retained replay log.
-For an independent Boss batch, the repair worker uses the final candidate
+For an independent Boss batch, Merge fetches a missing sealed tip from its
+integration branch before ordering contributions. When Merge resumes in an
+already prepared checkout, it also checks for the sealed tip before isolating
+a failed check and fetches it if missing. A newer branch head must
+contain the saved tip. Only the sealed contributions enter the candidate.
+The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
@@ -2265,8 +2272,8 @@ Verify also includes the replay's available coverage in the report. The parallel
 test suites collect their own coverage and upload it with their suite evidence.
 With no changed repair plan, the focused step skips.
 Work runs affected PR repair checks against its staged verification snapshot.
-It selects a replay when its manifest or a file named in its command changed
-since the comparison base. Other saved replays remain available to delivery
+It uses the same selection rule, running only records with named Node cases.
+Other saved replays remain available to delivery
 verification.
 Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from

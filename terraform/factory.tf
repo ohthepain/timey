@@ -16,7 +16,9 @@ locals {
     { name = "FACTORY_LOCK_PATH", value = "/var/factory/workspace/.factory-runner.lock" },
     { name = "FACTORY_IMAGE_REVISION_FILE", value = "/opt/factory/factory-image-revision.json" },
   ] : []
-  factory_postgres_parameters = {
+  factory_storage_parameters = {
+    FACTORY_ARTIFACTS_BUCKET          = "FACTORY_ARTIFACTS_BUCKET"
+    FACTORY_ARTIFACTS_BUCKET_REGION   = "FACTORY_ARTIFACTS_BUCKET_REGION"
     FACTORY_ISSUES_DB_URL             = "FACTORY_ISSUES_DB_URL"
     FACTORY_DB_USER                   = "FACTORY_DB_USER"
     FACTORY_DB_PASSWORD               = "FACTORY_DB_PASSWORD"
@@ -24,8 +26,8 @@ locals {
     FACTORY_STORAGE_POSTGRES_USER     = "FACTORY_DB_USER"
     FACTORY_STORAGE_POSTGRES_PASSWORD = "FACTORY_DB_PASSWORD"
   }
-  factory_postgres_secrets = var.factory_enabled && var.environment == "staging" ? [
-    for name, parameter in local.factory_postgres_parameters : {
+  factory_storage_secrets = var.factory_enabled && var.environment == "staging" ? [
+    for name, parameter in local.factory_storage_parameters : {
       name      = name
       valueFrom = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/${parameter}"
     }
@@ -35,7 +37,7 @@ locals {
     { name = "FACTORY_GITHUB_APP_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
     { name = "FACTORY_GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
     { name = "FACTORY_OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
-  ], local.factory_postgres_secrets) : []
+  ], local.factory_storage_secrets) : []
   factory_secret_arns = distinct([for secret in local.factory_secrets : secret.valueFrom])
   factory_port_mappings = var.factory_enabled ? [
     { name = "factory", containerPort = 4317, hostPort = 4317, protocol = "tcp" },

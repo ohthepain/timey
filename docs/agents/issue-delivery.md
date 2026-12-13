@@ -11,6 +11,12 @@ no explicit take/skip decision exists. These skips end factory responsibility;
 they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
+Single-run, Sequential and Stacked Masters publish their own PR to the configured
+destination. On a managed target, Merge waits for the Boss delivery slot and
+the PR must pass the destination's required checks. A Stacked Master still
+assembles its children on the stack branch first. Masters with a saved Boss
+contribution or deferred batch continue through that batch delivery path.
+
 For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip

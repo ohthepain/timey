@@ -7,6 +7,14 @@ export const batchIssueTitle = (id) => 'Boss batch · ' + id.slice(0, 8);
 export const bossBatchTarget = 'number_2';
 export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
 
+export function directMaster(issue, flow) {
+  return Boolean(issue.issue_group && !flow.bossContribution && !flow.reopen?.deferredBatch);
+}
+
+export function contributionEntry(entry) {
+  return !entry.batchFinal && !entry.directMaster;
+}
+
 export function batchForIssue(target, issue) {
   return target.batches?.find((batch) => !batch.killed && Object.hasOwn(batch.included, issue));
 }
@@ -158,9 +166,10 @@ function pausedContributions(target, entries) {
   return entries.filter(({ state, attempt }) => state === 'paused' && !Object.hasOwn(target.writes, attempt));
 }
 
-function awaitsContribution(target, batch, { batchFinal, issue, state, batch: assigned }) {
+function awaitsContribution(target, batch, entry) {
+  const { issue, state, batch: assigned } = entry;
   return [
-    !batchFinal,
+    contributionEntry(entry),
     !Object.hasOwn(batch.included, issue),
     belongsToBatch(target, batch, issue, assigned),
     !(state === 'paused' && deferredContribution(target, issue)),

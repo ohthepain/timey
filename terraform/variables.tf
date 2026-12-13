@@ -59,12 +59,12 @@ variable "ecs_desired_count" {
 
 variable "ecs_cpu" {
   type    = number
-  default = 512
+  default = null
 }
 
 variable "ecs_memory" {
   type    = number
-  default = 1024
+  default = null
 }
 
 variable "smtp_host" {

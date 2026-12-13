@@ -128,6 +128,16 @@ The GitHub App needs contents, pull requests, and checks on the project reposito
 
 Hosted Factory creates its Codex home at startup. In **Factory settings → AI providers**, choose **Check project API key connection** to run a small read-only Codex turn on the host. This check uses the project API key and incurs normal API usage.
 
+### Configure staging Factory S3
+
+Before applying staging Terraform with `factory_enabled`, set
+`/timey/staging/FACTORY_ARTIFACTS_BUCKET` to the bucket name and
+`/timey/staging/FACTORY_ARTIFACTS_BUCKET_REGION` to its AWS region.
+ECS injects both values when a new task starts. In **Project settings → Issue
+Storage**, add an S3 destination and leave the bucket and region overrides
+blank to use these values. See [Prepare S3](agents/issue-stores.md#prepare-s3)
+for the task role permissions.
+
 ### Configure staging Factory Postgres
 
 Before applying staging Terraform with `factory_enabled`, populate these existing
@@ -146,6 +156,24 @@ to prepare the dedicated database and select a storage destination.
 
 Before replacing a task, the rollout reads its task definition and drains Factory only if the running task has it enabled. This also covers a transition from a web-only task. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 
+### Restart staging Factory on Fargate
+
+From the repository root, use the AWS CLI profile for staging. The restart
+requires the AWS Session Manager plugin on your PATH for ECS Exec.
+
+```sh
+pnpm factory:restart:fargate --dry-run
+pnpm factory:restart:fargate
+```
+
+The dry run reads the staging service and task without pausing Factory. The
+restart takes the rollout lock, drains Factory, and forces a new deployment of
+the current task definition in Frankfurt. ECS reads the current SSM values and
+pulls the image referenced by the staging tag. The command does not build or
+push an image. Timey and Factory share one task, so both briefly go offline.
+The command waits for the replacement task and checks the deployment result.
+It refuses to restart a stopped service or interrupt an ongoing rollout.
+
 Drain a task without replacing it:
 
 ```sh
@@ -160,7 +188,9 @@ aws ecs execute-command --region eu-central-1 --cluster timey-staging-cluster --
 
 Roll back by putting the saved image digest back on the environment tag and forcing a new deployment. The deploy script does that when verification fails. ECS circuit-breaker status alone does not prove which digest the shared tag points at.
 
-The checked-in task size remains 0.5 vCPU and 1 GiB, with one Factory run slot. Raise memory to 2 GiB before raising CPU if a staging Work run shows memory pressure. This checkout has not run that staging task, so CPU, memory, restarts, and hours are not measured yet. The new monthly cost in `eu-central-1` is the Fargate difference for the chosen size and running hours, plus EFS storage and throughput, CloudWatch logs, data transfer, and Codex usage. Price the Fargate and EFS portions from the current regional rates after the first staging week and attach that estimate to the production decision. Keep the existing staging shutdown schedule; it now drains Factory first.
+With Factory enabled, staging defaults to 2 vCPU and 4 GiB for the shared Timey and Factory task. The Factory run limit stays at one. Production and web-only tasks still default to 0.5 vCPU and 1 GiB. To restore the smaller staging size, set `ecs_cpu = 512` and `ecs_memory = 1024` in the staging variables and apply Terraform after draining Factory.
+
+The new monthly cost in `eu-central-1` is the Fargate difference for the chosen size and running hours, plus EFS storage and throughput, CloudWatch logs, data transfer, and Codex usage. Price the Fargate and EFS portions from the current regional rates after the first staging week and attach that estimate to the production decision. Keep the existing staging shutdown schedule; it now drains Factory first.
 
 ### Pair a Codex runner
 

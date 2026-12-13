@@ -12,7 +12,7 @@ import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
-import { batchBranchPrefix, bossBatchTarget, sealedBatchMembership } from './boss-batches.mjs';
+import { batchBranchPrefix, bossBatchTarget, directMaster, sealedBatchMembership } from './boss-batches.mjs';
 import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membership.mjs';
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
@@ -579,7 +579,7 @@ function batchWorkEligible(service, issue, flow, block) {
     !flow.sourceCheckpoint,
     !flow.sourceUnavailable,
     !flowWorkspace(service, flow),
-    !stackedMaster(issue),
+    !directMaster(issue, flow),
   ].every(Boolean);
 }
 
@@ -4902,7 +4902,8 @@ class IssueFlows {
   batchRunTarget(issue, flow, blockId) {
     const block = flow.blocks.find(({ id }) => id === blockId);
     const branch = deliveryTarget(flow).branch;
-    if (branch !== bossBatchTarget || flow.bossBatch || flow.bossRepair) return null;
+    if ([branch !== bossBatchTarget, flow.bossBatch, flow.bossRepair, directMaster(issue, flow)].some(Boolean))
+      return null;
     if (block?.kind === 'merge') return branch;
     if (block?.kind === 'work' && (flow.bossContribution || batchWorkEligible(this.service, issue, flow, block)))
       return branch;

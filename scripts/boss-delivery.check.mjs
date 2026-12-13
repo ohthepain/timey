@@ -84,6 +84,23 @@ test('publication orders only pending Merge requests and preserves the current s
   assert.equal(await boss.admission('later', 'later-attempt', later), true);
 });
 
+test('a direct master clears a pending manual assignment and stays direct on retry', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  await boss.enable();
+  await boss.reserveWorkBatch('other', 'generation');
+  await boss.update(({ batches }) => {
+    batches[0].manualAssignments = ['master'];
+  });
+  const request = { issueId: 'master', blockId: 'merge', directMaster: true };
+  assert.equal(await boss.requestSlot({ ...request, attempt: 'first' }), true);
+  assert.equal(await assignmentFor(boss, 'first'), undefined);
+  assert.deepEqual((await boss.store.get(boss.key)).value.batches[0].manualAssignments, []);
+  await boss.finish('first', { paused: true });
+  assert.equal(await boss.requestSlot({ ...request, attempt: 'retry' }), true);
+  assert.equal(await assignmentFor(boss, 'retry'), undefined);
+});
+
 test('a dormant Work reservation saves a stable Boss batch without holding Merge or delaying delivery', async (t) => {
   const open = await fixture(t);
   const first = new BossDelivery(await open(), 'fixture/timey', 'number_2');
