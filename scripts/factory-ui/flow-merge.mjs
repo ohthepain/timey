@@ -1,7 +1,7 @@
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
-import { batchFinalBranch, usesBossBatches } from './boss-batches.mjs';
+import { batchFinalBranch, directMaster } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
@@ -101,6 +101,7 @@ import {
   deliveryWorkProof,
   flowDeliveryProvider,
   lookupFlowPR,
+  publicationCommitAvailable,
   requireOpenDeliveryIssues,
 } from './flow-delivery.mjs';
 import { blockerKey, permissionFailure, repairableBlocker } from './strategy-repair.mjs';
@@ -2259,6 +2260,7 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
     requireCleanCandidate(workspace, failure.head);
   };
   ctx.onProgress('Checking which contribution caused the combined suite failure.\n', true);
+  await ensureBatchTip(workspace, deliveryTarget(ctx.flow).remote, batch, state.invoke);
   return isolateBatchFailure({
     workspace: { ...workspace, base: failure.target },
     batch,
@@ -2698,12 +2700,22 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
       onProgress: ctx.onProgress,
     });
   const target = await fetchIssueTarget(workspace.checkout, destination, invoke);
+  await ensureBatchTip(workspace, destination.remote, batch, invoke);
   await fetchImportedContributions(workspace, destination, batch, invoke);
   const { head, conflict } = projectBatchHead(workspace.checkout, batch, target);
   if (conflict) ctx.onProgress(conflict + '\n', true);
   ctx.signal.throwIfAborted();
   mkdirSync(join(checkout, '..'), { recursive: true });
   git(workspace.checkout, 'worktree', 'add', '-b', branch, checkout, head);
+}
+
+async function ensureBatchTip(workspace, remote, batch, invoke) {
+  if (!batch.tip || publicationCommitAvailable(workspace, batch.tip)) return;
+  const { branch } = batch.carriedFrom ?? batch;
+  const head = await fetchIssueTarget(workspace.checkout, { remote, branch }, invoke);
+  const missing = `The saved Boss batch revision ${batch.tip} is missing from ${branch}. Reconcile the integration branch before retrying Merge.`;
+  requireThat(publicationCommitAvailable(workspace, batch.tip), missing);
+  requireThat(includesCommit(workspace, head, batch.tip), missing);
 }
 
 async function fetchImportedContributions(workspace, destination, batch, invoke) {
@@ -2735,6 +2747,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
       onProgress: ctx.onProgress,
     });
   const state = {
+    invoke,
     connection,
     workflow,
     boss,
@@ -2903,6 +2916,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       nightRunId: ctx.attempt.nightRunId,
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
+      directMaster: directMaster(ctx.issue, ctx.flow),
       batchBranch: ctx.flow.bossContribution?.branch,
     };
     let preparedMerge;
@@ -3055,7 +3069,7 @@ async function reportBossMerge(service, boss, ctx, result, repository) {
   const target = await boss.store.get(boss.key);
   if (!target?.value.managed) return;
   const { issue, block, attempt } = ctx;
-  if (qualifiesForAutoRestart(target.value, result.result))
+  if (qualifiesForAutoRestart(result.result))
     queueBossRestart(service.autoRestart, { ...boss.scope, repository }, ctx, result.result);
   const params = new URLSearchParams({ issue: issue.id, block: block.id });
   await recordDeliveryMessage(boss.store, {
@@ -3066,9 +3080,8 @@ async function reportBossMerge(service, boss, ctx, result, repository) {
   });
 }
 
-function qualifiesForAutoRestart(target, { revision, mergeOrigin, batchDelivery }) {
-  if (mergeOrigin !== 'factory-confirmed' || !revision) return false;
-  return Boolean(batchDelivery || !usesBossBatches(target));
+function qualifiesForAutoRestart({ revision, mergeOrigin, batch }) {
+  return mergeOrigin === 'factory-confirmed' && revision && !batch;
 }
 
 function queueBossRestart(autoRestart, scope, ctx, { revision, pr, bossContributions = [] }) {

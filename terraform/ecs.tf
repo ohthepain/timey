@@ -36,12 +36,16 @@ resource "aws_cloudwatch_log_group" "app" {
   retention_in_days = var.environment == "production" ? 30 : 7
 }
 
+locals {
+  default_task_size = var.factory_enabled && var.environment == "staging" ? { cpu = 2048, memory = 4096 } : { cpu = 512, memory = 1024 }
+}
+
 resource "aws_ecs_task_definition" "app" {
   family                   = "${local.name_prefix}-app"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = var.ecs_cpu
-  memory                   = var.ecs_memory
+  cpu                      = coalesce(var.ecs_cpu, local.default_task_size.cpu)
+  memory                   = coalesce(var.ecs_memory, local.default_task_size.memory)
   execution_role_arn       = aws_iam_role.ecs_execution.arn
   task_role_arn            = aws_iam_role.ecs_task.arn
   runtime_platform {

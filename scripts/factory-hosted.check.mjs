@@ -667,3 +667,79 @@ test('drain cancels admission when work outlasts the wait', async () => {
     false
   );
 });
+
+function fargateRestart(t, scenario, ...args) {
+  const root = mkdtempSync(join(tmpdir(), 'factory-restart-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'session-manager-plugin'), '#!/bin/sh\necho 1.2\n', { mode: 0o755 });
+  writeFileSync(
+    join(root, 'aws'),
+    `#!/bin/sh
+echo "$*" >> "$LOG"
+task=old
+deployment=original
+desired=1
+if [ -f "$LOG.updated" ]; then
+  task=new
+  [ "$SCENARIO" = rollback ] || deployment=replacement
+fi
+[ "$SCENARIO" != parked ] || desired=0
+case "$1 $2" in
+  "ecs describe-services")
+    echo '{"services":[{"status":"ACTIVE","desiredCount":'$desired',"runningCount":1,"pendingCount":0,"taskDefinition":"td","deployments":[{"id":"'$deployment'","status":"PRIMARY","rolloutState":"COMPLETED"}]}]}' ;;
+  "ecs list-tasks") echo "$task" ;;
+  "ecs describe-tasks") echo '{"tasks":[{"taskArn":"'$task'","lastStatus":"RUNNING","taskDefinitionArn":"td"}]}' ;;
+  "ecs describe-task-definition") echo '{"taskDefinition":{"containerDefinitions":[{"environment":[{"name":"FACTORY_ENABLED","value":"1"}]}]}}' ;;
+  "ecs execute-command")
+    if [ "$SCENARIO" = busy ]; then echo "work still running"; else echo "drained $task"; fi ;;
+  "ecs update-service")
+    : > "$LOG.updated"
+    echo '{"service":{"deployments":[{"id":"replacement","status":"PRIMARY"}]}}' ;;
+  "ecs wait"|"dynamodb put-item"|"dynamodb delete-item") echo '{}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const log = join(root, 'calls');
+  const result = spawnSync(process.execPath, ['scripts/factory-rollout.mjs', 'restart', ...args], {
+    env: { PATH: root, LOG: log, SCENARIO: scenario },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.ifError(result.error);
+  return { ...result, calls: readFileSync(log, 'utf8') };
+}
+
+test('Fargate dry run inspects staging without locking, draining or replacing it', (t) => {
+  const result = fargateRestart(t, 'ready', '--dry-run');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.calls, /timey-staging-service/);
+  assert.doesNotMatch(result.calls, /dynamodb|execute-command|update-service/);
+});
+
+test('Fargate restart replaces the drained task without scaling or changing the image', (t) => {
+  const result = fargateRestart(t, 'ready');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.calls,
+    /dynamodb put-item.*factory-drain\.mjs.*ecs update-service.*--force-new-deployment.*ecs wait services-stable.*dynamodb delete-item/s
+  );
+  assert.doesNotMatch(result.calls, /--desired-count|--task-definition-arn|ecr |--cancel/);
+});
+
+test('Fargate restart leaves parked services stopped and cancels an unsuccessful drain', (t) => {
+  const parked = fargateRestart(t, 'parked');
+  assert.notEqual(parked.status, 0);
+  assert.doesNotMatch(parked.calls, /execute-command|update-service/);
+  const busy = fargateRestart(t, 'busy');
+  assert.notEqual(busy.status, 0);
+  assert.match(busy.calls, /--cancel.*dynamodb delete-item/s);
+  assert.doesNotMatch(busy.calls, /update-service/);
+});
+
+test('Fargate restart reports a stable but rolled-back deployment as a failure', (t) => {
+  const result = fargateRestart(t, 'rollback');
+  assert.notEqual(result.status, 0);
+  assert.match(result.calls, /ecs update-service.*dynamodb delete-item/s);
+});

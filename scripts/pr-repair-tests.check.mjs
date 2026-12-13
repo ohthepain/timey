@@ -49,6 +49,38 @@ void test('PR repair plans apply throughout their PR and stop applying after joi
   assert.equal(existsSync(join(root, 'fixed-ran')), true);
 });
 
+void test('a shared Flow runner edit only replays the browser records changed by the PR', (t) => {
+  const { root, git } = gitFixture(t, 'pr-repair-browser-');
+  const directory = '.github/pr-repair-tests';
+  const master = directory + '/boss-batch-43ced4a7-sequential-master.json';
+  const notes = directory + '/inbox-polish-browser-console.json';
+  const browser = 'scripts/flow-browser.mjs';
+  mkdirSync(join(root, 'scripts'));
+  plan(root, [{ name: 'Legacy notes', command: ['node', browser, '--local-notes'] }]);
+  mkdirSync(join(root, directory));
+  for (const path of [master, notes]) {
+    writeFileSync(join(root, path), readFileSync(new URL('../' + path, import.meta.url)));
+  }
+  writeFileSync(join(root, browser), '');
+  git('add', '.');
+  git('commit', '-qm', 'Save historical browser repairs');
+  const base = git('rev-parse', 'HEAD');
+  const replay = () => {
+    git('add', '.');
+    git('commit', '-qm', 'Update browser fixture');
+    const result = spawnSync(process.execPath, [runner, '--base', base], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split('\n').filter((line) => line.startsWith('PASS PR repair:'));
+  };
+
+  writeFileSync(join(root, browser), 'console.log(process.argv.slice(2));\n');
+  assert.deepEqual(replay(), []);
+  const repair = JSON.parse(readFileSync(join(root, master), 'utf8'));
+  repair.name = 'GitHub issue folders review linked selections before the sequential master checks its child order';
+  writeFileSync(join(root, master), JSON.stringify(repair));
+  assert.deepEqual(replay(), ['PASS PR repair: ' + repair.name]);
+});
+
 void test('early CI replays unchanged repair records when a committed test title changes', (t) => {
   const { root, git } = gitFixture(t, 'pr-repair-early-');
   const records = '.github/pr-repair-tests';

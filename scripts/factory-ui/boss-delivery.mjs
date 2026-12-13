@@ -8,6 +8,8 @@ import {
   batchForIssue,
   bossBatchTarget,
   carryDrainedBatches,
+  clearPendingBatchAssignment,
+  contributionEntry,
   contributionOrigin,
   deferredContribution,
   existingContributionBatch,
@@ -37,7 +39,7 @@ const requireHolder = (target, attempt) =>
     'This Merge attempt no longer owns its admission.'
   );
 
-function queueEntry(target, issue, attempt, queuedAt, publishedAt, batchFinal) {
+function queueEntry(target, { issueId: issue, attempt, publishedAt, batchFinal }, queuedAt) {
   const entry = target.queue.find((item) => item.issue === issue);
   if (entry) return updateQueueEntry(target, entry, attempt, publishedAt);
   const created = { issue, attempt, state: 'waiting', queuedAt };
@@ -63,14 +65,13 @@ function orderQueue(target) {
   target.queue.sort((a, b) => (a.publishedAt ?? a.queuedAt).localeCompare(b.publishedAt ?? b.queuedAt));
 }
 
-function isNext(target, entry, attempt, now, runs) {
+function isNext(target, entry, now, runs) {
   return [
     !target.active.length,
     usesBossBatches(target) || !target.cutoff,
     !target.hold,
     usesBossBatches(target) || !tooLateForDelivery(target, now),
     Object.keys(target.writes).length === 0,
-    entry.attempt === attempt,
     target.queue.find((item) => eligibleWaiting(target, item, runs)) === entry,
   ].every(Boolean);
 }
@@ -87,16 +88,32 @@ function waitsForFinalSlot(target, { issue, batchFinal }, runs) {
 }
 
 function admitManaged(target, request, now, requestId, runs) {
-  const { issueId: issue, attempt, publishedAt, batchFinal } = request;
+  const { attempt } = request;
   const batching = usesBossBatches(target);
   if (batching) noteBatchCutoff(target, now);
   else updateCutoff(target, now);
-  const entry = queueEntry(target, issue, attempt, now, publishedAt, batchFinal);
-  if (entry.attempt === attempt) entry.requestId = requestId;
-  if (!isNext(target, entry, attempt, now, runs)) return false;
+  const entry = queueEntry(target, request, now);
+  if (entry.attempt !== attempt) return false;
+  entry.requestId = requestId;
+  routeMaster(target, entry, request);
+  if (!isNext(target, entry, now, runs)) return false;
   assignAdmissionBatch(target, entry, now, batching);
   startDelivery(target, entry, attempt, now);
   return true;
+}
+
+function routeMaster(target, entry, request) {
+  delete entry.directMaster;
+  if (!request.directMaster) return;
+  const manual = manualBatchForIssue(target, entry.issue);
+  if (retainsBatchRoute(target, entry, manual)) return;
+  if (manual) clearPendingBatchAssignment(manual, entry.issue);
+  delete entry.batch;
+  entry.directMaster = true;
+}
+
+function retainsBatchRoute(target, entry, manual) {
+  return batchForIssue(target, entry.issue) || (entry.batch && entry.batch !== manual?.id);
 }
 
 function startDelivery(target, entry, attempt, now) {
@@ -115,7 +132,7 @@ function updateCutoff(target, now) {
 }
 
 function assignAdmissionBatch(target, entry, now, batching) {
-  if (batching && !entry.batchFinal) assignBatch(target, entry, now);
+  if (batching && contributionEntry(entry)) assignBatch(target, entry, now);
 }
 
 function retainDeliveryTime(target, elapsedMs) {
@@ -300,7 +317,7 @@ function holderPreparationBasis(holder, batchBranch) {
 }
 
 function preparesInBatch(target, entry, branch) {
-  return !entry.batchFinal && existingContributionBatch(target, entry.issue)?.branch === branch;
+  return contributionEntry(entry) && existingContributionBatch(target, entry.issue)?.branch === branch;
 }
 
 function openForBossWait(target) {

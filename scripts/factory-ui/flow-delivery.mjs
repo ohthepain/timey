@@ -13,7 +13,7 @@ import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs'
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
-import { contributionOrigin } from './boss-batches.mjs';
+import { bossBatchTarget, contributionOrigin, directMaster } from './boss-batches.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
 import { groupChildren, singleRunMaster } from './issue-group.mjs';
@@ -195,7 +195,7 @@ function publicationBlocker(pr, identity, target, draft = false) {
   return null;
 }
 
-function publicationCommitAvailable(workspace, revision) {
+export function publicationCommitAvailable(workspace, revision) {
   try {
     git(workspace.checkout, 'cat-file', '-e', revision + '^{commit}');
     return true;
@@ -260,6 +260,21 @@ function requireStackPublication(ctx, candidate, pr, draft) {
   requireStackedProof(ctx.issue, ctx.flow, candidate.head);
 }
 
+function publicationBody({ issue, flow }, target) {
+  const { fields, wording } = activeGroupRequest(issue, flow);
+  const { goal, requestedProof } = fields ?? {};
+  const body = [
+    ['Goal', goal],
+    ['Requested proof', requestedProof],
+    ['Original wording', wording],
+  ]
+    .filter(([, value]) => value?.trim())
+    .map(([label, value]) => `## ${label}\n\n${value}`)
+    .join('\n\n');
+  if (target === bossBatchTarget && directMaster(issue, flow)) return '<!-- timey:direct-master -->\n\n' + body;
+  return body;
+}
+
 export async function prepareFlowPublication(service, ctx, workspace, options = {}) {
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const connection = publicationConnection(ctx, options);
@@ -307,19 +322,8 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     if (git(workspace.checkout, 'diff', '--name-only', base, candidate.head, '--', ...queueReportPaths()))
       return blocked('Shared issue report changes require a separate queue PR.');
   }
-  const { fields, wording } = activeGroupRequest(ctx.issue, ctx.flow);
-  const { goal, requestedProof } = fields ?? {};
   const title = ctx.issue.title;
-  const body = pr
-    ? undefined
-    : [
-        ['Goal', goal],
-        ['Requested proof', requestedProof],
-        ['Original wording', wording],
-      ]
-        .filter(([, value]) => value?.trim())
-        .map(([label, value]) => `## ${label}\n\n${value}`)
-        .join('\n\n');
+  const body = pr ? undefined : publicationBody(ctx, target);
   const previousHead = pr?.head.sha ?? branches.get(workspace.branch);
   const changes = {
     branch: workspace.branch,

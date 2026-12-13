@@ -1440,7 +1440,9 @@ contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
-Drag an issue from the sidebar onto an open Boss batch to assign it. Pending
+Masters publish and merge directly into their destination. Factory excludes
+them from new Boss batch assignments. Drag an eligible issue from the sidebar
+onto an open Boss batch to assign it. Pending
 assignments appear under **Assigned issues**. Use the trash button next to a
 member and confirm to remove it from the batch. Factory keeps the issue,
 its progress, and its contribution evidence. A previously integrated issue
