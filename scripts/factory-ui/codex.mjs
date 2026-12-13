@@ -344,9 +344,15 @@ export class CodexConnection {
         turnRejected: true,
       });
   }
-  async verifyTurnAuthentication() {
+  authenticatedStart(turn, request) {
     this.assertAuthenticationCurrent();
-    await this.authentication?.verify?.((method, params) => this.call(method, params));
+    const dispatch = () => {
+      turn.guard?.assert();
+      this.requireTurnAdmission?.();
+      return request();
+    };
+    const verification = this.authentication?.verify?.((method, params) => this.call(method, params));
+    return verification ? verification.then(dispatch) : dispatch();
   }
   turnModel(settings, threadId, root) {
     return (
@@ -401,10 +407,7 @@ export class CodexConnection {
       for (let attempt = 0; ; attempt++) {
         try {
           assertProviderActive(root, 'codex');
-          await this.verifyTurnAuthentication();
-          turn.guard?.assert();
-          this.requireTurnAdmission?.();
-          turn.started = request();
+          turn.started = this.authenticatedStart(turn, request);
           started = await turn.started;
           break;
         } catch (error) {

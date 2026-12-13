@@ -574,9 +574,12 @@
         .join('');
       view.render(byId('discuss-queue'), html, 'discuss-queue:' + selectedId);
     }
+    function connectionName(entry) {
+      return window.factoryConnectionLabel?.(entry.executionConnection) || '';
+    }
     function queuedEntry(entry, active) {
       const { model = '', effort = '' } = entry.settings || {};
-      return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)} ${window.factoryConnectionLabel(entry.executionConnection)}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
+      return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)} ${escape(connectionName(entry))}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
     }
     function renderAttachments() {
       view.render(
@@ -650,7 +653,7 @@
       }
     }
     function labelConnection(current, active) {
-      const label = window.factoryConnectionLabel?.(current.executionConnection);
+      const label = connectionName(current);
       connectionLabel.textContent = label ? (active ? 'Running on ' : 'Continue on ') + label : '';
       connectionLabel.hidden = !label;
     }

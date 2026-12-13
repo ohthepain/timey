@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "name": "Boss batch chat, provider setup and queue archival regressions",
+  "source": {
+    "attemptId": "d4d4d191-6d43-4e1f-9101-88ccd33a5d36",
+    "checkout": "708d6e6e93ceffa8af94025bfaaa7f84e2de9e1f",
+    "tree": "1bb941d008ccb3cb8babefd3de4292d3c3b095c5"
+  },
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=native Stop awaits|grilling skill is sent|Discuss keeps an edited|the project key check requires|direct archive atomically|atomic archive|a lost atomic acknowledgment|archive resumes after interruption|a status checkpoint and claim|a changed selected report|a direct investigation archive",
+    "scripts/factory-chat.check.mjs",
+    "scripts/factory-discussion.check.mjs",
+    "scripts/interface-state.check.mjs",
+    "scripts/provider-setup.check.mjs",
+    "scripts/shared-issue-atomic-archive.check.mjs"
+  ],
+  "expectedTests": [
+    "native Stop awaits the original start, targets its exact turn and ignores a completed/replaced turn",
+    "grilling skill is sent as native skill input, not a substitute interview prompt",
+    "Discuss keeps an edited draft when a paused chat loses its queued message",
+    "the project key check requires a completed model turn even when ordinary Codex work uses sign-in",
+    "direct archive atomically publishes and forgets only its local claim",
+    "atomic archive rejects a replaced claim without publishing the removal",
+    "atomic archive preserves a replacement remote claim created after publication",
+    "a lost atomic acknowledgment uses normal claim reconciliation",
+    "atomic archive retries an unrelated target change without releasing the claim early",
+    "archive resumes after interruption before local cleanup using the persisted acknowledgment",
+    "a status checkpoint and claim release leave source HEAD, index, and dirty work unchanged",
+    "a changed selected report rejects publication and retains its claim",
+    "a direct investigation archive removes its open report atomically without closure"
+  ]
+}
