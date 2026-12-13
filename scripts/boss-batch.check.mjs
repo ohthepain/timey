@@ -370,6 +370,7 @@ function mergeContext(
 
 function runMerge(f, world, pr, id, runs, setup) {
   const ctx = mergeContext(f, pr, id, setup);
+  if (setup?.group) ctx.issue.issue_group = setup.group;
   if (setup?.githubIssue) ctx.issue.github_issue = setup.githubIssue;
   const service = {
     root: f.root,
@@ -1370,6 +1371,38 @@ test('a confirmed final Boss PR completes Merge without rerunning the local suit
   assert.equal(delivery.tested, undefined);
   assert.equal((await f.boss.contribution(contribution.issue)).status, 'Delivered');
 });
+
+for (const mode of ['single', 'sequential', 'stacked']) {
+  test(`Boss merges a ${mode} master directly into number_2 under the delivery slot`, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const pr = pullRequest(f, world, 'master', 1, published[0]);
+    const group = { children: [{ id: 'child', title: 'Child', wording: 'Do the work' }] };
+    if (mode !== 'single') group[mode] = true;
+    const workResult = { focusedTests: [testCommand] };
+    if (mode === 'stacked')
+      workResult.stackedVerification = {
+        head: git(pr.checkout, 'rev-parse', 'HEAD'),
+        target: pr.base,
+        children: ['child'],
+      };
+    const requests = [];
+    world.onReady(async () => {
+      assert.equal((await current(f)).holder, 'master-merge');
+    });
+    const { result } = await runMerge(f, world, pr, 'master-merge', [], {
+      group,
+      workResult,
+      autoRestart: { enqueue: (request) => requests.push(request) },
+    });
+    assert.equal(result.revision, world.refs.get(target));
+    assert.equal(world.prs.get(pr.number).base.ref, target);
+    assert.deepEqual(world.retargeted, []);
+    assert.equal(await f.boss.contribution(pr.issue), undefined);
+    assert.equal((await current(f)).holder, null);
+    assert.equal(requests[0].revision, result.revision);
+  });
+}
 
 test('Auto-restart names the issue and exact revision of a confirmed direct Boss merge', async (t) => {
   const destination = 'dev';
@@ -4460,6 +4493,10 @@ test('GitHub workflow routing retains Verify on the final PR and on other target
   const gate = verify.jobs.test.steps.find(({ name }) => name === 'Require all suites to pass');
   assert.ok(gate, 'Verify needs a required suite gate.');
   assert.match(gate.env.BOSS_MERGE_REQUIRED, /!startsWith\(github\.head_ref, 'boss\/final\/'\)/);
+  const master = "startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->')";
+  assert.ok(verify.jobs.early.if.includes(master));
+  assert.ok(verify.jobs.terraform.if.includes(master));
+  assert.ok(gate.env.BOSS_MERGE_REQUIRED.includes('!' + master));
   assert.match(gate.run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
 });
 
@@ -6293,6 +6330,71 @@ test('preparing a deferred Boss contribution preserves its original delivery and
       replacement: next.issue,
     })
   );
+});
+
+async function waitingBatch(t) {
+  const f = await fixture(t);
+  const { root } = f;
+  const base = git(root, 'rev-parse', 'HEAD');
+  const batch = generateBatch('waiting', { base, included: {} });
+  const checkout = join(root, '.issues', batch.issue);
+  git(root, 'worktree', 'add', '-b', batch.branch, checkout, base);
+  const remote = join(root, '.issues', 'other-runner');
+  git(root, 'clone', '--no-local', '--branch', batch.branch, root, remote);
+  git(remote, 'config', 'user.name', 'Second runner');
+  git(remote, 'config', 'user.email', 'second@example.invalid');
+  batch.tip = addChange(remote, 'late.txt');
+  const advanced = addChange(remote, 'after-sealing.txt');
+  batch.included.late = { pr: 1, head: batch.tip, revision: batch.tip };
+  await f.boss.update((record) => {
+    record.batches = [batch];
+  });
+  const world = repositoryWorld(root);
+  world.refs.set(batch.branch, advanced);
+  const execute = world.execute;
+  world.execute = (input) => {
+    const { cwd, args } = input;
+    if (args[0] === 'fetch' && args.at(-1).startsWith('+refs/heads/' + batch.branch + ':'))
+      return git(cwd, 'fetch', '--no-tags', remote, args.at(-1));
+    return execute(input);
+  };
+  assert.throws(() => git(checkout, 'cat-file', '-e', batch.tip));
+  return { f, world, batch, base, checkout };
+}
+
+test('resumed final Merge fetches a missing sealed contribution before isolating a failure', async (t) => {
+  const { f, world, batch, base, checkout } = await waitingBatch(t);
+  const branch = batchFinalBranch(batch.id);
+  git(checkout, 'switch', '-c', branch);
+  addChange(checkout, 'late.txt');
+  git(checkout, 'commit', '--amend', '-m', 'Prepare isolated Boss batch ' + batch.id);
+  const prepared = git(checkout, 'rev-parse', 'HEAD');
+  world.refs.set(branch, prepared);
+  await assert.rejects(
+    runMerge(f, world, { issue: batch.issue, checkout, base: prepared, branch }, 'resume', [], {
+      batch,
+      verifySuite: disposableSuite(() => true),
+      repair: () => ({}),
+    }),
+    /could not be isolated/
+  );
+  assert.equal(git(checkout, 'cat-file', '-t', batch.tip), 'commit');
+  assert.equal(world.refs.get(target), base);
+});
+
+test('final Merge fetches a sealed contribution that landed while the batch checkout waited', async (t) => {
+  const { f, world, batch, base, checkout } = await waitingBatch(t);
+  const { root } = f;
+  const { result } = await runMerge(
+    f,
+    world,
+    { issue: batch.issue, checkout, base, branch: batch.branch },
+    'waiting',
+    [],
+    { batch }
+  );
+  assert.equal(git(root, 'diff', '--name-only', base, result.revision), 'late.txt');
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), base);
 });
 
 test('Boss projects the exact edited membership while preserving the original Git contributions', async (t) => {

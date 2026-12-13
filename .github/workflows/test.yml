@@ -22,7 +22,8 @@ jobs:
     if: >-
       ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
           vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
-          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') }}
+          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
+          startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
     name: Early checks
     runs-on: ubuntu-latest
     outputs:
@@ -169,7 +170,7 @@ jobs:
       - name: Require all suites to pass
         if: always()
         env:
-          BOSS_MERGE_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'number_2' && vars.BOSS_BATCH_APP_LOGIN != '' && github.event.pull_request.user.login == vars.BOSS_BATCH_APP_LOGIN && !startsWith(github.head_ref, 'boss/batch/') && !startsWith(github.head_ref, 'boss/final/') }}
+          BOSS_MERGE_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'number_2' && vars.BOSS_BATCH_APP_LOGIN != '' && github.event.pull_request.user.login == vars.BOSS_BATCH_APP_LOGIN && !startsWith(github.head_ref, 'boss/batch/') && !startsWith(github.head_ref, 'boss/final/') && !startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
           SUITES: ${{ toJSON(needs) }}
         run: |
           node --input-type=module <<'JS'
@@ -243,7 +244,8 @@ jobs:
     if: >-
       ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
           vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
-          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') }}
+          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
+          startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
     name: Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15

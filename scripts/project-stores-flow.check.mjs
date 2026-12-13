@@ -154,6 +154,42 @@ test('saving Your words after a Request definition refresh admits clarification 
   assert.equal(request.attempts.at(-1)?.status, 'completed');
 });
 
+test('a managed master starts Work on the delivery target and keeps its own Publish block', async (t) => {
+  const f = await fixture(t);
+  const id = '20261122-master';
+  const repository = 'fixture/timey';
+  const branch = 'number_2';
+  const report = `---\nid: ${id}\ntitle: Master\nstate: backlog\nissue_group:\n  children:\n    - id: ${f.id}\n      wording: Understand storage\n---\n\n## Original request\n\nUnderstand storage.\n`;
+  const flow = newFlow(
+    { id, title: 'Master', content: report, request_type: 'feature' },
+    { remote: 'origin', branch, base: null }
+  );
+  flow.destination = { branch };
+  flow.executionSettings = { values: { branch }, sources: {}, basis: 'fixture' };
+  requestBlock(flow).data.fields = { type: 'feature', goal: 'Implement fixture' };
+  await f.project.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-master' });
+  await f.project.refresh();
+  writeFileSync(
+    join(f.root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
+  );
+  const boss = new BossDelivery(f.project.coordination, repository, branch);
+  await boss.enable();
+  const issue = f.flows.selected(id);
+  const saved = f.flows.read(issue);
+  await f.flows.action(
+    { action: 'start', issueId: id, blockId: 'work', revision: saved.revision },
+    { storesReady: true }
+  );
+  await f.flows.active.get(id)?.task;
+  const current = f.flows.read(issue);
+  const attempt = current.blocks.find(({ kind }) => kind === 'work').attempts.at(-1);
+  assert.equal(attempt.status, 'completed', attempt.summary);
+  assert.equal(current.bossContribution, undefined);
+  assert.equal(await boss.contribution(id), undefined);
+  assert.ok(f.flows.visibleFlow(current).blocks.some(({ kind }) => kind === 'publish'));
+});
+
 test('managed first Work receives its durable Boss batch and fetched commit before checkout creation', async (t) => {
   const entered = Promise.withResolvers();
   const f = await fixture(t, async (context) => {
