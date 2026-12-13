@@ -205,6 +205,8 @@
     <link rel="stylesheet" href="/github-calls.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/diagnostics.css" data-issue-secondary-style />
     <script src="/diagnostics-ui.js" defer></script>
+    <!-- operator-connection -->
+    <script src="/openai-connection-ui.js" defer></script>
     <script src="/provider-settings-ui.js" defer></script>
     <script src="/project-asset-storage-ui.js" defer></script>
     <script src="/project-settings-ui.js" defer></script>
@@ -359,6 +361,15 @@
         <circle cx="11" cy="12.5" r="3.5" />
       </symbol>
     </svg>
+    <dialog id="openai-dialog" aria-labelledby="openai-title">
+      <h2 id="openai-title"></h2>
+      <div id="openai-options"></div>
+      <p role="status" id="openai-message"></p>
+      <div class="openai-actions">
+        <button type="button" data-openai-action="cancel">Cancel</button>
+        <button type="button" data-openai-action="save">Save settings</button>
+      </div>
+    </dialog>
     <header class="factory-header" aria-label="Factory">
       <div class="project-header">
         <a class="brand" href="/" aria-label="Project home">
@@ -489,6 +500,14 @@
         </a>
       </div>
       <div class="project-header-settings">
+        <div id="openai-header" hidden>
+          <div class="openai-segments" role="group" aria-label="Codex execution machine">
+            <button type="button" data-openai-machine="local" aria-pressed="false">Local</button>
+            <button type="button" data-openai-machine="remote" aria-pressed="false">Remote</button>
+          </div>
+          <button type="button" id="openai-settings" aria-haspopup="dialog">OpenAI settings ▾ · <span></span></button>
+          <small id="openai-health" role="status"></small>
+        </div>
         <!-- factory-revision -->
         <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
           <svg

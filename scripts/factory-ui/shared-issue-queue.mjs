@@ -208,7 +208,7 @@ export function createSharedIssueQueue(service, options = {}) {
       'Publish or reconcile the pending issue update before starting.'
     );
   }
-  function acquire(issue, allowDraft = false, restoring = false, storageAction, flowBlock) {
+  function acquire(issue, allowDraft = false, restoring = false, storageAction, flowBlock, attempt) {
     return acquireTarget(issue, () => publication.readTarget(issue.id), {
       allowDraft,
       restoring,
@@ -223,7 +223,7 @@ export function createSharedIssueQueue(service, options = {}) {
       restoring ? initial.report === null : initialReportMatches(issue, initial, allowDraft),
       'The shared issue changed or is unpublished. Refresh the shared queue before starting.'
     );
-    const claim = claims.acquire(issue.id);
+    const claim = claims.acquire(issue.id, attempt);
     remoteClaims.set(issue.id, claim);
     let current;
     try {
@@ -295,16 +295,16 @@ export function createSharedIssueQueue(service, options = {}) {
     const pending = receipt(id);
     if (pending && pending.status === 'claimed' && pending.flowBlock === blockId) return pending;
   }
-  function acquireFlowBlock(issue, blockId, continuing) {
+  function acquireFlowBlock(issue, blockId, continuing, attempt) {
     const pending = continuing ? flowBlockReceipt(issue.id, blockId) : undefined;
-    if (!pending) return acquire(issue, false, false, undefined, blockId).claim;
+    if (!pending) return acquire(issue, false, false, undefined, blockId, attempt).claim;
     const claim = claims.verifyOwn(issue.id);
     if (claim) {
       requireThat(claim.oid === pending.claim.oid, 'The interrupted shared issue claim changed.');
       return claim;
     }
     reconcileReleasedFlowClaim(issue.id, pending);
-    return acquire(issue, false, false, undefined, blockId).claim;
+    return acquire(issue, false, false, undefined, blockId, attempt).claim;
   }
   function reconcileReleasedFlowClaim(id, pending) {
     const local = claims.own(id);

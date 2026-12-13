@@ -1,3 +1,5 @@
+import { recoverDeviceTurn } from './device-turn.mjs';
+import { requireConnectionOwner } from './openai-operator.mjs';
 import { CodexConnection } from './codex.mjs';
 import { selectedWorkerTurn } from './worker-turn.mjs';
 import { requireThat } from './common.mjs';
@@ -19,24 +21,36 @@ export function parseWorkerResult(text) {
   return result;
 }
 
+function workerTurnId(run) {
+  return (
+    run.completedTurnId ||
+    [...(run.events || [])]
+      .reverse()
+      .map((e) => e.params?.turnId || e.params?.turn?.id)
+      .find(Boolean)
+  );
+}
+
 // Recovery observes the original assignment; it never starts implementation.
 export async function recoverWorkerText(service, run, error, options = {}) {
   if (!/invalid protocol data|disconnected|(?:turn\/start|initialize) did not respond/i.test(error.message))
     throw error;
   requireThat(run.kind === 'worker' && run.threadId, error.message);
-  const turnId =
-    run.completedTurnId ||
-    [...(run.events || [])]
-      .reverse()
-      .map((e) => e.params?.turnId || e.params?.turn?.id)
-      .find(Boolean);
+  requireConnectionOwner(run.executionConnection);
+  if (run.threadId.startsWith('device-')) return recoveredDeviceResult(service, run);
+  const turnId = workerTurnId(run);
   requireThat(
     turnId,
     'Cannot identify the interrupted assignment turn. Reconcile its saved chat; no replacement was started.'
   );
   const cli =
     options.connection ||
-    new CodexConnection({ root: service.root, command: service.codex.command, args: service.codex.args });
+    new CodexConnection({
+      root: service.root,
+      profile: run.executionConnection,
+      command: service.codex.command,
+      args: service.codex.args,
+    });
   const deadline = Date.now() + (options.waitMs ?? 900000);
   service.store.update(run, {
     summary: 'Connection lost. Checking the original worker turn; no replacement is being started.',
@@ -85,4 +99,17 @@ export async function readWorkerResult(service, run, text) {
     });
     throw Error('Invalid worker result. Review the retained output and retry manually. ' + error.message);
   }
+}
+
+function recoveredDeviceResult(service, run) {
+  const terminal = recoverDeviceTurn(
+    service.root,
+    run.threadId,
+    run.executionConnection,
+    run.checkout,
+    run.deviceAttemptId
+  );
+  requireThat(terminal.status === 'completed', 'The paired worker did not complete its turn.');
+  service.store.update(run, { completedTurnId: terminal.turnId, recoveredTurnId: terminal.turnId });
+  return { text: terminal.output };
 }

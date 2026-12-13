@@ -155,6 +155,7 @@ export function conversationPage(service, queue, issue, before = '') {
     hasSavedRetro: timeline.some((message) => message.kind === 'retro-result'),
     cursor: messages[0]?.id,
     status: state.status,
+    executionConnection: state.executionConnection,
     sharedToolsUnavailable: state.sharedToolsUnavailable,
     responseId: service.issueChats?.active.get(issue.id)?.messageId || null,
     ...liveConversation(service, queue, issue),

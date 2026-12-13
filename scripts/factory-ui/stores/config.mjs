@@ -133,7 +133,7 @@ function defaultFileStore(root) {
   }
 }
 
-function repositoryIdentity(root) {
+export function repositoryIdentity(root) {
   try {
     const remote = execFileSync('git', ['-C', root, 'remote', 'get-url', 'origin'], {
       encoding: 'utf8',

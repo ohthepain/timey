@@ -1212,7 +1212,8 @@ last failed CI jobs observed during repair, and retained PR repair records.
 Changes to Boss startup, Run admission, or Flow server controls select the
 retained Pause and Restart outage check. It requires both local controls to
 remain available without any Coordination store reads or writes during startup
-and local control requests.
+and local control requests. The Merge fixture changes Boss startup and records
+the outage check failing before the first push and passing on the repaired revision.
 Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.
@@ -1372,8 +1373,8 @@ Register flags as quoted keys in the `flowBrowserScenarioNames` object. Factory
 reads that declaration and the quoted flags in the candidate's
 `flowBrowserCiParts = new Set([...])` during Work and publication validation.
 An optional ordered Work replay comparison must support the same command. If
-its revision lacks a scenario or CI-part flag, Work records the reason it
-cannot compare the runs and retains the candidate replay with its actual outcome.
+its revision lacks a scenario or CI-part flag, the Work summary names the
+comparison revision and the missing flags. Work retains the candidate replay with its actual outcome.
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
@@ -1799,6 +1800,11 @@ declared workspaces. If dependencies are missing or stale, it runs
 `pnpm install --frozen-lockfile`, then checks the installation again before
 running verification. The block records the install output and stops if setup
 fails.
+
+Before a final Boss batch merges a fetched target, Merge runs the worktree’s
+`node_modules/.bin/vp fmt --help` to check the staged formatter. A failed probe
+triggers the frozen install and a second probe. If setup fails, Merge retains
+the installation log and stops before Git starts the merge.
 
 When a fetched target changes the lockfile during a Boss contribution or final
 batch Merge, the pre-merge hook can reject the staged merge because the installed
@@ -2590,7 +2596,8 @@ logs and receipts, and the original and resumed attempts. The exporter checks
 for one linked repair issue and one PR on its branch, including closed PRs. It
 checks that the Work retry retained its original issue and PR, that Work and
 Merge each resumed their saved block once, and that the failed replacement
-receipt belongs to the blocked recovery's restart job. Keep the PID notes with
+receipt belongs to the blocked recovery's restart job. Verification also requires
+nonempty supervisor and replacement startup logs for that job. Keep the PID notes with
 the export to show the interruption between the two Work captures.
 
 Boss batch reports follow each contribution's final receipt back to the recorded

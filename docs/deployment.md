@@ -86,7 +86,7 @@ The task runs two processes. Timey listens on port 3000 as the `node` user. Fact
 
 The workspace is an encrypted General Purpose EFS access point mounted at `/var/factory/workspace`. Factory holds an exclusive lock there for the life of the process. The project clone, worktrees, `.issues`, and the Codex home live on that volume. Scratch and package caches stay on task storage. The installed Factory source and the image revision stay under `/opt/factory` and `/app`, separate from the clone. With Factory enabled, the image clones `factory-image/source.bundle`, which `scripts/deploy.sh` creates from the deploy checkout's branches, tags, and history. A shallow checkout is fetched from origin before that bundle is written. A depth-1 bundle leaves each commit's parent out of the pack, `git bundle verify` still calls the history complete, and the image `git clone` then fails while walking that parent.
 
-The load balancer authenticates the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
+The load balancer authenticates browser requests to the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
 
 A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image and drains the running task through ECS Exec before promoting the environment tag. If an active service has no task to drain, the rollout can promote the image once it confirms the task is still absent. A service with desired count 0 stays parked. The rollout restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
 
@@ -162,6 +162,24 @@ Roll back by putting the saved image digest back on the environment tag and forc
 
 The checked-in task size remains 0.5 vCPU and 1 GiB, with one Factory run slot. Raise memory to 2 GiB before raising CPU if a staging Work run shows memory pressure. This checkout has not run that staging task, so CPU, memory, restarts, and hours are not measured yet. The new monthly cost in `eu-central-1` is the Fargate difference for the chosen size and running hours, plus EFS storage and throughput, CloudWatch logs, data transfer, and Codex usage. Price the Fargate and EFS portions from the current regional rates after the first staging week and attach that estimate to the production decision. Keep the existing staging shutdown schedule; it now drains Factory first.
 
+### Pair a Codex runner
+
+Set `factory_device_listener_priority` to an unused HTTPS listener priority before the Factory browser rule. The staging example uses 310 for Factory, 300 for the app and 290 for MCP. Check the shared listener before selecting a free priority such as 309. The device rule forwards only `POST /factory-device`. Factory checks the single-use pairing code or the registered device signature there. Browser pairing, settings and all other browser operations continue through OIDC. Operator removal takes effect on device requests when the running task loads the updated allowlist.
+
+In the hosted Factory header, choose **Local**, then **Connect this machine**. On the computer with the matching repository and Codex CLI, run the following command and enter the short-lived code at the prompt.
+
+```sh
+node scripts/factory-device.mjs pair https://factory.example.org /path/to/project
+```
+
+Check the operator, repository, local checkout and device fingerprint before approving on each end. Then run the paired computer's outbound client.
+
+```sh
+node scripts/factory-device.mjs run https://factory.example.org /path/to/project
+```
+
+The client keeps the device key in its user's private state directory. Use **Disconnect** in the paired browser to revoke the binding. A different browser must pair separately. The device endpoint accepts signed Factory operations and keeps Codex stdio on the paired computer.
+
 ## CI and releases
 
 The Verify workflow runs the existing test suites, then checks Terraform formatting and validation, shell syntax, and the database provisioning script against a disposable PostgreSQL 18 container. Pull request jobs do not need AWS credentials.
@@ -226,3 +244,21 @@ response. Query `issues_list` with the issue ID to get the current revision,
 report basis, and closure reasons. Use `issue_status` for on-demand execution
 state. Factory still owns decisions such as approvals and exceptions for
 outstanding closure proof. MCP marks write tools for client confirmation.
+
+### Dedicated hosted ChatGPT execution
+
+The shared ECS deployment runs every Factory worker as Unix user 2000. It can use the project API key. Remote ChatGPT requires a separate Linux service for one OIDC subject and one project. Provision the service on a dedicated host or container with a private checkout, private storage, and its own mount and PID namespaces. Only that subject's work may be admitted to this service. Keep its queue and stores inaccessible to other operators' writers. A shared multi-operator queue needs separate execution services before it can offer Remote ChatGPT.
+
+Run the service as a dedicated non-root Unix account with a private home (mode 0700). Reserve that UID for the operator's service. Use a UID of at least 1000 distinct from the shared Factory UID 2000. Set the hosted OIDC allowlist to the exact subject. Route only the authenticated listener for that deployment to the service.
+
+Have the root service launcher create a private `/run/factory-codex-isolation` directory and write `binding.json` before dropping privileges. Both must be root-owned and writable only by root. The following fields bind the service to its deployment. Capture namespace identifiers with `readlink /proc/self/ns/pid` and `readlink /proc/self/ns/mnt` in the launcher before and after creating the service namespaces. Refresh the binding whenever the service recreates the namespaces.
+
+| Field                                        | Value                                              |
+| -------------------------------------------- | -------------------------------------------------- |
+| `uid`                                        | Numeric UID of this service                        |
+| `subject`, `projectId`                       | Sole allowed OIDC subject and Factory project ID   |
+| `checkout`, `origin`                         | Canonical project checkout and public HTTPS origin |
+| `parentPidNamespace`, `parentMountNamespace` | Namespace identifiers before isolation             |
+| `pidNamespace`, `mountNamespace`             | Namespace identifiers inside the dedicated service |
+
+Factory checks this binding before allowing device sign-in or opening a personal Codex session. An operator starts **Sign in with ChatGPT** and completes the one-time challenge at OpenAI. Codex stores the resulting login in the dedicated Unix home. Workspace policy must allow device-code sign-in.

@@ -241,3 +241,89 @@ its saved Factory mode and checks the queue on startup if Running. A local marke
 enables polling for saved Run requests. An interrupted attempt keeps its existing
 recovery requirements. A different runner's live claim continues to protect its
 issue. No capacity split or production limit is configured by default.
+
+### Hosted capacity acceptance fixture
+
+Use a disposable repository containing the candidate and its GitHub Actions
+workflows. Enable Actions, allow merge commits, and configure strict required
+status checks on the batch branch (`Batch contribution checks`) and the
+`number_2` Merge target (`Early checks`). Use the same repository and
+branch setup for guarded repair scenarios. The collector reads active GitHub
+rulesets, merged PRs and their Actions jobs using authenticated `gh`.
+
+Give two Fargate tasks the same clean checkout and access to a DynamoDB
+Coordination table. The fixture derives a separate store partition from a fresh
+UUID and the repository. Only that partition has capacity one. Put this JSON
+configuration outside the tracked checkout on both runners.
+
+```json
+{
+  "nonce": "REPLACE-WITH-FRESH-UUID",
+  "region": "eu-central-1",
+  "table": "fixture-coordination",
+  "repository": "OWNER/DISPOSABLE-REPO",
+  "batch": "boss/batch/FIXTURE",
+  "target": "number_2"
+}
+```
+
+1. Run `node scripts/boss-capacity-hosted-proof.mjs preflight CONFIG` to
+   verify both branch rules. Land a contribution on the protected batch and open
+   the final PR with human-first Merge. Set numeric `batchPr`, `finalPr` and
+   `checkpointJob` in CONFIG. Use a pending required Actions job ID from the
+   final PR. Check out its exact head on each task. Run `race CONFIG a` on
+   the first task and `race CONFIG b` on the second, concurrently. Each prints
+   the outcome for its role. Their runner records include the task ARNs and
+   checkout identities. The winning runner releases its slot while the GitHub job runs.
+2. After both processes exit, start a fresh process with `restart CONFIG ROLE`
+   for the winning role. It reconciles the interrupted reservation and checks
+   that the stopped request stayed withdrawn. Run `merge-order CONFIG a` to
+   exercise the Boss Merge queue separately.
+3. After the required jobs pass, approve the final candidate in Factory.
+   Set `mergeTiming` in CONFIG to the completed Merge attempt's timing JSON.
+4. Save stdout from `collect CONFIG a` as issue evidence. The collector checks
+   the contribution's ancestry, each landed tree, passing required jobs and
+   Factory's confirmation for the final PR head and target. Keep the fixture
+   partition until the evidence is archived. Use a new UUID for another run.
+
+### Hosted batch recovery scenario
+
+Run this scenario on a disposable GitHub repository using the Actions, merge
+commit and protected branch setup above. Require the aggregate Verify job
+`test` as well as `Early checks` on `number_2`. Apply the strict
+`Batch contribution checks` rule to `boss/batch/**`, including the receiving
+batch. Keep the fixture branches and Factory evidence through collection.
+
+1. Create a healthy contribution and a separate fault contribution in the
+   disposable project. For a reproducible fault, add a failing assertion in
+   an existing full-suite test in the fault contribution. Choose a test outside
+   both contributions' focused Work commands. Confirm both contribution PRs
+   pass their normal required checks and land on the same batch. Record the
+   branches as `batch` and `receiving` (the successor) in CONFIG, with
+   `repository` and `target` as in the capacity fixture. Run
+   `node scripts/boss-recovery-hosted-proof.mjs preflight CONFIG`.
+2. Run the normal final batch Merge. During guarded repair, have the fixture
+   worker return the failed assertion unchanged. Allow Boss to reproduce it on
+   the combined tree and isolate it by omission. Keep the repair index, failed
+   log, isolation decision, probe reports and the saved Boss batch record.
+   After the rebuilt batch passes Verify and lands, export that batch record
+   as the JSON file named by `batchRecord` in CONFIG.
+3. Prepare the deferred issue for a replacement PR on the protected receiving
+   batch. Leave the assertion failing on this first attempt. With the PR still
+   open, keep its published head based on the receiving tip so the failing
+   local revision matches the PR. Set numeric `replacementPr` and the path `failedReplacementReport`
+   to the failed receiving-candidate verification summary. Save stdout from
+   `node scripts/boss-recovery-hosted-proof.mjs held CONFIG` to the file
+   named by `held` in CONFIG. This records the open GitHub PR and target
+   alongside the failing check.
+4. Fix the assertion on that replacement and run Merge again. Keep the
+   receiving target stable throughout the checkpoint and rejoin. Wait for
+   the original failed check and the normal contribution checks to pass, then
+   allow the protected merge. Save the replacement Merge attempt's `result`
+   object at `replacementResult`, its attempt ID in `replacementAttempt`,
+   and the issue’s Coordination `evidence/<issue-id>` manifest value at
+   `replacementManifest`. From the Factory runner with the retained
+   evidence files, save stdout from
+   `node scripts/boss-recovery-hosted-proof.mjs collect CONFIG`. It includes
+   the triggering logs, repair history, PRs, required Actions job results,
+   checked and landed trees, and the original check on the receiving target.

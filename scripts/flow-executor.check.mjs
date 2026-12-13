@@ -13,6 +13,7 @@ import {
   retainCloseDeliveryRecord,
   retainProofAttachments,
 } from './factory-ui/close-delivery-record.mjs';
+import { observedFocusedPasses } from './factory-ui/flow-failed-test-replay.mjs';
 import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
@@ -1624,6 +1625,8 @@ function mergeFixture(
     onLookup,
     onMerge,
     onInspect,
+    readFocusedPasses,
+    readyChecks,
     github,
     mergeTree,
     mergeNow,
@@ -1653,6 +1656,7 @@ function mergeFixture(
     respond,
     mergeNow,
     ...(verifyWork && { verifyWork }),
+    readFocusedPasses,
     async mergeDelay(interval) {
       await onWait?.(advanceTarget, interval);
     },
@@ -1711,7 +1715,7 @@ function mergeFixture(
           head,
           merged,
           target: f.git('rev-parse', 'dev'),
-          checks: [
+          checks: readyChecks?.() ?? [
             {
               name: 'Verify',
               detailsUrl: 'https://github.com/test/fixture/actions/runs/90/job/91',
@@ -1721,7 +1725,7 @@ function mergeFixture(
         };
       },
       async inspect() {
-        return pullRequest();
+        return onInspect?.(pullRequest()) ?? pullRequest();
       },
       async merge(_number, head, { beforeMerge }) {
         await beforeMerge();
@@ -1830,6 +1834,207 @@ test('Merge focused replay recognizes each passing browser scenario by name', as
   assert.equal(replay.exit, 0);
 });
 
+const replayFlags = ['--project-navigation', '--project-investigate', '--inbox-flow', '--inbox-execution-status'];
+const replayCommand = ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', ...replayFlags];
+const replayTitles = [
+  'The shared Factory header keeps every project tab and relocated control usable',
+  'Investigate fills the workspace and restores the selected investigation after Discuss',
+  'Issue flow dates, statuses, folder ordering and block drag',
+  'Inbox and opened issue share execution and delivery status',
+];
+
+function verifyJob(job, conclusion) {
+  return {
+    name: 'Verify',
+    isRequired: true,
+    status: 'COMPLETED',
+    conclusion,
+    detailsUrl: 'https://github.com/test/fixture/actions/runs/90/job/' + job,
+  };
+}
+
+function failedVerify(job) {
+  return Object.assign(Error('Required Verify failed.'), {
+    code: 'ci-failure',
+    githubChecks: [{ name: job.name, url: job.detailsUrl }],
+    observedChecks: [job],
+  });
+}
+
+function recoveryGitHub(args, head, check) {
+  if (args[1].endsWith('/actions/runs/90')) return JSON.stringify({ head_sha: head, run_attempt: 1 });
+  if (args[1] === 'download' && check) {
+    const folder = args.at(-1);
+    writeFileSync(join(folder, 'browser.log'), 'The original CI browser check failed.\n');
+    writeFileSync(
+      join(folder, 'ci-summary.json'),
+      JSON.stringify({ checks: [{ ...check, exit: 1, log: 'browser.log' }] })
+    );
+    return '';
+  }
+  if (args[1] === 'download' || args[1] === 'rerun') throw Error('Unavailable for this original job.');
+  if (args[1] === 'view') return 'The original Verify job failed.';
+  return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+}
+
+function committedParser(f) {
+  const checkout = f.flow.workspace.checkout;
+  const scripts = join(checkout, 'scripts');
+  mkdirSync(join(scripts, 'factory-ui'), { recursive: true });
+  writeFileSync(
+    join(scripts, 'browser-scenario-policy.mjs'),
+    readFileSync(new URL('./browser-scenario-policy.mjs', import.meta.url))
+  );
+  writeFileSync(
+    join(scripts, 'factory-ui/flow-failed-test-replay.mjs'),
+    "import { stripVTControlCharacters } from 'node:util';\nexport " + observedFocusedPasses.toString()
+  );
+  f.git('-C', checkout, 'add', 'scripts');
+  f.git('-C', checkout, 'commit', '-qm', 'Recognize browser scenario passes in focused Merge replays');
+}
+
+function repairResult(result) {
+  const file = result.evidence.find(({ label }) => label === 'Merge repair index');
+  const round = JSON.parse(readFileSync(file.path)).attempts.at(-1);
+  return { round, outcome: JSON.parse(readFileSync(round.result.path)) };
+}
+
+async function unchangedBrowserFixture(t, variant) {
+  let round = 0;
+  let head;
+  const runs = [];
+  const f = mergeFixture(t, {
+    readFocusedPasses(output) {
+      return new Set(Array.from(output.matchAll(/^PASS (.+)$/gm), ([, name]) => name));
+    },
+    onReady(_pr, _branch, checkedHead) {
+      if (round < 2) {
+        head = checkedHead;
+        throw failedVerify(verifyJob('91', 'FAILURE'));
+      }
+    },
+    github: (args) =>
+      recoveryGitHub(
+        args,
+        head,
+        round === 1 && { name: 'browser', command: replayCommand, expectedCases: replayTitles }
+      ),
+    browser({ command, args, log }) {
+      assert.deepEqual([command, ...args], replayCommand);
+      runs.push(f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD'));
+      const titles = runs.length === 2 && variant === 'different order' ? [...replayTitles].reverse() : replayTitles;
+      writeFileSync(log, titles.map((name) => 'START ' + name + '\nPASS browser scenario: ' + name + '\n').join(''));
+      if (runs.length === 2 && variant === 'failed scenario')
+        throw Object.assign(Error('Scenario failed.'), { exitCode: 1 });
+    },
+  });
+  await f.run('understand');
+  const checkout = f.flow.workspace.checkout;
+  f.connection.turn = async () => {
+    round++;
+    if (round === 1) {
+      writeFileSync(join(checkout, 'source.txt'), 'First repair\n');
+      f.git('-C', checkout, 'commit', '-qam', 'First repair');
+    }
+    if (round === 2) committedParser(f);
+    if (round === 3 && variant === 'changed target') f.advanceTarget();
+    return 'Repair finished.';
+  };
+  return { f, checkout, runs };
+}
+
+for (const variant of ['passed', 'failed scenario', 'different order', 'changed target']) {
+  test('Merge unchanged candidate browser recheck: ' + variant, async (t) => {
+    const { f, checkout, runs } = await unchangedBrowserFixture(t, variant);
+    if (variant === 'passed') {
+      const result = await f.run('merge');
+      const { round, outcome } = repairResult(result);
+      assert.equal(round.round, 3);
+      assert.equal(outcome.status, 'rechecked');
+      assert.deepEqual(outcome.recheck.order, replayTitles);
+      assert.deepEqual(outcome.recheck.command, replayCommand);
+      assert.equal(outcome.recheck.identity.tree, f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'));
+      assert.equal(outcome.recheck.identity.target, f.git('rev-parse', 'dev'));
+      assert.equal(outcome.recheck.identity.head, runs[0]);
+      assert.equal(result.result.revision, 'actual-merge');
+      t.diagnostic(JSON.stringify(outcome.recheck));
+    } else {
+      await assert.rejects(
+        f.run('merge'),
+        variant === 'changed target' ? /comparison target changed/ : /corrected verifier replay failed/
+      );
+      assert.ok(!f.observations.some(({ operation }) => operation === 'merge'));
+    }
+    const candidate = f.git('-C', checkout, 'rev-parse', 'HEAD');
+    assert.deepEqual(runs, variant === 'changed target' ? [candidate] : [candidate, candidate]);
+    assert.equal(f.git('-C', checkout, 'status', '--porcelain'), '');
+  });
+}
+
+function unchangedCIFixture(t, variant) {
+  let repaired = false;
+  let original;
+  const failed = verifyJob('91', 'FAILURE');
+  const passed = verifyJob('92', 'SUCCESS');
+  const f = mergeFixture(t, {
+    onReady(_pr, _branch, head) {
+      original = head;
+      if (!repaired || variant === 'failed') throw failedVerify(failed);
+      if (variant === 'pending') throw Object.assign(Error('Required Verify pending'), { code: 'STRATEGY_PENDING' });
+    },
+    onInspect(pr) {
+      if (repaired && variant === 'changed head') return { ...pr, head: { ...pr.head, sha: 'f'.repeat(40) } };
+      if (repaired && variant === 'changed PR') return { ...pr, number: 10 };
+    },
+    readyChecks: () => [passed],
+    github: (args) => recoveryGitHub(args, original),
+  });
+  return {
+    f,
+    failed,
+    passed,
+    repair() {
+      repaired = true;
+      if (variant === 'dirty') writeFileSync(join(f.flow.workspace.checkout, 'source.txt'), 'Dirty repair checkout');
+      if (variant === 'changed target') f.advanceTarget();
+      return 'Checked the hosted rerun.';
+    },
+  };
+}
+
+for (const [variant, diagnostic] of [
+  ['passed'],
+  ['failed', /Verify failed/],
+  ['pending', /Verify pending/],
+  ['changed head', /different PR, head or target/],
+  ['changed PR', /linked PR source/],
+  ['changed target', /comparison target changed/],
+  ['dirty', /checkout changed/],
+]) {
+  test('Merge unchanged candidate required CI recheck: ' + variant, async (t) => {
+    const { f, repair, failed, passed } = unchangedCIFixture(t, variant);
+    await f.run('understand');
+    f.connection.turn = repair;
+    const head = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
+    if (diagnostic) {
+      await assert.rejects(f.run('merge'), diagnostic);
+      assert.ok(!f.observations.some(({ operation }) => operation === 'merge'));
+      return;
+    }
+    const result = await f.run('merge');
+    const { round, outcome } = repairResult(result);
+    assert.equal(round.failure.revision.commit, head);
+    assert.equal(outcome.recheck.identity.head, head);
+    assert.equal(outcome.recheck.identity.pr, 9);
+    assert.equal(outcome.recheck.identity.target, f.git('rev-parse', 'dev'));
+    assert.deepEqual(outcome.recheck.previous, [failed]);
+    assert.deepEqual(outcome.recheck.current, [passed]);
+    assert.equal(result.result.revision, 'actual-merge');
+    assert.equal(f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD'), head);
+    t.diagnostic(JSON.stringify(outcome.recheck));
+  });
+}
+
 test('Work saves valid single-scenario evidence submitted in orderedBrowserReplay', async (t) => {
   const f = fixture(t);
   const name = 'Project Discuss';
@@ -1883,6 +2088,9 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
       submit({ candidate: { ...candidate, tree: f.git('rev-parse', 'dev^{tree}') } }),
       /actual tree/
     );
+  });
+  await t.test('rejects inconsistent scenario and run outcomes', async () => {
+    await assert.rejects(submit({ results: [{ name, passed: false }] }), /record the registered scenario as passing/);
   });
   await t.test('rejects a failed single scenario', async () => {
     await assert.rejects(
@@ -1940,14 +2148,14 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   gitAt(checkout, 'add', 'scripts');
   gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
   const failed = identity(checkout);
-  function workReport(passed, comparison) {
+  function workReport(passed, comparison, replayCommand = command) {
     const { head, tree } = identity(checkout);
     const results = `.issues/replay-${head}.json`;
     writeFileSync(
       join(checkout, results),
       JSON.stringify({
         candidate: { revision: head, tree, clean: true },
-        command,
+        command: replayCommand,
         results: [
           { name: emitter, passed: true },
           { name: observer, passed },
@@ -1960,6 +2168,23 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
       '```flow-result\n' + JSON.stringify({ focusedTests, orderedBrowserReplay: { results, comparison } }) + '\n```'
     );
   }
+  f.connection.turn = async () => workReport(true, baselineResults);
+  const passing = await f.run('work');
+  const unavailable = `Comparison revision ${baseline.head} does not register --pinned-chat-composer.`;
+  assert.equal(passing.status, undefined);
+  assert.equal(passing.result.orderedBrowserReplay.exit, 0);
+  assert.deepEqual(passing.result.orderedBrowserReplay.candidate, failed);
+  assert.equal(passing.result.orderedBrowserReplay.comparisonUnavailable, unavailable);
+  assert.ok(passing.summary.includes(unavailable));
+
+  f.connection.turn = async () => workReport(true, baselineResults, [...command, '--unregistered']);
+  await assert.rejects(f.run('work'), /--unregistered/);
+  const mismatch = '.issues/replay-mismatch.json';
+  const baseRun = JSON.parse(readFileSync(join(checkout, baselineResults)));
+  writeFileSync(join(checkout, mismatch), JSON.stringify({ ...baseRun, command: command.slice(0, -1) }));
+  f.connection.turn = async () => workReport(true, mismatch);
+  await assert.rejects(f.run('work'), /same ordered replay command/);
+
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
   const replay = work.result.orderedBrowserReplay;
@@ -3632,9 +3857,10 @@ test('Merge blocks on the actual phase of a saved Work checkpoint replay', async
 
 test('Merge gates the candidate push on a saved repair check and then waits for required GitHub CI', async (t) => {
   const { inspectReadiness } = await import('./factory-ui/strategy-readiness.mjs');
-  const manifest = '.github/pr-repair-tests/factory-refresh-startup.json';
+  const manifest = '.github/pr-repair-tests/flow-controls-store-outage.json';
   const record = JSON.parse(readFileSync(new URL('../' + manifest, import.meta.url), 'utf8'));
   const candidates = [];
+  let firstReport;
   let repaired = false;
   let waiting = true;
   let boss;
@@ -3651,6 +3877,7 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
         ]
       );
       assert.deepEqual(f.observations, []);
+      if (!repaired) firstReport = join(dirname(dirname(log)), 'preflight.json');
       candidates.push(f.git('-C', cwd, 'rev-parse', 'HEAD'));
       writeFileSync(log, repaired ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');
       if (!repaired) throw Object.assign(Error('The focused check failed.'), { exitCode: 1 });
@@ -3685,6 +3912,10 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       if (f.observations.some(({ operation }) => operation === 'ready')) waiting = false;
     },
   });
+  mkdirSync(dirname(join(f.root, manifest)), { recursive: true });
+  writeFileSync(join(f.root, manifest), JSON.stringify(record));
+  f.git('add', manifest);
+  f.git('commit', '-qm', 'Retain the outage check');
   await f.run('understand');
   boss = await fixtureBoss(f);
   const { checkout } = f.flow.workspace;
@@ -3694,12 +3925,18 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
     f.git('-C', checkout, 'add', path);
     f.git('-C', checkout, 'commit', '-qm', 'Change ' + path);
   };
-  commit(manifest, JSON.stringify(record));
+  commit('scripts/factory-ui/boss-runtime.mjs', '// Boss startup changes.\n');
   f.advanceTarget();
   const turn = f.connection.turn.bind(f.connection);
   f.connection.turn = async (...args) => {
     await assertBossOwns(boss, f.issue.id);
-    assert.match(args[2], /Failed compatibility check/);
+    assert.ok(args[2].includes(record.name));
+    const failed = JSON.parse(readFileSync(firstReport));
+    assert.equal(failed.candidate.head, candidates[0]);
+    assert.deepEqual(
+      failed.checks.map(({ command, passed }) => [command, passed]),
+      [[record.command, false]]
+    );
     assert.deepEqual(f.observations, []);
     commit('source.txt', 'Repaired combined candidate.\n');
     repaired = true;
@@ -3724,6 +3961,15 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   assert.ok(
     f.observations.findIndex(({ operation }) => operation === 'push') <
       f.observations.findIndex(({ operation }) => operation === 'ready')
+  );
+  t.diagnostic(
+    JSON.stringify({
+      outage: record.name,
+      failed: JSON.parse(readFileSync(firstReport)).candidate,
+      pushesAtRepair: 0,
+      passed: report.candidate,
+      target: report.target,
+    })
   );
   assert.equal(waiting, false);
   assert.equal(f.observations.at(-1).operation, 'merge');
@@ -5405,6 +5651,8 @@ for (const retrieval of ['job API', 'run fallback']) {
     const direct = retrieval === 'job API';
     const assertion = 'AssertionError: expected 2, received 1';
     const formatted = '\x1b[31mAssertionError:\x1b[0m expected \x1b[1m2\x1b[0m, received 1';
+    const prefix = ('x'.repeat(1023) + '\n').repeat(8192);
+    const expected = prefix + assertion;
     const job = {
       id: 89,
       run_id: 77,
@@ -5439,7 +5687,7 @@ for (const retrieval of ['job API', 'run fallback']) {
               throw Error(
                 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway'
               );
-            return formatted;
+            return prefix + formatted;
           case 'download':
             throw Error('No verification artifact was uploaded.');
           case 'view':
@@ -5447,7 +5695,7 @@ for (const retrieval of ['job API', 'run fallback']) {
             assert.equal(args[2], '77');
             assert.equal(args[args.indexOf('--attempt') + 1], '2');
             assert.ok(args.includes('--log-failed'));
-            return formatted;
+            return prefix + formatted;
           default:
             assert.fail('Unexpected GitHub operation: ' + args.join(' '));
         }
@@ -5466,16 +5714,17 @@ for (const retrieval of ['job API', 'run fallback']) {
       ]);
       const [log] = input.evidence;
       const output = readFileSync(log.path, 'utf8');
-      assert.equal(output, assertion);
-      assert.equal(readFileSync(log.originalPath, 'utf8'), assertion);
-      assert.equal(digest(output), log.sha256);
+      assert.equal(output, expected);
+      assert.equal(readFileSync(log.originalPath, 'utf8'), expected);
+      assert.equal(digest(expected), log.sha256);
       assert.deepEqual(input.failedChecks, []);
       t.diagnostic(
         JSON.stringify({
           retrieval,
           failedRevision: input.failedRevision,
           ciRuns: input.ciRuns,
-          output,
+          bytes: Buffer.byteLength(output),
+          assertion: output.slice(prefix.length),
           sha256: log.sha256,
         })
       );

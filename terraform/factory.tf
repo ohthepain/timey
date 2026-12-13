@@ -263,3 +263,45 @@ resource "aws_dynamodb_table" "factory_rollout" {
     enabled        = true
   }
 }
+
+variable "factory_device_listener_priority" {
+  description = "Unused HTTPS rule priority before the Factory OIDC browser rule. Enables authenticated Codex device requests."
+  type        = number
+  default     = null
+}
+
+resource "aws_lb_listener_rule" "factory_device" {
+  count        = var.factory_enabled && var.factory_device_listener_priority != null ? 1 : 0
+  listener_arn = data.terraform_remote_state.shared.outputs.https_listener_arn
+  priority     = var.factory_device_listener_priority
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.factory[0].arn
+  }
+
+  condition {
+    host_header {
+      values = [local.factory_hostname]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/factory-device"]
+    }
+  }
+
+  condition {
+    http_request_method {
+      values = ["POST"]
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.factory_device_listener_priority < var.factory_listener_rule_priority && var.factory_device_listener_priority != var.alb_listener_rule_priority && var.factory_device_listener_priority != try(var.factory_mcp.rule_priority, null)
+      error_message = "Choose an unused priority before Factory's OIDC browser rule."
+    }
+  }
+}

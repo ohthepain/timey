@@ -47,14 +47,24 @@ export function createSharedIssueClaims({ root, remote = 'origin', target = 'iss
       rmdirSync(lock);
     }
   }
-  function acquire(issueId) {
+  function claimIdentity(issueId, attempt) {
+    const identity = { version: 2, issueId, attemptId: randomUUID(), runner: hostname(), remote, target };
+    if (attempt?.executionConnection)
+      Object.assign(identity, {
+        attemptId: attempt.id,
+        executionConnection: attempt.executionConnection,
+        baseCommit: attempt.baseCommit,
+      });
+    return identity;
+  }
+  function acquire(issueId, attempt) {
     return locked(issueId, (path) => {
       requireThat(!own(issueId), 'This checkout already has a claim record. Reconcile it before starting again.');
       requireThat(
         !queue.legacyClaims(),
         'Legacy remote claims remain. Stop old runners and reconcile their claims before upgrading.'
       );
-      const identity = { version: 2, issueId, attemptId: randomUUID(), runner: hostname(), remote, target };
+      const identity = claimIdentity(issueId, attempt);
       const content = JSON.stringify(identity) + '\n';
       const claim = { ...identity, oid: queue.execute(['hash-object', '-w', '--stdin'], content).trim() };
       writeFileSync(path, JSON.stringify(claim) + '\n', { flag: 'wx', mode: 0o600 });
