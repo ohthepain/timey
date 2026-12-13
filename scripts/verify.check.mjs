@@ -904,6 +904,41 @@ test('pre-commit hook blocks introduced dead code even when optional enforcement
   assert.notEqual(git('rev-parse', 'HEAD'), beforeHead);
 });
 
+test('pre-push audits the outgoing commit even after a fast-forward and keeps JSON in evidence', (t) => {
+  const { root, git } = auditFixture(t);
+  const base = git('rev-parse', 'HEAD');
+  git('switch', '-c', 'incoming');
+  writeFileSync(join(root, 'new-dead.js'), 'export const orphan = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'Introduce a finding');
+  const candidate = git('rev-parse', 'HEAD');
+  git('switch', '-c', 'dev', base);
+  git('merge', '--ff-only', 'incoming');
+  git('rm', 'new-dead.js');
+  const push = (tip) =>
+    spawnSync(resolve('.githooks/pre-push'), ['origin'], {
+      cwd: root,
+      encoding: 'utf8',
+      input: 'refs/heads/dev ' + tip + ' refs/heads/dev ' + base + '\n',
+      env: { ...process.env, TIMEY_FALLOW_ENFORCE: '0' },
+    });
+  const result = push(candidate);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /FAIL fallow/);
+  assert.doesNotMatch(result.stdout + result.stderr, /schema_version/);
+  const report = auditSummary(root);
+  assert.equal(report.snapshot_tree, git('rev-parse', candidate + '^{tree}'));
+  assert.equal(report.base, base);
+  assert.equal(JSON.parse(readFileSync(report.checks[0].log, 'utf8')).kind, 'audit');
+  git('commit', '-qm', 'Remove finding');
+  const clean = git('rev-parse', 'HEAD');
+  git('switch', 'incoming');
+  const passed = push(clean);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.doesNotMatch(passed.stdout + passed.stderr, /schema_version/);
+  assert.equal(auditSummary(root).revision, clean);
+});
+
 test('the pre-merge-commit hook audits a clean automatic merge before Git commits it', (t) => {
   const { root, git } = auditFixture(t);
   const issueBranch = git('branch', '--show-current');

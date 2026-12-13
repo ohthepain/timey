@@ -1390,6 +1390,7 @@ test('Auto-restart names the issue and exact revision of a confirmed direct Boss
       branch: destination,
       remote: 'origin',
       revision: outcome.result.revision,
+      delivery: { pr: pr.number, issues: [{ id: pr.issue, title: 'Disposable Boss issue' }] },
     },
   ]);
 });
@@ -2771,7 +2772,7 @@ test('Final Boss Merge starts repair of a published failed shard before repeatin
   const name = 'Non-browser tests (1/2)';
   const endpoint = `repos/${repository}/actions/jobs/88`;
   const gh = world.provider.gh;
-  world.provider.gh = function (args) {
+  world.provider.gh = function (args, outputPath) {
     if (args[1]?.endsWith('/actions/runs/77'))
       return JSON.stringify({ head_sha: failedHead, run_attempt: 1, status: 'in_progress' });
     if (args[1] === endpoint)
@@ -2784,9 +2785,10 @@ test('Final Boss Merge starts repair of a published failed shard before repeatin
         conclusion: 'failure',
         name,
       });
-    if (args[1] === endpoint + '/logs') return 'AssertionError: disposable hosted check failed.';
+    if (args[1] === endpoint + '/logs')
+      return writeFileSync(outputPath, 'AssertionError: disposable hosted check failed.');
     if (args[1] === 'download') throw Error('Shard artifact unavailable');
-    return gh.call(this, args);
+    return gh.call(this, args, outputPath);
   };
   world.onReady((pr) => {
     if (pr.head.sha !== failedHead) return;
