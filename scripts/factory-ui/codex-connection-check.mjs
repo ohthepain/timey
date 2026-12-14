@@ -1,75 +1,116 @@
 import { AgentProcess } from './agent-process.mjs';
-import { codexProjectKeyAuthentication } from './codex-authentication.mjs';
+import { codexApiAuthentication, codexProjectKeyAuthentication } from './codex-authentication.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const expectedReply = 'FACTORY_CONNECTION_OK';
 
-export async function checkCodexProjectConnection(root) {
-  const auth = codexProjectKeyAuthentication(root);
-  const home = mkdtempSync(join(tmpdir(), 'factory-codex-check-'));
-  let agent;
-  let timer;
+function watchResponse() {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  promise.catch(() => {});
+  return {
+    promise,
+    reject,
+    usedTool: false,
+    threadId: null,
+    reply: null,
+    recordItem(item) {
+      if (item.type === 'agentMessage') this.reply = item.text;
+      else if (!['userMessage', 'reasoning', 'plan'].includes(item.type)) this.usedTool = true;
+    },
+    event({ method, params = {} }) {
+      if (params.threadId !== this.threadId) return;
+      if (method === 'turn/completed') resolve(params.turn);
+      if (method === 'item/completed') this.recordItem(params.item);
+    },
+  };
+}
+
+function checkRuntime(auth, home, profile, watch) {
+  if (profile?.method === 'chatgpt') symlinkSync(join(auth.home, 'auth.json'), join(home, 'auth.json'));
+  writeFileSync(
+    join(home, 'config.toml'),
+    'web_search = "disabled"\n[features]\nshell_tool = false\napps = false\nplugins = false\nhooks = false\nbrowser_use = false\ncomputer_use = false\nimage_generation = false\nmulti_agent = false\nview_image = false\n',
+    { mode: 0o600 }
+  );
+  return new AgentProcess({
+    command: 'codex',
+    args: [...auth.args, 'app-server', '--listen', 'stdio://'],
+    env: { ...cleanEnvironment(), CODEX_HOME: home },
+    cwd: home,
+    protocol: 'codex',
+    event: (message) => watch.event(message),
+    request() {
+      throw Error('Connection checks cannot grant permissions.');
+    },
+  });
+}
+
+async function startCheck(agent, auth, home) {
+  await agent.call('initialize', {
+    clientInfo: { name: 'timey_connection_check', version: '1' },
+    capabilities: { experimentalApi: true },
+  });
+  agent.send({ method: 'initialized' });
+  await auth.authenticate((method, params) => agent.call(method, params));
+  const { thread } = await agent.call('thread/start', {
+    cwd: home,
+    ephemeral: true,
+    sandbox: 'read-only',
+    approvalPolicy: 'never',
+    environments: [],
+    runtimeWorkspaceRoots: [],
+    selectedCapabilityRoots: [],
+    dynamicTools: [],
+  });
+  requireThat(thread?.ephemeral, 'Codex did not open an ephemeral connection check.');
+  await auth.verify?.((method, params) => agent.call(method, params));
+  return thread.id;
+}
+
+function checkResult(turn, watch, profile) {
+  const completed = [turn.status === 'completed', !watch.usedTool, watch.reply?.trim() === expectedReply].every(
+    Boolean
+  );
+  requireThat(
+    completed,
+    profile
+      ? 'Codex did not complete the selected connection check. Check the login, model access and billing.'
+      : 'Codex did not complete the API-key connection check. Check the key, model access, and billing.'
+  );
+}
+function success(profile) {
+  return {
+    ready: true,
+    checkedAt: new Date().toISOString(),
+    ...(profile && { credentialRef: profile.credentialRef }),
+    message: profile
+      ? 'Codex completed a test turn on the selected machine.'
+      : 'Codex completed a test turn with the project API key on the Factory host.',
+  };
+}
+
+export async function checkCodexProjectConnection(root, profile) {
+  const auth = profile ? codexApiAuthentication(root, profile) : codexProjectKeyAuthentication(root);
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'factory-codex-check-')));
+  const watch = watchResponse();
+  let agent, timer;
   try {
-    let finish;
-    let fail;
-    let reply;
-    let threadId = null;
-    const completion = new Promise((resolve, reject) => {
-      finish = resolve;
-      fail = reject;
-    });
-    completion.catch(() => {});
-    const events = new Map([
-      [
-        'item/completed',
-        ({ item }) => {
-          if (item?.type === 'agentMessage') reply = item.text;
-        },
-      ],
-      ['turn/completed', ({ turn }) => finish(turn)],
-    ]);
-    agent = new AgentProcess({
-      command: 'codex',
-      args: [...auth.args, 'app-server', '--listen', 'stdio://'],
-      env: { ...cleanEnvironment(), CODEX_HOME: home },
-      cwd: home,
-      protocol: 'codex',
-      request() {
-        throw Error('Connection checks cannot grant permissions.');
-      },
-      event({ method, params }) {
-        if (params?.threadId === threadId) events.get(method)?.(params);
-      },
-    });
-    agent.onFailure = fail;
-    await agent.call('initialize', { clientInfo: { name: 'timey_connection_check', version: '1' } });
-    agent.send({ method: 'initialized' });
-    await auth.authenticate((method, params) => agent.call(method, params));
-    const { thread } = await agent.call('thread/start', {
-      cwd: home,
-      ephemeral: true,
-      sandbox: 'read-only',
-      approvalPolicy: 'never',
-    });
-    requireThat(thread?.ephemeral, 'Codex did not open an ephemeral connection check.');
-    threadId = thread.id;
-    timer = setTimeout(() => fail(Error('The Codex connection check timed out.')), 45000);
+    agent = checkRuntime(auth, home, profile, watch);
+    agent.onFailure = watch.reject;
+    watch.threadId = await startCheck(agent, auth, home);
+    timer = setTimeout(() => watch.reject(Error('The Codex connection check timed out.')), 45000);
     await agent.call('turn/start', {
-      threadId,
+      threadId: watch.threadId,
       input: [{ type: 'text', text: `Use no tools. Reply with exactly ${expectedReply}.` }],
     });
-    const turn = await completion;
-    requireThat(
-      turn?.status === 'completed' && reply?.trim() === expectedReply,
-      'Codex did not complete the API-key connection check. Check the key, model access, and billing.'
-    );
-    return { ready: true, message: 'Codex completed a test turn with the project API key on the Factory host.' };
+    checkResult(await watch.promise, watch, profile);
+    return success(profile);
   } finally {
     clearTimeout(timer);
     agent?.close();
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { force: true, recursive: true });
   }
 }

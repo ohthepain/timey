@@ -132,3 +132,43 @@
     padding-top: 0;
   }
 }
+
+:where(#openai-header:not([hidden])),
+.openai-segments,
+.openai-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.openai-segments {
+  gap: 0;
+}
+.openai-segments button[aria-pressed='true'] {
+  background: #186c40;
+  color: white;
+}
+:where(#openai-dialog) {
+  max-width: min(32rem, calc(100vw - 2rem));
+}
+:where(#openai-dialog) fieldset {
+  margin-block: 0.75rem;
+  min-width: 0;
+}
+:where(#openai-options) code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 800px) {
+  [data-openai-ready] {
+    grid-template-areas:
+      'project project'
+      'settings settings'
+      'tools tools'
+      'tabs tabs'
+      'queue queue'
+      'status status';
+  }
+  .project-header-settings {
+    flex-wrap: wrap;
+  }
+}

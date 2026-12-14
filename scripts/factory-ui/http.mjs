@@ -23,6 +23,7 @@ import { createFlowChanges } from './flow-changes.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { userInfo } from 'node:os';
 import { getHeapStatistics } from 'node:v8';
+import { openAiAction, openAiOperator, openAiView, operatorQuota } from './openai-operator.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import {
   assertProviderActive,
@@ -55,6 +56,7 @@ import { projectIssueReportMatches, projectIssuesList } from './project-issues-l
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
+import { codexDeviceRoutes } from './device-routes.mjs';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
 import { remoteMcpSettings } from './remote-mcp-auth.mjs';
 import { remoteMcpRoute } from './remote-mcp.mjs';
@@ -127,7 +129,7 @@ import {
   previewIssueCleanupWorkspaceSize,
   startIssueCleanupRetry,
 } from './issue-cleanup.mjs';
-async function body(request) {
+async function body(request, maxBytes) {
   const limit = [
     '/api/project-discuss-action',
     '/api/markdown-discuss-action',
@@ -142,9 +144,11 @@ async function body(request) {
       : 65536;
   request.setEncoding('utf8');
   let text = '';
+  let bytes = 0;
   for await (const chunk of request) {
+    bytes += Buffer.byteLength(chunk);
+    requireThat(bytes < (maxBytes ?? limit), 'Request too large.');
     text += chunk;
-    requireThat(Buffer.byteLength(text) < limit, 'Request too large.');
   }
   return JSON.parse(text || '{}');
 }
@@ -826,6 +830,7 @@ export function createFactoryServer(service, options = {}) {
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  const deviceRoute = codexDeviceRoutes(service, hosted, body);
   const mcp = remoteMcpRoute(
     service,
     options.remoteMcp ?? remoteMcpSettings(process.env, hosted),
@@ -844,6 +849,7 @@ export function createFactoryServer(service, options = {}) {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
+      if (request.url === '/factory-device') return await deviceRoute(request, response);
       const remote = mcp(request, response);
       if (remote) return await remote;
       const gate = admitFactoryRequest({
@@ -865,15 +871,9 @@ export function createFactoryServer(service, options = {}) {
         return response.end(JSON.stringify({ error: gate.message }));
       }
       response.setHeader('X-Factory-Instance', server.instanceId);
-      await respond(
-        service,
-        request,
-        response,
-        token,
-        server.address().port,
-        accountFrameOrigin,
-        gate.actionOrigin,
-        hosted
+      const operator = gate.audience === 'public' ? { ...browserOperator(request), service } : null;
+      await openAiOperator.run(operator, () =>
+        respond(service, request, response, token, server.address().port, accountFrameOrigin, gate.actionOrigin, hosted)
       );
     } catch (error) {
       response.statusCode = 400;
@@ -908,6 +908,20 @@ export function createFactoryServer(service, options = {}) {
   return server;
 }
 
+function browserOperator(request) {
+  const match = /(?:^|;\s*)factory_codex_browser=([a-f0-9]{64})(?:;|$)/.exec(request.headers.cookie || '');
+  return {
+    operatorId: request.headers['x-amzn-oidc-identity'],
+    browserId: match?.[1] || randomBytes(32).toString('hex'),
+  };
+}
+
+function operatorStatus(service, panel) {
+  if (!openAiOperator.getStore()) return {};
+  const result = { openAi: openAiView(service) };
+  if (panel && panel !== result.openAi.machine) result.panel = openAiView(service, panel);
+  return result;
+}
 function remoteIssueControls(service) {
   return {
     flows: () => flows(service),
@@ -958,6 +972,15 @@ async function respond(service, request, response, token, port, accountOrigin, a
   if (request.method === 'GET' && url.pathname === '/api/flow-changes')
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
   response.setHeader('Content-Type', 'application/json');
+  if (request.method === 'POST' && url.pathname === '/api/codex-device') {
+    requireThat(hosted && request.headers.host === hosted.host, 'Open the hosted Factory page to pair a device.');
+    const browserId = /(?:^|;\s*)factory_codex_browser=([\w-]+)(?:;|$)/.exec(request.headers.cookie || '')?.[1];
+    return response.end(
+      JSON.stringify(
+        service.codexDevices.browser(request.headers['x-amzn-oidc-identity'], browserId, await body(request))
+      )
+    );
+  }
   if (request.method === 'GET') return readResource(service, request, response, token);
   if (request.method === 'POST') return respondToAction(service, request, response, url.pathname);
   response.statusCode = 405;
@@ -1004,7 +1027,19 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
     response.writeHead(302, { Location: '/?' + url.searchParams });
     return response.end();
   }
-  response.setHeader('Set-Cookie', sessionCookie(port, token, hosted));
+  const session = sessionCookie(port, token, hosted);
+  const operator = openAiOperator.getStore();
+  response.setHeader(
+    'Set-Cookie',
+    operator
+      ? [
+          session,
+          'factory_codex_browser=' +
+            operator.browserId +
+            '; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000',
+        ]
+      : session
+  );
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
@@ -1012,10 +1047,20 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
     'data-factory-instance=""',
     `data-factory-instance="${response.getHeader('X-Factory-Instance')}"`
   );
-  if (!accountOrigin) return response.end(html);
+  const connectionPage =
+    operator && name === 'flow.html' && service.reviewMode !== 'preview'
+      ? html.replace(
+          '<!-- operator-connection -->',
+          () =>
+            '<script type="application/json" id="openai-initial">' +
+            JSON.stringify(openAiView(service)).replaceAll('<', '\\u003c') +
+            '</script>'
+        )
+      : html;
+  if (!accountOrigin) return response.end(connectionPage);
   const query = new URLSearchParams({ factoryOrigin: actionOrigin });
   const frame = `<iframe title="Timey account" src="${accountOrigin}/auth/factory-account?${query}" height="40" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe><script src="/project-account-ui.js" defer></script>`;
-  response.end(html.replace('<!-- project-account -->', frame));
+  response.end(connectionPage.replace('<!-- project-account -->', frame));
 }
 function pageHtml(service, name, params) {
   const source = readFileSync(join(uiDirectory(service), name), 'utf8').replace(
@@ -1089,8 +1134,10 @@ async function read(service, request, response, owner) {
     '/api/sidebar-directory': () => new SidebarFiles(service.root).directory(Object.fromEntries(url.searchParams)),
     '/api/sidebar-file': () => new SidebarFiles(service.root).file(Object.fromEntries(url.searchParams)),
     '/api/markdown-file-location': () => markdownFileLocation(service, Object.fromEntries(url.searchParams)),
-    '/api/ai-provider-status': () =>
-      readProviderConfig(service.root) ? providerSettings(service.root) : { providers: [] },
+    '/api/ai-provider-status': async () => ({
+      ...(readProviderConfig(service.root) ? await providerSettings(service.root) : { providers: [] }),
+      ...operatorStatus(service, url.searchParams.get('panel')),
+    }),
     '/api/ai-providers': () => providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
     '/api/project-settings': () => readProjectSettingsOverview(service),
     '/api/project-run-capacity': () => runCapacitySettings(service),
@@ -1222,7 +1269,10 @@ async function read(service, request, response, owner) {
       ),
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };
-      const quota = await readCodexQuota({ root: service.root, force: url.searchParams.has('refresh') });
+      const force = url.searchParams.has('refresh');
+      const quota = openAiOperator.getStore()
+        ? await operatorQuota(service, force)
+        : await readCodexQuota({ root: service.root, force });
       return providerIsActive(service.root, 'codex') ? quota : { status: 'disabled' };
     },
     '/api/server-actions': () => serverActions(service),
@@ -1509,6 +1559,7 @@ function readResource(service, request, response, owner) {
     '/github-calls.css': 'github-calls.css',
     '/diagnostics-ui.js': 'diagnostics-ui.js',
     '/diagnostics.css': 'diagnostics.css',
+    '/openai-connection-ui.js': 'openai-connection-ui.js',
     '/provider-settings-ui.js': 'provider-settings-ui.js',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
@@ -1810,6 +1861,10 @@ async function postedAction(service, request, onStorageProgress) {
   if (request.url.startsWith('/api/deployment-')) return deploymentAction(service, request.url);
   requireThat(!service.deploymentDraining, 'The factory UI is restarting. Refresh when it is ready.');
   const value = await body(request);
+  if (request.url === '/api/openai-connection') {
+    requireLiveMutation(service, request.url);
+    return openAiAction(service, value);
+  }
   const standalone = standaloneMutations.get(request.url);
   if (standalone) {
     requireLiveMutation(service, request.url);

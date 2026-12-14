@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { ensureProjectStores } from './runtime.mjs';
 import { startOwnedOperation } from './owned-operation.mjs';
-import { interruptCodexTurn } from '../codex.mjs';
+import { interruptClassicWorker } from '../classic-worker-connection.mjs';
 import { saveLifecycle } from '../lifecycle-store.mjs';
 import { git, requireThat } from '../common.mjs';
 import { redactValue } from '../activity.mjs';
@@ -181,7 +181,7 @@ function cancellation(service, operation) {
     }
     for (const run of service.store.runs.filter((run) => operation.runIds.has(run.id)))
       if (run.threadId) {
-        trackInterruption(operation, interruptCodexTurn(service.codex, run.threadId));
+        trackInterruption(operation, interruptClassicWorker(service, run));
       }
   };
   operation.controller.signal.addEventListener('abort', stop, { once: true });

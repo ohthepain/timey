@@ -1,3 +1,11 @@
+import { agentModel, sessionProvider } from './agent-models.mjs';
+import {
+  requireConnectionOwner,
+  currentOperatorConnection,
+  legacyRemoteConnection,
+  requireSavedOperatorConnection,
+} from './openai-operator.mjs';
+import { DeviceTurnConnection } from './device-turn.mjs';
 import { chatProgress, chatProgressInstructions } from './chat-progress.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { classicOperation, bindClassicRun, recordClassicInput, classicFailure } from './stores/classic-operation.mjs';
@@ -134,6 +142,7 @@ class IssueChats {
     validateMessage(input);
   }
   control(input) {
+    requireConnectionOwner(conversationState(this.service.root, input.issueId).executionConnection);
     if (input.operation === 'recover-agent') {
       this.service.ownServer();
       this.selected(input.issueId);
@@ -190,11 +199,24 @@ class IssueChats {
     if (input.mode === 'answer') return this.sendAnswer(input);
     const queue = this.scheduler.read(issue.id);
     if (historicalMessage(this.service.root, issue.id, input, queue)) return { saved: true, repeated: true };
-    const added = addPrompt(this.service.root, input);
+    const added = addPrompt(this.service.root, {
+      ...input,
+      executionConnection: this.promptConnection(issue.id, queue),
+    });
     if (added) captureMessage(this.service, issue.id, input);
     this.resumePending(issue.id);
     this.scheduler.signal(issue.id);
     return { saved: true, repeated: !added, disposition: 'Prompt saved in the issue queue.' };
+  }
+  promptConnection(issueId, queue) {
+    const binding = conversationState(this.service.root, issueId);
+    const candidates = [binding, ...pendingPrompts(queue)];
+    const pinned = candidates.find((entry) => entry.executionConnection);
+    if (pinned) return requireSavedOperatorConnection(this.service, pinned.executionConnection);
+    return (
+      (binding.threadId ? legacyRemoteConnection(this.service, binding) : currentOperatorConnection(this.service)) ??
+      undefined
+    );
   }
   sendAnswer(input) {
     if (alreadySent(this.service.root, input.issueId, input)) return { saved: true, repeated: true };
@@ -368,7 +390,8 @@ class IssueChats {
       input.mode === 'work'
         ? await this.service.prepareIssueChatCheckout(issueId)
         : issueConversationCwd(this.service, issueId, state.threadId);
-    const connection = this.responseConnection(issueId, state.threadId);
+    const profile = input.executionConnection;
+    const connection = this.queuedConnection(issueId, state, input);
     this.connections.set(issueId, connection);
     active.connection = connection;
     const retain = (changes) => {
@@ -376,7 +399,12 @@ class IssueChats {
       Object.assign(state, changes);
       saveConversationState(root, issueId, state);
     };
-    retain({ status: 'responding', ownerPid: process.pid, messageId: input.id });
+    retain({
+      ...(profile && { executionConnection: profile }),
+      status: 'responding',
+      ownerPid: process.pid,
+      messageId: input.id,
+    });
     const threadId = await attachResponse(connection, cwd, state, retain, { mode: input.mode, service: this.service });
     retain({ threadId });
     if (active.stopRequested) {
@@ -390,6 +418,7 @@ class IssueChats {
       issueId,
       threadId,
       checkout: cwd,
+      executionConnection: profile,
       status: 'running',
       summary: 'Responding to a queued issue prompt.',
     });
@@ -398,7 +427,7 @@ class IssueChats {
   async runResponse(issueId, input, active, { root, cwd, connection, threadId, retain }) {
     const prompt = responsePrompt(this.service, issueId, input) + '\n\n' + chatProgressInstructions;
     recordClassicInput(this.service, active.run, prompt);
-    const selected = await responseSkills(connection, root, input);
+    const selected = connection.device ? [] : await responseSkills(connection, root, input);
     const role = conversationRole(selected);
     await nameConversationTurn(connection, root, issueId, threadId, role, 'active');
     const attempt = { id: randomUUID(), operation: 'send', threadId, turnId: null, at: new Date().toISOString() };
@@ -451,11 +480,30 @@ class IssueChats {
       progress: savedReplyProgress(active.run),
     });
   }
-  responseConnection(issueId, threadId) {
+  queuedConnection(issueId, state, input) {
+    const profile = requireSavedOperatorConnection(this.service, input.executionConnection);
+    return profile?.machine === 'local'
+      ? new DeviceTurnConnection({
+          root: this.service.root,
+          profile,
+          issueId,
+          skills: input.skills,
+          onEvent: (message) => this.service.store.event(message),
+        })
+      : this.responseConnection(issueId, state.threadId, profile);
+  }
+  canReuseConnection(existing, profile) {
+    if (!existing) return false;
+    if (JSON.stringify(existing.profile) === JSON.stringify(profile)) return true;
+    if (existing !== this.service.codex) existing.close();
+    return false;
+  }
+  responseConnection(issueId, threadId, profile) {
     const existing = this.connections.get(issueId);
-    if (existing) return existing;
-    if (ownsWorkThread(this.service, issueId, threadId)) return this.service.codex;
+    if (this.canReuseConnection(existing, profile)) return existing;
+    if (!profile && ownsWorkThread(this.service, issueId, threadId)) return this.service.codex;
     return this.create({
+      profile,
       root: this.service.root,
       ...newChatModelSettings(this.service.root, issueId),
       threadId,
@@ -662,7 +710,14 @@ async function attachResponse(connection, cwd, state, retain, context) {
   const attach = connection.attach
     ? connection.attach.bind(connection)
     : (...args) => attachIssueChat(connection, ...args);
-  const threadId = await attach(cwd, state, retain, sandbox, binding.instructions);
+  const threadId = await attach(
+    cwd,
+    state,
+    retain,
+    sandbox,
+    binding.instructions,
+    connection.device ? binding.tools : undefined
+  );
   retain({ registeredChatTools: binding.tools.definitions.map(({ name }) => name), sharedToolTransport: 'mcp' });
   return threadId;
 }

@@ -23,7 +23,15 @@ import { stageWorkerArtifacts } from './evidence-staging.mjs';
 import { pinWorkerTurn } from './worker-turn.mjs';
 import { recoverWorkerText, readWorkerResult } from './worker-result-recovery.mjs';
 import { eligibleContinuations } from './planning-revalidation.mjs';
-import { issueWorkChat } from './issue-work-chat.mjs';
+import {
+  classicWorkerProfile,
+  classicWorkerScope,
+  classicWorkerText,
+  releaseClassicWorker,
+  resumeClassicWorker,
+} from './classic-worker-connection.mjs';
+import { requireConnectionOwner } from './openai-operator.mjs';
+import { issueWorkChat, issueWorkerBinding } from './issue-work-chat.mjs';
 import { beginCompletionReview } from './completion-review.mjs';
 import { requestPublication } from './pr-publication.mjs';
 import { bindVerification } from './verification-handoff.mjs';
@@ -84,7 +92,7 @@ import { checkImplementation } from './plan-review.mjs';
 import { decidePlanCheck } from './plan-approval.mjs';
 import { skipPlanChecks } from './plan-skips.mjs';
 import { approveReviewFile } from './review-file-access.mjs';
-import { readIssueModelSettings, readModelSettings, newChatModelSettings } from './model-settings.mjs';
+import { readIssueModelSettings, readModelSettings } from './model-settings.mjs';
 
 const codeAction = (action) => ['implement', 'integrate'].includes(action.kind);
 const operation = (action) =>
@@ -137,6 +145,8 @@ export class FactoryUI {
     this.lifecycleTasks = new Map();
     this.issueCleanupTasks = new Map();
     cleanupActionRecords(this.root, true);
+    this.workerTools = () => sharedChatTools(this);
+    this.workerConnections = new Map();
     this.codex = projectCodexConnection(this);
     this.coordinator = createCoordinator(this, options.coordinatorConnection);
     this.check = (root, base, folder, options = {}) => {
@@ -393,8 +403,7 @@ export class FactoryUI {
     });
   }
   launchOwned({ queue, action }) {
-    this.api.reserve(action.id, runAuthorization(this, action, 'worker'));
-    const run = this.store.add(action, 'worker', action.start?.revision || action.basis.head);
+    const run = reserveClassicWorker(this, action);
     bindClassicRun(this, run);
     if (this.classicOperation) this.store.update(run, { issueId: action.issues[0], issueIds: action.issues });
     const issue = queue.issues.find((i) => i.id === action.issues[0]);
@@ -402,7 +411,7 @@ export class FactoryUI {
       deliveryMode: action.issues.length === 1 ? deliveryMode(queue, issue, this.store.runs) : 'verified-delivery',
     });
     this.api.attach(action.id, { clientThreadId: `factory-ui:${run.id}` });
-    this.perform(run, (service) => service.prepareWorker(run, action, queue));
+    this.perform(run, (service) => classicWorkerScope(service, run).prepareWorker(run, action, queue));
     return { runId: run.id };
   }
   async prepareWorker(run, action, queue) {
@@ -427,7 +436,7 @@ export class FactoryUI {
         ? await issueWorkChat(this, run, action.issues[0], checkout)
         : await startChat(this, run, checkout);
     this.store.update(run, { threadId });
-    this.api.attach(action.id, { threadId, hostId: 'codex-cli' });
+    this.api.attach(action.id, { threadId, hostId: workerHost(run) });
     await this.runTurn(
       run,
       workerPrompt(
@@ -541,14 +550,7 @@ export class FactoryUI {
   }
   async workerResponse(run, prompt) {
     try {
-      const text = await this.codex.turn(
-        run.threadId,
-        run.checkout,
-        conversationPrompt(this, run, prompt),
-        workerResultSchema,
-        [],
-        run.issueId ? newChatModelSettings(this.root, run.issueId) : null
-      );
+      const text = await classicWorkerText(this, run, conversationPrompt(this, run, prompt), workerResultSchema);
       return { text, cli: this.codex };
     } catch (error) {
       const recovered = await recoverWorkerTurn(this, run, error);
@@ -646,7 +648,10 @@ export class FactoryUI {
           }
         }
       })
-      .finally(() => this.store.connected.delete(run.id));
+      .finally(() => {
+        releaseClassicWorker(this, run.id);
+        this.store.connected.delete(run.id);
+      });
     return trackClassicTask(this, pending);
   }
   ownServer() {
@@ -667,6 +672,7 @@ export class FactoryUI {
     this.ownServer();
     const run = this.store.runs.find((r) => r.id === id);
     this.validateResume(run, id, text);
+    retainWorkerProfile(this, run, classicWorkerProfile(this, run));
     const { action, queue } = currentAction(this.root, run.actionId);
     requireThat(
       run.kind !== 'integration' || action.status === 'integrated',
@@ -675,12 +681,12 @@ export class FactoryUI {
     if (completedIntegration(run, action)) return resumeDelivery(this, run, action);
     this.guard(this.root, action, run.kind === 'worker' ? operation(action) : 'merge', queue.head);
     if (run.kind === 'integration') this.requireLock(run);
-    await this.codex.resume(run.threadId, run.checkout);
+    await resumeClassicWorker(classicWorkerScope(this, run), run);
     this.store.update(run, { authorization });
     this.recordResumed(run, action);
     this.store.connected.add(id);
     this.perform(run, (service) =>
-      service.runTurn(
+      classicWorkerScope(service, run).runTurn(
         run,
         `Continue only the original saved assignment. No new scope, other launches, pushes, closure or acceptance. Recorded base remains ${run.base}. ${describeAuthorization(run.authorization)} ${workerPermissionGuidance} Follow-up: ${text}`
       )
@@ -815,8 +821,13 @@ export class FactoryUI {
   prepareIssueChatCheckout(issueId) {
     return prepareIssueChatCheckout(this, issueId);
   }
+  closeWorkerConnections() {
+    for (const id of this.workerConnections.keys()) releaseClassicWorker(this, id);
+  }
   permissionConnections() {
-    return [...new Set([this.codex, ...(this.issueChats.connections?.values() || [])])];
+    return [
+      ...new Set([this.codex, ...this.workerConnections.values(), ...(this.issueChats.connections?.values() || [])]),
+    ];
   }
   permissionRequests() {
     const requests = new Map();
@@ -826,6 +837,7 @@ export class FactoryUI {
   answer(runId, id, response) {
     const run = this.store.runs.find((r) => r.id === runId);
     requireThat(run && this.store.connected.has(runId), 'That worker is not connected here.');
+    requireConnectionOwner(run.executionConnection);
     const connection = this.permissionConnections().find(
       (owner) => owner.requests?.get(String(id))?.params.threadId === run.threadId
     );
@@ -844,12 +856,29 @@ export class FactoryUI {
     this.discussions.close();
     this.issueChats.close();
     this.coordinator.close();
+    this.closeWorkerConnections();
     this.codex.close();
     if (this.serverLock && existsSync(this.serverLock)) {
       const owner = JSON.parse(readFileSync(join(this.serverLock, 'owner.json'), 'utf8'));
       if (owner.pid === process.pid) rmSync(this.serverLock, { recursive: true });
     }
   }
+}
+
+function retainWorkerProfile(service, run, profile) {
+  if (profile && !run.executionConnection) service.store.update(run, { executionConnection: profile });
+}
+function reserveClassicWorker(service, action) {
+  const binding = action.issues.length === 1 ? issueWorkerBinding(service, action.issues[0]).binding : undefined;
+  const profile = classicWorkerProfile(service, binding);
+  service.api.reserve(action.id, runAuthorization(service, action, 'worker'));
+  const run = service.store.add(action, 'worker', action.start?.revision || action.basis.head);
+  retainWorkerProfile(service, run, profile);
+  return run;
+}
+
+function workerHost(run) {
+  return run.executionConnection?.runnerId ?? 'codex-cli';
 }
 
 function needsApproval(action, kind) {

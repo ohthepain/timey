@@ -1,3 +1,5 @@
+import { openAiAction, openAiOperator } from './factory-ui/openai-operator.mjs';
+import { writeFileSync } from 'node:fs';
 import { localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -386,4 +388,58 @@ test('the Notes browser handoff saves an outgoing Discuss draft before replacing
     (error) => error === navigated
   );
   assert.equal(f.discuss.view(session.id).selected.draft.text, 'Outgoing draft');
+});
+
+test('a queued OpenAI discussion keeps its operator, machine and billing after a header switch', async (t) => {
+  const first = Promise.withResolvers();
+  const { root, service, discuss, calls } = fixture(t, async (_session, _message, _controls, count) => {
+    if (count === 1) await first.promise;
+    return { text: 'Delivered' };
+  });
+  t.after(() => first.resolve());
+  writeFileSync(join(root, '.env'), 'FACTORY_OPENAI_API_KEY=fixture-remote');
+  const device = {
+    runnerId: 'desk',
+    online: true,
+    credentials: { chatgpt: { available: true, credentialRef: 'personal' } },
+  };
+  service.codexDevices = { local: () => device, byRunner: () => device };
+  const alice = { operatorId: 'alice', browserId: 'desk-browser' };
+  await openAiOperator.run(alice, async () => {
+    const { selected } = await discuss.action({ action: 'create' });
+    const send = (id) =>
+      discuss.action({ action: 'send', conversationId: selected.id, clientId: id, text: 'Document the result' });
+    await send('first-prompt');
+    await until(
+      () => calls.length,
+      (v) => v === 1
+    );
+    await openAiAction(service, { machine: 'local', method: 'chatgpt', action: 'save' });
+    await send('second-prompt');
+    const before = discuss.read(selected.id);
+    assert.equal(before.queue[0].executionConnection.machine, 'remote');
+    await assert.rejects(
+      openAiOperator.run({ ...alice, operatorId: 'bob' }, () => send('other-owner')),
+      /Only the operator/
+    );
+    first.resolve();
+    await until(
+      () => calls.length,
+      (v) => v === 2
+    );
+    assert.deepEqual(calls[0].message.executionConnection, calls[1].message.executionConnection);
+    const next = await discuss.action({ action: 'create' });
+    await discuss.action({
+      action: 'send',
+      conversationId: next.selected.id,
+      clientId: 'local-prompt',
+      text: 'Continue here',
+    });
+    await until(
+      () => calls.length,
+      (v) => v === 3
+    );
+    assert.equal(calls[2].message.executionConnection.machine, 'local');
+    assert.equal(calls[2].message.executionConnection.method, 'chatgpt');
+  });
 });

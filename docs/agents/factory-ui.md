@@ -1269,6 +1269,14 @@ allowance when the CLI is signed in with ChatGPT. API-key sessions cannot report
 that allowance. Let running work finish, restart Factory to reconnect Codex,
 then choose **Refresh models and quota** to check the selected sign-in.
 
+### Choose where Codex runs
+
+In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
+
+**OpenAI settings** names the machine. Select **ChatGPT** or **API key**, then **Save settings**. The header remembers the choice for this operator, project and browser. New work uses that choice. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+
+**Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
+
 ### Upgrade an existing installation
 
 Rename the entries in the owning project's `.env` or deployment secret
