@@ -1,8 +1,21 @@
 # Choose where Factory runs Codex
 
+Use Codex CLI app-server for ChatGPT and API-key execution. A connection identifies the operator, project, runner, authentication method and credential version. A header selection applies at admission. Keep that connection on the attempt and native conversation throughout queueing, retries and interruption.
+
+1. Resolve credentials on the executing machine. Keep account metadata and Codex processes scoped to the connection. Require the selected account type before starting a turn. Give each method its own explicit paid connection check.
+2. Pair the operator's computer with a single-use code and confirm the device fingerprint on both ends. Bind the identity to the operator, project and repository. Use signed outbound requests and revoke the device through the hosted browser.
+3. Keep the queue on the server. Dispatch the approved revision to the paired runner, journal ordered events and reconcile the original lease after disconnection. Verify the contribution and retained evidence before accepting delivery.
+4. Save each operator's Local or Remote selection per project and browser. Keep connection health visible independently of selection. Preserve the selected connection on failure and the previous selection when setup is cancelled.
+
+Staging acceptance requires two operators, a real laptop and an isolated hosted environment for ChatGPT. Record trunk traces before the candidate. Compare warm metadata process counts, idle unpaired-browser requests, synchronous device trips before hosted dispatch and provider requests that block header rendering. Review pairing and header interactions with the operator before merge. See the [operator guide](../agents/factory-ui.md#choose-where-codex-runs) and [hosted runner setup](../deployment.md#pair-a-codex-runner).
+
+## Design and rollout
+
 Decision. Use Codex CLI for all Factory OpenAI execution on both machines. The following UI and rollout are proposed. Each operator can start OpenAI work on the server or a paired computer. Each machine supports ChatGPT sign-in and an OpenAI API key. The choice covers the Codex process, its tools and the working checkout. Both machines still send model requests to OpenAI.
 
 Build the connection selector (PR A) and device pairing (PR B) independently from trunk. Local execution (PR C) needs both. The header (PR D) follows C. These letters identify proposed changes.
+
+Use Codex CLI app-server for ChatGPT and API-key execution. A connection identifies the operator, project, runner, authentication method and credential version. A header selection applies at admission. Keep that connection on the attempt and native conversation throughout queueing, retries and interruption.
 
 ## Switch machines in the header
 
@@ -68,6 +81,8 @@ For example, if an issue already has a server thread and the header says **Local
 ## Delivery checks
 
 Paths below are relative to `scripts/factory-ui/` unless stated otherwise. Each change includes its corresponding checks under `scripts/`. The performance limits below are proposed budgets. Record the trunk baseline first on the same staging fixture. Require operator review before merging changes to setup or interaction in B and D.
+
+Use two operators, a real laptop and an isolated hosted environment for ChatGPT during staging acceptance. See the [operator guide](../agents/factory-ui.md#choose-where-codex-runs) and [hosted runner setup](../deployment.md#pair-a-codex-runner).
 
 ### PR A. Select a credential for each session
 

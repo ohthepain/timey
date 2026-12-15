@@ -38,11 +38,18 @@ function legacyTests() {
 }
 
 function selected(path, command) {
-  return !changed || changed.has(path) || touchesCommand(command);
+  return !changed || changed.has(path) || touchesTestFile(command);
 }
 
-function touchesCommand(command) {
-  return Array.isArray(command) && command.some((arg) => typeof arg === 'string' && changed.has(posix.normalize(arg)));
+function touchesTestFile(command) {
+  if (!Array.isArray(command)) return false;
+  // Standalone browser checks name the test directly. Shared runners take selectors after the runner.
+  const inputs = command.length === 2 ? command.slice(1) : command.slice(2);
+  return inputs.some(changedFile);
+}
+
+function changedFile(arg) {
+  return typeof arg === 'string' && !arg.startsWith('-') && changed.has(posix.normalize(arg));
 }
 
 function checkLegacyCount(count) {

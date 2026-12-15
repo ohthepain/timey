@@ -141,7 +141,7 @@ function assertBlockedPR(view, checks, waitForChecks) {
   throw pendingMergeability('Required checks passed. Waiting for GitHub to clear the merge block.');
 }
 
-function checkIdentity(check) {
+export function checkIdentity(check) {
   const source = check.checkSuite ? checkSuiteSource(check.checkSuite) : legacyCheckSource(check);
   return [check.__typename, check.name ?? check.context, source].join(':');
 }

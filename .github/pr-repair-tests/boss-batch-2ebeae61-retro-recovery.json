@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "name": "Boss batch Retro recovery completes Cleanup after restart",
+  "source": {
+    "attemptId": "d4d4d191-6d43-4e1f-9101-88ccd33a5d36",
+    "checkout": "ad49fb2d4ead6f9a82f50ef12f1d2248830619b9",
+    "tree": "74d730de7430d13e216355638757bba68eb7cc97"
+  },
+  "environment": {
+    "CI": "true"
+  },
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=Boss batch #526 Fixer|a saved Retro lets",
+    "scripts/fixer.check.mjs"
+  ],
+  "expectedTests": [
+    "retry",
+    "diverted",
+    "approval",
+    "stop",
+    "Boss batch #526 Fixer recovers the original Merge route after an artifact outage",
+    "a saved Retro lets Factory restart during a storage outage and resumes at Cleanup"
+  ]
+}

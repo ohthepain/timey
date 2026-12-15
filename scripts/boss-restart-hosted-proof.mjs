@@ -254,6 +254,12 @@ function failedReplacement(record) {
 
 function failed(record) {
   const { status, stage, attempts, resumed, messages } = record;
+  const logs = [
+    ['supervisor.log', record.supervisorLog],
+    ['replacement startup log (restart receipt + .log)', record.replacementLog],
+  ];
+  const missing = logs.filter(([, text]) => typeof text !== 'string' || !text.trim()).map(([name]) => name);
+  requireThat(!missing.length, 'Missing or empty failed-replacement logs: ' + missing.join(', '));
   requireThat(
     [
       status === 'failed',

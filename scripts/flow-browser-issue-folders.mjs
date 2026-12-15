@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 
-async function dragSidebarIssue(page, issue, destination) {
-  await destination.scrollIntoViewIfNeeded();
+export async function dragSidebarIssue(page, issue, destination) {
   await issue.hover({ position: { x: 14, y: 14 } });
   const source = await issue.boundingBox();
-  const target = await destination.boundingBox();
   assert.ok(source);
-  assert.ok(target);
   await page.mouse.down();
   await page.mouse.move(source.x + 30, source.y + 14, { steps: 4 });
+  await destination.scrollIntoViewIfNeeded();
+  const target = await destination.boundingBox();
+  assert.ok(target);
   await page.mouse.move(target.x + 15, target.y + 14, { steps: 8 });
   await page.mouse.move(target.x + 16, target.y + 14);
   await page.mouse.up();

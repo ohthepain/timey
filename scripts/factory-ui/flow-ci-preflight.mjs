@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ciSuiteId, ciSuites } from '../verify-ci-suites.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { git } from './common.mjs';
+
+import { readCompatibilityPlan } from './compatibility-repair-plan.mjs';
 
 const records = '.github/pr-repair-tests/';
 const sharedBrowser =
@@ -68,7 +70,7 @@ function candidateRecords(checkout, head, paths, selected, jobs) {
     .filter(Boolean);
   return manifests
     .filter((path) => jobKeys.size || changed.has(path) || selected.has(path))
-    .map((path) => ({ path, record: JSON.parse(git(checkout, 'show', `${head}:${path}`)) }))
+    .map((path) => ({ path, ...readCompatibilityPlan(path, checkout, head) }))
     .filter(({ path, record }) => changed.has(path) || selected.has(path) || jobKeys.has(jobKey(record.source)));
 }
 
@@ -84,7 +86,7 @@ function installedRecords(checkout, head, selected, checks) {
   const policy = candidateBrowserTestPolicy(checkout, head);
   return [...selected]
     .filter((path) => !present.has(path))
-    .map((path) => ({ path, record: JSON.parse(readFileSync(new URL('../../' + path, import.meta.url), 'utf8')) }))
+    .map((path) => ({ path, ...readCompatibilityPlan(path) }))
     .filter(({ record }) => recordRunsInCheckout(checkout, policy, record));
 }
 

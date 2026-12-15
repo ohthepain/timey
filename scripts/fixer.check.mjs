@@ -473,7 +473,11 @@ test(
 
     const after = await startFactory(fixture, run, {});
     await after.service.fixer.tick();
-    await waitFor(async () => (await issueFlow(after, issue)).flow.closing.complete, 'Cleanup after Retro recovery');
+    const flows = after.service.flows;
+    await flows.closureTasks.get(issue.id);
+    await flows.active.get(issue.id)?.task;
+    await flows.closureTasks.get(issue.id);
+    assert.equal((await issueFlow(after, issue)).flow.closing.complete, true);
     assert.equal((await savedAttempt(after.stores, issue, claim.attemptId)).summary, 'Saved retro.');
     assert.deepEqual(calls, ['retro', 'cleanup']);
   }

@@ -654,7 +654,7 @@ deferred reopen guard in a disposable project. It saves a screenshot and
 live model work.
 
 `node --test scripts/shared-issue-claims.check.mjs scripts/shared-issue-queue.check.mjs scripts/shared-issue-atomic-archive.check.mjs scripts/source-issue-separation.check.mjs`
-uses independent clones and a disposable remote. It checks same-issue exclusion,
+uses independent clones and a disposable remote. If Work ends before the executor starts, the two-clone test reports the saved attempt summary. It checks same-issue exclusion,
 unrelated claim races, exact-owner release, unknown push outcomes, atomic report
 checkpoints, local file preservation, and legacy cutover guards. The direct status
 case refreshes another runner while preserving source HEAD, source tracking refs,
@@ -952,8 +952,9 @@ attempt identity, and runtime identity directly against saved reports and files.
 only when lockfiles match, and deletes the clone afterward. Each command prints
 START, streams child stdout and stderr into the console while also retaining
 them in the evidence log, and emits a periodic running message during
-silence. Every verification command, including CI, has a 15-minute deadline;
+silence. Every verification command, including CI, has a 20-minute deadline;
 a heartbeat never extends it. Failed commands print their complete diagnostic output in a CI log group; Node test failures print the full final failure section, including assertions and source locations. Retained artifacts keep the complete command log.
+The verifier prints its summary path on a separate line. When stdout and stderr overlap, Factory reads the final summary marker and checks that the path belongs to the checkout’s evidence directory.
 Per-command logs are readable before completion; summaries retain the
 original pass/fail and separate audit-channel assessment. Evidence stays under
 `.issues/evidence/` with a JSON summary and per-command logs. Preserve relevant
@@ -1141,9 +1142,11 @@ reporter options when it assigns reporters for its own per-case results.
 Test workers remove those options from the environment they pass to child
 processes, so nested Node suites cannot overwrite the outer suite's results.
 `pnpm run test:pr-repair` runs checks by name and stops at the first failure.
-Early CI runs a saved check when the PR's committed changes touch its record
-or a file path in its command. The version 1 manifest remains readable for
-historic entries and follows the same selection rule.
+Early CI selects changed repair records and checks whose Node, Vitest or
+standalone browser test file changed. Shared Flow and verification runners
+serve many unrelated checks. Their saved sequences run when the record changes.
+The version 1 manifest follows the same rule. Run `pnpm run test:pr-repair:control`
+to check selection against the historical Boss batch replays.
 The `flow-route-start-pause` repair check holds Request through the Start response
 and observes Work start and route pauses before checking the block order.
 The `boss-batch-f0a33c34-factory` repair check covers Close with older batch
@@ -1154,7 +1157,7 @@ The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
 Work and local branch verification use the candidate snapshot index to select
-records whose manifest or command path changed. They validate replay arguments
+records whose manifest or test file changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
 and missing cases have separate diagnostics, including when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
@@ -1167,7 +1170,12 @@ through their own records.
 Merge preflight and CI accept the same checkpoint command. If the replay fails
 or is interrupted, the Merge blocker and repair request include the replay name,
 the observed phase and outcome, and a link to the retained replay log.
-For an independent Boss batch, the repair worker uses the final candidate
+For an independent Boss batch, Merge fetches a missing sealed tip from its
+integration branch before ordering contributions. When Merge resumes in an
+already prepared checkout, it also checks for the sealed tip before isolating
+a failed check and fetches it if missing. A newer branch head must
+contain the saved tip. Only the sealed contributions enter the candidate.
+The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
@@ -1212,7 +1220,8 @@ last failed CI jobs observed during repair, and retained PR repair records.
 Changes to Boss startup, Run admission, or Flow server controls select the
 retained Pause and Restart outage check. It requires both local controls to
 remain available without any Coordination store reads or writes during startup
-and local control requests.
+and local control requests. The Merge fixture changes Boss startup and records
+the outage check failing before the first push and passing on the repaired revision.
 Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.
@@ -1372,8 +1381,8 @@ Register flags as quoted keys in the `flowBrowserScenarioNames` object. Factory
 reads that declaration and the quoted flags in the candidate's
 `flowBrowserCiParts = new Set([...])` during Work and publication validation.
 An optional ordered Work replay comparison must support the same command. If
-its revision lacks a scenario or CI-part flag, Work records the reason it
-cannot compare the runs and retains the candidate replay with its actual outcome.
+its revision lacks a scenario or CI-part flag, the Work summary names the
+comparison revision and the missing flags. Work retains the candidate replay with its actual outcome.
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
@@ -1806,6 +1815,11 @@ declared workspaces. If dependencies are missing or stale, it runs
 `pnpm install --frozen-lockfile`, then checks the installation again before
 running verification. The block records the install output and stops if setup
 fails.
+
+Before a final Boss batch merges a fetched target, Merge runs the worktree’s
+`node_modules/.bin/vp fmt --help` to check the staged formatter. A failed probe
+triggers the frozen install and a second probe. If setup fails, Merge retains
+the installation log and stops before Git starts the merge.
 
 When a fetched target changes the lockfile during a Boss contribution or final
 batch Merge, the pre-merge hook can reject the staged merge because the installed
@@ -2264,8 +2278,8 @@ Verify also includes the replay's available coverage in the report. The parallel
 test suites collect their own coverage and upload it with their suite evidence.
 With no changed repair plan, the focused step skips.
 Work runs affected PR repair checks against its staged verification snapshot.
-It selects a replay when its manifest or a file named in its command changed
-since the comparison base. Other saved replays remain available to delivery
+It uses the same selection rule, running only records with named Node cases.
+Other saved replays remain available to delivery
 verification.
 Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from
@@ -2597,7 +2611,8 @@ logs and receipts, and the original and resumed attempts. The exporter checks
 for one linked repair issue and one PR on its branch, including closed PRs. It
 checks that the Work retry retained its original issue and PR, that Work and
 Merge each resumed their saved block once, and that the failed replacement
-receipt belongs to the blocked recovery's restart job. Keep the PID notes with
+receipt belongs to the blocked recovery's restart job. Verification also requires
+nonempty supervisor and replacement startup logs for that job. Keep the PID notes with
 the export to show the interruption between the two Work captures.
 
 Boss batch reports follow each contribution's final receipt back to the recorded

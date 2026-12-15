@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { disposableRepository, protection, githubJson as gh } from './boss-proof-github.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactValue } from './factory-ui/activity.mjs';
@@ -11,35 +11,9 @@ import { inputDigest } from './factory-ui/stores/coordination.mjs';
 const dirtyFile = 'auto-restart-proof-dirty.txt';
 const revision = /^[a-f0-9]{40}$/;
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const gh = (...args) => JSON.parse(execFileSync('gh', args, { encoding: 'utf8', timeout: 30_000 }));
 
 function check(message, ...conditions) {
   requireThat(conditions.every(Boolean), message);
-}
-
-function disposableRepository(repository) {
-  check(
-    'Use a separate disposable GitHub repository.',
-    /^[\w.-]+\/[\w.-]+$/.test(repository),
-    repository?.toLowerCase() !== 'ohthepain/timey'
-  );
-}
-
-function protection(repository, branch, expected) {
-  const rules = gh(
-    'api',
-    `repos/${repository}/rules/branches/${encodeURIComponent(branch)}?per_page=100`,
-    '--paginate',
-    '--slurp'
-  );
-  const required = rules
-    .flat()
-    .filter(
-      ({ type, parameters }) => type === 'required_status_checks' && parameters.strict_required_status_checks_policy
-    )
-    .flatMap(({ parameters }) => parameters.required_status_checks.map(({ context }) => context));
-  check(branch + ' must require the up-to-date ' + expected + ' check.', required.includes(expected));
-  return required;
 }
 
 function pull(repository, number) {
