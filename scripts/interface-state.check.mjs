@@ -27,6 +27,7 @@ function discussFixture(t) {
   load('issue-chat-ui.js');
   load('skill-select.js');
   load('chat-context-ui.js');
+  load('openai-connection-ui.js');
   load('project-discuss-ui.js');
   const selected = {
     id: 'conversation-a',
