@@ -1177,3 +1177,15 @@ test('invalid chat settings do not retain uncertain startup when no creation req
   );
   assert.deepEqual(startup.at(-1), { status: 'ready', threadId: 'retry-after-settings-fix' });
 });
+
+test('closing Codex signals only a child with an assigned process ID', () => {
+  const connection = new CodexConnection();
+  const signals = [];
+  connection.child = { kill: (signal) => signals.push(signal) };
+  connection.close();
+  assert.deepEqual(signals, []);
+  const running = new CodexConnection();
+  running.child = { pid: 123, kill: (signal) => signals.push(signal) };
+  running.close();
+  assert.deepEqual(signals, ['SIGTERM']);
+});
