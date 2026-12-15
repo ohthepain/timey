@@ -258,6 +258,8 @@ function repositoryWorld(root, destination = target, mergeTimestamp = () => '202
         const installed = join(cwd, 'node_modules/.pnpm');
         mkdirSync(installed, { recursive: true });
         writeFileSync(join(installed, 'lock.yaml'), readFileSync(join(cwd, 'pnpm-lock.yaml')));
+        installFixtureFormatter(cwd);
+        writeFileSync(log, 'Frozen fixture dependencies installed.\n');
         dependencyInstalls.push(cwd);
         return '';
       }
@@ -279,6 +281,12 @@ function repositoryWorld(root, destination = target, mergeTimestamp = () => '202
       return git(cwd, ...args);
     },
   };
+}
+
+function installFixtureFormatter(checkout, status = 0) {
+  const formatter = join(checkout, 'node_modules/.bin/vp');
+  mkdirSync(dirname(formatter), { recursive: true });
+  writeFileSync(formatter, '#!/bin/sh\n[ "$*" = "fmt --help" ] || exit 2\nexit ' + status + '\n', { mode: 0o755 });
 }
 
 function assertBatchMergeDependencies(checkout) {
@@ -1873,6 +1881,7 @@ function installBatchLockfileHooks(root, checkout, installedLock) {
   mkdirSync(join(checkout, '.issues'), { recursive: true });
   mkdirSync(dirname(installedLock), { recursive: true });
   writeFileSync(installedLock, readFileSync(join(checkout, 'pnpm-lock.yaml')));
+  installFixtureFormatter(checkout);
   const hookRuns = join(checkout, '.issues', 'lockfile-hooks.log');
   for (const hook of ['pre-merge-commit', 'pre-commit']) {
     writeFileSync(
@@ -1981,6 +1990,76 @@ for (const mode of ['fresh Merge', 'Retry against an advanced batch', 'Retry wit
     assert.equal(result.result.target, tip);
     assert.equal(world.refs.get(contribution.branch), result.result.revision);
     assert.equal(git(checkout, 'status', '--porcelain'), '');
+  });
+}
+
+function beforeFormatterMerge(checkout) {
+  return {
+    head: git(checkout, 'rev-parse', 'HEAD'),
+    index: git(checkout, 'ls-files', '--stage'),
+    mergeHead: existsSync(resolve(checkout, git(checkout, 'rev-parse', '--git-path', 'MERGE_HEAD'))),
+  };
+}
+
+for (const condition of ['fresh worktree', 'missing', 'unusable', 'failed install', 'still unusable']) {
+  test('Boss final Merge probes the staged formatter before Git merge: ' + condition, async (t) => {
+    const f = await fixture(t, { withLockfile: true });
+    const world = repositoryWorld(f.root);
+    const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+    const { checkout } = finalPR;
+    const incoming = addChange(f.root, 'target-sync.txt');
+    world.refs.set(target, incoming);
+    if (condition !== 'fresh worktree') {
+      const installed = join(checkout, 'node_modules/.pnpm/lock.yaml');
+      mkdirSync(dirname(installed), { recursive: true });
+      writeFileSync(installed, readFileSync(join(checkout, 'pnpm-lock.yaml')));
+    }
+    if (condition === 'unusable') installFixtureFormatter(checkout, 1);
+    const start = beforeFormatterMerge(checkout);
+    const execute = world.execute;
+    const events = [];
+    world.execute = async (input) => {
+      if (input.command === 'pnpm') {
+        events.push('install');
+        if (condition === 'failed install') {
+          writeFileSync(input.log, batchInstallFailure + '\n');
+          throw Error(batchInstallFailure);
+        }
+        await execute(input);
+        if (condition === 'still unusable') installFixtureFormatter(checkout, 1);
+        return '';
+      }
+      if (input.command === 'git' && input.args[0] === 'merge' && input.args.includes('--no-edit')) {
+        execFileSync(join(checkout, 'node_modules/.bin/vp'), ['fmt', '--help'], { cwd: checkout });
+        events.push('merge with usable formatter');
+      }
+      if (input.command === 'node' && input.args[2] === 'early') {
+        writeFileSync(input.log, 'Disposable early verification passed.\n');
+        return '';
+      }
+      return execute(input);
+    };
+    const run = runMerge(f, world, finalPR, 'first-final-merge', [], { batch, verifySuite: passingFullSuite });
+    if (condition === 'failed install' || condition === 'still unusable') {
+      await assert.rejects(run, (error) => {
+        assert.match(error.message, /formatter preflight for node_modules\/\.bin\/vp failed/i);
+        const log = error.evidence.find(({ label }) => label === 'Dependency installation diagnostics');
+        const output = readFileSync(log.path, 'utf8').trim();
+        assert.equal(
+          output,
+          condition === 'failed install' ? batchInstallFailure : 'Frozen fixture dependencies installed.'
+        );
+        t.diagnostic(JSON.stringify({ diagnostic: error.message, setupOutput: output }));
+        return true;
+      });
+      assert.deepEqual(events, ['install']);
+      assert.deepEqual(beforeFormatterMerge(checkout), start);
+      assert.equal(start.mergeHead, false);
+    } else {
+      await run;
+      assert.deepEqual(events, ['install', 'merge with usable formatter']);
+    }
+    t.diagnostic(JSON.stringify({ condition, events, start, end: beforeFormatterMerge(checkout) }));
   });
 }
 

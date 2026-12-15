@@ -16,6 +16,11 @@ import { cleanEnvironment, requireThat, digest } from './common.mjs';
 import { newChatModelSettings } from './model-settings.mjs';
 import { agentModel } from './agent-models.mjs';
 
+function stopCodexChild(child) {
+  // A failed spawn can still have a native handle with PID 0, which targets the entire process group.
+  if (child?.pid > 0) child.kill('SIGTERM');
+}
+
 function retryWriterConflict(error, attempt) {
   return attempt < 9 && isCodexWriterConflict(error.message);
 }
@@ -98,7 +103,7 @@ export class CodexConnection {
     try {
       await authentication.authenticate((method, params) => this.call(method, params));
     } catch (error) {
-      this.child?.kill();
+      stopCodexChild(this.child);
       throw error;
     }
     this.phase('connected', 'initialize');
@@ -450,7 +455,7 @@ export class CodexConnection {
   }
   close() {
     this.closing = true;
-    this.child?.kill('SIGTERM');
+    stopCodexChild(this.child);
     void this.closeChatTools();
   }
 }

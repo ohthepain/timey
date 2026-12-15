@@ -72,6 +72,7 @@ test('closing cancels stopped issue actions, preserves completed and shared acti
   f.service.store.connected.delete(activeChat.id);
   f.service.codex.turns.set('active-thread', { id: 'still-running', reject() {} });
   const calls = [];
+  f.service.codex.ready = async () => {};
   f.service.codex.call = async (method, params) => {
     calls.push([method, params.threadId]);
     if (method === 'thread/read') return { thread: { status: { type: 'idle' } } };

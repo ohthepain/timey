@@ -79,6 +79,11 @@ checks the original summary, logs, and browser artifacts in the batch checkout
 and links the original summary to the new attempt. A changed input or missing,
 incomplete, or modified evidence triggers a fresh compatibility run.
 
+Close keeps the PR’s changed filenames in `changedFiles`. Evidence attachments carry their own paths and digests.
+Merge stores the original PR repair plan alongside each compatibility result that used one.
+The result identifies the checked commit and tree, the source manifest, and the SHA-256
+of the retained copy. Close follows that copy after the test checkout is removed.
+
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the
 refreshed candidate under the existing Merge rules. These checks cover
@@ -355,6 +360,14 @@ folder capture or folder grouping, Merge runs both and credits the scenarios
 that ran. After a repair, Merge carries applicable focused commands, including timing checks,
 through each target refresh. Each replay identifies the exact commit and tree,
 command, exit status, environment, retained log, and originating repair turn.
+
+For a clean, unchanged repair, Merge can rerun a browser command whose process
+passed when the running parser missed named cases. It reads the committed
+candidate parser in a fresh process, checks the original log, and requires the
+same scenario order on replay. A required CI failure can also recover when a
+fresh GitHub readiness observation confirms the failed jobs passed on the same
+PR, head and target. The repair record retains both observations. Merge fetches
+the target and checks the checkout again before resuming its remaining gates.
 
 The delivery receipt preserves the original Work artifact under its original
 commit and tree. The receipt and Close show each focused check as passed,

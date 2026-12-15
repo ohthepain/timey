@@ -367,6 +367,17 @@ function browserOutput(data) {
   if (typeof data?.output === 'string') return data.output;
 }
 
+function changedRepositoryPath(file) {
+  return typeof file === 'string' && !isAbsolute(file) && !file.split('/').includes('..');
+}
+
+export function withPullRequestFiles(record) {
+  const { files, ...rest } = record;
+  if (![Number.isSafeInteger(record.number), record.mergeCommit, Array.isArray(files)].every(Boolean)) return record;
+  if (!files.every(changedRepositoryPath)) return record;
+  return { ...rest, changedFiles: files };
+}
+
 export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
   const original = artifact.deliveryRecord;
   const { browserCandidateGap, proofRevisions, ...record } = JSON.parse(
@@ -374,7 +385,7 @@ export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
   );
   const childProof = artifact.groupProof;
   const snapshot = {
-    ...record,
+    ...withPullRequestFiles(record),
     childProof,
     closure: recordedClosure(closure, record.autoCloseOptIn),
   };

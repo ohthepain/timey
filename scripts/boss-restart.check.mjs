@@ -315,6 +315,8 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     resumed: undefined,
     restart: { ...failedMerge.restart, status: 'failed', previousStopped: true },
     messages: { draining: true, failed: true },
+    supervisorLog: 'Replacement exited before readiness.',
+    replacementLog: 'Startup failed.',
   };
   const before = {
     ...work,
@@ -327,6 +329,16 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     resumed: undefined,
   };
   verifyBatch([work, merge, failure], before);
+  for (const [field, diagnostic] of [
+    ['supervisorLog', /supervisor\.log/],
+    ['replacementLog', /replacement startup log/],
+  ]) {
+    const incomplete = { ...failure };
+    delete incomplete[field];
+    assert.throws(() => verifyBatch([work, merge, incomplete], before), diagnostic);
+    assert.throws(() => verifyBatch([work, merge, { ...failure, [field]: '   ' }], before), diagnostic);
+  }
+  assert.throws(() => verifyBatch([work, merge, { ...failure, attempts: work.attempts }], before), /still blocked/);
   const duplicate = {
     ...work,
     attempts: { ...work.attempts, continuations: Array(2).fill(work.attempts.continuations[0]) },
