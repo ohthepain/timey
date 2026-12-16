@@ -419,8 +419,8 @@
   margin: 0;
   padding: 14px 0;
 }
-[data-storage-choices] > * + * {
-  border-top: 1px solid var(--line);
+[data-storage-choices] > .field {
+  border-bottom: 1px solid var(--line);
 }
 [data-storage-choices] [data-store-result] {
   grid-column: 1 / -1;
@@ -459,7 +459,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-[data-saved-connection] summary small {
+[data-connection-summary] {
   display: block;
   margin: 4px 0 0 16px;
   overflow-wrap: anywhere;

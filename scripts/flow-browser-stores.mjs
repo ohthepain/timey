@@ -13,6 +13,10 @@ import {
   updateFolderSettings,
 } from './factory-ui/issue-folder-settings.mjs';
 
+function isStoreAction(request) {
+  return request.method() === 'POST' && request.url().endsWith('/api/issue-store-action');
+}
+
 async function checkProjectStoreSettings(page, poll) {
   const settings = page.locator('#project-settings-view');
   await settings.locator('[data-storage-advanced] summary').click();
@@ -39,7 +43,7 @@ async function checkProjectStoreSettings(page, poll) {
     const response = await page.waitForResponse(
       (candidate) => {
         const request = candidate.request();
-        if (!candidate.url().endsWith('/api/issue-store-action') || request.method() !== 'POST') return false;
+        if (!isStoreAction(request)) return false;
         const input = request.postDataJSON();
         return input.action === 'move-role' && input.role === role && input.storeId === storeId;
       },

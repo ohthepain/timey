@@ -432,7 +432,7 @@
       const summary = store.unsaved ? 'New connection' : connectionUsage(store.id);
       const body = `<fieldset data-store-check><legend>${esc(store.label)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${store.unsaved ? '<p>Save before testing this connection.</p>' : store.kind === 'postgres' ? postgresTools(store) : store.references?.length ? references(store) : ''}<button type="button" class="small-button" data-store-test="${esc(store.id)}"${store.unsaved ? ' disabled' : ''}>Test connection</button><p data-store-result="${esc(store.id)}" role="status"></p>${diskUsage}</fieldset>`;
       if (store.unsaved || store.kind === 'files') return body;
-      return `<details data-saved-connection><summary>${esc(store.label)}<small>${esc([details, summary].filter(Boolean).join(' · '))}</small></summary>${body}</details>`;
+      return `<details data-saved-connection><summary>${esc(store.label)}<small data-connection-summary>${esc([details, summary].filter(Boolean).join(' · '))}</small></summary>${body}</details>`;
     }
     function postgresTools(store) {
       const refs = new Map((store.references || []).map((ref) => [ref.name, ref]));

@@ -6,6 +6,7 @@ Follow this repo's adapters over skill defaults.
 - For `/factory`, issue browsing, human input, or worker launches, read the [factory interface](docs/agents/factory.md).
 - Before ticket, triage, spec, or implementation work, read [tracker conventions](docs/agents/issue-tracker.md).
 - Before code exploration or changes, read [domain and documentation conventions](docs/agents/domain.md); maintain affected docs with the code.
+- Before editing any files, record the starting commit with `git rev-parse HEAD` and run the [strict Fallow audit](docs/agents/domain.md#required-checks-before-handoff) against the task's base. Include pending changes and use the original base for an existing branch. Record any findings, fix warnings and errors in scope, and rerun the audit against the same base before tests and after the final edit.
 - Before reporting a file change, format each edited file with `pnpm exec vp fmt --no-error-on-unmatched-pattern ./path`. Run `pnpm format-check` after the last edit and fix the reported formatting.
 
 | Rule                                                                                                                                           | Enforcement                                                                                                                                                                                               |
