@@ -1625,6 +1625,20 @@ test('GitHub readiness rejects drafts, changed PR identity and queue enrollment'
   await assert.rejects(() => f.ready(), /merge queue/);
 });
 
+test('Merge waits for GitHub to clear BLOCKED after the required batch check succeeds', async () => {
+  const f = providerFixture();
+  const name = 'Batch contribution checks';
+  const workflow = 'Verify batch contribution';
+  f.provider.config.batchCheck = { name, workflow };
+  const checkSuite = { app: { slug: 'github-actions' }, workflowRun: { workflow: { name: workflow } } };
+  f.settings.checks = [{ ...f.passingCheck, name, checkSuite }];
+  f.view.mergeStateStatus = 'BLOCKED';
+  await assert.rejects(f.ready(), /outstanding merge requirements/);
+  await assert.rejects(f.ready({ waitForChecks: true }), { code: 'STRATEGY_PENDING' });
+  f.view.mergeStateStatus = 'CLEAN';
+  assert.equal((await f.ready({ waitForChecks: true })).head, f.pr.head.sha);
+});
+
 test('GitHub readiness distinguishes required checks, required reviews and other blockers', async () => {
   const f = providerFixture();
   f.view.mergeStateStatus = 'BLOCKED';
