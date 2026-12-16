@@ -7,16 +7,47 @@
     ['run-capacity', 'Run Capacity'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
-    ['git', 'Git'],
-    ['storage', 'Issue Storage'],
+    ['git', 'Code delivery'],
+    ['storage', 'Storage'],
+    ['asset-storage', 'Artifact Storage'],
+    ['git-storage', 'Git', 'Connections'],
     ['postgres', 'Postgres'],
-    ['asset-storage', 'Asset Storage'],
+    ['s3', 'Amazon S3'],
+    ['dynamodb', 'DynamoDB'],
     ['providers', 'AI providers', 'AI'],
     ['merge-repairs', 'Merge Repairs'],
     ['skills', 'Skills'],
     ['prompts', 'Prompts'],
     ['hotkeys', 'Hotkeys'],
   ];
+  const connections = {
+    'git-storage': [
+      'git',
+      'Git',
+      'branch',
+      'Use a dedicated branch on a Git remote for issues, artifacts or coordination. Keep it separate from the code branch.',
+    ],
+    postgres: [
+      'postgres',
+      'Postgres',
+      'database',
+      'Use a dedicated database for issues, artifacts or coordination. Enter the names of environment variables on the Factory host. Never enter passwords or database URLs here.',
+    ],
+    s3: [
+      's3',
+      'Amazon S3',
+      'bucket',
+      'Use an existing bucket for artifacts. Leave bucket and region blank to use FACTORY_ARTIFACTS_BUCKET and FACTORY_ARTIFACTS_BUCKET_REGION. Factory uses the AWS credentials on its host.',
+    ],
+    dynamodb: [
+      'dynamodb',
+      'DynamoDB',
+      'table',
+      'Use an existing table for issues or coordination. Leave region blank to use AWS_REGION. Factory uses the AWS credentials on its host.',
+    ],
+  };
+  const connectionLink = (id, label) =>
+    `<button type="button" class="small-button" data-settings-page="${id}">${label} →</button>`;
   const esc = (value) =>
     String(value ?? '').replace(
       /[&<>"']/g,
@@ -48,8 +79,7 @@
     const steps = ['AI providers', 'Database', 'Storage', 'Review'];
     const choices = { provider: 0, method: 0, database: 0 };
     let step = 0;
-    const link = (page, label) =>
-      `<button type="button" class="small-button" data-settings-page="${page}">${label} →</button>`;
+    const link = connectionLink;
     function options(name, label, labels) {
       return `<div data-setup-options role="group" aria-label="${label}">${labels.map((text, i) => `<button type="button" data-guide-choice="${name}" value="${i}" aria-pressed="${choices[name] === i}">${text}</button>`).join('')}</div>`;
     }
@@ -95,7 +125,11 @@
     }
     async function checkLogin(post, action, polling = false) {
       const current = signIn;
-      const result = await post('/api/ai-provider-action', { provider: 'codex', action, loginId: current.loginId });
+      const result = await post('/api/ai-provider-action', {
+        provider: 'codex',
+        action,
+        loginId: current.loginId,
+      });
       if (signIn !== current) return;
       if (polling && result.status === 'pending') return null;
       if (result.status !== 'pending') signIn = undefined;
@@ -174,20 +208,15 @@
       return result.message;
     }
     function database(registry) {
-      const saved = registry?.stores?.some((store) => store.kind === 'postgres' && !store.unsaved);
-      return `<h3>Do you need Postgres?</h3><p>Local files and Git work without a database. Postgres can hold shared issue records, artifacts and coordination data such as work claims.</p>
+      const local = registry?.mode === 'local';
+      return `<h3>Do you need Postgres?</h3><p>Postgres is optional. ${local ? 'Factory uses local files. You can prepare a connection now. Switching to shared storage requires a separate migration.' : 'Git can handle all three kinds of data.'}</p>
         ${options('database', 'Optional database', ['Skip Postgres', 'Connect Postgres'])}
         ${
-          !choices.database
-            ? '<p>Continue to Storage to see the options for your project.</p>'
-            : `
-        ${registry?.mode === 'local' ? '<p data-setup-notice>This project uses local files. Postgres requires a remote-mode project. Changing modes requires a separate migration.</p>' : ''}
-        <ol><li>On the Factory host, start Postgres and set <code>FACTORY_STORAGE_POSTGRES_URL</code> in the private environment. Use a dedicated database, separate from the application database.
-        <pre>postgresql://localhost:5432/timey_issues_db</pre>For a deployed Factory, use a host reachable from the server. Set <code>FACTORY_STORAGE_POSTGRES_USER</code> and <code>FACTORY_STORAGE_POSTGRES_PASSWORD</code> separately if needed.</li>
-        <li>In <strong>Issue Storage</strong>, choose <strong>postgres</strong> under Add a configured store, click <strong>Add store</strong> and save. If already configured, check its environment variable names.</li>
-        <li>Open <strong>Postgres</strong> and choose <strong>Test server connection</strong>. To set up a new destination, choose <strong>Create database and prepare Coordination</strong>. Creating a database requires the CREATEDB privilege.</li>
-        <li>To move coordination data, choose <strong>Use as Coordination store</strong>, review the migration and save. You can keep your current coordination store.</li></ol>
-        ${link('storage', 'Open Issue Storage')} ${saved ? link('postgres', 'Open Postgres') : ''}`
+          choices.database
+            ? `<ol><li>Set <code>FACTORY_STORAGE_POSTGRES_URL</code> on the Factory host for a dedicated database. Use different variable names for additional databases.</li>
+        <li>In Postgres, add a database, name it and save. Choose <strong>Test server connection</strong> before creating or preparing the database.</li>
+        ${local ? '' : '<li>Choose what to save there in Storage.</li>'}</ol>${link('postgres', 'Open Postgres')}`
+            : ''
         }`;
     }
     function current(registry) {
@@ -195,26 +224,29 @@
         return '<p data-setup-notice>Couldn’t read storage settings. You can still explore the guide.</p>';
       const profile = registry.profiles.find((p) => p.id === registry.profileDefault);
       const label = (id) => esc(registry.stores.find((store) => store.id === id)?.label ?? id ?? 'Unspecified');
-      return `<div data-setup-summary><strong>Current project · ${registry.mode === 'local' ? 'Local' : 'Remote'}</strong>
-        <dl><dt>Default profile</dt><dd>${esc(profile?.label ?? 'Unspecified')}</dd>
-        <dt>Issues</dt><dd>${label(profile?.issueStore)}</dd><dt>Artifacts</dt><dd>${label(profile?.artifactStore)}</dd>
+      return `<div data-setup-summary><strong>Current storage</strong><dl><dt>Issues</dt><dd>${label(profile?.issueStore)}</dd><dt>Artifacts</dt><dd>${label(profile?.artifactStore)}</dd>
         <dt>Coordination</dt><dd>${label(registry.coordination)}</dd></dl>
         ${registry.unavailable ? '<p data-setup-notice>Shared storage is unavailable. Check the connection before starting work.</p>' : ''}</div>`;
     }
     function storage(registry) {
       return `<h3>Choose where work is saved</h3>${current(registry)}
-        <p>Local mode keeps everything in files on this machine. Remote mode lets runners share data. Switching modes requires a separate project migration.</p>
-        <div data-setup-summary><strong>Remote destinations</strong><dl><dt>Issues</dt><dd>Git, Postgres or DynamoDB</dd><dt>Artifacts</dt><dd>Git, Postgres or S3</dd><dt>Coordination</dt><dd>Git, Postgres or DynamoDB</dd></dl></div>
-        <ol><li>Open <strong>Issue Storage</strong>. Add and test each destination. Use a dedicated branch for Git. Check the branch before enabling a legacy import, which can publish archived reports.</li>
-        <li>Choose <strong>Add profile</strong>. Set the Issue store for reports and the Artifact store for files, logs and evidence. For example, pair Postgres with S3.</li>
-        <li>Save, select the <strong>Project profile default</strong> and save again. Folders can override it under Issues. Existing issues keep their destinations.</li></ol>
-        <p>The project’s Coordination artifact store holds large coordination records separately. Asset Storage shows an inventory.</p>${link('storage', 'Open Issue Storage')}`;
+        ${
+          registry?.mode === 'local'
+            ? '<p>Adding connections keeps your data local. Switching to shared storage requires a separate migration.</p>'
+            : '<p>Add and test connections first. Each service can have several named connections.</p>'
+        }
+        <div data-storage-links>${Object.entries(connections)
+          .map(([id, [, label]]) => link(id, label))
+          .join('')}</div>
+        <p>Git and Postgres support everything. DynamoDB supports issues and coordination. S3 holds artifacts such as screenshots and reports.</p>
+        <p>Choose a dedicated branch for Git. Check it before importing archived issues.</p>
+        <p>Choose the defaults for new issues. Existing issues keep their files and records where they are. Changing coordination requires a checked transfer.</p>${link('storage', 'Open Storage')}`;
     }
     function review(registry) {
       return `<h3>Check your setup</h3><p>These are your tutorial choices. Only changes saved in settings take effect.</p>
         <ol><li>Confirm ${providers[choices.provider][0]} has a usable model with ${choices.method ? 'an API key' : 'your login'}. ${link('providers', 'Check providers')}</li>
-        ${choices.database ? '<li>Verify the Postgres connection before selecting the database in a profile. ' + link(registry?.stores?.some((s) => s.kind === 'postgres') ? 'postgres' : 'storage', 'Check Postgres') + '</li>' : ''}
-        <li>Check the saved default profile and test the destinations you plan to use. ${link('storage', 'Check storage')}</li></ol>${current(registry)}
+        ${choices.database ? '<li>Verify the Postgres connection before selecting the database in a profile. ' + link('postgres', 'Check Postgres') + '</li>' : ''}
+        <li>Check where issues, artifacts and coordination are saved. ${link('storage', 'Check storage')}</li></ol>${current(registry)}
         <p>When you create an issue, check its folder and storage profile before starting work.</p>`;
     }
     function render(registry) {
@@ -251,7 +283,6 @@
     const unsaved = document.getElementById('settings-unsaved-dialog');
     let page = null;
     let data = null;
-    let postgresConfigured = null;
     let baseline = '';
     let savedStoreConfiguration = '';
     let busy = false;
@@ -292,10 +323,7 @@
       return url.pathname + url.search + url.hash;
     }
     function navigation() {
-      const visiblePages = pages.filter(
-        ([id]) => id !== 'postgres' || page === 'postgres' || postgresConfigured !== false
-      );
-      document.getElementById('settings-navigation').innerHTML = visiblePages
+      document.getElementById('settings-navigation').innerHTML = pages
         .map(
           ([id, label, group]) =>
             `${group ? `<p data-settings-group>${group}</p>` : ''}<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === page ? ' aria-current="page"' : ''}>${label}</a>`
@@ -343,7 +371,7 @@
     }
     function renderGit() {
       const git = data.git;
-      return `<h3>Git repository</h3><p>Provider · GitHub</p><form data-settings-form><label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label><p>Remote · ${esc(git.remote)}</p><label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label><p>Leave blank to choose a target when setting up code delivery.</p>${saveButton}</form><h3>GitHub App connection</h3>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
+      return `<h3>Git repository</h3>${connectionLink('git-storage', 'Manage Git storage branches')}<p>Provider · GitHub</p><form data-settings-form><label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label><p>Remote · ${esc(git.remote)}</p><label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label><p>Leave blank to choose a target when setting up code delivery.</p>${saveButton}</form><h3>GitHub App connection</h3>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
         ['admin-prune-worktrees', 'Prune Worktrees'],
         ['admin-remote-open', 'Clean up remote branches'],
         ['admin-local-open', 'Clean up local branches'],
@@ -357,19 +385,38 @@
     }
     function storeField(store, key, label) {
       const readonly = key === 'schema' || (key !== 'label' && !store.unsaved);
-      return `<label class="field">${esc(label)}<input name="store:${esc(store.id)}:${key}" value="${esc(store[key] || '')}"${readonly ? ' readonly' : ''} /></label>`;
+      const required = ['label', 'urlEnv', 'userEnv', 'passwordEnv', 'table'].includes(key);
+      const pattern = key.endsWith('Env')
+        ? ` pattern="FACTORY_[A-Z0-9_]+_${key.slice(0, -3).toUpperCase()}" title="Use a FACTORY_ variable ending in _${key.slice(0, -3).toUpperCase()}"`
+        : '';
+      return `<label class="field">${esc(label)}<input${required ? ' required' : ''}${pattern} name="store:${esc(store.id)}:${key}" value="${esc(store[key] || '')}"${readonly ? ' readonly' : ''} /></label>`;
+    }
+    function connectionUsage(id) {
+      const registry = data.storeRegistry;
+      const current = registry.profiles.find((p) => p.id === registry.profileDefault);
+      const labels = [];
+      if (current?.issueStore === id) labels.push('issues');
+      if (current?.artifactStore === id) labels.push('artifacts');
+      if (registry.coordination === id) labels.push('issue coordination');
+      if (registry.artifacts === id) labels.push('coordination files');
+      return labels.length ? 'Default for ' + labels.join(', ') : 'Not a default';
     }
     function configuredStore(store) {
       const fields = {
-        postgres: [['schema', 'Schema']],
+        postgres: [
+          ['urlEnv', 'Database URL variable'],
+          ['userEnv', 'Username variable'],
+          ['passwordEnv', 'Password variable'],
+          ['schema', 'Schema'],
+        ],
         dynamodb: [
           ['table', 'Table'],
           ['region', 'Region'],
         ],
         s3: [
-          ['bucket', 'Bucket override'],
-          ['region', 'Region override'],
-          ['prefix', 'Prefix'],
+          ['bucket', 'Bucket name'],
+          ['region', 'AWS region'],
+          ['prefix', 'Prefix (optional)'],
         ],
         git: [
           ['remote', 'Remote'],
@@ -381,61 +428,110 @@
         store.kind === 'postgres' && !store.unsaved
           ? `<section data-store-usage><h4>Disk usage</h4><button type="button" class="small-button" data-store-usage-refresh="${esc(store.id)}">Refresh</button><p data-store-usage-status role="status"></p><ul data-store-usage-tables></ul></section>`
           : '';
-      return `<fieldset data-store-check><legend>${esc(store.label)} · ${esc(store.kind)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${store.references ? references(store) : '<p>Connection references are checked after saving.</p>'}<button type="button" class="small-button" data-store-test="${esc(store.id)}"${store.unsaved ? ' disabled' : ''}>Test store connection</button><p data-store-result="${esc(store.id)}" role="status"></p>${diskUsage}</fieldset>`;
+      const details = [store.bucket, store.table, store.branch, store.urlEnv].find(Boolean);
+      const summary = store.unsaved ? 'New connection' : connectionUsage(store.id);
+      const body = `<fieldset data-store-check><legend>${esc(store.label)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${store.unsaved ? '<p>Save before testing this connection.</p>' : store.kind === 'postgres' ? postgresTools(store) : store.references?.length ? references(store) : ''}<button type="button" class="small-button" data-store-test="${esc(store.id)}"${store.unsaved ? ' disabled' : ''}>Test connection</button><p data-store-result="${esc(store.id)}" role="status"></p>${diskUsage}</fieldset>`;
+      if (store.unsaved || store.kind === 'files') return body;
+      return `<details data-saved-connection><summary>${esc(store.label)}<small>${esc([details, summary].filter(Boolean).join(' · '))}</small></summary>${body}</details>`;
     }
-    function renderPostgres() {
-      const stores = data.storeRegistry?.stores?.filter((store) => store.kind === 'postgres' && !store.unsaved) || [];
-      if (!stores.length)
-        return `<h3>Postgres setup</h3><p>Add and save a Postgres destination in Issue Storage to configure Postgres for this project.</p><a href="${esc(pageUrl('storage'))}" data-settings-page="storage">Open Issue Storage</a>`;
-      return `<h3>Postgres setup</h3><p>Check the environment variables for each configured destination, test access to the Postgres server, then create the dedicated database and prepare Factory tables.</p>${stores
-        .map((store) => {
-          const refs = new Map((store.references || []).map((ref) => [ref.name, ref]));
-          const variables = [store.urlEnv, store.userEnv, store.passwordEnv]
-            .filter(Boolean)
-            .map((name) => {
-              const ref = refs.get(name);
-              return `<li><span aria-hidden="true">${ref?.available ? '✅' : '❌'}</span> <code>${esc(name)}</code> · ${ref?.available ? 'Available' : 'Missing'}${source(ref?.source || 'Project environment')}</li>`;
-            })
-            .join('');
-          return `<section data-postgres-setup data-postgres-store="${esc(store.id)}"><h4>${esc(store.label)}</h4><ul data-postgres-env-checklist>${variables}</ul><button type="button" class="small-button" data-postgres-server-test="${esc(store.id)}">Test server connection</button><p data-postgres-server-result role="status"></p><button type="button" class="small-button" data-postgres-create="${esc(store.id)}"${verifiedPostgresStores.has(store.id) ? '' : ' disabled'}>Create database and prepare Coordination</button><p data-postgres-create-result role="status">${esc(postgresSetupMessages.get(store.id) || '')}</p>${preparedPostgresStores.has(store.id) ? `<button type="button" class="small-button" data-postgres-use-coordination="${esc(store.id)}">Use as Coordination store</button>` : ''}</section>`;
+    function postgresTools(store) {
+      const refs = new Map((store.references || []).map((ref) => [ref.name, ref]));
+      const variables = [store.urlEnv, store.userEnv, store.passwordEnv]
+        .filter(Boolean)
+        .map((name) => {
+          const ref = refs.get(name);
+          return `<li><span aria-hidden="true">${ref?.available ? '✅' : '❌'}</span> <code>${esc(name)}</code> · ${ref?.available ? 'Available' : 'Missing'}${source(ref?.source || 'Project environment')}</li>`;
         })
-        .join('')}`;
+        .join('');
+      return `<section data-postgres-setup data-postgres-store="${esc(store.id)}"><h4>${esc(store.label)}</h4><ul data-postgres-env-checklist>${variables}</ul><button type="button" class="small-button" data-postgres-server-test="${esc(store.id)}">Test server connection</button><p data-postgres-server-result role="status"></p><button type="button" class="small-button" data-postgres-create="${esc(store.id)}"${verifiedPostgresStores.has(store.id) ? '' : ' disabled'}>Create database and prepare Coordination</button><p data-postgres-create-result role="status">${esc(postgresSetupMessages.get(store.id) || '')}</p>${preparedPostgresStores.has(store.id) ? `<button type="button" class="small-button" data-postgres-use-coordination="${esc(store.id)}">Use as Coordination store</button>` : ''}</section>`;
     }
-    function storeOptions(role, selected) {
+    function storeOptions(role, selected, retired = false) {
       const registry = data.storeRegistry;
       return registry.stores
         .filter(
           (store) =>
-            store.roles.includes(role) && (registry.mode === 'local' ? store.kind === 'files' : store.kind !== 'files')
+            store.roles.includes(role) &&
+            ((retired && store.id === selected) ||
+              (registry.mode === 'local' ? store.kind === 'files' : store.kind !== 'files'))
         )
         .map(
           (store) =>
-            `<option value="${esc(store.id)}"${store.id === selected ? ' selected' : ''}>${esc(store.label)} · ${esc(store.kind === 'files' ? 'Local files' : store.kind)}</option>`
+            `<option value="${esc(store.id)}"${store.id === selected ? ' selected' : ''}>${esc(store.label)} · ${esc(store.kind === 'files' ? 'Local files' : connections[store.kind === 'git' ? 'git-storage' : store.kind][1])}</option>`
         )
         .join('');
     }
     function roleChoice(role, label, selected) {
       const key = role === 'artifact' ? 'artifacts' : role;
       if (role === 'coordination')
-        return `<div data-store-check><label class="field" for="settings-coordination-store">${label}</label><div data-coordination-store-choice><select id="settings-coordination-store" name="role:${key}" required><option value="">Choose a store</option>${storeOptions(role, selected)}</select><button type="button" class="small-button" data-store-test-role="coordination">Test connection</button></div><p data-store-result role="status"></p></div>`;
-      return `<label class="field">${label}<select name="role:${key}" required><option value="">Choose a store</option>${storeOptions(role, selected)}</select></label>`;
+        return `<div data-store-check><label class="field" for="settings-coordination-store">${label}</label><div data-coordination-store-choice><select id="settings-coordination-store" name="role:${key}" required><option value="">Choose a connection</option>${storeOptions(role, selected)}</select><button type="button" class="small-button" data-store-test-role="coordination">Test connection</button></div><p data-store-result role="status"></p></div>`;
+      return `<label class="field">${label}<select name="role:${key}" required><option value="">Choose a connection</option>${storeOptions(role, selected)}</select></label>`;
+    }
+    function connectionChoice(profile, role, label, help) {
+      const key = role + 'Store';
+      return `<label class="field"><span>${label}<small>${help}</small></span><select name="profile:${esc(profile.id)}:${key}" required><option value="">Choose a connection</option>${storeOptions(role, profile[key], profile.retired)}</select></label>`;
+    }
+    function pair(profile) {
+      return (
+        connectionChoice(profile, 'issue', 'Issues', 'Titles, descriptions and work history') +
+        connectionChoice(profile, 'artifact', 'Artifacts', 'Reports, screenshots, logs and attachments')
+      );
     }
     function configuredProfile(profile) {
-      return `<fieldset data-storage-profile="${esc(profile.id)}"><legend>${esc(profile.label)}</legend><label class="field">Profile name<input name="profile:${esc(profile.id)}:label" value="${esc(profile.label)}" required maxlength="100" /></label><label class="field">Issue store<select name="profile:${esc(profile.id)}:issueStore" required><option value="">Choose a store</option>${storeOptions('issue', profile.issueStore)}</select></label><label class="field">Artifact store<select name="profile:${esc(profile.id)}:artifactStore" required><option value="">Choose a store</option>${storeOptions('artifact', profile.artifactStore)}</select></label><label class="field">Available for new selections<select name="profile:${esc(profile.id)}:retired"><option value="false"${profile.retired ? '' : ' selected'}>Available</option><option value="true"${profile.retired ? ' selected' : ''}>Retired</option></select></label></fieldset>`;
+      const current = profile.id === data.storeRegistry.profileDefault;
+      return `<fieldset data-storage-profile="${esc(profile.id)}"><legend>${esc(profile.label)}${current ? ' · Default' : ''}</legend>
+        <label class="field">Profile name<input name="profile:${esc(profile.id)}:label" value="${esc(profile.label)}" required maxlength="100"></label>
+        ${current ? '' : pair(profile)}
+        <label class="field">Available for new selections<select name="profile:${esc(profile.id)}:retired"><option value="false"${profile.retired ? '' : ' selected'}>Available</option><option value="true"${profile.retired ? ' selected' : ''}>Retired</option></select></label></fieldset>`;
+    }
+    function recovery(registry) {
+      const pending = (registry.pendingMigrations || [])
+        .map(storageMoveSummary)
+        .concat((registry.pendingUpdates || []).map(storageUpdateSummary))
+        .join('');
+      return (
+        pendingDeletions(registry) +
+        `<details data-storage-recovery ${pending ? 'open' : ''}><summary>${pending ? 'Transfers need attention' : 'Transfer history and recovery'}</summary>
+      <p>If a transfer or save was interrupted, check for work you can resume.</p>
+      <button type="button" class="small-button" data-store-discover>Check for interrupted transfers</button>
+      <p data-store-discovery-status role="status"></p><div data-pending-storage-moves>${pending}</div></details>`
+      );
     }
     function renderStoreSettings() {
       const registry = data.storeRegistry;
-      if (!registry) return '<p>Store configuration is unavailable.</p>';
-      const kinds = registry.mode === 'local' ? ['files'] : ['git', 'postgres', 'dynamodb', 's3'];
-      return `<h3>Project storage</h3><p>Profiles select Issue and Artifact destinations for new issues. Existing issues keep their saved destinations. Changing project Coordination storage performs a checked migration.</p>${pendingDeletions(registry)}<section data-storage-recovery><button type="button" class="small-button" data-store-discover>Find unfinished storage moves</button><p data-store-discovery-status role="status"></p><div data-pending-storage-moves></div></section><form data-settings-form data-store-settings><p>Project storage mode · ${registry.mode === 'local' ? 'Local' : 'Remote'}</p><p>Changing modes requires preparing a compatible project configuration before startup.</p>${roleChoice('coordination', 'Coordination store', pendingCoordinationStoreId || registry.coordination)}${roleChoice('artifact', 'Coordination artifact store', registry.artifacts)}<h3>Issue storage profiles</h3><label class="field">Project profile default<select name="profileDefault" required><option value="">Choose a profile</option>${registry.profiles
-        .filter((profile) => !profile.retired)
-        .map(
-          (profile) =>
-            `<option value="${esc(profile.id)}"${profile.id === registry.profileDefault ? ' selected' : ''}>${esc(profile.label)}</option>`
-        )
-        .join(
-          ''
-        )}</select></label><p>Folders can override the profile default on the Issues page. Editing or retiring a profile never moves existing issues.</p>${registry.profiles.map(configuredProfile).join('')}<button type="button" class="small-button" data-profile-add>Add profile</button><h3>Configured destinations</h3><p>To change an existing connection, add a destination and perform a checked move.</p>${registry.stores.map(configuredStore).join('')}<label class="field">Add a configured store<select data-store-kind>${kinds.map((kind) => `<option value="add-${kind}">${kind === 'files' ? 'Local files' : kind}</option>`).join('')}</select></label><button type="button" class="small-button" data-store-add>Add store</button>${saveButton}</form>`;
+      const current = registry.profiles.find((p) => p.id === registry.profileDefault);
+      if (!current) return '<p>Storage settings unavailable. Check your connections.</p>';
+      const profiles = registry.profiles
+        .filter((p) => !p.retired)
+        .map((p) => `<option value="${esc(p.id)}"${current === p ? ' selected' : ''}>${esc(p.label)}</option>`)
+        .join('');
+      return `<h3>Where data is saved</h3>
+        ${
+          registry.mode === 'local'
+            ? '<p>Factory uses local files. Switching to shared services requires a separate migration.</p>'
+            : '<p>Set up connections first. Each list shows only the connections that work here.</p>'
+        }<div data-storage-links>${Object.entries(connections)
+          .map(([id, [, label]]) => connectionLink(id, label))
+          .join('')}</div>
+        <form data-settings-form data-store-settings>
+        <div data-storage-choices>${pair(current)}
+        ${roleChoice('coordination', 'Issue coordination<small>Work queue, locks and worker assignments</small>', pendingCoordinationStoreId || registry.coordination)}</div>
+        <p>Issue and artifact choices apply to new issues using the default profile. Folders can override it. Existing issues stay where they are.</p>
+        <p>Changing coordination moves shared data and requires idle workers.</p>
+        <details data-storage-advanced><summary>Advanced · Profiles and coordination files</summary>
+        <p>Large coordination records and operation receipts can use a separate connection. Changing it requires a transfer.</p>
+        ${roleChoice('artifact', 'Coordination files', registry.artifacts)}
+        <label class="field">Default profile<select name="profileDefault" required>${profiles}</select></label>
+        <p>A profile pairs issue and artifact storage. Edit the default pair above. Assign other profiles under Issues.</p>
+        ${registry.profiles.map(configuredProfile).join('')}<button type="button" class="small-button" data-profile-add>Add profile</button>
+        ${
+          registry.mode === 'local'
+            ? `<h3>Local files</h3>${registry.stores
+                .filter((s) => s.kind === 'files')
+                .map(configuredStore)
+                .join('')}<button type="button" class="small-button" data-store-add>Add local connection</button>`
+            : ''
+        }
+        </details>${saveButton}</form>${recovery(registry)}`;
     }
     function pendingDeletions(registry) {
       return (registry.pendingDeletions || [])
@@ -465,17 +561,31 @@
           passwordEnv: 'FACTORY_STORAGE_POSTGRES_PASSWORD',
         }),
         ...(kind === 'dynamodb' && { table: '', regionEnv: 'AWS_REGION' }),
-        ...(kind === 's3' && { bucketEnv: 'FACTORY_ARTIFACTS_BUCKET', regionEnv: 'FACTORY_ARTIFACTS_BUCKET_REGION' }),
+        ...(kind === 's3' && {
+          bucketEnv: 'FACTORY_ARTIFACTS_BUCKET',
+          regionEnv: 'FACTORY_ARTIFACTS_BUCKET_REGION',
+        }),
         ...(kind === 'git' && { remote: 'origin', branch: 'issue-queue' }),
       };
     }
     function addStore() {
       const original = baseline;
-      retainStoreFields(values());
-      retainProfileFields(values());
-      data.storeRegistry.stores.push(addedStore(content.querySelector('[data-store-kind]').value.replace(/^add-/, '')));
-      render();
-      baseline = original;
+      const fields = values();
+      const [kind, title, noun] = connections[page] || ['files', 'local', 'connection'];
+      const draft = addedStore(kind);
+      draft.label = 'New ' + title + ' ' + noun;
+      data.storeRegistry.stores.push(draft);
+      if (page === 'storage') refreshProfiles();
+      else {
+        retainStoreFields(fields);
+        render();
+        baseline = original;
+        for (const key of data.storage?.editableFields || [])
+          if (form().elements[key]) form().elements[key].value = fields[key];
+      }
+      const name = form().elements['store:' + draft.id + ':label'];
+      name.focus();
+      name.select();
     }
     function retainStoreFields(fields) {
       for (const store of data.storeRegistry.stores)
@@ -483,6 +593,7 @@
           const prefix = `store:${store.id}:`;
           if (!name.startsWith(prefix)) continue;
           const key = name.slice(prefix.length);
+          if (!store.unsaved && key !== 'label') continue;
           if (value.trim()) store[key] = value.trim();
           else delete store[key];
         }
@@ -498,11 +609,17 @@
       registry.profileDefault = fields.profileDefault || registry.profileDefault;
       for (const profile of registry.profiles) retainProfile(profile, fields);
     }
-    function addProfile() {
+    function refreshProfiles() {
       const original = baseline;
       const fields = values();
       retainStoreFields(fields);
       retainProfileFields(fields);
+      render();
+      baseline = original;
+      for (const key of ['role:coordination', 'role:artifacts']) form().elements[key].value = fields[key];
+      content.querySelector('[data-storage-advanced]').open = true;
+    }
+    function addProfile() {
       data.storeRegistry.profiles.push({
         id: 'profile-' + crypto.randomUUID(),
         label: 'New profile',
@@ -510,8 +627,9 @@
         artifactStore: '',
         retired: false,
       });
-      render();
-      baseline = original;
+      refreshProfiles();
+      const labels = content.querySelectorAll('[data-storage-profile] input');
+      labels[labels.length - 1].focus();
     }
     function storeConfiguration(registry) {
       const config = Object.fromEntries(
@@ -526,6 +644,13 @@
       const registry = data.storeRegistry;
       retainStoreFields(fields);
       retainProfileFields(fields);
+      for (const store of registry.stores.filter((s) => s.unsaved)) {
+        if (!store.label) throw Error('Give each connection a name.');
+        if (
+          registry.stores.some((other) => other !== store && other.kind === store.kind && other.label === store.label)
+        )
+          throw Error('Use a different name for each connection to this service.');
+      }
       const next = storeConfiguration(registry);
       if (JSON.stringify(next) !== savedStoreConfiguration) {
         const saved = await post('/api/issue-store-action', {
@@ -538,11 +663,12 @@
       }
       return registry;
     }
-    async function saveStoreSettings(fields) {
-      const registry = await saveStoreConfiguration(fields);
+    async function saveConnections(fields) {
+      await saveStoreConfiguration(fields);
+      if (page !== 'git-storage' || data.storage?.provider !== 'github') return data;
       const changes = Object.fromEntries(
         data.storage.editableFields
-          .filter((key) => fields[key] !== String(data.storage.configuration[key]))
+          .filter((key) => Object.hasOwn(fields, key) && fields[key] !== String(data.storage.configuration[key]))
           .map((key) => [key, fields[key] === 'true'])
       );
       if (Object.keys(changes).length)
@@ -551,6 +677,32 @@
           revision: data.storage.revision,
           changes,
         });
+      return data;
+    }
+    function confirmTransfer(fields) {
+      const registry = data.storeRegistry;
+      const label = (id) => registry.stores.find((s) => s.id === id)?.label || id;
+      const changes = [];
+      for (const [key, title] of [
+        ['coordination', 'Issue coordination'],
+        ['artifacts', 'Coordination files'],
+      ]) {
+        const id = fields['role:' + key];
+        if (id && id !== registry[key]) changes.push(title + ' · ' + label(registry[key]) + ' → ' + label(id));
+      }
+      return (
+        !changes.length ||
+        window.confirm(
+          [
+            'Move shared data and save these changes?',
+            ...changes,
+            'Factory checks that workers are idle before moving shared data. Existing issue records and attachments stay where they are.',
+          ].join('\n\n')
+        )
+      );
+    }
+    async function saveStoreSettings(fields) {
+      const registry = await saveStoreConfiguration(fields);
       for (const role of ['coordination', 'artifacts']) {
         const storeId = fields['role:' + role];
         if (!storeId || storeId === registry[role]) continue;
@@ -566,7 +718,7 @@
         Object.assign(registry, confirmed);
         savedStoreConfiguration = JSON.stringify(storeConfiguration(registry));
         if (result.status !== 'confirmed' || confirmed[role] !== storeId)
-          throw Error('Project storage move is pending reconciliation. Refresh its status before continuing.');
+          throw Error('The transfer is still pending. Check Transfer history and recovery before continuing.');
         issueStoreUI.finishMigration(confirmed, input);
       }
       pendingCoordinationStoreId = '';
@@ -576,7 +728,7 @@
       const role = button.dataset.storeTestRole;
       const storeId = role ? form().elements['role:' + role].value : button.dataset.storeTest;
       const store = data.storeRegistry.stores.find(({ id }) => id === storeId);
-      if (!store) throw Error('Choose a store to test.');
+      if (!store) throw Error('Choose a connection to test.');
       if (store.unsaved) throw Error('Save the configured store before testing its connection.');
       return { storeId: store.id, role: role || store.roles[0] };
     }
@@ -605,7 +757,10 @@
       create.disabled = true;
       status.textContent = 'Testing Postgres server connection…';
       try {
-        const result = await post('/api/issue-store-action', { action: 'test-postgres-server', storeId });
+        const result = await post('/api/issue-store-action', {
+          action: 'test-postgres-server',
+          storeId,
+        });
         verifiedPostgresStores.add(storeId);
         create.disabled = false;
         status.textContent = result.exists
@@ -619,19 +774,27 @@
       }
     }
     async function createPostgresDatabase(button) {
+      if (dirty()) return showError('Save your changes before preparing a database.');
       const section = button.closest('[data-postgres-setup]');
       const storeId = button.dataset.postgresCreate;
       const status = section.querySelector('[data-postgres-create-result]');
       button.disabled = true;
       status.textContent = 'Creating or checking the database, then preparing Coordination tables…';
       try {
-        const result = await post('/api/issue-store-action', { action: 'create-postgres-database', storeId });
+        const result = await post('/api/issue-store-action', {
+          action: 'create-postgres-database',
+          storeId,
+        });
         preparedPostgresStores.add(storeId);
         postgresSetupMessages.set(
           storeId,
           `${result.created ? 'Database created' : 'Database already existed'}: ${result.database}. Choose Use as Coordination store to review and save the checked migration.`
         );
         render();
+        content
+          .querySelector('[data-postgres-store="' + storeId + '"]')
+          ?.closest('details')
+          ?.setAttribute('open', '');
       } catch (failure) {
         postgresSetupMessages.set(storeId, failure.message);
         status.textContent = failure.message;
@@ -743,7 +906,7 @@
           operationId: storePauseDelete || storeResumeDelete,
         });
         if (result.status !== (storePauseDelete ? 'paused' : 'confirmed'))
-          throw Error('Factory could not confirm the deletion update. Refresh Issue Storage and try again.');
+          throw Error('Factory could not confirm the deletion update. Refresh Storage and try again.');
         Object.assign(data.storeRegistry, await request('/api/issue-stores'));
         render();
       } catch (failure) {
@@ -766,16 +929,47 @@
         button.disabled = false;
       }
     }
-    function renderStorage() {
+    function gitRules() {
       const storage = data.storage;
-      const fields = Object.entries(storage.configuration)
-        .map(([key, value]) =>
-          storage.editableFields.includes(key)
-            ? `<label class="field">${esc(key)}<select name="${esc(key)}"><option value="true"${value ? ' selected' : ''}>Enabled</option><option value="false"${!value ? ' selected' : ''}>Disabled</option></select></label>`
-            : `<p>${esc(key)} · ${esc(value)}</p>`
+      if (storage?.provider !== 'github') return '';
+      const labels = {
+        sharedIssueQueueDirect: 'Publish directly to the queue branch',
+        sharedIssueQueueReviewRequired: 'Require review before publishing',
+      };
+      const fields = storage.editableFields
+        .map(
+          (key) =>
+            `<label class="field">${esc(labels[key] || key)}<select name="${esc(key)}"><option value="true"${storage.configuration[key] ? ' selected' : ''}>Enabled</option><option value="false"${storage.configuration[key] ? '' : ' selected'}>Disabled</option></select></label>`
         )
         .join('');
-      return `${renderStoreSettings()}<h3>Existing Git publication</h3><p>Provider · ${esc(storage.provider)}</p><p>${esc(storage.status)}</p><form data-settings-form>${fields}${source(storage.source)}<p>${esc(storage.migration)}</p>${storage.restartRequired ? '<p>Publication options take effect when Factory starts. Restart Factory after saving.</p>' : ''}</form>${storage.provider === 'github' ? `<h3>Connection references</h3>${references(data.git)}` : ''}<button class="small-button" type="button" data-settings-action="test-storage">Test connection</button><p data-connection-result role="status"></p>`;
+      return `<details><summary>Git queue publishing rules</summary>
+      <p>These rules control how Factory shares issue updates on ${esc(storage.configuration.branch || 'the queue branch')}. They do not move issues. Restart Factory after changing them.</p>
+      ${fields}${source(storage.source)}</details>`;
+    }
+    function renderConnections() {
+      const registry = data.storeRegistry;
+      const [kind, title, noun, description] = connections[page];
+      const stores = registry.stores.filter((s) => s.kind === kind);
+      const add =
+        registry.mode === 'local'
+          ? '<p>This Factory uses local files. Moving to shared storage requires a separate migration.</p>'
+          : '';
+      return `<p>${description}</p>
+        <form data-settings-form data-storage-connections>
+        <div data-storage-links>${add}<button type="button" class="small-button" data-store-add>Add ${noun}</button>${connectionLink('storage', 'Choose where data is saved')}</div>
+        ${stores.length ? '<p>Adding a connection does not move data. To change a saved connection, add another one and select it in Storage.</p>' : '<p>No ' + title + ' connections yet.</p>'}
+        ${stores.map(configuredStore).join('')}
+        ${kind === 'git' ? gitRules() : ''}
+        ${stores.length || (kind === 'git' && data.storage?.editableFields.length) ? saveButton : ''}</form>
+        ${kind === 's3' ? connectionLink('asset-storage', 'Browse stored artifacts') : ''}`;
+    }
+    function renderStorage() {
+      const status = data.storage;
+      const test = status?.provider === 'github' ? 'Test Git queue access' : 'Test local file access';
+      return (
+        renderStoreSettings() +
+        `<p>${esc(status?.provider === 'github' && status?.configuration.branch ? 'Git queue branch · ' + status.configuration.branch : status?.status)}</p><button class="small-button" type="button" data-settings-action="test-storage">${test}</button><p data-connection-result role="status"></p>`
+      );
     }
     function renderSkills() {
       return `<h3>Installed skills</h3><ul>${data.skills.map((skill) => `<li>${esc(skill.name)}${source(skill.path || skill.source || 'Installed project skill catalogue')}</li>`).join('')}</ul><h3>Required skill libraries</h3>${data.setup.sets.map((set) => `<p>${esc(set.name)} · ${set.missing.length ? 'Missing ' + esc(set.missing.join(', ')) : 'Available'}${source(set.source || 'user/skills/requirements.json')}</p>`).join('') || '<p>No required libraries configured.</p>'}`;
@@ -859,7 +1053,7 @@
       setup: () => guide.render(data),
       general: renderGeneral,
       providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
-      postgres: renderPostgres,
+      ...Object.fromEntries(Object.keys(connections).map((id) => [id, renderConnections])),
       issues: renderIssues,
       'run-capacity': () =>
         `<form data-settings-form><label class="field">Simultaneous issue runs<input type="number" min="1" step="1" name="limit" value="${esc(data.runCapacity.limit)}"></label><p>Leave blank for no limit. This limit applies across runners using this project’s Coordination store.</p>${saveButton}</form>`,
@@ -893,10 +1087,25 @@
       content.innerHTML = renderers[page]();
       clearTimeout(loginTimer);
       if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);
-      if (page === 'asset-storage') window.renderProjectAssetStorage(content, data, esc);
+      if (page === 'asset-storage') {
+        window.renderProjectAssetStorage(content, data, esc);
+        content.insertAdjacentHTML('afterbegin', connectionLink('s3', 'Manage S3 buckets'));
+      }
       window.factoryAgentOptions(content);
       baseline = snapshot();
-      for (const button of content.querySelectorAll('[data-store-usage-refresh]')) void refreshDiskUsage(button);
+      const coordination = content.querySelector('[name="role:coordination"]');
+      if (coordination && coordination.value !== data.storeRegistry.coordination) baseline = '';
+      for (const panel of content.querySelectorAll('[data-saved-connection]')) {
+        const button = panel.querySelector('[data-store-usage-refresh]');
+        if (button)
+          panel.addEventListener(
+            'toggle',
+            () => {
+              if (panel.open) void refreshDiskUsage(button);
+            },
+            { once: true }
+          );
+      }
     }
     async function readAssetInventory(ticket, status) {
       const endpoint = '/api/project-asset-storage?status';
@@ -920,10 +1129,10 @@
       }
     }
     async function loadAssetStorage(ticket) {
-      document.getElementById('settings-page-title').textContent = 'Asset Storage';
-      content.innerHTML = '<p role="status">Listing assets in S3…</p>';
+      document.getElementById('settings-page-title').textContent = 'Artifact Storage';
+      content.innerHTML = connectionLink('s3', 'Manage S3 buckets') + '<p role="status">Listing artifacts in S3…</p>';
       try {
-        const inventory = await readAssetInventory(ticket, content.firstElementChild);
+        const inventory = await readAssetInventory(ticket, content.lastElementChild);
         if (ticket !== sequence) return;
         data = inventory;
         render();
@@ -931,21 +1140,17 @@
         if (ticket !== sequence) return;
         showError(failure.message);
         content.innerHTML =
+          connectionLink('s3', 'Manage S3 buckets') +
           '<button type="button" class="small-button" data-asset-storage-retry>Retry inventory</button>';
       }
     }
     async function readSettings(value, path, ticket) {
       const result = await request(path);
-      if (ticket === sequence) {
-        const registry = ['storage', 'postgres'].includes(value)
-          ? await request('/api/issue-stores')
-          : await request('/api/issue-stores').catch(() => null);
-        if (registry && ticket === sequence) {
-          postgresConfigured = registry.stores.some((store) => store.kind === 'postgres' && !store.unsaved);
-          if (['storage', 'postgres'].includes(value)) {
-            result.storeRegistry = registry;
-            savedStoreConfiguration = JSON.stringify(storeConfiguration(registry));
-          }
+      if (ticket === sequence && (value === 'storage' || Object.hasOwn(connections, value))) {
+        const registry = await request('/api/issue-stores');
+        if (ticket === sequence) {
+          result.storeRegistry = registry;
+          savedStoreConfiguration = JSON.stringify(storeConfiguration(registry));
         }
       }
       return result;
@@ -988,9 +1193,9 @@
       if (!preserveScroll) content.textContent = 'Loading settings…';
       baseline = snapshot();
       navigation();
+      pendingCoordinationStoreId = value === 'storage' ? pendingCoordinationStoreId : '';
       if (value === 'asset-storage') return loadAssetStorage(ticket);
       const endpoints = {
-        postgres: '/api/issue-stores',
         providers: '/api/ai-providers',
         'run-capacity': '/api/project-run-capacity',
         app: '/api/project-app',
@@ -1021,7 +1226,11 @@
       window.dispatchEvent(new Event('factory-provider-settings-saved'));
       content
         .querySelector('[data-settings-status]')
-        ?.replaceChildren(page === 'storage' ? 'Saved. Restart Factory to apply publication options.' : 'Saved');
+        ?.replaceChildren(
+          page === 'git-storage' && data.storage?.restartRequired
+            ? 'Saved. Restart Factory after changing Git publishing rules.'
+            : 'Saved'
+        );
     }
     function renderSavedSettings() {
       resetPrompts.clear();
@@ -1038,6 +1247,8 @@
         notifySaved();
         return true;
       }
+      if ((page === 'storage' || Object.hasOwn(connections, page)) && !form().reportValidity()) return false;
+      if (page === 'storage' && !confirmTransfer(values())) return false;
       return persistDraft();
     }
     async function persistDraft() {
@@ -1057,7 +1268,12 @@
           providers: () => post('/api/ai-providers', window.factoryProviderSettings.input(data, fields)),
           app: () => post('/api/project-app', { action: 'save', revision: data.revision, settings: fields }),
           issues: () =>
-            post('/api/folder-settings', { project: true, action: 'save', revision: data.revision, changes: fields }),
+            post('/api/folder-settings', {
+              project: true,
+              action: 'save',
+              revision: data.revision,
+              changes: fields,
+            }),
           prompts: () =>
             post('/api/project-preferences', {
               revision: data.revision,
@@ -1069,6 +1285,7 @@
             }),
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
           'merge-repairs': () => post('/api/project-preferences', { revision: data.revision, mergeRepairs: fields }),
+          ...Object.fromEntries(Object.keys(connections).map((id) => [id, () => saveConnections(fields)])),
           storage: () => saveStoreSettings(fields),
           git: () =>
             post('/api/project-settings', {
@@ -1105,6 +1322,7 @@
       if (!unsaved.open) unsaved.showModal();
     }
     function closeView() {
+      pendingCoordinationStoreId = '';
       sequence++;
       view.hidden = true;
       workspace.hidden = false;
@@ -1140,6 +1358,7 @@
       void save();
     });
     content.addEventListener('change', (event) => {
+      if (event.target.name === 'profileDefault') refreshProfiles();
       if (event.target.matches('[data-provider-enabled]')) void toggleProvider(event.target);
     });
     async function toggleProvider(checkbox) {
@@ -1330,7 +1549,9 @@
       button.disabled = true;
       showError();
       try {
-        const result = await post('/api/project-settings', { action: button.dataset.settingsAction });
+        const result = await post('/api/project-settings', {
+          action: button.dataset.settingsAction,
+        });
         const output = content.querySelector('[data-connection-result]');
         if (output)
           output.textContent = result.message + (result.permissions ? ' ' + JSON.stringify(result.permissions) : '');

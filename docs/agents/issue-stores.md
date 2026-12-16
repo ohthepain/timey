@@ -32,8 +32,7 @@ Git provider wait for the preceding write to finish.
 
 ## Prepare Postgres
 
-1. In **Project settings → Issue Storage**, add and save a Postgres destination.
-   Then open **Project settings → Postgres** to see whether its required
+1. In **Factory settings → Postgres**, select **Add database** and give the connection a name. Save it and expand its row to check its
    `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, and `FACTORY_STORAGE_POSTGRES_PASSWORD`
    environment variables are available. Configure missing values in the project's
    private environment. The URL
@@ -48,11 +47,9 @@ Git provider wait for the preceding write to finish.
    existing Coordination data. No separate database is needed for each storage
    role. Keep credential values out of `.issues/stores.json` and source files.
 
-The Postgres settings page appears when the project has a saved Postgres
-destination. Opening **Issue Storage** in Settings reads Postgres disk usage for each saved
-Postgres destination. The total covers the whole database. The list shows
+Expanding a saved Postgres connection reads disk usage for that database. The total covers the whole database. The list shows
 existing Factory storage tables, including their indexes, largest first.
-Select **Refresh** on a destination to read its current sizes again.
+Select **Refresh** on a connection to read its current sizes again.
 
 Factory keeps idle Postgres connections for up to 30 seconds so periodic checks
 can reuse them. Within each Postgres record store, the runner queues writes that
@@ -147,23 +144,27 @@ the body.
 4. Choose a separate Artifact destination for large histories and file contents.
    DynamoDB stores bounded references to those immutable artifacts.
 
-## Add destinations and choose profiles
+## Connect services and choose storage
 
-1. Open **Project settings → Issue Storage**. Add a named destination appropriate
-   for the project's mode. The same backend type can appear more than once.
-   Connection secrets remain environment references.
-2. Save the configured store, then use **Test store connection**. The result
-   checks provider access. It does not change an issue's home or start work.
-3. Add an Issue storage profile with a name, an Issue store, and an Artifact
-   store. Both destinations must support their roles and the project's mode.
-4. Select the project profile default, or override **Issue storage profile** in
-   a folder's settings. Parent folders inherit their defaults. Creation shows
-   the resolved profile and requires a valid active choice.
-5. Choose **Coordination** and **Coordination artifacts** independently for the
-   project. Changing either role uses a checked project migration. All affected
-   work must be idle and pending operations reconciled first.
-   **Test connection** beside the Coordination store selector checks the selected
-   destination before saving, without moving coordination data.
+1. In **Factory settings → Connections**, open **Git**, **Postgres**, **Amazon S3** or
+   **DynamoDB**. Add a named connection for each branch, database, bucket or table.
+   For additional databases, choose distinct environment variable names such as
+   `FACTORY_TEAM_URL`, `FACTORY_TEAM_USER` and `FACTORY_TEAM_PASSWORD`. Keep credentials on the host.
+   For multiple S3 buckets, enter the bucket names and regions explicitly.
+2. Save, expand a connection and select **Test connection**. Connecting a service does
+   not move any data. **Artifact Storage** lists existing S3 artifacts.
+3. Open **Storage** to choose **Issues**, **Artifacts** and **Issue coordination**.
+   Only compatible connections appear. For example, use DynamoDB for issues,
+   S3 for artifacts and Postgres for coordination. Local installations keep file
+   connections under **Advanced**. Changing to shared storage requires a separate migration.
+4. The first two choices edit the default profile. Under **Advanced**, name other
+   profiles or switch the default. Folders can override the default in **Issues**.
+   Existing issues keep their saved choices.
+5. **Issue coordination** and **Advanced → Coordination files** apply across all
+   issues. Review the transfer before confirming. All affected work must be idle
+   and pending operations reconciled first.
+6. For a shared Git queue, **Connections → Git → Git queue publishing rules**
+   controls direct updates and review requirements. **Code delivery** holds the repository and PR settings.
 
 Configured destinations and roles are fixed after saving. To change a database,
 table, directory, or Git branch, add a new named store and perform a checked move.
@@ -237,8 +238,8 @@ in its Flow record. Older pending operations retain their recovery protocol.
 
 Normal profile changes check the issue's saved migration references and this
 browser's retained retry identity. To discover older unfinished moves from another
-runner that stopped before sealing an issue, open **Factory settings → Issue
-Storage** and choose **Find unfinished storage moves**. This explicit recovery
+runner that stopped before sealing an issue, open **Factory settings → Storage → Transfer history and recovery**
+and choose **Check for interrupted transfers**. This explicit recovery
 search reads historical operations and can take longer than a profile change.
 Factory keeps only pending operation details for recovery as it scans the history.
 It also identifies other pending updates that can block permanent deletion.

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { safeStoreView, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { JSDOM } from 'jsdom';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -126,7 +129,11 @@ test('confirmed canonical values and revisions are reused for the next save', as
       if (options) {
         const input = JSON.parse(options.body);
         posts.push(input);
-        saved = { ...saved, revision: 'two', hotkeys: { ...saved.hotkeys, values: { newNote: 'Alt+M' } } };
+        saved = {
+          ...saved,
+          revision: 'two',
+          hotkeys: { ...saved.hotkeys, values: { newNote: 'Alt+M' } },
+        };
       }
       return saved;
     },
@@ -146,7 +153,12 @@ test('confirmed canonical values and revisions are reused for the next save', as
 });
 
 function storageSettings() {
-  const store = (id) => ({ id, label: id, kind: 'git', roles: ['issue', 'coordination', 'artifact'] });
+  const store = (id) => ({
+    id,
+    label: id,
+    kind: 'git',
+    roles: ['issue', 'coordination', 'artifact'],
+  });
   return {
     version: 2,
     projectId: 'fixture',
@@ -180,7 +192,12 @@ test('changing only coordination storage skips configuration writes and retains 
     },
     { page: 'storage' }
   );
+  view.window.confirm = () => false;
   view.document.querySelector('[name="role:coordination"]').value = 'other';
+  view.submit();
+  await tick();
+  assert.equal(posts.length, 0);
+  view.window.confirm = () => true;
   view.submit();
   await tick();
   assert.deepEqual(
@@ -272,6 +289,8 @@ test('Setup guide supports all sign-ins, optional Postgres and saved storage wit
   assert.equal(find('private'), null);
   assert.match(text(), /DynamoDB/);
   assert.match(text(), /S3/);
+  for (const page of ['git-storage', 'postgres', 's3', 'dynamodb', 'storage'])
+    assert.ok(find('[data-settings-page="' + page + '"]'));
   step(3);
   assert.match(text(), /Google/);
   find('[data-settings-close]').click();
@@ -299,7 +318,12 @@ test('guide can enable a provider, check and install Codex, start login and rete
     active: false,
     environmentVariables: [{ name: 'FACTORY_OPENAI_API_KEY', present: false }],
   };
-  const state = { terminalAvailable: true, browserLoginAvailable: true, revision: 'one', providers: [provider] };
+  const state = {
+    terminalAvailable: true,
+    browserLoginAvailable: true,
+    revision: 'one',
+    providers: [provider],
+  };
   const { document } = await settings(
     t,
     async (path, options) => {
@@ -389,4 +413,178 @@ test('local ChatGPT sign-in opens OpenAI and tracks completion even with a proje
   assert.equal(document.querySelector('[data-setup-guide] a'), null);
   assert.match(document.querySelector('[data-guide-result]').textContent, /sign-in complete/);
   assert.match(document.body.textContent, /Use project API key/);
+});
+
+function storageFixture(t, overview = storageOverview(), config = storageSettings()) {
+  const root = mkdtempSync(join(tmpdir(), 'factory-connections-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.issues'));
+  delete config.revision;
+  writeFileSync(join(root, '.issues/stores.json'), JSON.stringify(config));
+  const writes = [];
+  async function request(path, options) {
+    if (!options) {
+      if (path.startsWith('/api/issue-stores')) return safeStoreView(root);
+      if (path.startsWith('/api/issue-store-disk-usage')) return { total: '0', tables: [] };
+      return overview;
+    }
+    const input = JSON.parse(options.body);
+    writes.push(input);
+    if (input.action === 'test') return { message: 'Tested ' + input.storeId };
+    assert.equal(input.action, 'configure');
+    writeStoreConfig(root, input.config, { expectedRevision: input.revision });
+    return safeStoreView(root);
+  }
+  return { request, writes, read: () => safeStoreView(root) };
+}
+for (const [page, kind, key, value] of [
+  ['postgres', 'postgres', 'urlEnv', 'FACTORY_TEAM_1_URL'],
+  ['s3', 's3', 'bucket', 'team-1'],
+  ['dynamodb', 'dynamodb', 'table', 'team-1'],
+  ['git-storage', 'git', 'branch', 'team-1'],
+]) {
+  test(page + ' saves two separate connections and tests the selected one without moving data', async (t) => {
+    const fixture = storageFixture(t);
+    const before = fixture.read();
+    const { document, submit } = await settings(t, fixture.request, { page });
+    const find = (s) => document.querySelector(s);
+    for (const n of [1, 2]) {
+      find('[data-store-add]').click();
+      const input = document.activeElement;
+      assert.match(input.name, /:label$/);
+      input.value = 'Team ' + n;
+      find('[name="' + input.name.replace(/label$/, key) + '"]').value = value.replace('1', String(n));
+    }
+    submit();
+    await tick();
+    assert.equal(find('#project-settings-error').textContent, '');
+    const after = fixture.read();
+    assert.deepEqual(after.profiles, before.profiles);
+    assert.equal(after.coordination, before.coordination);
+    assert.equal(after.artifacts, before.artifacts);
+    assert.deepEqual(after.stores.slice(0, 2), before.stores);
+    const added = after.stores.slice(2);
+    assert.equal(added.length, 2);
+    for (const [i, store] of added.entries()) {
+      assert.equal(store.kind, kind);
+      assert.equal(store[key], value.replace('1', String(i + 1)));
+      assert.equal(store.label, 'Team ' + (i + 1));
+    }
+    find('[data-store-test="' + added[1].id + '"]').click();
+    await tick();
+    assert.equal(fixture.writes.at(-1).storeId, added[1].id);
+    assert.equal(find('[data-store-result="' + added[1].id + '"]').textContent, 'Tested ' + added[1].id);
+    find('#settings-navigation [data-settings-page="storage"]').click();
+    await tick();
+    for (const role of ['issue', 'artifact', 'coordination']) {
+      const name = role === 'coordination' ? 'role:coordination' : 'profile:git:' + role + 'Store';
+      const field = find('[name="' + name + '"]');
+      assert.equal(field.value, 'git');
+      assert.equal(
+        [...field.options].some((o) => o.value === added[0].id),
+        added[0].roles.includes(role)
+      );
+    }
+    assert.equal(fixture.writes.length, 2);
+  });
+}
+
+test('Storage changes defaults independently and keeps draft changes across profile edits', async (t) => {
+  const f = storageFixture(t);
+  const { window, document, submit } = await settings(t, f.request, { page: 'storage' });
+  const field = (name) => document.querySelector('[name="' + name + '"]');
+  field('profile:git:artifactStore').value = 'other';
+  document.querySelector('[data-profile-add]').click();
+  const next = [...document.querySelectorAll('[data-storage-profile]')].at(-1);
+  const id = next.dataset.storageProfile;
+  field('profile:' + id + ':issueStore').value = 'other';
+  field('profile:' + id + ':artifactStore').value = 'git';
+  submit();
+  await tick();
+  assert.equal(f.read().profiles[0].artifactStore, 'other');
+  field('profileDefault').value = id;
+  field('profileDefault').dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.equal(document.querySelector('[data-storage-choices] select').value, 'other');
+  submit();
+  await tick();
+  assert.equal(f.read().profileDefault, id);
+  assert.equal(f.read().profiles[0].issueStore, 'git');
+  assert.equal(f.read().coordination, 'git');
+  assert.deepEqual(
+    f.writes.map((w) => w.action),
+    ['configure', 'configure']
+  );
+});
+
+test('local file choices survive adding a profile and recovery only scans on request', async (t) => {
+  const registry = storageSettings();
+  registry.mode = 'local';
+  for (const store of registry.stores) store.kind = 'files';
+  const calls = [];
+  const { document } = await settings(
+    t,
+    async (path) => {
+      calls.push(path);
+      return path.startsWith('/api/issue-stores')
+        ? { ...registry, pendingMigrations: [], pendingUpdates: [], pendingDeletions: [] }
+        : storageOverview();
+    },
+    { page: 'storage' }
+  );
+  const find = (s) => document.querySelector(s);
+  assert.equal(find('[data-storage-recovery]').open, false);
+  assert.equal(calls.filter((p) => p.startsWith('/api/issue-stores')).length, 1);
+  find('[data-store-discover]').click();
+  await tick();
+  assert.match(find('[data-store-discovery-status]').textContent, /No unfinished/);
+  assert.equal(calls.filter((p) => p.startsWith('/api/issue-stores')).length, 2);
+  find('[data-store-add]').click();
+  const name = document.activeElement.name;
+  assert.match(name, /^store:.*:label$/);
+  document.activeElement.value = 'Files on this Mac';
+  find('[data-profile-add]').click();
+  assert.match(document.activeElement.name, /^profile:.*:label$/);
+  assert.equal(find('[name="' + name + '"]').value, 'Files on this Mac');
+});
+
+test('saving issue defaults leaves Git publishing rules alone', async (t) => {
+  const f = storageFixture(t, {
+    storage: {
+      provider: 'github',
+      configuration: {
+        branch: 'queue',
+        sharedIssueQueueDirect: true,
+        sharedIssueQueueReviewRequired: false,
+      },
+      editableFields: ['sharedIssueQueueDirect', 'sharedIssueQueueReviewRequired'],
+    },
+  });
+  const { document, submit } = await settings(t, f.request, { page: 'storage' });
+  document.querySelector('[name="profile:git:issueStore"]').value = 'other';
+  submit();
+  await tick();
+  assert.equal(f.read().profiles[0].issueStore, 'other');
+  assert.deepEqual(
+    f.writes.map((w) => w.action),
+    ['configure']
+  );
+});
+
+test('preparing an S3 bucket keeps local storage active', async (t) => {
+  const config = storageSettings();
+  config.mode = 'local';
+  for (const store of config.stores) store.kind = 'files';
+  const f = storageFixture(t, storageOverview(), config);
+  const before = f.read();
+  const { document, submit } = await settings(t, f.request, { page: 's3' });
+  document.querySelector('[data-store-add]').click();
+  document.querySelector('[name$=":bucket"]').value = 'team-evidence';
+  submit();
+  await tick();
+  const after = f.read();
+  assert.equal(after.stores.at(-1).bucket, 'team-evidence');
+  assert.equal(after.mode, 'local');
+  assert.equal(after.coordination, before.coordination);
+  assert.equal(after.artifacts, before.artifacts);
+  assert.deepEqual(after.profiles, before.profiles);
 });

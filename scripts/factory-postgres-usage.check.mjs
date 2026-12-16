@@ -211,7 +211,7 @@ async function observeCallHistory(page, output) {
   return { screenshot, rendered, snapshot };
 }
 
-test('PostgreSQL header tracks real reads, writes, and the automatic Issue Storage refresh', async (context) => {
+test('PostgreSQL header tracks real reads, writes, and automatic disk usage refresh on expanding a Postgres connection', async (context) => {
   const cleanup = [];
   context.after(async () => {
     for (const close of cleanup) await close();
@@ -245,9 +245,10 @@ test('PostgreSQL header tracks real reads, writes, and the automatic Issue Stora
   const settings = page.locator('#project-settings-view');
   const open = async () => {
     await page.locator('#project-settings').click();
-    await settings.getByRole('link', { name: 'Issue Storage', exact: true }).click();
+    await settings.getByRole('link', { name: 'Postgres', exact: true }).click();
+    await settings.locator('[data-saved-connection] summary').filter({ hasText: 'Usage fixture' }).click();
   };
-  const usage = settings.getByRole('group', { name: 'Usage fixture · postgres' }).locator('[data-store-usage]');
+  const usage = settings.getByRole('group', { name: 'Usage fixture' }).locator('[data-store-usage]');
   const layout = await observeHeader(page);
   const counts = await exerciseCalls(page, monitored);
   const original = await postgresSizes(db);

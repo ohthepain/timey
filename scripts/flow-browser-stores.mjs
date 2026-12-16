@@ -15,13 +15,14 @@ import {
 
 async function checkProjectStoreSettings(page, poll) {
   const settings = page.locator('#project-settings-view');
-  await settings.locator('[data-store-kind]').selectOption('add-files');
+  await settings.locator('[data-storage-advanced] summary').click();
   await settings.locator('[data-store-add]').click();
   const added = settings.locator('fieldset').last();
   const label = added.locator('input[name$=":label"]');
   const storeId = (await label.getAttribute('name')).split(':')[1];
   await label.fill('UI project storage');
   await settings.locator('[data-settings-form] button[type="submit"]').click();
+  await settings.locator('[data-storage-advanced]:not([open]) summary').click();
   await poll(
     () => settings.locator(`[data-store-test="${storeId}"]`).isEnabled(),
     Boolean,
@@ -48,6 +49,7 @@ async function checkProjectStoreSettings(page, poll) {
     assert.equal(response.status(), 200, JSON.stringify(result));
     assert.equal(result.status, 'confirmed', `The ${role} store move was not confirmed.`);
   });
+  page.once('dialog', (dialog) => dialog.accept());
   await Promise.all([...confirmations, settings.locator('[data-settings-form] button[type="submit"]').click()]);
   const response = await page.request.get('/api/issue-stores');
   assert.equal(response.status(), 200, await response.text());
@@ -90,7 +92,9 @@ async function checkDeletionRecovery({ page, service, poll, screenshot }) {
   const remove = physical.remove;
   physical.remove = async function (candidate) {
     if (candidate.sha256 === ref.sha256)
-      throw Object.assign(Error('Fixture evidence store is unavailable.'), { code: 'STORE_UNAVAILABLE' });
+      throw Object.assign(Error('Fixture evidence store is unavailable.'), {
+        code: 'STORE_UNAVAILABLE',
+      });
     return remove.call(this, candidate);
   };
   try {
@@ -191,6 +195,9 @@ async function checkStaleFlowSave({ page, stores, issueId, owner, flow, screensh
     purpose: 'edit',
   });
   await page.goto('/?settings=storage');
+  await page.locator('[data-storage-recovery]').evaluate((el) => {
+    el.open = true;
+  });
   await page.locator('[data-store-discover]').click();
   await page.locator('[data-store-reconcile-flow]').click();
   await page.getByText('Superseded flow save reconciled. Its history was retained.').waitFor();
@@ -218,12 +225,19 @@ async function checkSharedMigrationResume({ page, service, issue, storeId, poll,
   records.commit = async (input) => {
     const saved = await commit(input);
     if (input.operationId === operationId + '/history/' + issue.id)
-      throw Object.assign(Error('Fixture migration history acknowledgement was lost.'), { code: 'STORE_UNAVAILABLE' });
+      throw Object.assign(Error('Fixture migration history acknowledgement was lost.'), {
+        code: 'STORE_UNAVAILABLE',
+      });
     return saved;
   };
   try {
     await assert.rejects(
-      stores.moveIssue({ issueId: issue.id, storeId, artifactStoreId: 'browser-artifacts', operationId }),
+      stores.moveIssue({
+        issueId: issue.id,
+        storeId,
+        artifactStoreId: 'browser-artifacts',
+        operationId,
+      }),
       { code: 'STORE_UNAVAILABLE' }
     );
   } finally {
@@ -385,7 +399,9 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
   await moveFromIssueSettings(page, 'files');
   await page
     .locator('#issue-store-error')
-    .getByText('Storage move is pending reconciliation. Refresh its status before continuing.', { exact: true })
+    .getByText('Storage move is pending reconciliation. Refresh its status before continuing.', {
+      exact: true,
+    })
     .waitFor();
   assert.equal(await page.locator('#issue-store').inputValue(), storeId, 'A failed move restores the saved selection.');
   await page.locator(`#issue-list [data-issue="${navigationPeerId}"]`).first().click();
