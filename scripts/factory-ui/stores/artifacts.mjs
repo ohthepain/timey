@@ -624,12 +624,19 @@ class PostgresArtifacts extends ArtifactStore {
 }
 
 class GitArtifacts extends ArtifactStore {
+  pendingWrite = Promise.resolve();
   constructor(config, options, records) {
     super(config, options);
     this.records = records;
+    this.importContext = options.importContext;
     this.cache = new Map();
   }
-  async write(ref, bytes) {
+  write(ref, bytes) {
+    const result = this.pendingWrite.then(() => this.writeArtifact(ref, bytes));
+    this.pendingWrite = result.catch(() => {});
+    return result;
+  }
+  async writeArtifact(ref, bytes) {
     const key = 'artifact/' + ref.sha256;
     const current = await this.records.get(key);
     if (current) {
@@ -652,7 +659,7 @@ class GitArtifacts extends ArtifactStore {
     const current = await this.records.get('artifact/' + ref.sha256);
     requireArtifact(current, 'The retained artifact is missing.', 'ARTIFACT_MISSING');
     const body = verified(ref, Buffer.from(current.value.body, 'base64'));
-    this.cache.set(ref.sha256, body);
+    if (!this.importContext?.getStore()) this.cache.set(ref.sha256, body);
     return Buffer.from(body);
   }
   async delete(ref) {

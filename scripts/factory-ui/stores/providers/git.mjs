@@ -25,7 +25,7 @@ async function pinSnapshot(git, { ref, advertised, local, remote, target }) {
   }
 }
 
-export async function openGitRecords(config, { root, projectId }) {
+export async function openGitRecords(config, { root, projectId, importContext }) {
   const remote = config.remote || 'origin';
   const branch = config.branch || 'issue-queue';
   const target = `refs/heads/${branch}`;
@@ -251,6 +251,7 @@ export async function openGitRecords(config, { root, projectId }) {
     }
   }
   const transactions = createGitTransactions({
+    importContext,
     prefix,
     withSnapshot,
     readPath,

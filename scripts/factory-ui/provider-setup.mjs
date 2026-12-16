@@ -1,3 +1,5 @@
+import { startLocalLogin, localLoginStatus } from './codex-local-login.mjs';
+import { checkProviderKey } from './provider-key-check.mjs';
 import { providerCredentials } from './project-env.mjs';
 import {
   installationRecipe,
@@ -226,9 +228,51 @@ async function testAntigravity(root) {
   const problem = await checkProviderInstallation(root, id, recipe);
   return problem || recordSetup(root, id, { ...recipe, step: 'ready' }, 'Antigravity CLI passed its version check.');
 }
-export function runProviderAction(root, { provider, action }) {
+async function probeCli(root, id) {
+  const recipe = installationRecipe(id);
+  try {
+    await providerCommand(root, recipe.executable, ['--version']);
+    return { installed: true, message: recipe.agent + ' is installed and responded to the version check.' };
+  } catch (error) {
+    if (error.code !== 'ENOENT')
+      throw Error(recipe.agent + ' could not start. Run ' + recipe.checkCommand + ' to check the installation.');
+    const setup = await missingInstallation(root, id);
+    return { installed: false, setup, message: recipe.agent + ' was not found on Factory’s PATH.' };
+  }
+}
+
+async function launchLogin(root, id, openTerminal) {
+  const check = await probeCli(root, id);
+  if (!check.installed) return check;
+  if (id === 'codex') return startLocalLogin(root);
+  const recipe = installationRecipe(id);
+  try {
+    await openTerminal(recipe.loginCommand);
+  } catch {
+    throw Error('Could not open Terminal. Run ' + recipe.loginCommand + ' on the Factory host.');
+  }
+  return { installed: true, message: 'Finish signing in through ' + recipe.agent + ', then choose Check sign-in.' };
+}
+
+function requireLocalTerminal(hosted, action) {
+  if (hosted && ['login', 'login-status', 'cancel-login', 'install', 'install-antigravity'].includes(action))
+    throw Error('Use the execution machine to install or sign in to the CLI.');
+}
+export function runProviderAction(
+  root,
+  { provider, action, loginId },
+  { hosted = false, openTerminal = openProviderTerminal } = {}
+) {
   requireThat(Object.hasOwn(providerNames, provider), 'Choose a supported provider.');
-  const providerActions = { install: installProvider, setup: setupProvider, refresh: refreshProvider };
+  requireLocalTerminal(hosted, action);
+  const providerActions = {
+    install: installProvider,
+    setup: setupProvider,
+    refresh: refreshProvider,
+    'check-cli': probeCli,
+    'test-key': checkProviderKey,
+    login: (root, id) => launchLogin(root, id, openTerminal),
+  };
   const googleActions = {
     'test-antigravity': testAntigravity,
     'install-antigravity': (root) => installProvider(root, 'antigravity'),
@@ -236,7 +280,13 @@ export function runProviderAction(root, { provider, action }) {
   const actions = {
     ...providerActions,
     ...(provider === 'google' ? googleActions : {}),
-    ...(provider === 'codex' ? { 'check-project-connection': (root) => checkCodexProjectConnection(root) } : {}),
+    ...(provider === 'codex'
+      ? {
+          'check-project-connection': (root) => checkCodexProjectConnection(root),
+          'login-status': (root) => localLoginStatus(root, loginId),
+          'cancel-login': (root) => localLoginStatus(root, loginId, true),
+        }
+      : {}),
   };
   requireThat(Object.hasOwn(actions, action), 'Choose a supported provider action.');
   return actions[action](root, provider);

@@ -1277,6 +1277,16 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
+### Monitor Codex usage
+
+Open **Pulse** and choose **Codex by issue**, **Codex by project** or **Codex by night run**. Each view shows up to 500 recently active groups from this installation. Totals include paired turns once the server accepts their terminal report. Disconnected work may appear late. Unattributed turns remain separate. Resetting Codex history clears all three totals on this installation.
+
+**Estimated API cost** covers identified API-key turns. **API equivalent** values all priced turns at standard short-context API rates, including ChatGPT turns. Compare the amounts without adding them. Counts next to each estimate show how many turns could be priced. Cached input is part of input and reasoning is part of output.
+
+In **Factory settings → AI providers → OpenAI**, new configurations warn at 10% remaining and pause at 5%. Existing settings keep their thresholds. The standalone credit checkbox applies to this project's saved CLI login. Hosted users can enable **Continue with available ChatGPT credits** in **OpenAI settings** after selecting ChatGPT. Save the choice separately for each machine. Hosted consent is scoped to the operator, browser, project and credential for new work. Existing connections keep their original choice.
+
+Credits are off by default. The override requires a positive reported balance and fresh readings for all applicable windows. OpenAI may spend existing credits automatically on active requests, including between quota checks. Factory does not purchase credits or change billing methods. API-key connections have separate API billing and report no ChatGPT plan allowance.
+
 ### Upgrade an existing installation
 
 Rename the entries in the owning project's `.env` or deployment secret
@@ -1507,3 +1517,13 @@ Coordination receipts. Add `operation=<operation-or-receipt-id>` to narrow the
 result. A missing pool sample is null. A receipt can be matched, unmatched, or
 unavailable if Coordination cannot be read. The diagnostic captures the logical
 store role even when the stores share a PostgreSQL server.
+
+## Setup guide
+
+Open **Factory settings → Setup guide** or use `/?settings=setup`. Choose a provider and enable it to run checks. **Check Codex CLI** runs a version check on the Factory host. If the CLI is missing, the guide shows the install command and offers to open it in Terminal on standalone macOS with npm available. Check again when installation finishes.
+
+On standalone macOS, the sign-in button opens the provider’s native login in Terminal. On other standalone hosts, run the displayed command. Finish authentication and use **Check sign-in**. Hosted OpenAI uses the selected machine’s connection dialog. Under **API key via environment**, choose **Recheck environment** after adding a key. **Test API key** requests the provider’s model list from the Factory host. It does not send a model prompt or verify billing, quota or access to a specific model.
+
+Skip Postgres if you use files or Git. The storage step shows the default profile and explains which destinations support each role.
+
+The guide keeps tutorial choices in memory. Enabling a provider takes effect immediately. Login, installation and tests run only when requested. Open the linked settings pages to test and save actual changes. Select Setup guide again to resume during the same page session. Finish closes settings without changing credentials, moving data or starting work.

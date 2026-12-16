@@ -710,7 +710,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/ai-provider-action': () => {
       service.ownServer();
       assertProviderActive(service.root, value.provider);
-      return runProviderAction(service.root, value);
+      return runProviderAction(service.root, value, { hosted: service.hosted || Boolean(openAiOperator.getStore()) });
     },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
@@ -1138,7 +1138,10 @@ async function read(service, request, response, owner) {
       ...(readProviderConfig(service.root) ? await providerSettings(service.root) : { providers: [] }),
       ...operatorStatus(service, url.searchParams.get('panel')),
     }),
-    '/api/ai-providers': () => providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
+    '/api/ai-providers': () => ({
+      ...providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
+      browserLoginAvailable: !service.hosted && !openAiOperator.getStore() && service.reviewMode !== 'preview',
+    }),
     '/api/project-settings': () => readProjectSettingsOverview(service),
     '/api/project-run-capacity': () => runCapacitySettings(service),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).view(),
@@ -1259,7 +1262,8 @@ async function read(service, request, response, owner) {
     '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/project-local-failures': () => service.telemetry.localFailures(url.searchParams),
-    '/api/diagnostic-activity': readDiagnosticActivity,
+    '/api/diagnostic-activity': () =>
+      readDiagnosticActivity(url.searchParams.get('group') || url.searchParams.has('issues')),
     '/api/merge-store-failures': () =>
       mergeStoreFailures(
         service.root,

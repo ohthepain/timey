@@ -1,7 +1,8 @@
+import { creditBalance } from './codex-credits.mjs';
 import { defaultCodexCredentialVersion, codexCredentialVersion } from './codex-authentication.mjs';
 import { acquireCodexMetadata, CodexAccountConnection } from './codex-account.mjs';
 
-const lifetime = 5 * 60 * 1000;
+const lifetime = 2 * 60 * 1000;
 const quotas = new Map();
 
 function windowView(window) {
@@ -34,6 +35,7 @@ async function fetchQuota(connect) {
     if (!buckets.length && result.rateLimits) buckets.push(result.rateLimits);
     return {
       status: 'available',
+      credits: creditBalance(result),
       plan: account.planType ?? null,
       limits: buckets.map(limitView).filter(({ windows }) => windows.length),
     };

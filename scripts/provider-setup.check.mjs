@@ -52,6 +52,11 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(!m.id && !m.request_id) return;
  let result;
  if(method==='initialize') result=name==='claude'?{models:[{value:'claude-sonnet-test',displayName:'Claude Sonnet Test'}]}:{agentCapabilities:{loadSession:true}};
+ else if(method==='account/login/start' && m.params.type==='chatgpt') {
+   if(args.join(' ')!=='app-server --listen stdio://') throw Error('Expected default CLI home.');
+   result={type:'chatgpt',loginId:'native-id',authUrl:'https://auth.openai.com/fixture'};
+ }
+ else if(method==='account/login/cancel') result={};
  else if(method==='account/login/start') {
    if (name!=='codex' || m.params.apiKey!=='fixture-key-for-codex') throw Error('Wrong Codex key.');
    result={type:'apiKey'};
@@ -336,4 +341,121 @@ test('OpenAI settings switch the quota account and new Codex connections without
   saveProviderSettings(root, useKeyAgain);
   assert.equal(modelAvailability(root, 'codex-test').status, 'unknown');
   assert.equal((await readCodexQuota({ root })).status, 'api-key');
+});
+
+test('guide checks the CLI independently and launches only the fixed login commands', async (t) => {
+  const { root } = fixture(t);
+  const launched = [];
+  const openTerminal = async (command) => launched.push(command);
+  for (const provider of ['codex', 'anthropic', 'google']) {
+    const check = await runProviderAction(root, { provider, action: 'check-cli' });
+    assert.equal(check.installed, true);
+    if (provider === 'codex') continue;
+    await runProviderAction(root, { provider, action: 'login', command: 'untrusted' }, { openTerminal });
+  }
+  assert.deepEqual(launched, ['claude auth login', 'gemini']);
+  assert.throws(
+    () => runProviderAction(root, { provider: 'codex', action: 'login' }, { hosted: true, openTerminal }),
+    /execution machine/
+  );
+  rmSync(join(root, 'bin/codex'));
+  const missing = await runProviderAction(root, { provider: 'codex', action: 'login' }, { openTerminal });
+  assert.equal(missing.installed, false);
+  assert.equal(missing.setup.command, 'npm install -g @openai/codex');
+  assert.equal(launched.length, 2);
+});
+test('guide key tests use only the selected project credential and never expose responses or follow redirects', async (t) => {
+  const { root } = fixture(t);
+  const { checkProviderKey } = await import('./factory-ui/provider-key-check.mjs');
+  await assert.rejects(checkProviderKey(root, 'codex'), /FACTORY_OPENAI_API_KEY/);
+  writeFileSync(
+    join(root, '.env'),
+    'FACTORY_OPENAI_API_KEY=secret1\nFACTORY_ANTHROPIC_API_KEY=secret2\nFACTORY_GEMINI_API_KEY=secret3\n'
+  );
+  for (const [id, host, header, expected] of [
+    ['codex', 'api.openai.com', 'Authorization', 'Bearer secret1'],
+    ['anthropic', 'api.anthropic.com', 'x-api-key', 'secret2'],
+    ['google', 'generativelanguage.googleapis.com', 'x-goog-api-key', 'secret3'],
+  ]) {
+    const result = await checkProviderKey(root, id, async (url, options) => {
+      assert.equal(new URL(url).hostname, host);
+      assert.equal(options.headers[header], expected);
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.body, undefined);
+      assert.doesNotMatch(url, /secret/);
+      return Response.json({ [id === 'google' ? 'models' : 'data']: [] });
+    });
+    assert.match(result.message, /accepted/);
+    assert.doesNotMatch(JSON.stringify(result), /secret/);
+    await assert.rejects(
+      checkProviderKey(root, id, async () => new Response('secret', { status: 401 })),
+      (e) => e.message.includes('denied') && !e.message.includes('secret')
+    );
+    await assert.rejects(
+      checkProviderKey(root, id, async () => {
+        throw Error('secret');
+      }),
+      (e) => !e.message.includes('secret')
+    );
+  }
+});
+
+test('local ChatGPT sign-in shares one browser challenge and requires the matching handle', async (t) => {
+  const { root, log } = fixture(t);
+  const run = (action, loginId) =>
+    runProviderAction(root, { provider: 'codex', action, loginId }, { openTerminal: assert.fail });
+  const [first, second] = await Promise.all([run('login'), run('login')]);
+  assert.equal(first.authUrl, 'https://auth.openai.com/fixture');
+  assert.ok(first.loginId);
+  assert.notEqual(first.loginId, 'native-id');
+  assert.deepEqual(second, first);
+  assert.equal((await run('login-status', first.loginId)).status, 'pending');
+  for (const action of ['login-status', 'cancel-login']) {
+    await assert.rejects(async () => run(action, 'wrong'), /expired/);
+    assert.throws(
+      () => runProviderAction(root, { provider: 'codex', action, loginId: first.loginId }, { hosted: true }),
+      /execution machine/
+    );
+  }
+  assert.equal((await run('cancel-login', first.loginId)).status, 'cancelled');
+  assert.equal((await run('login-status', first.loginId)).status, 'cancelled');
+  assert.equal(readFileSync(log, 'utf8').match(/account\/login\/start/g).length, 1);
+});
+
+test('local ChatGPT login handles early completion and rejects untrusted URLs', async (t) => {
+  const { root, source } = fixture(t);
+  const run = (action, loginId) =>
+    runProviderAction(root, { provider: 'codex', action, loginId }, { openTerminal: assert.fail });
+  const bin = join(root, 'bin/codex');
+  writeFileSync(bin, source.replace('https://auth.openai.com/fixture', 'https://example.invalid/secret'));
+  await assert.rejects(run('login'), /could not start browser sign-in/);
+  writeFileSync(
+    bin,
+    source.replace(
+      "result={type:'chatgpt',loginId:",
+      "console.log(JSON.stringify({method:'account/login/completed',params:{loginId:'native-id',success:true}})); result={type:'chatgpt',loginId:"
+    )
+  );
+  const { loginId } = await run('login');
+  assert.equal((await run('login-status', loginId)).status, 'completed');
+});
+
+test('local ChatGPT sign-in honours completion while Codex acknowledges cancellation', async (t) => {
+  const { root, source } = fixture(t);
+  const run = (action, loginId) =>
+    runProviderAction(root, { provider: 'codex', action, loginId }, { openTerminal: assert.fail });
+  for (const success of [false, true]) {
+    writeFileSync(
+      join(root, 'bin/codex'),
+      source.replace(
+        "if(method==='account/login/cancel') result={};",
+        `if(method==='account/login/cancel') {
+      console.log(JSON.stringify({method:'account/login/completed',params:{loginId:m.params.loginId,success:${success}}}));
+      result={};
+    }`
+      )
+    );
+    const { loginId } = await run('login');
+    assert.equal((await run('cancel-login', loginId)).status, success ? 'completed' : 'cancelled');
+  }
 });

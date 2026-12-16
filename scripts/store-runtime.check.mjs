@@ -813,3 +813,29 @@ void test('lazy Git providers expose atomic metadata transactions without openin
   assert.equal(f.git('rev-list', '--count', 'queue'), '1');
   assert.equal((await records.get('two')).value, 2);
 });
+
+void test('legacy Git import publishes reports, large artifacts and catalog entries together', async (t) => {
+  const f = fixture(t);
+  f.git('remote', 'add', 'origin', f.root);
+  const config = readStoreConfig(f.root);
+  delete config.revision;
+  config.mode = 'remote';
+  config.stores[0] = { ...config.stores[0], kind: 'git', branch: 'queue' };
+  writeFileSync(join(f.root, '.issues/stores.json'), JSON.stringify(config));
+  const report = f.report + 'large report '.repeat(3000);
+  writeFileSync(join(f.root, '.issues/20261122-runtime.md'), report);
+  const stores = await ensureProjectStores(f.service, { fresh: true });
+  assert.equal((await stores.readIssue('20261122-runtime')).report, report);
+  const commits = f.git('rev-list', '--reverse', 'queue').trim().split('\n');
+  const first = commits.find((commit) => f.git('ls-tree', '-r', '--name-only', commit).trim().split('\n').length > 2);
+  assert.ok(first);
+  const records = f
+    .git('ls-tree', '-r', '--name-only', first)
+    .trim()
+    .split('\n')
+    .filter((path) => path.includes('/records/'))
+    .map((path) => JSON.parse(f.git('show', first + ':' + path)).key);
+  assert.ok(records.some((key) => key.startsWith('artifact/')));
+  assert.ok(records.includes('catalog/20261122-runtime'));
+  assert.ok(records.some((key) => key.startsWith('issues/20261122-runtime/')));
+});

@@ -43,6 +43,15 @@ test('hosted preferences isolate operators and browsers and pin attempts to a ru
     const before = currentOperatorConnection(service);
     const local = await openAiAction(service, { machine: 'local', action: 'save', method: 'chatgpt' });
     assert.equal(local.selectedMethod, 'chatgpt');
+    assert.equal(local.allowCredits, false);
+    const optIn = { machine: 'local', action: 'save', method: 'chatgpt', allowCredits: true };
+    await assert.rejects(openAiAction(service, optIn), /confirm the current account/);
+    await openAiAction(service, { ...optIn, version: local.version });
+    assert.equal(currentOperatorConnection(service).allowCredits, true);
+    device.credentials.chatgpt.credentialRef = 'local-chat-v2';
+    assert.equal(openAiView(service).allowCredits, false);
+    assert.equal(currentOperatorConnection(service).allowCredits, undefined);
+    device.credentials.chatgpt.credentialRef = 'local-chat-v1';
     assert.deepEqual(requireSavedOperatorConnection(service, before), before);
     await openAiAction(service, { action: 'test', machine: 'local', method: 'apiKey', version: local.version });
     assert.equal(calls[0].payload.credentialRef, 'local-api-v1');

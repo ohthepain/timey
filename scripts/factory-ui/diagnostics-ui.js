@@ -94,14 +94,36 @@
     return Array.from(Map.groupBy(rows, key), ([label, entries]) => ({ label, entries }));
   }
 
-  function issueRows(turns) {
-    return group(turns, (turn) => [turn.project, turn.issueId || 'No issue'].filter(Boolean).join(' / '))
-      .map((group) => ({
-        ...group,
-        input: group.entries.reduce((total, turn) => total + (turn.usage?.inputTokens ?? 0), 0),
-      }))
-      .sort((a, b) => b.input - a.input)
-      .map(({ label, entries }) => row(label, ...rollup(entries)));
+  function money(amount) {
+    return '$' + amount.toFixed(6);
+  }
+  function apiEstimate(entry) {
+    if (!entry.apiTurns) return entry.unknownTurns ? 'API spend unknown' : 'Estimated API cost $0.00';
+    const price = entry.priced ? money(entry.estimatedUsd) : 'unavailable';
+    return 'Estimated API cost ' + price + ' · ' + entry.priced + ' of ' + entry.apiTurns + ' API turns priced';
+  }
+  function groupLabel(entry) {
+    const names = { runs: entry.nightRunId || 'Outside a known run', issues: entry.issueId || 'No issue' };
+    const name = names[view.value];
+    return [entry.project || 'No project', name].filter(Boolean).join(' / ');
+  }
+  function issueRow(entry) {
+    const comparable = entry.comparable ? money(entry.equivalentUsd) : 'unavailable';
+    return row(
+      groupLabel(entry),
+      entry.turns + ' turns · ' + entry.reported + ' with input and output reports',
+      tokens(entry),
+      apiEstimate(entry),
+      entry.unknownTurns ? entry.unknownTurns + ' turns with unknown billing' : '',
+      'API equivalent ' + comparable + ' · ' + entry.comparable + ' of ' + entry.turns + ' turns priced'
+    );
+  }
+  function usageView({ issueUsage }) {
+    renderRows(
+      (issueUsage ?? []).map(issueRow),
+      issueUsage ? 'No Codex turns recorded yet.' : 'Loading totals…',
+      'Up to 500 recent groups recorded here since tracking began or reset. Standard short-context USD estimates exclude extras. API equivalent compares all turns at API rates. Do not add it to spend. Input includes cached tokens and output includes reasoning.'
+    );
   }
 
   function attemptRows(turns) {
@@ -215,7 +237,9 @@
 
   const views = {
     codex: ({ turns, retained }) => renderRows(turns.map(turnRow), 'No Codex turns recorded yet.', retained),
-    issues: ({ turns, retained }) => renderRows(issueRows(turns), 'No Codex turns recorded yet.', retained),
+    issues: usageView,
+    projects: usageView,
+    runs: usageView,
     repeats: ({ turns, rows }) =>
       renderRows(
         [...attemptRows(turns), ...repeatedInputs(turns), ...repeatedChecks(rows)],
@@ -260,15 +284,40 @@
     unavailable: 'Could not read Codex plan usage. Try refreshing.',
   };
 
+  function creditSummary(data) {
+    const stale = !Number.isFinite(data.checkedAt) || Date.now() - data.checkedAt >= 120000;
+    const balance = Number.isFinite(data.credits) ? number.format(data.credits) : 'unavailable';
+    return node('p', 'Additional credits · ' + balance + (stale ? ' · stale, refresh usage' : ''));
+  }
+  function billingDetails(section, data) {
+    if (!['available', 'api-key'].includes(data.status)) return;
+    const api = data.status === 'api-key';
+    const [title, url] = api
+      ? ['OpenAI API billing', 'https://platform.openai.com/settings/organization/billing/overview']
+      : ['ChatGPT usage settings', 'https://chatgpt.com/codex/settings/usage'];
+    const link = node('a', title);
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    if (!api) section.append(creditSummary(data));
+    section.append(link);
+  }
+
+  function quotaHeading(data) {
+    return data.status === 'api-key'
+      ? 'OpenAI API billing'
+      : ['Codex plan usage', data.plan].filter(Boolean).join(' · ');
+  }
   function showQuota(data) {
     const section = node('section', '', 'diagnostics-quota');
-    section.append(node('h3', ['Codex plan usage', data.plan].filter(Boolean).join(' · ')));
+    section.append(node('h3', quotaHeading(data)));
     if (data.status !== 'available') {
       section.append(node('p', quotaMessages[data.status] || 'Plan usage is unavailable.'));
     } else {
       section.append(...data.limits.flatMap(({ windows, label }) => windows.map((limit) => quotaWindow(label, limit))));
       if (data.limits.length === 0) section.append(node('p', 'Codex did not report a usage window.'));
     }
+    billingDetails(section, data);
     if (data.checkedAt) section.append(node('p', 'Checked ' + date.format(data.checkedAt)));
     quota.replaceChildren(section);
   }
@@ -293,19 +342,21 @@
     return minutes + ' minute';
   }
 
+  const groups = { issues: '?issues', projects: '?group=projects', runs: '?group=runs' };
+  function fetchActivity() {
+    return get('/api/diagnostic-activity' + (groups[view.value] || ''));
+  }
+
   async function loadActivity() {
     if (activityRequest || resetting) return;
     const current = generation;
+    const requested = view.value;
     activityRequest = true;
-    try {
-      const data = await get('/api/diagnostic-activity');
-      if (current === generation) showActivity(data);
-    } catch {
-      if (current === generation) showActivity({ unavailable: true });
-    } finally {
-      activityRequest = false;
-    }
-    display();
+    const data = await fetchActivity().catch(() => ({ unavailable: true }));
+    activityRequest = false;
+    if (current !== generation) return;
+    if (requested !== view.value) return loadActivity();
+    showActivity(data);
   }
 
   async function loadQuota(force = false) {
@@ -357,7 +408,7 @@
   window.addEventListener('resize', position);
   reset.addEventListener('click', async () => {
     if (resetting) return;
-    if (!window.confirm('Reset Codex request history and count for this Timey installation?')) return;
+    if (!window.confirm('Reset Codex request history, count and issue totals for this Timey installation?')) return;
     resetting = true;
     generation++;
     reset.disabled = true;
@@ -376,7 +427,13 @@
       resetting = false;
     }
   });
-  view.addEventListener('change', display);
+  view.addEventListener('change', () => {
+    if (groups[view.value]) {
+      if (activity) delete activity.issueUsage;
+      void loadActivity();
+    }
+    display();
+  });
   refresh.addEventListener('click', () => {
     void loadActivity();
     void loadQuota(true);

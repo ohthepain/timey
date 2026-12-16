@@ -1,3 +1,4 @@
+import { diagnosticContext } from './diagnostic-activity.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { newChatModelSettings } from './model-settings.mjs';
 import { randomUUID } from 'node:crypto';
@@ -42,6 +43,7 @@ export class DeviceTurnConnection {
     const task = {
       attemptId: receipt.clientId,
       issueId: this.issueId,
+      nightRunId: diagnosticContext().nightRunId,
       threadKey,
       base,
       work: this.work,

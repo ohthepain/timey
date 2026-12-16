@@ -36,6 +36,7 @@ const prompt = z.object({
       projectId: z.string(),
       operatorId: z.string(),
       credentialRef: z.string(),
+      allowCredits: z.boolean().optional(),
     })
     .optional(),
   attempt: z

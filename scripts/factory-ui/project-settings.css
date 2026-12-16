@@ -272,3 +272,118 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+[data-setup-guide] {
+  max-width: 740px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+[data-setup-guide] nav,
+[data-setup-options],
+[data-setup-guide] footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-guide-step-tab],
+[data-setup-options] button {
+  color: #ccced9;
+  background: transparent;
+  padding: 9px 13px;
+  border: 1px solid #4a4e5a;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+}
+[data-guide-step-tab] {
+  flex: 1 1 auto;
+  border: 0;
+  border-bottom: 3px solid #424652;
+  border-radius: 5px 5px 0 0;
+}
+[data-guide-step-tab]:hover,
+[data-setup-options] button:hover {
+  background: #323640;
+}
+[data-setup-guide] [aria-current='step'],
+[data-setup-options] [aria-pressed='true'] {
+  background: #273d42;
+  border-color: #69d5bf;
+  color: #acf3e1;
+}
+[data-setup-guide] h3 {
+  font-size: 21px;
+  margin-bottom: 8px;
+}
+[data-setup-options] {
+  margin: 14px 0;
+}
+[data-setup-guide] ol {
+  padding-left: 1.5em;
+  margin: 20px 0;
+}
+[data-setup-guide] li {
+  padding-left: 5px;
+  margin: 12px 0;
+}
+[data-setup-guide] ::marker {
+  color: #81dfca;
+  font-weight: 600;
+}
+[data-setup-guide] code,
+[data-setup-guide] pre {
+  background: #181a20;
+  color: #b2e9f2;
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+[data-setup-guide] pre {
+  padding: 12px;
+  font-size: 14px;
+}
+[data-setup-summary] {
+  border: 1px solid #454850;
+  background: #292c34;
+  border-radius: 10px;
+  padding: 16px;
+  margin: 16px 0;
+}
+[data-setup-summary] dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px 14px;
+  margin: 10px 0 0;
+}
+[data-setup-summary] dd {
+  margin: 0;
+}
+[data-setup-summary] dt,
+[data-setup-guide] small,
+[data-guide-count] {
+  color: #b7bbc7;
+}
+[data-setup-guide] footer {
+  border-top: 1px solid var(--line);
+  padding: 18px 0 10px;
+  margin-top: 24px;
+  align-items: center;
+  justify-content: space-between;
+}
+[data-setup-guide] [data-setup-notice] {
+  color: #ffcd8f;
+}
+@media (max-width: 650px) {
+  [data-guide-step-tab] {
+    flex: 1 1 42%;
+    padding: 6px;
+  }
+  [data-setup-summary] dl {
+    display: block;
+  }
+  [data-setup-summary] dd {
+    margin-bottom: 10px;
+  }
+  [data-guide-count] {
+    display: none;
+  }
+}

@@ -63,6 +63,8 @@ Pause excludes an issue from both collections until execution resumes. This paus
 marker shares the existing in-memory autoplay lifetime and resets on server restart.
 The collections never write issue folder assignments.
 
+During startup, Flow restores missing folder settings from open, closed and archived reports registered in the current store snapshot. If no snapshot is available yet, the first issue view with a snapshot retries restoration. Unregistered local reports stay on disk and explicit selection still requires a registered issue.
+
 Factory UI folder organization is implemented in `scripts/factory-ui/issue-folders.mjs`;
 it stores folder assignments independently from report content and lifecycle metadata.
 
@@ -471,6 +473,14 @@ without moving sidebar content. Its count and recent Codex records can be reset
 independently of GitHub history, quota windows, and other diagnostic activity. The panel reads bounded local observations from
 `diagnostic-activity.mjs`. `codex-diagnostics.mjs` attributes the protocol's
 cumulative usage changes to the current turn and fingerprints supplied context.
+**Pulse** shows the 500 most recently active groups by issue, project or night run on this installation.
+Paired runners forward numeric usage with the terminal event. The server records it once when accepting the terminal transition, using the original assignment for attribution.
+`codex-credits.mjs` extracts the default Codex balance. `provider-config.mjs` evaluates the credit override only with complete, fresh windows. Hosted connections carry the operator's explicit choice for new work.
+`codex-issue-usage.mjs` seeds totals from retained turns on upgrade and adds new turns until the Codex history reset.
+Input includes cached input and output includes reasoning. Interrupted turns count when reported.
+Price supported turns at recording time. Only identified API-key turns contribute to estimated spend.
+The estimate uses [standard short-context rates](https://developers.openai.com/api/docs/pricing) and excludes special tiers, cache write premiums, tools and other charges.
+ChatGPT and unidentified sessions contribute tokens and API-equivalent cost. Totals are local diagnostics and can miss events during storage failures.
 Store timing records are batched. Flow supplies issue, block, and attempt labels
 through the execution context. `codex-quota.mjs` reads usage windows through a
 separate read-only app-server connection and retains the latest snapshot in memory.

@@ -22,13 +22,14 @@ function preferences(service, operator) {
     '.issues/openai-operators',
     digest(JSON.stringify([projectId, operator.operatorId, operator.browserId])) + '.json'
   );
-  const saved = existsSync(path) ? readJson(path) : {};
+  const saved = { creditRefs: {}, ...(existsSync(path) ? readJson(path) : {}) };
   const defaults = readProviderConfig(service.root)?.providers.codex.useProjectApiKey === false ? 'chatgpt' : 'apiKey';
   return {
     projectId,
     path,
     machine: saved.machine ?? 'remote',
     methods: { local: 'chatgpt', remote: defaults, ...saved.methods },
+    creditRefs: saved.creditRefs,
     runnerId: saved.runnerId,
   };
 }
@@ -123,6 +124,11 @@ function launchCredential(connection, method) {
   if (credential?.pendingVerification) return credential.credentialRef;
   return ready(connection, method);
 }
+function creditConsent(pref, machine, method, credentialRef) {
+  return method === 'chatgpt' && credentialRef && pref.creditRefs[machine] === credentialRef
+    ? { allowCredits: true }
+    : {};
+}
 export function currentOperatorConnection(service) {
   const request = openAiOperator.getStore();
   if (!request) return null;
@@ -140,6 +146,7 @@ export function currentOperatorConnection(service) {
     machine,
     runnerId: connection.runnerId,
     method,
+    ...creditConsent(pref, machine, method, credentialRef),
     credentialRef,
   };
 }
@@ -211,6 +218,9 @@ export function openAiView(service, machine) {
   );
   return {
     machine: state.machine,
+    allowCredits: Boolean(
+      pref.creditRefs[state.machine] && pref.creditRefs[state.machine] === connection.credentials.chatgpt?.credentialRef
+    ),
     selected: pref.machine,
     method,
     selectedMethod: pref.methods[pref.machine],
@@ -281,10 +291,26 @@ export async function openAiAction(service, input) {
   requireThat(methods.includes(method), 'Choose an OpenAI authentication method.');
   const credentialRef = ready(connection, method);
   if (input.action === 'test') return testMethod(service, input, { ...profile, method, credentialRef }, invoke);
-  return saveSelection(service, state, input.action, method);
+  return saveSelection(service, state, input, method);
 }
 
-async function saveSelection(service, state, action, method) {
+function savedCreditRefs(service, state, input, method, current) {
+  if (input.action !== 'save') return current.creditRefs;
+  const { machine, connection } = state;
+  const consent = [method === 'chatgpt', input.allowCredits === true].every(Boolean);
+  if (consent)
+    requireThat(
+      input.version === openAiView(service, machine).version,
+      'Reopen settings to confirm the current account before allowing credits.'
+    );
+  return {
+    ...current.creditRefs,
+    [machine]: consent ? connection.credentials.chatgpt.credentialRef : null,
+  };
+}
+
+async function saveSelection(service, state, input, method) {
+  const { action } = input;
   const { operator, machine, connection } = state;
   requireThat(['select', 'save'].includes(action), 'Unknown OpenAI settings action.');
   if (machine === 'remote') await checkCodexRunnerVersion();
@@ -292,6 +318,7 @@ async function saveSelection(service, state, action, method) {
   mkdirSync(dirname(current.path), { recursive: true, mode: 0o700 });
   writeJson(current.path, {
     machine,
+    creditRefs: savedCreditRefs(service, state, input, method, current),
     methods: { ...current.methods, [machine]: method },
     runnerId: machine === 'local' ? connection.runnerId : current.runnerId,
   });

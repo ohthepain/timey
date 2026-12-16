@@ -1,3 +1,4 @@
+import { creditOverride } from './codex-credits.mjs';
 import { existsSync, readFileSync, readdirSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -21,7 +22,7 @@ const policySchema = z
   .refine((value) => value.disable < value.warning, 'Disable threshold must be below warning threshold.');
 const configSchema = z
   .object({
-    codex: policySchema.extend({ useProjectApiKey: z.boolean().default(true) }),
+    codex: policySchema.extend({ useProjectApiKey: z.boolean().default(true), allowCredits: z.boolean().optional() }),
     anthropic: policySchema,
     google: policySchema,
   })
@@ -89,8 +90,8 @@ export function initializeProviderConfig(root) {
       {
         active: upgrading,
         enabled: models.filter((model) => providerForModel(model) === id),
-        warning: 5,
-        disable: 2,
+        warning: id === 'codex' ? 10 : 5,
+        disable: id === 'codex' ? 5 : 2,
         allowUnmonitored: false,
       },
     ])
@@ -135,27 +136,44 @@ export function saveProviderEnabled(root, { provider, active, revision }) {
   return readProviderConfig(root);
 }
 
-export function quotaAvailability(policy, quota, model, now = Date.now()) {
-  const windows = (quota?.windows || []).filter((window) => !window.models || window.models.includes(model));
-  const known = windows.filter(
+function currentWindow(window, now) {
+  return !window.resetsAt || window.resetsAt * 1000 > now;
+}
+function freshWindows(windows, now) {
+  return windows.filter(
     (window) =>
       Number.isFinite(window.remainingPercent) &&
       now - window.checkedAt <= 120000 &&
       now >= window.checkedAt &&
-      (!window.resetsAt || window.resetsAt * 1000 > now)
+      currentWindow(window, now)
   );
+}
+function completeSnapshot(quota, windows, known) {
+  return quota?.complete !== false && windows.length > 0 && known.length === windows.length;
+}
+function quotaSnapshot(quota, model, now) {
+  const windows = (quota?.windows || []).filter((window) => !window.models || window.models.includes(model));
+  const known = freshWindows(windows, now);
+  const remaining = known.length ? Math.min(...known.map((window) => window.remainingPercent)) : null;
+  const complete = completeSnapshot(quota, windows, known);
+  return { windows, remaining, complete };
+}
+export function quotaAvailability(policy, quota, model, now = Date.now()) {
+  const { windows, remaining, complete } = quotaSnapshot(quota, model, now);
+  const override = creditOverride(policy, quota, remaining, complete);
+  if (override) return override;
   const exhausted = windows.some(
-    (window) => window.remainingPercent <= 0 && (!window.resetsAt || window.resetsAt * 1000 > now)
+    (window) => Number.isFinite(window.remainingPercent) && window.remainingPercent <= 0 && currentWindow(window, now)
   );
   if (exhausted) return { status: 'disabled', reason: 'Allowance exhausted.' };
-  const remaining = known.length ? Math.min(...known.map((window) => window.remainingPercent)) : null;
+
   if (remaining !== null && remaining <= policy.disable)
     return {
       status: 'disabled',
       remaining,
       reason: `Allowance at ${remaining.toFixed(1)}% (disable at ${policy.disable}%).`,
     };
-  const complete = quota?.complete !== false && windows.length > 0 && known.length === windows.length;
+
   if (!complete && !policy.allowUnmonitored)
     return {
       status: 'unknown',

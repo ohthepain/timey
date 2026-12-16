@@ -55,7 +55,7 @@ function verificationSite(address) {
   return url.href;
 }
 
-function loginChallenge(response, type) {
+export function loginChallenge(response, type) {
   requireThat(
     [response.type === type, typeof response.loginId === 'string'].every(Boolean),
     'Codex did not start the requested sign-in method.'

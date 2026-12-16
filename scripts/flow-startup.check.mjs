@@ -3,17 +3,20 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { createFlowChanges } from './factory-ui/flow-changes.mjs';
 
-function startup(hidden = false) {
+function startup(hidden = false, locks) {
   const source = readFileSync(new URL('./factory-ui/flow-ui.js', import.meta.url), 'utf8');
   const start = source.indexOf('  let changes;');
   assert.ok(start > 0, 'Exercise the real Flow startup and subscription code.');
   const loads = [];
   const streams = [];
   const timers = new Map();
+  const intervals = new Map();
   const listeners = new Map();
   const document = { hidden, addEventListener: (name, callback) => listeners.set(name, callback) };
   class EventSource {
@@ -32,7 +35,7 @@ function startup(hidden = false) {
   }
   vm.runInNewContext('(() => {\n' + source.slice(start), {
     document,
-    window: { addEventListener() {}, dispatchEvent() {} },
+    window: { navigator: { locks }, addEventListener: document.addEventListener, dispatchEvent() {} },
     startup: undefined,
     EventSource,
     state: { issueId: null, pending: false, loading: false },
@@ -42,12 +45,12 @@ function startup(hidden = false) {
       timers.set(id, callback);
       return id;
     },
-    setInterval() {},
+    setInterval: (callback, delay) => intervals.set(delay, callback),
     updateBlockTimers() {},
     renderErrors() {},
     serverControlUI: { watchConnection() {} },
   });
-  return { document, loads, streams, listeners, timers };
+  return { document, loads, streams, listeners, timers, intervals };
 }
 
 test('Flow HTML defines the graph helpers before loading the interactive workspace', () => {
@@ -95,6 +98,64 @@ test('Flow loads its first snapshot in a background tab and subscribes when visi
   assert.equal(f.streams.length, 1);
 });
 
+test('Flow leaves connections free for navigation and keeps extra tabs polling', async () => {
+  const held = new Set();
+  const locks = {
+    async request(name, options, callback) {
+      assert.equal(options.ifAvailable, true);
+      if (held.has(name)) return callback(null);
+      held.add(name);
+      try {
+        return await callback({ name });
+      } finally {
+        held.delete(name);
+      }
+    },
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const tabs = Array.from({ length: 6 }, () => startup(false, locks));
+  const live = () => tabs.flatMap((tab) => tab.streams).filter((stream) => !stream.closed);
+  await settle();
+  assert.equal(live().length, 3);
+  assert.ok(tabs.every((tab) => tab.loads.length === 1));
+  const overflow = tabs[3];
+  overflow.intervals.get(60_000)();
+  for (const callback of overflow.timers.values()) callback();
+  await settle();
+  assert.equal(overflow.loads.length, 2);
+  assert.equal(overflow.streams.length, 0);
+  tabs[0].listeners.get('pagehide')();
+  await settle();
+  assert.equal(live().length, 2);
+  overflow.intervals.get(60_000)();
+  await settle();
+  assert.equal(overflow.streams.length, 1);
+  overflow.document.hidden = true;
+  overflow.listeners.get('visibilitychange')();
+  await settle();
+  tabs[0].listeners.get('pageshow')();
+  await settle();
+  assert.equal(tabs[0].streams.length, 2);
+  assert.equal(live().length, 3);
+});
+
+test('Flow ignores a late stream grant after the tab hides', async () => {
+  const pending = [];
+  const tab = startup(false, {
+    request(name, options, grant) {
+      return new Promise((resolve) => pending.push(resolve)).then(grant);
+    },
+  });
+  tab.listeners.get('factory-workspace-changed')();
+  tab.intervals.get(60_000)();
+  assert.equal(pending.length, 1);
+  tab.document.hidden = true;
+  tab.listeners.get('visibilitychange')();
+  pending[0]({});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tab.streams.length, 0);
+});
+
 test('Flow reuses filesystem watchers across issue stream reconnects and closes them when idle', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const closed = [];
@@ -125,5 +186,39 @@ test('Flow reuses filesystem watchers across issue stream reconnects and closes 
     changes.close();
     t.mock.restoreAll();
     syncBuiltinESMExports();
+  }
+});
+
+test('Flow ignores temporary store refs but refreshes when a branch changes', (t) => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'flow-refs-'));
+  const git = join(root, '.git');
+  const refs = join(git, 'refs');
+  fs.mkdirSync(refs, { recursive: true });
+  const handlers = new Map();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(fs, 'watch', (path, options, listener) => {
+    handlers.set(path, listener);
+    return Object.assign(new EventEmitter(), { close() {} });
+  });
+  syncBuiltinESMExports();
+  const changes = createFlowChanges(root);
+  const events = [];
+  try {
+    changes.subscribe(Object.assign(new EventEmitter(), { writeHead() {}, write: (data) => events.push(data) }));
+    events.length = 0;
+    handlers.get(git)('rename', 'refs');
+    for (const path of ['worktree', 'worktree/timey', 'worktree/timey/stores', 'worktree/timey/stores/snapshot']) {
+      handlers.get(refs)('rename', path);
+    }
+    t.mock.timers.tick(200);
+    assert.deepEqual(events, []);
+    handlers.get(refs)('rename', 'heads/main');
+    t.mock.timers.tick(200);
+    assert.match(events.join(''), /event: flow/);
+  } finally {
+    changes.close();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

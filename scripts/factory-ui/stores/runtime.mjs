@@ -108,6 +108,7 @@ function lazyProvider(runtime, kind, config) {
         root: runtime.service.root,
         projectId: runtime.config.projectId,
         artifacts: runtime.artifacts,
+        ...(config.kind === 'git' && config.id === 'files' && { importContext: runtime.importContext }),
         readOnly: runtime.readOnly,
         ...(config.id.startsWith('artifact-uploads:') && config.kind !== 'dynamodb' && { inlinePayloads: true }),
         ...(!runtime.readOnly &&
@@ -271,6 +272,7 @@ function providersFor(runtime, role, kind) {
 }
 
 function buildProject(runtime, config, runnerId) {
+  runtime.importContext ??= new AsyncLocalStorage();
   const previous = runtime.config;
   runtime.config = config;
   const artifactStores = providersFor(runtime, 'artifact', 'artifact');
@@ -455,30 +457,7 @@ async function importLegacy(runtime) {
     'STORE_IMPORT_CONFLICT',
     'Another legacy import has a different snapshot. Resume it from its original runner.'
   );
-  for (const source of reports) {
-    const catalog = await records.get('catalog/' + source.id);
-    if (catalog?.value.state === 'active') {
-      const current = await runtime.project.readIssue(source.id);
-      assertStore(
-        current.report === source.report &&
-          current.location === source.location &&
-          inputDigest(current.flow) === inputDigest(source.flow),
-        'STORE_IMPORT_CONFLICT',
-        'The existing shared issue differs from its legacy import.'
-      );
-    } else
-      await runtime.project.importIssue({
-        id: source.id,
-        number: source.number,
-        report: source.report,
-        flow: source.flow,
-        location: source.location,
-        storeId: 'files',
-        artifactStoreId: runtime.config.artifacts,
-        operationId: 'bootstrap/' + manifest + '/' + source.id,
-      });
-    await retainLegacyEvidence(runtime, source, manifest);
-  }
+  await importLegacyReports(runtime, reports, manifest);
   verifyLegacyBytes(reports);
   marker = await records.get(bootstrapKey);
   const roles = await records.get('project/store-roles');
@@ -505,6 +484,52 @@ async function importLegacy(runtime) {
       { key: bootstrapKey, value: { ...marker.value, status: 'confirmed', imported: reports.map(({ id }) => id) } },
     ],
   });
+}
+
+async function importLegacyReports(runtime, reports, manifest) {
+  const records = runtime.project.records;
+  const importReport = async (source) => {
+    const catalog = await records.get('catalog/' + source.id);
+    if (catalog?.value.state === 'active') {
+      const current = await runtime.project.readIssue(source.id);
+      assertStore(
+        current.report === source.report &&
+          current.location === source.location &&
+          inputDigest(current.flow) === inputDigest(source.flow),
+        'STORE_IMPORT_CONFLICT',
+        'The existing shared issue differs from its legacy import.'
+      );
+    } else
+      await runtime.project.importIssue({
+        id: source.id,
+        number: source.number,
+        report: source.report,
+        flow: source.flow,
+        location: source.location,
+        storeId: 'files',
+        artifactStoreId: runtime.config.artifacts,
+        operationId: 'bootstrap/' + manifest + '/' + source.id,
+      });
+    await retainLegacyEvidence(runtime, source, manifest);
+  };
+  // Only the legacy Git destination can publish all three roles in one branch update.
+  const { coordination, artifacts, stores } = runtime.config;
+  if (
+    coordination === 'files' &&
+    artifacts === 'files' &&
+    stores.some((store) => store.id === 'files' && store.kind === 'git')
+  ) {
+    for (let offset = 0; offset < reports.length; offset += 4) {
+      const batch = reports.slice(offset, offset + 4);
+      await runtime.importContext.run(new AsyncLocalStorage(), () =>
+        records.transaction(async () => {
+          for (const source of batch) await importReport(source);
+        })
+      );
+    }
+  } else {
+    for (const source of reports) await importReport(source);
+  }
 }
 
 async function retainLegacyEvidence(runtime, source, manifest) {

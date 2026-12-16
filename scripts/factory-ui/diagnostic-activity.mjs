@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename } from 'node:path';
 import { openLocalDiagnosticsDb } from '../../src/server/local-diagnostics-db.mjs';
 
+import { issueUsageSchema, usageGroups } from './codex-issue-usage.mjs';
+
 const context = new AsyncLocalStorage();
 const retained = 120;
 let database;
@@ -145,6 +147,7 @@ function activityStore() {
         SELECT id FROM diagnostic_activity WHERE category = NEW.category ORDER BY id DESC LIMIT 1 OFFSET ${retained}
       );
     END;
+    ${issueUsageSchema}
   `
   );
   return database;
@@ -235,11 +238,12 @@ export function readProjectS3Activity(projectId) {
   }
 }
 
-export function readDiagnosticActivity() {
+export function readDiagnosticActivity(includeIssues = true) {
   try {
     flush();
     return {
       retained,
+      issueUsage: includeIssues ? usageGroups(activityStore(), includeIssues) : undefined,
       codexTotal: activityStore().prepare('SELECT total FROM codex_activity_totals WHERE id = 1').get().total,
       stores: Object.fromEntries(storeCounters),
       s3: activityStore()
@@ -260,6 +264,7 @@ export function resetCodexActivity() {
   db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('UPDATE codex_activity_totals SET total = 0, reset_at = ? WHERE id = 1').run(Date.now());
+    db.exec('DELETE FROM codex_usage');
     db.exec("DELETE FROM diagnostic_activity WHERE category = 'codex'");
     db.exec('COMMIT');
   } catch (error) {

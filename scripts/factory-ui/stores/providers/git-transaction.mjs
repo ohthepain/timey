@@ -3,11 +3,12 @@ import { createGitReadSet } from './git-read-set.mjs';
 import { hash, storeError, verifyReceipt } from './records.mjs';
 
 export function createGitTransactions(io) {
-  const contexts = new AsyncLocalStorage();
+  const local = new AsyncLocalStorage();
+  const contexts = () => io.importContext?.getStore() ?? local;
   const recordPath = (key) => `${io.prefix}records/${hash(key)}.json`;
   const operationPath = (id) => `${io.prefix}operations/${hash(id)}.json`;
   function current() {
-    const context = contexts.getStore();
+    const context = contexts().getStore();
     return context?.active ? context : null;
   }
   function read(use) {
@@ -101,7 +102,7 @@ export function createGitTransactions(io) {
   async function execute(head, run) {
     const context = { head, changes: new Map(), readSet: createGitReadSet(io, head), active: true };
     try {
-      const result = await contexts.run(context, run);
+      const result = await contexts().run(context, run);
       await publish(context);
       return result;
     } finally {

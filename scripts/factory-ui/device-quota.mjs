@@ -13,6 +13,7 @@ const windows = z
 const summary = z.object({
   status: z.enum(['available', 'api-key', 'no-chatgpt-account', 'unavailable']),
   limits: z.array(z.object({ windows })).max(32).default([]),
+  credits: z.number().nullable().optional(),
   checkedAt: z.number().nonnegative(),
 });
 

@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { systemFlowDirectory } from './ui-source.mjs';
 
 const transient = /(?:^|\/)(?:node_modules|\.git)(?:\/|$)|\.(?:tmp|lock)$/;
-const gitState = /^(?:HEAD|index|packed-refs|config|MERGE_HEAD|refs)(?:\/|$)/;
+const gitState = /^(?:HEAD|index|packed-refs|config|MERGE_HEAD)(?:\/|$)/;
 const projectFlowMarkdown = /^flow\/.*\.md$/;
 const changeEvents = {
   flow: ['flow'],
@@ -129,7 +129,11 @@ export function createFlowChanges(root, onSourceFileChange) {
       };
       for (const path of new Set([directory, commonGitDirectory(directory)])) {
         add(path, false, changed);
-        add(join(path, 'refs'), true, () => notify('flow', issue));
+        add(join(path, 'refs'), true, (name) => {
+          // Reading a Git store pins a temporary ref. Refreshing for it would trigger another read.
+          if (name === 'worktree' || /^worktree\/timey(?:\/|$)/.test(name)) return;
+          notify('flow', issue);
+        });
       }
     }
     if (streams.size) {

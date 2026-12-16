@@ -248,6 +248,7 @@ test('disabling a provider clears warnings, blocks new turns and retains an in-f
   const config = readProviderConfig(root);
   config.providers.codex.enabled = [model];
   config.providers.codex.warning = 8;
+  config.providers.codex.disable = 2;
   config.providers.codex.allowUnmonitored = true;
   saveProviderSettings(root, config);
   t.mock.method(CodexAccountConnection.prototype, 'ready', async () => {});

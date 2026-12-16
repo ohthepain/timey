@@ -7274,20 +7274,58 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 
+  let streamRequest;
+  let pageHidden = false;
+
+  async function reserveStream(request) {
+    try {
+      // Keep HTTP/1.1 connections available for navigation and API requests across tabs.
+      for (let slot = 0; slot < 3 && streamRequest === request; slot++) {
+        await window.navigator.locks.request('factory-flow-' + slot, { ifAvailable: true }, (lock) => {
+          if (!lock || streamRequest !== request) return;
+          connectChanges();
+          return new Promise((resolve) => {
+            request.release = resolve;
+          });
+        });
+      }
+    } catch {
+      // Browsers can deny locks. The minute poll still refreshes this tab.
+    } finally {
+      if (streamRequest === request) streamRequest = undefined;
+    }
+  }
+
   function syncChanges() {
-    if (document.hidden) {
+    if (document.hidden || pageHidden) {
       changes?.close();
       changes = undefined;
-    } else {
+      streamRequest?.release?.();
+      streamRequest = undefined;
+    } else if (changes || !window.navigator?.locks?.request) {
       connectChanges();
+    } else if (!streamRequest) {
+      streamRequest = {};
+      void reserveStream(streamRequest);
     }
   }
 
   document.addEventListener('visibilitychange', syncChanges);
   window.addEventListener('factory-workspace-changed', syncChanges);
+  window.addEventListener('pagehide', () => {
+    pageHidden = true;
+    syncChanges();
+  });
+  window.addEventListener('pageshow', () => {
+    if (!pageHidden) return;
+    pageHidden = false;
+    syncChanges();
+  });
   setInterval(updateBlockTimers, 1000);
   setInterval(() => {
-    if (!document.hidden) queueUpdate();
+    if (document.hidden || pageHidden) return;
+    if (!changes) syncChanges();
+    queueUpdate();
   }, 60_000);
   function watchWorkspace() {
     serverControlUI.watchConnection(

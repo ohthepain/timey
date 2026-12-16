@@ -41,6 +41,7 @@ export class CodexConnection {
   } = {}) {
     this.root = root;
     this.profile = profile;
+    this.runnerId = profile?.runnerId;
     this.codexPolicy = codexPolicy;
     this.command = command;
     this.args = args;
@@ -378,6 +379,9 @@ export class CodexConnection {
       }
     }
   }
+  billingMethod() {
+    return this.profile?.method ?? (this.usesProjectApiKey ? 'apiKey' : 'unknown');
+  }
   turnModel(settings, threadId, root) {
     return (
       [settings?.model, this.threadDiagnostics.get(threadId)?.model, this.model].find(Boolean) ||
@@ -404,7 +408,8 @@ export class CodexConnection {
       prompt,
       extraInput,
       threadId,
-      thread: this.threadDiagnostics.get(threadId),
+      billing: this.billingMethod(),
+      thread: { ...this.threadDiagnostics.get(threadId), runnerId: this.runnerId },
       settings,
     });
     const turn = { resolve, reject, text: '', id: null, meter, admitting: true, startedAt: Date.now() };
@@ -414,6 +419,7 @@ export class CodexConnection {
       if (this.profile || readProviderConfig(root)) {
         const model = this.turnModel(settings, threadId, root);
         turn.guard = await guardProviderWork(root, model, () => interruptCodexTurn(this, threadId), this);
+        meter.observeBilling(turn.guard.billing);
       }
       const request = () => {
         turn.guard?.assert();

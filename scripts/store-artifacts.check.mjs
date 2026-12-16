@@ -621,3 +621,30 @@ test('Artifact-only runtime connection tests probe without inspecting unrelated 
   });
   assert.deepEqual(await testStoreConnection(service, 'files'), { ok: true, message: 'Store connection verified.' });
 });
+
+test('Git artifact writes recover after a failed upload and serialize simultaneous branch updates', async (t) => {
+  const { store, refs } = await fixture(t, 'git');
+  const original = store.records.commit.bind(store.records);
+  let busy = false;
+  let first = true;
+  store.records.commit = async (request) => {
+    assert.equal(busy, false);
+    busy = true;
+    try {
+      if (first) {
+        first = false;
+        throw Error('Failed upload');
+      }
+      return await original(request);
+    } finally {
+      busy = false;
+    }
+  };
+  const results = await Promise.allSettled(['first', 'second', 'third'].map((body) => store.put({ body })));
+  refs.push(...results.filter((entry) => entry.status === 'fulfilled').map((entry) => entry.value));
+  assert.deepEqual(
+    results.map((entry) => entry.status),
+    ['rejected', 'fulfilled', 'fulfilled']
+  );
+  assert.deepEqual(await Promise.all(refs.map(async (ref) => (await store.get(ref)).toString())), ['second', 'third']);
+});

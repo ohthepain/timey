@@ -88,9 +88,16 @@ test('diagnostics attribute resumed turn totals and keep repeated-input metadata
   }
   assert.equal(readDiagnosticActivity().codexTotal, 127);
   assert.equal(readDiagnosticActivity().rows.filter((row) => row.category === 'codex').length, 120);
+  const issue = readDiagnosticActivity().issueUsage.find((row) => row.issueId === 'issue-1');
+  assert.equal(issue.inputTokens, 100);
+  assert.equal(issue.outputTokens, 50);
+  assert.equal(issue.cachedInputTokens, 30);
+  assert.equal(issue.apiTurns, 0);
+  assert.equal(readDiagnosticActivity(false).issueUsage, undefined);
   const finishOld = beginActivity('codex', 'Already running');
   const cleared = resetCodexActivity();
   assert.equal(cleared.codexTotal, 0);
+  assert.deepEqual(cleared.issueUsage, []);
   assert.ok(cleared.rows.every((row) => row.category !== 'codex'));
   assert.ok(cleared.rows.some((row) => row.category === 'verification'));
   finishOld('Completed');
@@ -262,4 +269,47 @@ test('S3 diagnostics display classified counts alongside historical totals', asy
   assert.match(put, /3 conditional conflicts · 2 other PUT failures · 2 unclassified PUT failures/);
   assert.match(get, /70 object bytes read/);
   assert.match(get, /3 conflict readback calls · 28 conflict readback object bytes/);
+});
+
+test('issue estimates discount cached input and exclude ChatGPT and unpriced turns', async (t) => {
+  const ui = new URL('./factory-ui/', import.meta.url);
+  const directory = mkdtempSync(join(tmpdir(), 'issue-usage-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const run = `
+    import {meterCodexTurn} from '${new URL('codex-diagnostics.mjs', ui)}';
+    import {readDiagnosticActivity} from '${new URL('diagnostic-activity.mjs', ui)}';
+    for (const [billing, model] of [['apiKey','gpt-6.2-sol'],['chatgpt','gpt-6.2-sol'],['apiKey','unknown']]) {
+      const meter=meterCodexTurn({cwd:'project',prompt:'test',extraInput:[],thread:{issueId:'example',model},billing});
+      meter.event({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:${JSON.stringify(totals(1000, 400, 100, 30))}}}});
+      meter.finish('completed');
+      meter.finish('completed');
+    }
+    console.log(JSON.stringify(readDiagnosticActivity()));
+  `;
+  const read = (code) =>
+    JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+        env: { ...process.env, XDG_STATE_HOME: directory },
+      })
+    );
+  const activity = read(run);
+  assert.equal(activity.issueUsage[0].estimatedUsd, 0.00224);
+  assert.equal(activity.issueUsage[0].inputTokens, 3000);
+  assert.deepEqual(
+    read(
+      `import {readDiagnosticActivity} from '${new URL('diagnostic-activity.mjs', ui)}'; console.log(JSON.stringify(readDiagnosticActivity()));`
+    ).issueUsage,
+    activity.issueUsage
+  );
+  const dom = new JSDOM(readFileSync(new URL('flow.html', ui), 'utf8'), { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  window.fetch = async (path) => ({ ok: path === '/api/diagnostic-activity?issues', json: async () => activity });
+  window.document.getElementById('diagnostics-view').value = 'issues';
+  window.eval(readFileSync(new URL('diagnostics-ui.js', ui), 'utf8'));
+  await new Promise(setImmediate);
+  assert.match(
+    window.document.getElementById('diagnostics-content').textContent,
+    /example.*300 output.*0[.]002240.*1 of 2 API turns priced/
+  );
 });

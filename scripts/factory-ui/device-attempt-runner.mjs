@@ -7,6 +7,7 @@ import { createDiscussionRuntime, createTextDiscussionRuntime } from './discussi
 import { portableDeviceInputs } from './device-turn.mjs';
 import { cleanEnvironment, digest, readJson, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { collectDeviceContribution, deviceWorktree } from './device-contribution.mjs';
 import { createIssueChatConnection, attachIssueChat } from './issue-chat-runtime.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
@@ -22,6 +23,7 @@ function journal(path, assignment) {
       Buffer.byteLength(JSON.stringify(event)) < 46 * 1024 * 1024,
       'The device result exceeds the signed transfer limit.'
     );
+    if (event.type === 'terminal' && saved.turnUsage) event.turnUsage = saved.turnUsage;
     saved.events.push({ sequence: saved.events.length + 1, ...event });
     save();
   }
@@ -76,8 +78,12 @@ async function startDeviceTurn(root, directory, entry, controls, create) {
   const { task, connection: profile, id } = entry.saved.assignment;
   checkAssignment(task, profile);
   const checkout = deviceWorktree(root, directory, id, task.base);
-  if (task.discussion) return runDiscussion(checkout, entry, controls);
-  return runNativeTurn(root, checkout, entry, controls, create);
+  const forwardUsage = (usage) => {
+    entry.saved.turnUsage = usage;
+  };
+  return withDiagnosticContext(root, { forwardUsage }, () =>
+    task.discussion ? runDiscussion(checkout, entry, controls) : runNativeTurn(root, checkout, entry, controls, create)
+  );
 }
 function checkAssignment(task, profile) {
   requireThat(

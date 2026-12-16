@@ -34,6 +34,15 @@ Name the target machine in the panel. Offer **ChatGPT** and **API key** as radio
 
 ### ChatGPT
 
+No API key is required for ChatGPT sign-in. Signing into Factory identifies the operator. Connecting Codex separately determines which OpenAI account pays for work.
+
+| Where Codex runs | How the operator connects without a key                                                                                                                                                                                     | API key alternative         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Paired computer  | Pair once, then choose **Local → OpenAI settings → ChatGPT → Sign in with ChatGPT**. Complete sign-in in the paired computer’s browser.                                                                                     | Project key on the computer |
+| Hosted server    | Choose **Remote → OpenAI settings → ChatGPT → Sign in with ChatGPT**. Choose **Sign in on OpenAI’s device page** and enter the one-time code on OpenAI’s page. Requires operator isolation and permission for device login. | Project key on the server   |
+
+After either flow, verify the masked account and choose **Save settings** for new work. If the shared server cannot isolate logins, explain how to use a paired computer or a server key. For standalone Factory, run `codex login` as the user running Factory, choose ChatGPT, and turn off **Use project API key when available** if a configured key would take precedence. See the [standalone setup](../agents/factory-ui.md#factory-credentials).
+
 Read the selected runner's Codex account first. Show **Signed in** and a masked identity for the current operator, or **Sign in with ChatGPT** if needed. Offer **Sign in again** for an expired session. Do not overwrite an unrelated local login.
 
 Local sign-in opens the Codex browser flow on the paired computer. For Remote, start [Codex device sign-in](https://developers.openai.com/codex/app-server) with `chatgptDeviceCode`. Show the verification link and one-time code only to the requesting operator. Allow cancellation and retry on expiry. Match the completion event to the pending login and verify the resulting account. Keep tokens on the runner. If policy disables device login, explain why and leave the method unavailable. Never collect a password.
@@ -78,6 +87,30 @@ The header applies to new OpenAI chats and new runs without a saved connection. 
 
 For example, if an issue already has a server thread and the header says **Local**, show **Continue on Remote · API key** before sending. If the owner cannot reconnect, leave the issue paused. Moving a thread to a different machine would require an explicit handoff decision under [ADR 0007](../adr/0007-codex-owns-issue-conversations.md) and [ADR 0025](../adr/0025-integrate-native-coding-agents.md). Exclude migration from this release. Keep the shared queue coordinator on the server.
 
+## Show plan allowance, credits and API spending separately
+
+The same allowance controls apply on either machine. New configurations warn at 10% and pause at 5%. Existing thresholds are preserved. The authentication method determines billing.
+
+- **ChatGPT** shows remaining percentage and reset time for each reported allowance window, including five-hour and weekly limits where available. Show optional extra usage credits separately if reported. Distinguish zero from unknown and link to ChatGPT usage settings. Keep paid resets separate.
+- **API key** shows connection status, estimated API spending and a link to [API billing](https://platform.openai.com/settings/organization/billing/overview). API spending counts toward the API organization’s monthly limit. Keep temporary request and token rate limits separate from spending. Never infer remaining dollars from rate limits or local estimates.
+- **When included usage runs low** defaults to pausing at a configurable 5% remaining in any applicable window. Resume only after checking the relevant windows again. Offer an explicit **Continue with available credits** choice for eligible accounts. Explain that this lets Factory keep running and OpenAI may use existing credits automatically. Never buy credits, change automatic reload, consume a saved reset on the user's behalf or silently switch to an API key.
+- Recheck before dispatch and during concurrent work. Share pauses across the same account. Show stale or unavailable readings explicitly. A polling interval and in-flight requests mean the pause threshold cannot guarantee zero credit consumption. See [OpenAI’s credit rules](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-plus-and-pro-plans).
+
+## Track tokens and cost per issue
+
+The local **Pulse → Codex by issue** implementation counts turns, input, cached input, output and reasoning output. It estimates supported API-key turns and retains issue totals beyond the 120-turn history until diagnostics reset. Older retained turns can supply tokens even when their billing method is unknown.
+
+Pulse shows two USD estimates per group with the number of priced turns out of eligible turns for each. Group by issue, project or night run.
+
+| Column              | Meaning                                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Estimated API spend | Sum the estimated charges for identified API-key turns only. A confirmed ChatGPT-only issue incurs no API spend. Flag missing billing data or prices.                         |
+| API-equivalent cost | Apply the same rates to all supported turns, including ChatGPT. This comparison is independent of the subscription fee and any extra credits used. Never add it to API spend. |
+
+Use the model and [API prices](https://developers.openai.com/api/docs/pricing) applicable at execution time. Record the rate version, tier and assumptions. Multiply uncached input, cached input and output by their respective rates and divide by one million for per-million prices. Subtract cached input from total input first. Reasoning is already included in output. Flag incomplete estimates and exclude unknown prices from subtotals. Keep historic estimates stable when rates change.
+
+Roll up the same turn records by project and night run. Preserve issue, attempt, model, runner and billing method without recording credentials. Count actual retries and interrupted turns with reported usage. Deduplicate replayed events from paired machines and keep unattributed work separate. Indicate local-only coverage until shared reporting is available.
+
 ## Delivery checks
 
 Paths below are relative to `scripts/factory-ui/` unless stated otherwise. Each change includes its corresponding checks under `scripts/`. The performance limits below are proposed budgets. Record the trunk baseline first on the same staging fixture. Require operator review before merging changes to setup or interaction in B and D.
@@ -111,3 +144,12 @@ Use two operators, a real laptop and an isolated hosted environment for ChatGPT 
 - [ ] Test keyboard selection, narrow screens, offline starts and existing thread labels. Verify missing and invalid keys, expired login, device cancellation and separate tests without saving. Check that no secret appears in responses or logs.
 - [ ] Exercise all four choices with two operators. Check the actual host and account type, then flip the toggle during a run. Verify the run and the other operator stay unchanged. Obtain operator review.
 - [ ] Compare header network traces on load. Fail if rendering waits for any new provider request.
+
+### Usage and cost acceptance checks
+
+Automated coverage in `scripts/codex-usage.check.mjs` exercises both sign-in prompts with simulated accounts, standalone settings, a replayed paired terminal report, and all three views through the hosted HTTP handler. Live staging acceptance remains separate.
+
+- [ ] Exercise both methods on both machines, including denied device login, shared-host restrictions, cancellation and expired credentials. Verify no implicit change of payer.
+- [ ] Test the proposed pause threshold, concurrent turns, unknown credit balance, credit opt-in and reset recovery. Confirm that Factory initiates no purchase.
+- [ ] Compare the same token report under both methods. The API-equivalent cost must match. Only the key contributes to API spend. Verify mixed issues, partial coverage, cached input, reasoning, missing prices and rate changes.
+- [ ] Reconcile issue, project and night-run totals through retries, restart, history pruning, runner reconnection and duplicate delivery. Verify the scope of reset and the local-only label.

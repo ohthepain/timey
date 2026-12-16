@@ -24,6 +24,12 @@ new assignments advance past the highest display number recorded in surviving
 local or remote-tracking issue branches. Branches provide only the numbering
 history they still contain.
 
+When one Git destination holds all three roles, Factory imports up to four
+legacy reports per Git commit. Each commit includes their issue records, catalog
+entries and artifacts. On retry, Factory checks reports already imported against
+the original manifest before continuing. Concurrent artifact uploads to the same
+Git provider wait for the preceding write to finish.
+
 ## Prepare Postgres
 
 1. In **Project settings → Issue Storage**, add and save a Postgres destination.

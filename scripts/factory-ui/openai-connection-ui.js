@@ -160,6 +160,8 @@ window.factoryConnectionLabel = (connection) =>
     radio.value = method;
     radio.checked = view.method === method;
     radio.onchange = () => {
+      const credits = options.querySelector('[name=allow-credits]');
+      if (credits) credits.disabled = method !== 'chatgpt';
       save.disabled = !canUse(view, method);
     };
     const caption = element('label', ' ' + label);
@@ -197,8 +199,28 @@ window.factoryConnectionLabel = (connection) =>
   }
   function renderChatLogin(section, view, credential) {
     section.append(element('p', loginDescription(credential)));
+    if (credential.available) {
+      const box = element('input', '');
+      box.type = 'checkbox';
+      box.name = 'allow-credits';
+      box.checked = view.allowCredits === true;
+      box.disabled = view.method !== 'chatgpt';
+      const label = element('label', ' Continue with available ChatGPT credits for new work');
+      label.prepend(box);
+      section.append(
+        label,
+        element(
+          'small',
+          'Overrides the pause threshold when credits are available. OpenAI can spend credits automatically. A pause cannot guarantee zero spend during active work.'
+        )
+      );
+    }
     if (canSignIn(view, credential))
-      actionButton(section, credential.expired ? 'Sign in again' : 'Sign in with ChatGPT', startLogin);
+      actionButton(
+        section,
+        credential.expired ? 'Sign in again' : 'Sign in with ChatGPT',
+        startLogin
+      ).dataset.openaiLogin = '';
   }
   function testResult(view, result) {
     return result.version === view.version
@@ -241,7 +263,7 @@ window.factoryConnectionLabel = (connection) =>
     loginId = result.loginId;
     message.textContent = 'Finish signing in on the paired computer.';
     if (result.verificationUrl && result.userCode) {
-      const link = element('a', 'Open OpenAI device sign-in');
+      const link = element('a', 'Sign in on OpenAI’s device page');
       link.href = result.verificationUrl;
       link.target = '_blank';
       link.rel = 'noreferrer';
@@ -280,12 +302,22 @@ window.factoryConnectionLabel = (connection) =>
   save.onclick = async () => {
     save.disabled = true;
     try {
-      renderHeader(await connection('save', draft.machine, { method: options.querySelector(':checked').value }));
+      renderHeader(
+        await connection('save', draft.machine, {
+          method: options.querySelector('input[name=openai-method]:checked').value,
+          allowCredits: options.querySelector('[name=allow-credits]')?.checked === true,
+          version: draft.version,
+        })
+      );
       dialog.close();
     } catch (error) {
       message.textContent = error.message;
       save.disabled = false;
     }
+  };
+  window.openFactoryConnection = async (login) => {
+    await inspect(selected.selected);
+    if (login) options.querySelector('[data-openai-login]')?.click();
   };
   async function chooseMachine(machine) {
     if (!machine) return inspect(selected.selected);

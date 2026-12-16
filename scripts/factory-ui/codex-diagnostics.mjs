@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { beginActivity, diagnosticContext } from './diagnostic-activity.mjs';
+import { beginActivity, diagnosticContext, recordActivity } from './diagnostic-activity.mjs';
+
+import { turnPricing } from './codex-issue-usage.mjs';
 
 const tokenFields = ['inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningOutputTokens'];
 const outputEvents = new Set([
@@ -65,18 +67,27 @@ function isOutput(message) {
   );
 }
 
-export function meterCodexTurn({ cwd, prompt, extraInput, threadId, thread, settings }) {
+function turnRecorder({ cwd, prompt, extraInput, threadId, thread, model }) {
+  const { forwardUsage } = diagnosticContext();
+  if (forwardUsage) {
+    const startedAt = Date.now();
+    return (_status, { usage }) => forwardUsage({ usage, startedAt, durationMs: Date.now() - startedAt });
+  }
   const submitted = [inputPart('Submitted prompt', prompt), ...extraInput.map((part) => inputPart(part.type, part))];
   const parts = [...submitted, ...promptParts(prompt)];
-  const record = beginActivity('codex', 'Codex turn', {
+  return beginActivity('codex', 'Codex turn', {
     ...diagnosticContext(cwd),
     ...thread,
     ...diagnosticContext(),
     threadId,
-    model: settings?.model ?? thread?.model ?? null,
+    model,
     inputFingerprint: hash(submitted.map((part) => part.hash).join('')),
     inputParts: parts,
   });
+}
+export function meterCodexTurn({ cwd, prompt, extraInput, threadId, thread, settings, billing }) {
+  const model = settings?.model ?? thread?.model ?? null;
+  const record = turnRecorder({ cwd, prompt, extraInput, threadId, thread, model });
   const start = performance.now();
   let firstOutputMs;
   let baseline;
@@ -94,13 +105,41 @@ export function meterCodexTurn({ cwd, prompt, extraInput, threadId, thread, sett
       baseline ??= difference(latest, last);
       usage = snapshot.total ? difference(latest, baseline) : last;
     },
+    observeBilling(method) {
+      if (billing === 'unknown' && method) billing = method;
+    },
     retry() {
       dispatchRetries++;
     },
     finish(status) {
       if (finished) return;
       finished = true;
-      record(status, { firstOutputMs, usage, dispatchRetries });
+      record(status, { billing, firstOutputMs, usage, dispatchRetries, ...turnPricing(billing, model, usage) });
     },
   };
+}
+
+// Only accept counters from the paired machine. The assignment owns the billing
+// method, attribution and model. Never trust prices supplied in a terminal event.
+export function recordPairedUsage(root, { connection, task, events }) {
+  const { turnUsage, status } = events.at(-1);
+  if (!Number.isFinite(turnUsage?.startedAt)) return;
+  const usage = tokenCounts(turnUsage.usage);
+  const billing = connection.method;
+  const model = task.settings?.model;
+  recordActivity('codex', {
+    ...diagnosticContext(root),
+    operation: 'Codex turn',
+    issueId: task.issueId,
+    attemptId: task.attemptId,
+    nightRunId: task.nightRunId,
+    runnerId: connection.runnerId,
+    startedAt: turnUsage.startedAt,
+    durationMs: Number(validCount(turnUsage.durationMs)),
+    status,
+    usage,
+    model,
+    billing,
+    ...turnPricing(billing, model, usage),
+  });
 }

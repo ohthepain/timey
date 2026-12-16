@@ -220,3 +220,173 @@ test('a rejected storage configuration is written again on retry before it can b
   view.close();
   assert.equal(view.document.querySelector('#project-settings-view').hidden, true);
 });
+
+test('Setup guide supports all sign-ins, optional Postgres and saved storage without mutations', async (t) => {
+  const calls = [];
+  const registry = {
+    mode: 'remote',
+    stores: [
+      { id: 'db', kind: 'postgres', label: 'Team DB' },
+      { id: 'bucket', kind: 's3', label: 'Evidence <private>' },
+    ],
+    profiles: [{ id: 'default', label: 'Team profile', issueStore: 'db', artifactStore: 'bucket' }],
+    profileDefault: 'default',
+    coordination: 'db',
+  };
+  const { document, window } = await settings(
+    t,
+    async (path, options) => {
+      calls.push([path, options?.method]);
+      if (path === '/api/issue-stores') return registry;
+      return {};
+    },
+    { page: 'setup' }
+  );
+  const find = (selector) => document.querySelector('[data-setup-guide] ' + selector);
+  const text = () => find('h3').parentNode.textContent;
+  const choose = (name, index) => find(`[data-guide-choice="${name}"][value="${index}"]`).click();
+  const step = (i) => find(`nav [data-guide-step="${i}"]`).click();
+  for (const [index, login, key] of [
+    [0, 'codex login', 'FACTORY_OPENAI_API_KEY'],
+    [1, 'claude auth login', 'FACTORY_ANTHROPIC_API_KEY'],
+    [2, 'gemini', 'FACTORY_GEMINI_API_KEY'],
+  ]) {
+    choose('provider', index);
+    choose('method', 0);
+    assert.ok(text().includes(login));
+    choose('method', 1);
+    assert.ok(text().includes(key));
+  }
+  step(1);
+  assert.doesNotMatch(text(), /FACTORY_STORAGE_POSTGRES_URL/);
+  choose('database', 1);
+  assert.match(text(), /FACTORY_STORAGE_POSTGRES_URL/);
+  assert.ok(find('[data-settings-page="postgres"]'));
+  document.querySelector('#settings-navigation [data-settings-page="general"]').click();
+  await tick();
+  document.querySelector('#settings-navigation [data-settings-page="setup"]').click();
+  await tick();
+  assert.match(text(), /Test server connection/);
+  step(2);
+  assert.match(text(), /Evidence <private>/);
+  assert.equal(find('private'), null);
+  assert.match(text(), /DynamoDB/);
+  assert.match(text(), /S3/);
+  step(3);
+  assert.match(text(), /Google/);
+  find('[data-settings-close]').click();
+  assert.equal(window.location.search, '');
+  assert.ok(calls.every(([, method]) => !method));
+});
+
+test('Setup guide remains usable when the store cannot be read', async (t) => {
+  const { document } = await settings(
+    t,
+    async () => {
+      throw Error('offline');
+    },
+    { page: 'setup' }
+  );
+  document.querySelector('[data-setup-guide] nav [data-guide-step="2"]').click();
+  assert.match(document.querySelector('[data-setup-guide]').textContent, /Couldn’t read storage settings/);
+});
+
+test('guide can enable a provider, check and install Codex, start login and retest a newly configured key', async (t) => {
+  const calls = [];
+  const provider = {
+    id: 'codex',
+    name: 'OpenAI',
+    active: false,
+    environmentVariables: [{ name: 'FACTORY_OPENAI_API_KEY', present: false }],
+  };
+  const state = { terminalAvailable: true, browserLoginAvailable: true, revision: 'one', providers: [provider] };
+  const { document } = await settings(
+    t,
+    async (path, options) => {
+      if (path === '/api/issue-stores') return storageSettings();
+      if (!options) return state;
+      const input = JSON.parse(options.body);
+      assert.equal(input.provider, 'codex');
+      if (path === '/api/ai-provider-enabled') {
+        provider.active = true;
+        return state;
+      }
+      calls.push(input.action);
+      if (input.action === 'check-cli')
+        return {
+          installed: false,
+          setup: { step: 'install', canInstall: true, command: 'npm install -g @openai/codex' },
+          message: 'Missing',
+        };
+      return { message: 'Checked ' + input.action };
+    },
+    { page: 'setup' }
+  );
+  const button = (name) => document.querySelector(`[data-guide-action="${name}"]`);
+  const click = async (name) => {
+    assert.equal(button(name).disabled, false);
+    button(name).click();
+    await tick();
+  };
+  assert.equal(button('check-cli').disabled, true);
+  await click('enable');
+  await click('check-cli');
+  assert.match(document.body.textContent, /npm install -g @openai\/codex/);
+  await click('install');
+  await click('login');
+  assert.match(document.querySelector('[data-guide-result]').textContent, /Checked login/);
+  document.querySelector('[data-guide-choice="method"][value="1"]').click();
+  assert.equal(button('test-key').disabled, true);
+  assert.match(document.body.textContent, /FACTORY_OPENAI_API_KEY · Missing/);
+  provider.environmentVariables[0].present = true;
+  await click('recheck');
+  await click('test-key');
+  assert.match(document.body.textContent, /FACTORY_OPENAI_API_KEY · Found/);
+  assert.deepEqual(calls, ['check-cli', 'install', 'login', 'test-key']);
+});
+
+test('local ChatGPT sign-in opens OpenAI and tracks completion even with a project key', async (t) => {
+  const provider = { id: 'codex', active: true, environmentVariables: [{ present: true }] };
+  const authUrl = 'https://auth.openai.com/oauth/authorize?state=test&client_id=test';
+  const calls = [];
+  const { document, window } = await settings(
+    t,
+    async (path, options) => {
+      if (path === '/api/issue-stores') return storageSettings();
+      if (!options) return { browserLoginAvailable: true, providers: [provider] };
+      const input = JSON.parse(options.body);
+      calls.push(input);
+      if (input.action === 'login') return { installed: true, authUrl, loginId: 'abc', message: 'Continue on OpenAI' };
+      if (calls.length < 4) return { status: 'pending', message: 'Waiting for sign-in' };
+      return { status: 'completed', message: 'ChatGPT sign-in complete' };
+    },
+    { page: 'setup' }
+  );
+  let poll;
+  window.setTimeout = (callback) => {
+    poll = callback;
+    return 1;
+  };
+  const opened = [];
+  window.open = (...args) => {
+    opened.push(args);
+    return null;
+  };
+  const button = (name) => document.querySelector(`[data-guide-action="${name}"]`);
+  button('login').click();
+  await tick();
+  assert.deepEqual(opened, [[authUrl, '_blank', 'noopener,noreferrer']]);
+  assert.equal(document.querySelector('[data-setup-guide] a').href, authUrl);
+  assert.equal(button('cancel-login').disabled, false);
+  button('login-status').click();
+  await tick();
+  assert.deepEqual(calls.at(-1), { provider: 'codex', action: 'login-status', loginId: 'abc' });
+  assert.match(document.querySelector('[data-guide-result]').textContent, /Waiting for sign-in/);
+  const cancel = button('cancel-login');
+  await poll();
+  assert.equal(button('cancel-login'), cancel);
+  await poll();
+  assert.equal(document.querySelector('[data-setup-guide] a'), null);
+  assert.match(document.querySelector('[data-guide-result]').textContent, /sign-in complete/);
+  assert.match(document.body.textContent, /Use project API key/);
+});

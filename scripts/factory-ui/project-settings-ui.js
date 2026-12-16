@@ -2,6 +2,7 @@
   'use strict';
   const pages = [
     ['general', 'General'],
+    ['setup', 'Setup guide'],
     ['issues', 'Issues'],
     ['run-capacity', 'Run Capacity'],
     ['app', 'App'],
@@ -37,6 +38,207 @@
     newNote: 'New Note',
     newIssue: 'New Issue',
   };
+
+  function createSetupGuide() {
+    const providers = [
+      ['OpenAI', 'Codex CLI', 'codex login', 'FACTORY_OPENAI_API_KEY'],
+      ['Anthropic', 'Claude Code', 'claude auth login', 'FACTORY_ANTHROPIC_API_KEY'],
+      ['Google', 'Gemini CLI', 'gemini', 'FACTORY_GEMINI_API_KEY'],
+    ];
+    const steps = ['AI providers', 'Database', 'Storage', 'Review'];
+    const choices = { provider: 0, method: 0, database: 0 };
+    let step = 0;
+    const link = (page, label) =>
+      `<button type="button" class="small-button" data-settings-page="${page}">${label} →</button>`;
+    function options(name, label, labels) {
+      return `<div data-setup-options role="group" aria-label="${label}">${labels.map((text, i) => `<button type="button" data-guide-choice="${name}" value="${i}" aria-pressed="${choices[name] === i}">${text}</button>`).join('')}</div>`;
+    }
+    const ids = ['codex', 'anthropic', 'google'];
+    const cli = new Map();
+    let settings;
+    const selected = () => settings?.providers?.find((p) => p.id === ids[choices.provider]);
+    function action(name, label, disabled = false) {
+      return `<button type="button" class="small-button" data-guide-action="${name}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
+    }
+    function cliTools(provider, agent, enabled) {
+      const result = cli.get(provider.id);
+      const setup = result?.setup;
+      const install =
+        setup?.step === 'install'
+          ? `<p>${esc(setup.prerequisite || 'Install for the Factory user, then check again.')}</p>
+        <pre>${esc(setup.command)}</pre>
+        ${setup.canInstall && settings.terminalAvailable ? action('install', 'Install ' + agent + ' in Terminal', !enabled) : ''}`
+          : '';
+      return `<div data-setup-summary><strong>${agent} · Factory host</strong>
+        <p>${esc(result?.message || 'Check whether Factory can run the CLI before connecting.')}</p>
+        ${action('check-cli', 'Check ' + agent, !enabled)} ${install}</div>`;
+    }
+    function keyTools(provider, key, enabled) {
+      const present = provider.environmentVariables?.find((v) => v.name === key)?.present;
+      const status = present === undefined ? 'Unknown' : present ? 'Found' : 'Missing';
+      return `<strong><code>${key}</code> · ${status}</strong>
+        <p>Set the key in the project’s private <code>.env</code> or scoped deployment secrets. Restart after changing the process environment.</p>
+        ${action('recheck', 'Recheck environment')} ${action('test-key', 'Test API key', !present || !enabled)}
+        <p>Tests model-list access on the Factory host without sending a prompt. Keep the key out of chat and source control.</p>
+        ${provider.id === 'codex' ? '<p>Enable <strong>Use project API key when available</strong> in AI providers to use this key. API usage is billed separately from ChatGPT.</p>' : ''}`;
+    }
+    let signIn;
+    let browserLoginAvailable;
+    function chatLogin(enabled, keyActive) {
+      if (signIn)
+        return `<strong>Waiting for ChatGPT sign-in</strong>
+        <p>If a new tab didn’t open, <a href="${esc(signIn.authUrl)}" target="_blank" rel="noopener noreferrer">continue on OpenAI</a>.</p>
+        ${action('login-status', 'Check sign-in')} ${action('cancel-login', 'Cancel sign-in')}`;
+      return `<p>OpenAI will open in a new tab. Return here after signing in.</p>
+        ${action('login', 'Sign in with ChatGPT', !enabled)}
+        ${keyActive ? '' : action('refresh', 'Check sign-in', !enabled)}`;
+    }
+    async function checkLogin(post, action, polling = false) {
+      const current = signIn;
+      const result = await post('/api/ai-provider-action', { provider: 'codex', action, loginId: current.loginId });
+      if (signIn !== current) return;
+      if (polling && result.status === 'pending') return null;
+      if (result.status !== 'pending') signIn = undefined;
+      return result.message;
+    }
+    function loginTools(provider, agent, login, enabled) {
+      const keyActive = provider.environmentVariables?.some((v) => v.present) && provider.useProjectApiKey !== false;
+      const warning =
+        provider.id === 'codex'
+          ? 'Turn off <strong>Use project API key when available</strong> in AI providers and save to use ChatGPT.'
+          : 'The environment key takes priority. Remove it from the Factory environment before checking your login.';
+      const notice = keyActive ? '<p data-setup-notice>' + warning + '</p>' : '';
+      if (provider.id === 'codex' && browserLoginAvailable) return chatLogin(enabled, keyActive) + notice;
+      return `<strong>Sign in with ${provider.id === 'codex' ? 'ChatGPT' : agent}</strong>
+        <p>${settings.terminalAvailable ? 'Open Terminal to run' : 'On the Factory host, run'} <code>${login}</code> and complete the sign-in prompts.</p>
+        ${settings.terminalAvailable ? action('login', 'Sign in with ' + agent, !enabled) : ''}
+        ${action('refresh', 'Check sign-in', !enabled || keyActive)}
+        ${notice}`;
+    }
+    function ai() {
+      const [name, agent, login, key] = providers[choices.provider];
+      const provider = selected();
+      const enabled = provider?.active && !settings.readOnly;
+      const hosted = provider?.id === 'codex' && window.openFactoryConnection;
+      const fallback = `<p>Provider status unavailable. ${choices.method ? 'Configure <code>' + key + '</code> in the private project environment.' : 'Run <code>' + login + '</code> on the Factory host.'}</p>${action('recheck', 'Retry provider status')}`;
+      return `<h3>Connect an AI provider</h3>
+        ${options(
+          'provider',
+          'Provider',
+          providers.map((p) => p[0])
+        )}
+        ${provider && !provider.active ? action('enable', 'Enable ' + name, settings.readOnly) : ''}
+        ${provider ? cliTools(provider, agent, enabled) : ''}
+        ${options('method', 'Authentication', ['Sign in', 'API key via environment'])}
+        ${!provider ? fallback : choices.method ? keyTools(provider, key, enabled) : hosted ? '' : loginTools(provider, agent, login, enabled)}
+        ${hosted ? action('operator', choices.method ? 'Check selected machine’s API key' : 'Sign in with ChatGPT', !enabled) : ''}
+        <p data-guide-result role="status"></p>
+        <p>Choose which models to enable and save in AI providers.</p>
+        ${link('providers', 'Open AI providers')}`;
+    }
+    async function perform(name, post, request) {
+      const provider = selected();
+      if (name === 'login-status' || name === 'cancel-login') return checkLogin(post, name);
+      if (name === 'operator') {
+        await window.openFactoryConnection(!choices.method);
+        return '';
+      }
+      if (name === 'recheck') {
+        settings = await request('/api/ai-providers');
+        return 'Provider settings refreshed.';
+      }
+      if (name === 'enable') {
+        settings = await post('/api/ai-provider-enabled', {
+          provider: provider.id,
+          active: true,
+          revision: settings.revision,
+        });
+        window.dispatchEvent(new CustomEvent('factory-provider-settings-saved', { detail: settings.providers }));
+        return provider.name + ' enabled.';
+      }
+      const result = await post('/api/ai-provider-action', { provider: provider.id, action: name });
+      if (name === 'refresh') {
+        settings = result;
+        window.dispatchEvent(new Event('factory-provider-settings-saved'));
+        return selected().message;
+      }
+      if (name === 'install') cli.delete(provider.id);
+      if (name === 'login' && result.authUrl) {
+        if (new URL(result.authUrl).origin !== 'https://auth.openai.com')
+          throw Error('Unexpected OpenAI sign-in address.');
+        signIn = result;
+        window.open(result.authUrl, '_blank', 'noopener,noreferrer');
+        return result.message;
+      }
+      if (typeof result.installed === 'boolean') cli.set(provider.id, result);
+      return result.message;
+    }
+    function database(registry) {
+      const saved = registry?.stores?.some((store) => store.kind === 'postgres' && !store.unsaved);
+      return `<h3>Do you need Postgres?</h3><p>Local files and Git work without a database. Postgres can hold shared issue records, artifacts and coordination data such as work claims.</p>
+        ${options('database', 'Optional database', ['Skip Postgres', 'Connect Postgres'])}
+        ${
+          !choices.database
+            ? '<p>Continue to Storage to see the options for your project.</p>'
+            : `
+        ${registry?.mode === 'local' ? '<p data-setup-notice>This project uses local files. Postgres requires a remote-mode project. Changing modes requires a separate migration.</p>' : ''}
+        <ol><li>On the Factory host, start Postgres and set <code>FACTORY_STORAGE_POSTGRES_URL</code> in the private environment. Use a dedicated database, separate from the application database.
+        <pre>postgresql://localhost:5432/timey_issues_db</pre>For a deployed Factory, use a host reachable from the server. Set <code>FACTORY_STORAGE_POSTGRES_USER</code> and <code>FACTORY_STORAGE_POSTGRES_PASSWORD</code> separately if needed.</li>
+        <li>In <strong>Issue Storage</strong>, choose <strong>postgres</strong> under Add a configured store, click <strong>Add store</strong> and save. If already configured, check its environment variable names.</li>
+        <li>Open <strong>Postgres</strong> and choose <strong>Test server connection</strong>. To set up a new destination, choose <strong>Create database and prepare Coordination</strong>. Creating a database requires the CREATEDB privilege.</li>
+        <li>To move coordination data, choose <strong>Use as Coordination store</strong>, review the migration and save. You can keep your current coordination store.</li></ol>
+        ${link('storage', 'Open Issue Storage')} ${saved ? link('postgres', 'Open Postgres') : ''}`
+        }`;
+    }
+    function current(registry) {
+      if (!registry?.profiles || !registry.stores)
+        return '<p data-setup-notice>Couldn’t read storage settings. You can still explore the guide.</p>';
+      const profile = registry.profiles.find((p) => p.id === registry.profileDefault);
+      const label = (id) => esc(registry.stores.find((store) => store.id === id)?.label ?? id ?? 'Unspecified');
+      return `<div data-setup-summary><strong>Current project · ${registry.mode === 'local' ? 'Local' : 'Remote'}</strong>
+        <dl><dt>Default profile</dt><dd>${esc(profile?.label ?? 'Unspecified')}</dd>
+        <dt>Issues</dt><dd>${label(profile?.issueStore)}</dd><dt>Artifacts</dt><dd>${label(profile?.artifactStore)}</dd>
+        <dt>Coordination</dt><dd>${label(registry.coordination)}</dd></dl>
+        ${registry.unavailable ? '<p data-setup-notice>Shared storage is unavailable. Check the connection before starting work.</p>' : ''}</div>`;
+    }
+    function storage(registry) {
+      return `<h3>Choose where work is saved</h3>${current(registry)}
+        <p>Local mode keeps everything in files on this machine. Remote mode lets runners share data. Switching modes requires a separate project migration.</p>
+        <div data-setup-summary><strong>Remote destinations</strong><dl><dt>Issues</dt><dd>Git, Postgres or DynamoDB</dd><dt>Artifacts</dt><dd>Git, Postgres or S3</dd><dt>Coordination</dt><dd>Git, Postgres or DynamoDB</dd></dl></div>
+        <ol><li>Open <strong>Issue Storage</strong>. Add and test each destination. Use a dedicated branch for Git. Check the branch before enabling a legacy import, which can publish archived reports.</li>
+        <li>Choose <strong>Add profile</strong>. Set the Issue store for reports and the Artifact store for files, logs and evidence. For example, pair Postgres with S3.</li>
+        <li>Save, select the <strong>Project profile default</strong> and save again. Folders can override it under Issues. Existing issues keep their destinations.</li></ol>
+        <p>The project’s Coordination artifact store holds large coordination records separately. Asset Storage shows an inventory.</p>${link('storage', 'Open Issue Storage')}`;
+    }
+    function review(registry) {
+      return `<h3>Check your setup</h3><p>These are your tutorial choices. Only changes saved in settings take effect.</p>
+        <ol><li>Confirm ${providers[choices.provider][0]} has a usable model with ${choices.method ? 'an API key' : 'your login'}. ${link('providers', 'Check providers')}</li>
+        ${choices.database ? '<li>Verify the Postgres connection before selecting the database in a profile. ' + link(registry?.stores?.some((s) => s.kind === 'postgres') ? 'postgres' : 'storage', 'Check Postgres') + '</li>' : ''}
+        <li>Check the saved default profile and test the destinations you plan to use. ${link('storage', 'Check storage')}</li></ol>${current(registry)}
+        <p>When you create an issue, check its folder and storage profile before starting work.</p>`;
+    }
+    function render(registry) {
+      return `<section data-setup-guide><nav aria-label="Setup steps">${steps.map((label, i) => `<button type="button" data-guide-step-tab data-guide-step="${i}" ${step === i ? 'aria-current="step"' : ''}>${i + 1}. ${label}</button>`).join('')}</nav>
+        ${[ai, database, storage, review][step](registry)}
+        <footer><button type="button" class="small-button" data-guide-step="${step - 1}" ${step === 0 ? 'disabled' : ''}>Back</button>
+        <span data-guide-count>Step ${step + 1} of ${steps.length}</span>
+        ${step === steps.length - 1 ? '<button type="button" class="primary-button" data-settings-close>Finish</button>' : `<button type="button" class="primary-button" data-guide-step="${step + 1}">Next · ${steps[step + 1]}</button>`}</footer>
+        <small>Select Setup guide in the sidebar to return to this step.</small></section>`;
+    }
+    return {
+      render,
+      perform,
+      checkLogin,
+      setProviders(value) {
+        browserLoginAvailable = value?.browserLoginAvailable;
+        settings = value;
+      },
+      change(button) {
+        if (button.dataset.guideChoice) choices[button.dataset.guideChoice] = Number(button.value);
+        else step = Number(button.dataset.guideStep);
+      },
+    };
+  }
 
   window.createProjectSettingsUI = ({ request, changed, visibilityChanged = () => {} }) => {
     const view = document.getElementById('project-settings-view');
@@ -101,7 +303,7 @@
         .join('');
     }
     function renderGeneral() {
-      return `<form data-settings-form>
+      return `<p>New to Factory? <button type="button" class="small-button" data-settings-page="setup">Start setup guide →</button></p><form data-settings-form>
         <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
         <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch.</p>
         ${
@@ -652,7 +854,9 @@
       const button = event.target.closest('[data-detect-app]');
       if (button) void detectApp(button);
     });
+    const guide = createSetupGuide();
     const renderers = {
+      setup: () => guide.render(data),
       general: renderGeneral,
       providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
       postgres: renderPostgres,
@@ -669,10 +873,26 @@
       hotkeys: renderHotkeys,
       'merge-repairs': renderMergeRepairs,
     };
+    let loginTimer;
+    async function pollLogin() {
+      const button = content.querySelector('[data-guide-action="login-status"]');
+      if (!button || view.hidden || busy) return;
+      try {
+        const message = await guide.checkLogin(post, 'login-status', true);
+        if (message === null && button.isConnected) loginTimer = setTimeout(pollLogin, 2500);
+        if (!message || !button.isConnected || busy) return;
+        render();
+        content.querySelector('[data-guide-result]').textContent = message;
+      } catch (error) {
+        if (button.isConnected) content.querySelector('[data-guide-result]').textContent = error.message;
+      }
+    }
     function render() {
       navigation();
       document.getElementById('settings-page-title').textContent = pages.find(([id]) => id === page)[1];
       content.innerHTML = renderers[page]();
+      clearTimeout(loginTimer);
+      if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);
       if (page === 'asset-storage') window.renderProjectAssetStorage(content, data, esc);
       window.factoryAgentOptions(content);
       baseline = snapshot();
@@ -730,6 +950,33 @@
       }
       return result;
     }
+    async function loadGuide(ticket) {
+      const [providers, registry] = await Promise.all(
+        ['/api/ai-providers', '/api/issue-stores'].map((path) => request(path).catch(() => null))
+      );
+      if (ticket === sequence) guide.setProviders(providers);
+      return registry;
+    }
+    async function guideAction(button) {
+      if (busy) return;
+      const name = button.dataset.guideAction;
+      busy = true;
+      view.inert = true;
+      showError();
+      const output = content.querySelector('[data-guide-result]');
+      output.textContent = 'Working…';
+      try {
+        const message = await guide.perform(name, post, request);
+        render();
+        content.querySelector('[data-guide-result]').textContent = message;
+        if (['refresh', 'enable'].includes(name)) changed?.();
+      } catch (error) {
+        output.textContent = error.message;
+      } finally {
+        busy = false;
+        view.inert = false;
+      }
+    }
     async function load(
       value,
       { preserveScroll = false, scrollTop = view.querySelector('.settings-body').scrollTop } = {}
@@ -754,7 +1001,10 @@
         skills: '/api/project-discuss-skills?all=true',
       };
       try {
-        const result = await readSettings(value, endpoints[value] || '/api/project-settings', ticket);
+        const result =
+          value === 'setup'
+            ? await loadGuide(ticket)
+            : await readSettings(value, endpoints[value] || '/api/project-settings', ticket);
         if (ticket !== sequence) return;
         data = result;
         render();
@@ -950,6 +1200,19 @@
       });
     }
     const clicks = [
+      ['[data-guide-action]', guideAction],
+      [
+        '[data-guide-choice], [data-guide-step]',
+        (button) => {
+          const choice = button.dataset.guideChoice;
+          guide.change(button);
+          render();
+          if (!choice) view.querySelector('.settings-body').scrollTop = 0;
+          content
+            .querySelector(choice ? `[data-guide-choice="${choice}"][aria-pressed="true"]` : '[aria-current="step"]')
+            .focus({ preventScroll: true });
+        },
+      ],
       ['[data-provider-copy]', copyProviderCommand],
       ['[data-provider-action]', (button) => leave(() => void providerAction(button))],
       ['[data-settings-page]', (button) => select(button.dataset.settingsPage)],

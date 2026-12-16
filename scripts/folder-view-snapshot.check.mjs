@@ -140,3 +140,26 @@ test('one view reuses observed choices when validating explicit issue overrides'
       .choices.some(({ value }) => value === 'second')
   );
 });
+
+test('folder restoration ignores unregistered archives while the store snapshot loads', (t) => {
+  const { root } = gitFixture(t, 'folder-archive-');
+  const archive = join(root, '.issues', 'archive');
+  fs.mkdirSync(archive, { recursive: true });
+  const id = '20261022T163741000-bba3';
+  const path = join(archive, id + '.md');
+  const report = `---\nid: ${id}\ntitle: Old report\nstate: closed\nfolder: Archived folder\n---\n`;
+  fs.writeFileSync(path, report);
+  const service = { root, projectStores: {} };
+  const flows = createIssueFlows(service);
+  t.after(() => flows.close());
+  assert.throws(() => flows.selected(id), /no longer exists/);
+  assert.ok(!flows.folders().includes('Archived folder'));
+  const runtime = join(root, '.issues', 'store-runtime');
+  fs.mkdirSync(runtime, { recursive: true });
+  fs.writeFileSync(join(runtime, 'snapshot.json'), JSON.stringify({ version: 1, issues: [{ id, catalog: {} }] }));
+  flows.issueViewContext();
+  assert.deepEqual(flows.folderMigrationErrors, []);
+  assert.ok(flows.folders().includes('Archived folder'));
+  assert.equal(flows.selected(id).location, 'archive');
+  assert.equal(fs.readFileSync(path, 'utf8'), report);
+});

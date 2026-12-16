@@ -43,13 +43,17 @@
       <p data-antigravity-result role="status">${esc(setup.message)}</p>
       ${['install', 'installing'].includes(setup.step) ? commandBlock(provider, 'install-antigravity', setup.command, esc, 'Antigravity install') : ''}`;
   }
+  function checked(enabled) {
+    return enabled ? ' checked' : '';
+  }
   function openAiAuthentication(provider) {
     if (provider.id !== 'codex') return '';
     const useProjectKey = provider.useProjectApiKey !== false;
     const current = provider.environmentVariables.some(({ present }) => useProjectKey && present)
       ? 'Project API key'
       : 'Codex CLI sign-in';
-    return `<label data-provider-model><input type="checkbox" name="useProjectApiKey:codex" value="true"${useProjectKey ? ' checked' : ''} /><span>Use project API key when available<small>When enabled, Factory uses FACTORY_OPENAI_API_KEY if it is configured. API-key sessions cannot report your ChatGPT quota.</small><small>Turn this off to use the Codex CLI’s existing sign-in on the Factory host. The stored key stays in place. Sign in with ChatGPT in the Codex CLI to check your ChatGPT quota.</small></span></label>
+    return `<label data-provider-model><input type="checkbox" name="useProjectApiKey:codex" value="true"${checked(useProjectKey)} /><span>Use project API key when available<small>When enabled, Factory uses FACTORY_OPENAI_API_KEY if it is configured. API-key sessions cannot report your ChatGPT quota.</small><small>Turn this off to use the Codex CLI’s existing sign-in on the Factory host. The stored key stays in place. Sign in with ChatGPT in the Codex CLI to check your ChatGPT quota.</small></span></label>
+    <label data-provider-model><input type="checkbox" name="allowCredits:codex" value="true"${checked(provider.allowCredits)} /><span>Continue with available credits on the standalone ChatGPT login<small>Overrides the pause threshold when Codex reports a positive credit balance. OpenAI may spend credits automatically. Checks cannot prevent all spending during active work. Hosted operators choose separately in OpenAI settings.</small></span></label>
     <div data-provider-actions><button type="button" class="small-button" data-provider-action="check-project-connection" data-provider-id="codex">Check project API key connection</button></div>
     <p>Saved sign-in choice: <strong>${current}</strong>. After changing it, save, let running work finish, restart Factory to reconnect Codex, then refresh models and quota.</p>`;
   }
@@ -76,7 +80,7 @@
           ${provider.checkedAt ? `<small class="muted">Last checked ${esc(new Date(provider.checkedAt).toLocaleString())}</small>` : ''}
           ${provider.models.length ? `<div data-provider-models>${provider.models.map((model) => `<label data-provider-model><input type="checkbox" name="enabled:${esc(model.id)}" value="true"${model.enabled ? ' checked' : ''} /><span>${esc(model.name)}<small>${esc(model.id)}</small><small data-model-availability="${esc(model.id)}">${esc(model.availability.reason)}</small></span></label>`).join('')}</div>` : '<p>Models will appear here after installation and sign-in are confirmed.</p>'}
           <div data-provider-thresholds><label class="field">Warn at remaining %<input name="warning:${provider.id}" type="number" min="0" max="100" step="0.1" required value="${provider.warning}" /></label><label class="field">Disable at remaining %<input name="disable:${provider.id}" type="number" min="0" max="100" step="0.1" required value="${provider.disable}" /></label></div>
-          <label data-provider-model><input type="checkbox" name="unmonitored:${provider.id}" value="true"${provider.allowUnmonitored ? ' checked' : ''} /><span>Allow work without quota monitoring<small>Unknown or stale allowance otherwise blocks work. Confirmed exhaustion always blocks work.</small></span></label>
+          <label data-provider-model><input type="checkbox" name="unmonitored:${provider.id}" value="true"${provider.allowUnmonitored ? ' checked' : ''} /><span>Allow work without quota monitoring<small>Unknown or stale allowance otherwise blocks work. Confirmed exhaustion pauses work unless credit use is enabled and available.</small></span></label>
 `;
   }
   window.factoryProviderSettings = {
@@ -108,7 +112,12 @@
                 .map((model) => model.id),
               warning: Number(fields['warning:' + provider.id]),
               disable: Number(fields['disable:' + provider.id]),
-              ...(provider.id === 'codex' ? { useProjectApiKey: fields['useProjectApiKey:codex'] === 'true' } : {}),
+              ...(provider.id === 'codex'
+                ? {
+                    useProjectApiKey: fields['useProjectApiKey:codex'] === 'true',
+                    allowCredits: fields['allowCredits:codex'] === 'true',
+                  }
+                : {}),
               allowUnmonitored: fields['unmonitored:' + provider.id] === 'true',
             },
           ])

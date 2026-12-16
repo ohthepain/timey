@@ -1,3 +1,4 @@
+import { creditBalance } from './codex-credits.mjs';
 import { digest } from './common.mjs';
 import { quotaAvailability, readProviderConfig } from './provider-config.mjs';
 
@@ -43,6 +44,7 @@ async function quota(connection) {
   if (!pools.length && result.rateLimits) pools.push(result.rateLimits);
   const known = pools.filter((pool) => !pool.limitId || pool.limitId === 'codex');
   return {
+    credits: creditBalance(result),
     complete: known.length === pools.length,
     windows: known.flatMap((pool) =>
       [pool.primary, pool.secondary].filter(Boolean).map((window) => ({
@@ -66,11 +68,11 @@ function paused(reason) {
   return Object.assign(Error(reason), { code: 'PROVIDER_PAUSED', turnRejected: true });
 }
 
-function checkPolicy(policy, model, value) {
+function checkPolicy(policy, model, value, allowCredits) {
   if (!policy) return;
   if (![policy.active, policy.enabled.includes(model)].every(Boolean))
     throw paused('The project disabled this OpenAI model.');
-  const result = quotaAvailability(policy, value, model);
+  const result = quotaAvailability({ ...policy, allowCredits }, value, model);
   if (!['available', 'warning', 'unmonitored'].includes(result.status)) throw paused(result.reason);
 }
 
@@ -96,7 +98,7 @@ export async function guardCodexProfileWork(root, model, stop, connection) {
   enforcePolicies();
   function enforcePolicies() {
     for (const policy of [connection.codexPolicy, readProviderConfig(root)?.providers.codex])
-      checkPolicy(policy, model, pool?.value);
+      checkPolicy(policy, model, pool?.value, connection.profile?.allowCredits === true);
   }
   let failure;
   const watch = {

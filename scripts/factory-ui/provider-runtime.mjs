@@ -109,6 +109,9 @@ export function providerModelMetadata(root) {
     for (const model of catalog.models || []) ids.add(model.id);
   return Object.fromEntries([...ids].map((id) => [id, modelAvailability(root, id)]));
 }
+function terminalAvailable(initialize) {
+  return initialize && process.platform === 'darwin' && process.env.FACTORY_HOSTED !== '1';
+}
 export function providerSettings(root, { initialize = true } = {}) {
   const config =
       readProviderConfig(root) ||
@@ -128,6 +131,7 @@ export function providerSettings(root, { initialize = true } = {}) {
   return {
     revision: config.revision,
     readOnly: !initialize,
+    terminalAvailable: terminalAvailable(initialize),
     providers: Object.entries(providerNames).map(([id, name]) => {
       const policy = config.providers[id],
         catalog = catalogs[id];
@@ -187,16 +191,27 @@ export function changeProviderEnabled(root, input) {
   if (!input.active) allowProviderCompletion(root, input.provider);
   return providerSettings(root);
 }
+const billingTypes = new Map([
+  ['api-key', 'apiKey'],
+  ['available', 'chatgpt'],
+]);
+function missingQuota(root, status) {
+  const previous = providerCatalogs(root).codex?.quota;
+  if (previous?.credits > 0) observeProvider(root, 'codex', { quota: { ...previous, credits: null } });
+  return billingTypes.get(status);
+}
 async function fetchQuota(root, credentialVersion) {
   const value = await readCodexQuota({ root, force: true });
   // Named Codex allowance pools are not necessarily shared across all models.
   // Use only the documented default Codex pool; unknown pools cannot be assigned.
-  if (value.status !== 'available' || defaultCodexCredentialVersion(root) !== credentialVersion) return;
+  if (defaultCodexCredentialVersion(root) !== credentialVersion) return;
+  if (value.status !== 'available') return missingQuota(root, value.status);
   const limits = value.limits?.filter((limit) => !limit.id || limit.id === 'codex') || [];
   const windows = limits.flatMap((limit) => limit.windows.map((window) => ({ ...window, checkedAt: value.checkedAt })));
   if (value.limits?.some((limit) => limit.id && limit.id !== 'codex'))
     windows.push({ id: 'unmapped-pool', remainingPercent: null, checkedAt: value.checkedAt });
-  if (windows.length) observeProvider(root, 'codex', { quota: { windows } });
+  observeProvider(root, 'codex', { quota: { windows, credits: value.credits } });
+  return billingTypes.get(value.status);
 }
 export async function refreshProviderQuota(root, id) {
   if (id !== 'codex' || !providerIsActive(root, id)) return;
@@ -260,7 +275,7 @@ export async function guardProviderWork(root, model, stop, connection) {
 async function guardProjectModel(root, model, stop) {
   const provider = root && assertProviderModelReady(root, model);
   if (!provider) return { close() {}, assert() {} };
-  await refreshProviderQuota(root, provider);
+  const billing = await refreshProviderQuota(root, provider);
   const state = runtime(root),
     availability = modelAvailability(root, model);
   if (!usableModel(availability))
@@ -278,6 +293,7 @@ async function guardProjectModel(root, model, stop) {
   }, 1000);
   timer.unref();
   return {
+    billing,
     close() {
       clearInterval(timer);
       state.watches.delete(watch);

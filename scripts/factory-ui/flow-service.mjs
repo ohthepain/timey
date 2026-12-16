@@ -877,9 +877,9 @@ class IssueFlows {
     const root = this.service.root;
     const configured = readIssueFolderSettings(root, { includeCopies: true, includeBroken: true });
     const names = new Map(this.legacyFolders().map((name) => [name, new Set()]));
-    const reports = ['open', 'closed', 'archive'].flatMap((location) =>
-      listStoredIssues(root, location).map((path) => this.selected(basename(path, '.md')))
-    );
+    const snapshot = this.service.projectStores && readSnapshot(root);
+    this.pendingFolderRestore = Boolean(this.service.projectStores && !snapshot);
+    const reports = this.issues(undefined, snapshot, { includeArchive: true });
     for (const issue of reports) {
       if (configured.some(({ id }) => id && id === issue.folder_id)) continue;
       const saved = this.store.path(issue.id);
@@ -900,13 +900,17 @@ class IssueFlows {
     }
     return errors;
   }
-  issues(selectedId, snapshot = this.service.projectStores && readSnapshot(this.service.root)) {
+  issues(
+    selectedId,
+    snapshot = this.service.projectStores && readSnapshot(this.service.root),
+    { includeArchive = Boolean(selectedId) } = {}
+  ) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
     const homes = this.service.projectStores ? snapshotIssueIndex(snapshot) : null;
     const issues = [];
     const closedState = closedIssueState(this.service.root);
-    const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
+    const locations = includeArchive ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
       const selectedPath = selectedId && storedIssuePath(this.service.root, selectedId, location);
       const paths = selectedId
@@ -1349,6 +1353,7 @@ class IssueFlows {
 
   issueViewContext(id) {
     const snapshot = this.service.projectStores && readSnapshot(this.service.root);
+    if (this.pendingFolderRestore && snapshot) this.folderMigrationErrors = this.restoreMissingFolderSettings();
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
     const issues = this.issues(undefined, snapshot);
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
@@ -4911,8 +4916,10 @@ class IssueFlows {
   }
   async execute(issue, flow, blockId, attemptId, controller, input, definition) {
     const block = flow.blocks.find((item) => item.id === blockId);
-    return withDiagnosticContext(this.service.root, { issueId: issue.id, step: block.kind, attemptId, blockId }, () =>
-      this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
+    return withDiagnosticContext(
+      this.service.root,
+      { issueId: issue.id, step: block.kind, attemptId, blockId, nightRunId: block.attempts.at(-1).nightRunId },
+      () => this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
     );
   }
   async assignBatchBeforeWork(issue, flow, block, attempt, owner, signal) {

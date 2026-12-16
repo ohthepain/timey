@@ -1,3 +1,4 @@
+import { recordPairedUsage } from './codex-diagnostics.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,8 +26,10 @@ function belongsTo(connection, device) {
 function update(root, id, operation) {
   const path = recordPath(root, id);
   const record = readJson(path);
+  const alreadyTerminal = record.terminal;
   const result = operation(record);
   writeJson(path, record);
+  if (record.terminal && !alreadyTerminal) recordPairedUsage(root, record);
   return result;
 }
 
