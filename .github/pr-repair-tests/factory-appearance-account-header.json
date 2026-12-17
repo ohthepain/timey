@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Factory developer session and appearance share the header",
+  "command": ["node", "scripts/flow-browser.mjs", "--developer-session", "--project-navigation", "--factory-theme"],
+  "source": {
+    "attemptId": "5201e42b-5f53-4ae7-a83e-5a4276169af2",
+    "checkout": "996c611d10e4bf12b6ec3cf1e77e21c6d835371d",
+    "tree": "f6fd17ecbd512a2423247d86556a22c26f390854"
+  }
+}

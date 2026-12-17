@@ -71,13 +71,14 @@ async function checkHeaderPositions(page, header) {
       })),
       revision: bounds('#factory-revision'),
       gear: bounds('#project-settings'),
+      developer: bounds('#factory-developer'),
       appearance: bounds('.factory-theme'),
       github: bounds('#github-calls-button'),
       postgres: bounds('#postgres-calls-button'),
       codex: bounds('#diagnostics-trigger'),
     };
   });
-  const { header: bounds, rightPadding, tabs, revision, gear, appearance, github, postgres, codex } = layout;
+  const { header: bounds, rightPadding, tabs, revision, gear, developer, appearance, github, postgres, codex } = layout;
   const centerY = ({ top, bottom }) => (top + bottom) / 2;
   const [automate, admin] = tabs.slice(-2);
   assert.deepEqual([automate.name, admin.name], ['Automate me', 'Admin']);
@@ -92,7 +93,8 @@ async function checkHeaderPositions(page, header) {
   );
   assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
   assert.ok(adjacent(revision, gear), 'The gear follows the Git hash.');
-  assert.ok(adjacent(gear, appearance), 'The theme choices follow the gear.');
+  assert.ok(adjacent(gear, developer), 'The developer account follows the gear.');
+  assert.ok(adjacent(developer, appearance), 'The theme choices follow the developer account.');
   assert.ok(Math.abs(appearance.right + rightPadding - bounds.right) <= 1, 'The theme choices are at the right edge.');
   assert.ok(
     github.top >= Math.max(gear.bottom, ...tabs.map((tab) => tab.bottom)),
