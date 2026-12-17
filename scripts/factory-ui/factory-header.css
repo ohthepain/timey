@@ -209,3 +209,19 @@
 .factory-theme-choice:has(:focus-visible) {
   outline: 2px solid var(--blue);
 }
+
+:where(#factory-developer) {
+  anchor-name: --developer-account;
+}
+
+:where(#developer-dropdown) {
+  position-anchor: --developer-account;
+  inset: anchor(bottom) anchor(right) auto auto;
+  margin: 4px 0 0;
+}
+
+:where(#developer-login) label {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+}

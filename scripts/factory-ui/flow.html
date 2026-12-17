@@ -210,6 +210,7 @@
     <script src="/openai-connection-ui.js" defer></script>
     <script src="/provider-settings-ui.js" defer></script>
     <script src="/project-asset-storage-ui.js" defer></script>
+    <script src="/developer-session-ui.js" defer></script>
     <script src="/project-settings-ui.js" defer></script>
     <link rel="stylesheet" href="/project-discuss.css" />
     <link rel="stylesheet" href="/chat-progress.css" data-issue-secondary-style />
@@ -513,6 +514,27 @@
           <button type="button" id="openai-settings" aria-haspopup="dialog">OpenAI settings ▾ · <span></span></button>
           <small id="openai-health" role="status"></small>
         </div>
+        <button
+          type="button"
+          class="icon-button"
+          id="factory-developer"
+          aria-label="Factory developer account"
+          title="Factory developer account"
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="8" r="3.5" />
+            <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+          </svg>
+        </button>
+        <div id="developer-dropdown" popover><button type="button" id="developer-logout">Log out</button></div>
         <!-- factory-revision -->
         <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
           <svg
@@ -2408,6 +2430,17 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal" id="developer-login" aria-labelledby="developer-login-title">
+      <form method="dialog">
+        <div class="modal-heading"><h2 id="developer-login-title">Factory developer login</h2></div>
+        <label>Username <input name="username" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <p class="inline-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" data-cancel>Cancel</button><button type="submit">Log in</button>
+        </div>
+      </form>
+    </dialog>
     <section id="project-settings-view" class="settings-workspace" aria-labelledby="project-settings-title" hidden>
       <nav id="settings-navigation" aria-label="Settings categories"></nav>
       <header class="settings-heading">

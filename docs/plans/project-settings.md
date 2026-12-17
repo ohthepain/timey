@@ -9,7 +9,8 @@ project view. Direct links use `/?settings=issues`, `lifecycle`, `git`, `storage
 ## Configuration owners
 
 Issues edits project `folder.md` defaults through the existing folder-settings
-API. Each control shows its effective stored identifier and source. Folder and
+API. **Issue Defaults** appears first. **Auto-group default** below it contains
+the selection strategy. One Save button applies both sections. Each control shows its effective stored identifier and source. Folder and
 issue overrides retain their existing precedence.
 
 Issue Lifecycle shows the effective triage labels and their sources, the project

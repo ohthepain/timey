@@ -1,4 +1,5 @@
 import { factoryThemeBrowserCheck } from './flow-browser-factory-theme.mjs';
+import { developerAccounts, developerSessionBrowserCheck } from './flow-browser-developer-session.mjs';
 import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
@@ -119,7 +120,11 @@ import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-comp
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
 import { assetStorageBrowserChecks } from './flow-browser-asset-storage.mjs';
-import { autoRestartBrowserChecks, projectSettingsBrowserChecks } from './flow-browser-project-settings.mjs';
+import {
+  autoRestartBrowserChecks,
+  issueDefaultsBrowserCheck,
+  projectSettingsBrowserChecks,
+} from './flow-browser-project-settings.mjs';
 import { aiTextBrowserChecks } from './flow-browser-ai-text.mjs';
 import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './flow-browser-interface-state.mjs';
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
@@ -227,6 +232,7 @@ const assets = [
   'provider-settings-ui.js',
   'openai-connection-ui.js',
   'project-settings-ui.js',
+  'developer-session-ui.js',
   'project-asset-storage-ui.js',
   'project-settings.css',
   'project-asset-storage.css',
@@ -488,6 +494,7 @@ if (
 }
 const workOverrideWatcherEvents = [];
 const server = createFactoryServer(service, {
+  developerAccounts,
   onSourceFileChange(name) {
     if (name === 'flow/overrides/blocks/work.md') workOverrideWatcherEvents.push({ at: Date.now() });
   },
@@ -1074,6 +1081,7 @@ try {
   }
   page = await context.newPage();
   observeBrowserPage(page);
+  await check(flowBrowserScenarioNames['--developer-session'], () => developerSessionBrowserCheck(page, baseURL));
   await check(flowBrowserScenarioNames['--workspace-header'], () =>
     withQueueConfiguration({ page, project, root }, () => {
       installBrowserHumanInput(project, root);
@@ -1371,6 +1379,11 @@ try {
   );
   await check('Factory provider settings save enablement and quota warnings', () =>
     providerSettingsBrowserChecks({ page, project, screenshot, output, candidate })
+  );
+  await check(flowBrowserScenarioNames['--issue-default-sections'], () =>
+    withQueueConfiguration({ page, project, root }, () =>
+      issueDefaultsBrowserCheck({ page, project, poll, screenshot })
+    )
   );
   await check(settingsCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
