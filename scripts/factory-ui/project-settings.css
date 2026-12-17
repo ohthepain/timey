@@ -1,3 +1,13 @@
+body[data-settings-open] {
+  grid-template-rows: minmax(0, 1fr);
+}
+[data-settings-open] > .factory-header,
+[data-settings-open] > .auto-restart-banner {
+  display: none;
+}
+.settings-workspace:where(#project-settings-view) {
+  grid-row: 1;
+}
 :where(#project-settings-view) {
   display: grid;
   grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
@@ -6,6 +16,8 @@
   background: #212329;
 }
 .settings-heading {
+  grid-column: 1 / -1;
+  grid-row: 1;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -15,7 +27,8 @@
 }
 :where(#settings-navigation) {
   padding: 16px 10px;
-  grid-row: 1 / -1;
+  grid-column: 1;
+  grid-row: 2 / -1;
   background: #1d1d1d;
   border-right: 1px solid var(--line);
   overflow-y: auto;
@@ -31,12 +44,9 @@
 [data-settings-page][aria-current='page'] {
   background: #34363e;
 }
-[data-settings-group] {
-  padding: 15px 14px 4px;
-  color: #a5a7b3;
-  font-size: 12px;
-}
 .settings-body {
+  grid-column: 2;
+  grid-row: 2;
   overflow-y: auto;
   padding: 24px;
   min-width: 0;
@@ -132,15 +142,10 @@
   }
 }
 .settings-body [data-provider] {
-  border: 1px solid #454850;
-  border-radius: 10px;
-  padding: 16px;
+  border: 0;
+  padding: 0;
   margin: 20px 0;
   min-width: 0;
-}
-[data-provider] legend {
-  font-weight: 600;
-  padding: 0 8px;
 }
 [data-provider-actions],
 [data-coordination-store-choice] {
@@ -471,4 +476,55 @@
 }
 [data-storage-choices] [data-coordination-store-choice] {
   min-width: 0;
+}
+
+[data-settings-tabs] {
+  display: flex;
+  overflow-x: auto;
+  gap: 6px 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+[data-settings-tabs] a,
+[data-settings-tabs] button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 8px 2px;
+  color: inherit;
+  text-decoration: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+[data-settings-tabs] [aria-current='page'] {
+  border-bottom: 2px solid currentColor;
+  font-weight: 600;
+}
+
+[data-connection-row] {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+[data-connection-row] details {
+  flex: 1;
+  min-width: 0;
+}
+
+[data-remove-connection] {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 18px;
+  padding: 6px 10px;
+}
+
+[data-storage-choices][hidden] {
+  display: none;
 }

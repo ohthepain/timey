@@ -29,7 +29,7 @@ export function sharedIssueQueueConfig(root) {
   const saved = readProjectGitSettings(root) ?? { provider: 'github', repository: githubRemoteRepository(root) };
   const parsed = githubProjectConnection.safeParse(saved);
   if (!parsed.success)
-    throw Object.assign(Error('Configure a GitHub repository in Git settings to use the shared queue.'), {
+    throw Object.assign(Error('Configure a GitHub repository in GitHub settings to use the shared queue.'), {
       code: 'SHARED_QUEUE_GIT_SETUP',
     });
   const { target, ...connection } = parsed.data;

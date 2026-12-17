@@ -245,7 +245,9 @@ test('PostgreSQL header tracks real reads, writes, and automatic disk usage refr
   const settings = page.locator('#project-settings-view');
   const open = async () => {
     await page.locator('#project-settings').click();
-    await settings.getByRole('link', { name: 'Postgres', exact: true }).click();
+    await settings.getByRole('link', { name: 'Data Storage', exact: true }).click();
+    await settings.getByRole('link', { name: 'Coordination', exact: true }).click();
+    await settings.getByText('Postgres database setup and disk usage', { exact: true }).click();
     await settings.locator('[data-saved-connection] summary').filter({ hasText: 'Usage fixture' }).click();
   };
   const usage = settings.getByRole('group', { name: 'Usage fixture' }).locator('[data-store-usage]');

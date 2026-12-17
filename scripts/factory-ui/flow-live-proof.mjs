@@ -221,7 +221,7 @@ function parseRequest(schema, input) {
 
 function requireDisposableScope(root, flow, workspace, scope) {
   const { repository } = readProjectGitSettings(root) ?? {};
-  requireThat(repository, 'Configure the repository in Git settings before authorizing live proof.');
+  requireThat(repository, 'Configure the repository in GitHub settings before authorizing live proof.');
   [scope.branch, scope.target].forEach((ref) => requireBranch(workspace, ref));
   requireThat(scope.branch !== scope.target, 'Choose distinct disposable source and target branches.');
   if (scope.repository.toLowerCase() !== repository.toLowerCase()) return;

@@ -454,8 +454,7 @@ export async function assetStorageBrowserChecks({ page, poll, screenshot, output
     const dialog = page.locator('#project-settings-view');
     try {
       await Promise.all([page.waitForResponse(refreshUrl), page.goto(origin + '/?settings=asset-storage')]);
-      await dialog.locator('[data-settings-page="asset-storage"]').waitFor();
-      await dialog.getByText('Listing assets in S3…', { exact: true }).waitFor();
+      await dialog.getByText('Listing artifacts in S3…', { exact: true }).waitFor();
       const status = await page.request.get(origin + '/api/project-asset-storage?status');
       assert.deepEqual(await status.json(), { phase: 'listing' });
       const before = await poll(
@@ -464,6 +463,8 @@ export async function assetStorageBrowserChecks({ page, poll, screenshot, output
         'The held scan did not request the first page from every configured S3 store.'
       );
       await dialog.locator('[data-settings-page="git"]').click();
+      await dialog.getByRole('link', { name: 'Data Storage', exact: true }).click();
+      await dialog.getByRole('link', { name: 'Artifacts', exact: true }).click();
       const [reopened] = await Promise.all([
         page.waitForResponse(refreshUrl),
         dialog.locator('[data-settings-page="asset-storage"]').click(),
@@ -475,6 +476,11 @@ export async function assetStorageBrowserChecks({ page, poll, screenshot, output
     } finally {
       releaseListing();
     }
+    await dialog.locator('select[name="store"]').waitFor();
+    assert.equal(await dialog.locator('select[name="store"]').inputValue(), 'primary');
+    assert.equal(await dialog.locator('#settings-page-title').textContent(), 'Bucket: ' + s3Stores[0][1]);
+    assert.equal(await dialog.getByRole('button', { name: /Manage S3 buckets/ }).count(), 0);
+    await dialog.locator('select[name="store"]').selectOption('');
     const browsing = await checkControls({ page, dialog, inventory: fixture.inventory });
     assert.equal(listingCalls() - coldListingCalls, coldListingCalls, 'Both refreshes should share one full scan.');
     await dialog.getByText('5 recorded', { exact: true }).click();

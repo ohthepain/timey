@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { S3Client } from '@aws-sdk/client-s3';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
@@ -11,6 +12,7 @@ import {
   resolveStoreConnection,
 } from './factory-ui/stores/config.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
+import { openRecordStore } from './factory-ui/stores/providers.mjs';
 import {
   initializeFolderSettings,
   createIssueFolderSettings,
@@ -31,6 +33,166 @@ function fixture(t) {
   initializeFolderSettings(f.root);
   return f;
 }
+test('the environment S3 diagnostic lists the configured bucket without saving or owning the project', async (t) => {
+  const { root } = fixture(t);
+  writeFileSync(
+    join(root, '.env'),
+    'FACTORY_ARTIFACTS_BUCKET=fixture-evidence\nFACTORY_ARTIFACTS_BUCKET_REGION=eu-central-1\n'
+  );
+  const before = safeStoreView(root);
+  assert.equal(before.s3Environment.length, 2);
+  assert.ok(before.s3Environment.every(({ available }) => available));
+  assert.ok(!JSON.stringify(before.s3Environment).includes('fixture-evidence'));
+  const send = t.mock.method(S3Client.prototype, 'send', async (command) => {
+    assert.equal(command.constructor.name, 'ListObjectsV2Command');
+    assert.equal(command.input.Bucket, 'fixture-evidence');
+    return { Contents: [] };
+  });
+  const service = {
+    root,
+    ownServer() {
+      assert.fail('Testing the environment bucket should not claim the project.');
+    },
+  };
+  const result = await handleStoreAction(service, { action: 'test-s3-environment' });
+  assert.equal(result.ok, true);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(safeStoreView(root), before);
+});
+
+test('an S3 draft tests the bucket and region from its own environment references', async (t) => {
+  const { root } = fixture(t);
+  writeFileSync(
+    join(root, '.env'),
+    'FACTORY_TEST_EVIDENCE_BUCKET=fixture-team-evidence\nFACTORY_TEST_EVIDENCE_REGION=eu-west-1\n'
+  );
+  const before = safeStoreView(root);
+  async function list(command) {
+    assert.equal(command.constructor.name, 'ListObjectsV2Command');
+    assert.equal(command.input.Bucket, 'fixture-team-evidence');
+    assert.equal(await this.config.region(), 'eu-west-1');
+    return { Contents: [] };
+  }
+  const send = t.mock.method(S3Client.prototype, 'send', list);
+  const result = await handleStoreAction(
+    { root },
+    {
+      action: 'test-draft-connection',
+      draft: {
+        id: 'team-bucket',
+        label: 'Team evidence',
+        kind: 's3',
+        bucketEnv: 'FACTORY_TEST_EVIDENCE_BUCKET',
+        regionEnv: 'FACTORY_TEST_EVIDENCE_REGION',
+      },
+    }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(safeStoreView(root), before);
+});
+
+test('only recognized storage operations request an operation ID', async () => {
+  const service = { ownServer() {}, projectStores: {} };
+  await assert.rejects(
+    handleStoreAction(service, { action: 'unknown-connection-action' }),
+    /Choose a supported storage action/
+  );
+  await assert.rejects(handleStoreAction(service, { action: 'move-role' }), /Keep a stable operation ID/);
+});
+
+test('connection removal identifies a configured storage profile using the connection', async (t) => {
+  const { root } = fixture(t);
+  const { revision, ...base } = readStoreConfig(root);
+  const config = writeStoreConfig(
+    root,
+    {
+      ...base,
+      stores: [...base.stores, { id: 's3-home', label: 'Issue files', kind: 's3' }],
+      profiles: [
+        ...base.profiles,
+        { id: 'external', label: 'External artifacts', issueStore: base.coordination, artifactStore: 's3-home' },
+      ],
+    },
+    { expectedRevision: revision }
+  );
+  await assert.rejects(
+    handleStoreAction(
+      { root, ownServer() {} },
+      {
+        action: 'remove-connection',
+        storeId: 's3-home',
+        revision: config.revision,
+      }
+    ),
+    /External artifacts/
+  );
+});
+
+test('connection removal checks saved issues and history and only removes an unused configuration entry', async (t) => {
+  const { root } = gitFixture(t, 'remove-store-');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  const { revision, ...base } = readStoreConfig(root);
+  const config = writeStoreConfig(
+    root,
+    {
+      ...base,
+      stores: [...base.stores, { id: 'old-s3', label: 'Old bucket', kind: 's3', bucket: 'fixture-evidence' }],
+    },
+    { expectedRevision: revision }
+  );
+  const service = { root, ownServer() {} };
+  const remove = (storeId, rev = config.revision) =>
+    handleStoreAction(service, { action: 'remove-connection', storeId, revision: rev });
+  await assert.rejects(remove('old-s3', 'stale'), /changed/);
+  const { revision: savedRevision, ...saved } = config;
+  const protectedProfile = writeStoreConfig(
+    root,
+    {
+      ...saved,
+      profiles: [...saved.profiles, { id: 'old', label: 'Old profile', issueStore: 'files', artifactStore: 'files' }],
+    },
+    { expectedRevision: savedRevision }
+  );
+  assert.equal(
+    protectedProfile.stores.some(({ id }) => id === 'old-s3'),
+    true
+  );
+  const records = await openRecordStore(protectedProfile.stores[0], { root, projectId: config.projectId });
+  t.after(() => records.close?.());
+  const key = 'catalog/retained-issue';
+  const first = await records.commit({
+    operationId: 'retained-issue',
+    expected: [{ key, revision: null }],
+    writes: [{ key, value: { storeId: 'files', artifactStoreId: 'old-s3' } }],
+  });
+  await assert.rejects(remove('old-s3', protectedProfile.revision), /retained-issue/);
+  await records.commit({
+    operationId: 'retained-issue-current-home',
+    expected: [{ key, revision: first.records[0].revision }],
+    writes: [{ key, value: { storeId: 'files', artifactStoreId: 'files' } }],
+  });
+  await assert.rejects(remove('old-s3', protectedProfile.revision), /receipt retained-issue/);
+  const unused = writeStoreConfig(
+    root,
+    {
+      ...saved,
+      profiles: protectedProfile.profiles,
+      stores: [...saved.stores, { id: 'spare', label: 'Spare bucket', kind: 's3', bucket: 'unused-fixture' }],
+    },
+    { expectedRevision: protectedProfile.revision }
+  );
+  const after = await remove('spare', unused.revision);
+  assert.equal(
+    after.stores.some(({ id }) => id === 'spare'),
+    false
+  );
+  assert.equal(
+    after.stores.some(({ id }) => id === 'old-s3'),
+    true
+  );
+});
+
 function configured(root) {
   const { revision, ...base } = readStoreConfig(root);
   return writeStoreConfig(

@@ -32,22 +32,22 @@ Git provider wait for the preceding write to finish.
 
 ## Prepare Postgres
 
-1. In **Factory settings → Postgres**, select **Add database** and give the connection a name. Save it and expand its row to check its
+1. In **Factory settings → Data Connections → Postgres**, select **Add connection** and give the connection a name. Save it and expand its row to check its
    `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, and `FACTORY_STORAGE_POSTGRES_PASSWORD`
    environment variables are available. Configure missing values in the project's
    private environment. The URL
    names a dedicated database, such as `timey_issues_db`; it cannot be the
    application's database, including through another schema or another user.
-2. On the Postgres settings page, use **Test server connection**, then
-   **Create database and prepare Coordination**.
+2. On the Postgres page, use **Test connection**. To provision a database, open
+   **Data Storage → Coordination → Postgres database setup and disk usage**, expand the connection, and select
+   **Create database and prepare Coordination** after a successful connection test.
    The configured role needs `CREATEDB` when the database does not exist, and
    permission to create the `factory` schema and its tables. The setup action
-   prepares Factory's Coordination store in the new database. Choose **Use as
-   Coordination store**, then press **Save** to run the checked migration of
+   prepares Factory's Coordination store in the new database. Select the connection under **Issue coordination**, then press **Save** to run the checked migration of
    existing Coordination data. No separate database is needed for each storage
    role. Keep credential values out of `.issues/stores.json` and source files.
 
-Expanding a saved Postgres connection reads disk usage for that database. The total covers the whole database. The list shows
+Expanding a connection under **Data Storage → Coordination → Postgres database setup and disk usage** reads disk usage for that database. The total covers the whole database. The list shows
 existing Factory storage tables, including their indexes, largest first.
 Select **Refresh** on a connection to read its current sizes again.
 
@@ -95,6 +95,13 @@ database requests and may skip diagnostic entries until the lock clears.
    [S3 encryption permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html).
 4. Keep retained evidence outside automatic expiration rules. Storage moves keep
    old verified data; they do not authorize deletion or change retention policy.
+
+In **Factory settings → Data Connections → S3**, select **Add bucket** and give
+the connection a name. Enter the environment variable names for the bucket and
+AWS region. The form starts with `FACTORY_ARTIFACTS_BUCKET` and
+`FACTORY_ARTIFACTS_BUCKET_REGION`. Use **Test connection** to check access, then
+save. To use that bucket for new issue artifacts, select its name in **Data
+Storage → Artifacts** and save the storage settings.
 
 Factory uses the AWS SDK credential chain. Use the existing AWS role, SSO session,
 or profile; no Factory-specific AWS access-key secret is required.
@@ -146,29 +153,37 @@ the body.
 
 ## Connect services and choose storage
 
-1. In **Factory settings → Connections**, open **Git**, **Postgres**, **Amazon S3** or
-   **DynamoDB**. Add a named connection for each branch, database, bucket or table.
-   For additional databases, choose distinct environment variable names such as
-   `FACTORY_TEAM_URL`, `FACTORY_TEAM_USER` and `FACTORY_TEAM_PASSWORD`. Keep credentials on the host.
-   For multiple S3 buckets, enter the bucket names and regions explicitly.
-2. Save, expand a connection and select **Test connection**. Connecting a service does
-   not move any data. **Artifact Storage** lists existing S3 artifacts.
-3. Open **Storage** to choose **Issues**, **Artifacts** and **Issue coordination**.
-   Only compatible connections appear. For example, use DynamoDB for issues,
-   S3 for artifacts and Postgres for coordination. Local installations keep file
-   connections under **Advanced**. Changing to shared storage requires a separate migration.
-4. The first two choices edit the default profile. Under **Advanced**, name other
-   profiles or switch the default. Folders can override the default in **Issues**.
-   Existing issues keep their saved choices.
-5. **Issue coordination** and **Advanced → Coordination files** apply across all
-   issues. Review the transfer before confirming. All affected work must be idle
-   and pending operations reconciled first.
-6. For a shared Git queue, **Connections → Git → Git queue publishing rules**
-   controls direct updates and review requirements. **Code delivery** holds the repository and PR settings.
+1. In **Factory settings → Data Connections**, use the **Postgres**, **S3**, or
+   **DynamoDB** tab to add a named connection. For Git branches, open **Git →
+   Manage Git storage connections**. Use **Test connection**
+   on a draft or a saved connection. For additional databases, use distinct
+   environment variable names. For multiple S3 buckets, enter each connection's
+   bucket and region variable names.
+2. On an S3 connection, **Browse stored artifacts** opens the inventory filtered
+   to that bucket and titled with its connection name. The artifact storage
+   settings also open the selected S3 bucket. The **×** removes an unused connection from Factory’s
+   configuration. References in profiles, issue records, or retained operations
+   block removal. Factory verifies references before removing a connection.
+3. In **Data Storage**, the **Issues**, **Artifacts**, and **Coordination** tabs
+   offer compatible named connections, including Git. Use **Manage connection**
+   to open the corresponding Data Connections tab. Local installations keep
+   file connections under **Issues → Advanced**. Changing to shared services
+   requires a separate migration.
+4. **Issues** and **Artifacts** set the defaults for new issues. Name other
+   profiles or switch the default under **Issues → Advanced**. Folders can override
+   the default under **Factory settings → Issues**. Existing issues keep their saved choices.
+5. **Coordination** sets the stores for the shared work queue and its files.
+   Review the transfer before confirming. Affected work must be idle and pending
+   operations reconciled first.
 
-Configured destinations and roles are fixed after saving. To change a database,
-table, directory, or Git branch, add a new named store and perform a checked move.
-Display names remain editable.
+For a shared Git queue, Factory reads publication settings from
+`factory.config.json`. GitHub branch rules govern repository enforcement.
+The main **Git** page shows GitHub App checks, the Factory checkout branch,
+and repository and PR settings.
+
+Configured destinations and roles are fixed after saving. To change a
+database, table, directory, or Git branch, add a new connection and perform
+a checked move. Display names remain editable.
 
 Profile edits and defaults affect future selections. Existing issues keep their
 saved Issue and Artifact stores. Retiring a profile removes it from new choices

@@ -323,6 +323,21 @@ test('project role migration rejects an incompatible mode before moving shared a
   assert.equal(moved, false);
 });
 
+test('connection settings can read saved configuration when queue metadata is unavailable', async (t) => {
+  const f = configured(t);
+  const unavailable = () => {
+    throw Error('Queue metadata is unavailable.');
+  };
+  const service = {
+    root: f.root,
+    projectStores: { records: { list: unavailable, get: unavailable } },
+  };
+  await assert.rejects(issueStoresView(service), /Queue metadata is unavailable/);
+  const view = await issueStoresView(service, { view: 'configuration' });
+  assert.deepEqual(view.profiles, f.config.profiles);
+  assert.equal(view.coordination, f.config.coordination);
+});
+
 test('an invalid inherited profile blocks creation while keeping storage settings readable', async (t) => {
   const f = configured(t);
   writeFileSync(join(f.root, 'folder.md'), '---\nstorage_profile: missing-profile\n---\n');

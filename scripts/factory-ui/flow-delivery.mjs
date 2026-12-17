@@ -83,7 +83,7 @@ export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
     'Choose a code destination outside the shared issue queue.'
   );
   const config = readProjectGitSettings(service.root);
-  requireThat(config, 'Configure the repository in Git settings before publishing or delivering this issue PR.');
+  requireThat(config, 'Configure the repository in GitHub settings before publishing or delivering this issue PR.');
   requireThat(
     config.provider === 'github' &&
       /^[\w.-]+\/[\w.-]+$/.test(config.repository) &&

@@ -2,6 +2,8 @@ import { groupChildScopes } from '../issue-group.mjs';
 import { requireThat } from '../common.mjs';
 import { safeStoreView, writeStoreConfig, readStoreConfig, requireStore } from './config.mjs';
 import { resolveIssueStorage } from './settings.mjs';
+import { removeConnection, testDraftConnection } from './connection-settings.mjs';
+import { testEnvironmentArtifactBucket } from './artifacts.mjs';
 import { readSnapshot } from './snapshots.mjs';
 import { reconcileSupersededFlowSave } from './recovery.mjs';
 import { createFactoryPool, ensureFactoryDatabase, testFactoryDatabaseServer } from './postgres-connection.mjs';
@@ -167,6 +169,7 @@ function unavailableStatus(service) {
 
 export async function issueStoresView(service, input = {}) {
   const view = safeStoreView(service.root);
+  if (input.view === 'configuration') return view;
   const saved = await savedIssueHome(service, input.issueId);
   const targetStorage = requestedTarget(service.root, input.migrationStorageProfile);
   const pending = await pendingStoreOperations(service, { ...input, targetStorage }, saved);
@@ -338,18 +341,17 @@ async function createPostgresDatabase(service, input) {
 }
 
 export async function handleStoreAction(service, input) {
-  service.ownServer();
   requireThat(input && typeof input.action === 'string', 'Choose a storage action.');
+  if (input.action === 'test-s3-environment')
+    return testEnvironmentArtifactBucket(service.root, readStoreConfig(service.root).projectId);
+  if (input.action === 'test-draft-connection') return testDraftConnection(service.root, input.draft);
+  service.ownServer();
+  if (input.action === 'remove-connection') return removeConnection(service, input);
   if (input.action === 'configure') return configure(service, input);
   if (input.action === 'test') return testConnection(service, input);
   if (input.action === 'test-postgres-server') return testPostgresServer(service, input);
   if (input.action === 'create-postgres-database') return createPostgresDatabase(service, input);
   const stores = service.projectStores;
-  requireThat(stores, 'Project storage is not initialized. Refresh before moving storage.');
-  requireThat(
-    typeof input.operationId === 'string' && input.operationId.length <= 120 && input.operationId.length > 0,
-    'Keep a stable operation ID when changing storage.'
-  );
   const actions = new Map([
     ['reconcile-flow-save', () => reconcileSupersededFlowSave(service, input)],
     ['resume-delete', () => stores.resumeDelete({ operationId: input.operationId })],
@@ -360,5 +362,10 @@ export async function handleStoreAction(service, input) {
   ]);
   const action = actions.get(input.action);
   requireThat(action, 'Choose a supported storage action.');
+  requireThat(stores, 'Project storage is not initialized. Refresh before moving storage.');
+  requireThat(
+    typeof input.operationId === 'string' && input.operationId.length <= 120 && input.operationId.length > 0,
+    'Keep a stable operation ID when changing storage.'
+  );
   return action();
 }

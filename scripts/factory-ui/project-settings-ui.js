@@ -4,50 +4,39 @@
     ['general', 'General'],
     ['setup', 'Setup guide'],
     ['issues', 'Issues'],
-    ['run-capacity', 'Run Capacity'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
-    ['git', 'Code delivery'],
-    ['storage', 'Storage'],
-    ['asset-storage', 'Artifact Storage'],
-    ['git-storage', 'Git', 'Connections'],
-    ['postgres', 'Postgres'],
-    ['s3', 'Amazon S3'],
-    ['dynamodb', 'DynamoDB'],
-    ['providers', 'AI providers', 'AI'],
+    ['git', 'Git'],
+    ['github', 'GitHub'],
+    ['data-connections', 'Data Connections'],
+    ['storage', 'Data Storage'],
+    ['providers', 'AI providers'],
     ['merge-repairs', 'Merge Repairs'],
     ['skills', 'Skills'],
     ['prompts', 'Prompts'],
     ['hotkeys', 'Hotkeys'],
   ];
   const connections = {
-    'git-storage': [
-      'git',
-      'Git',
-      'branch',
-      'Use a dedicated branch on a Git remote for issues, artifacts or coordination. Keep it separate from the code branch.',
-    ],
-    postgres: [
-      'postgres',
-      'Postgres',
-      'database',
-      'Use a dedicated database for issues, artifacts or coordination. Enter the names of environment variables on the Factory host. Never enter passwords or database URLs here.',
-    ],
-    s3: [
-      's3',
-      'Amazon S3',
-      'bucket',
-      'Use an existing bucket for artifacts. Leave bucket and region blank to use FACTORY_ARTIFACTS_BUCKET and FACTORY_ARTIFACTS_BUCKET_REGION. Factory uses the AWS credentials on its host.',
-    ],
-    dynamodb: [
-      'dynamodb',
-      'DynamoDB',
-      'table',
-      'Use an existing table for issues or coordination. Leave region blank to use AWS_REGION. Factory uses the AWS credentials on its host.',
-    ],
+    'git-storage': ['git', 'Git', 'connection'],
+    postgres: ['postgres', 'Postgres', 'connection'],
+    s3: ['s3', 'S3', 'bucket'],
+    dynamodb: ['dynamodb', 'DynamoDB', 'table'],
   };
-  const connectionLink = (id, label) =>
-    `<button type="button" class="small-button" data-settings-page="${id}">${label} →</button>`;
+  const connectionTabs = [
+    ['postgres', 'Postgres'],
+    ['s3', 'S3'],
+    ['dynamodb', 'DynamoDB'],
+  ];
+  const connectionPages = new Set(connectionTabs.map(([id]) => id));
+  const storageTabs = [
+    ['storage', 'Issues'],
+    ['storage-artifacts', 'Artifacts'],
+    ['storage-coordination', 'Coordination'],
+  ];
+  const storagePages = new Set(storageTabs.map(([id]) => id));
+  const pageLabels = new Map([...pages, ['git-storage', 'Git storage'], ['asset-storage', 'Artifact Storage']]);
+  const connectionLink = (id, label, artifactStore) =>
+    `<button type="button" class="small-button" data-settings-page="${id}"${artifactStore ? ` data-artifact-store="${esc(artifactStore)}"` : ''}>${label} →</button>`;
   const esc = (value) =>
     String(value ?? '').replace(
       /[&<>"']/g,
@@ -214,7 +203,7 @@
         ${
           choices.database
             ? `<ol><li>Set <code>FACTORY_STORAGE_POSTGRES_URL</code> on the Factory host for a dedicated database. Use different variable names for additional databases.</li>
-        <li>In Postgres, add a database, name it and save. Choose <strong>Test server connection</strong> before creating or preparing the database.</li>
+        <li>In Postgres, add a connection, name it and save. Choose <strong>Test connection</strong> to verify access.</li>
         ${local ? '' : '<li>Choose what to save there in Storage.</li>'}</ol>${link('postgres', 'Open Postgres')}`
             : ''
         }`;
@@ -278,6 +267,7 @@
     const header = document.querySelector('.factory-header');
     let returnFocus;
     let pendingProviderSetup = null;
+    let providerTab = 'codex';
     const content = document.getElementById('project-settings-content');
     const error = document.getElementById('project-settings-error');
     const unsaved = document.getElementById('settings-unsaved-dialog');
@@ -290,9 +280,7 @@
     let sequence = 0;
     const resetPrompts = new Set();
     const verifiedPostgresStores = new Set();
-    const preparedPostgresStores = new Set();
     const postgresSetupMessages = new Map();
-    let pendingCoordinationStoreId = '';
     const post = (path, value) =>
       request(path, {
         method: 'POST',
@@ -311,22 +299,41 @@
       error.textContent = message;
       error.hidden = !message;
     }
-    function updateUrl(value) {
+    function settingsUrl(value, artifactStore = null) {
       const url = new URL(location.href);
-      if (value) url.searchParams.set('settings', value);
+      url.searchParams.delete('connection');
+      url.searchParams.delete('artifactStore');
+      if (value) url.searchParams.set('settings', connectionPages.has(value) ? 'data-connections' : value);
       else url.searchParams.delete('settings');
-      history.replaceState(null, '', url);
+      if (connectionPages.has(value) && value !== 'postgres') url.searchParams.set('connection', value);
+      if (value === 'asset-storage' && artifactStore) url.searchParams.set('artifactStore', artifactStore);
+      return url;
+    }
+    function updateUrl(value, artifactStore) {
+      history.replaceState(null, '', settingsUrl(value, artifactStore));
     }
     function pageUrl(value) {
-      const url = new URL(location.href);
-      url.searchParams.set('settings', value);
+      const url = settingsUrl(value);
       return url.pathname + url.search + url.hash;
     }
+    function sectionPage() {
+      if (connectionPages.has(page)) return 'data-connections';
+      if (page === 'git-storage') return 'git';
+      if (storagePages.has(page)) return 'storage';
+      return page;
+    }
+    function settingsTabs(tabs, label) {
+      return `<nav aria-label="${label}" data-settings-tabs>${tabs.map(settingsTab).join('')}</nav>`;
+    }
+    function settingsTab([id, label]) {
+      return `<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === page ? ' aria-current="page"' : ''}>${label}</a>`;
+    }
     function navigation() {
+      const section = sectionPage();
       document.getElementById('settings-navigation').innerHTML = pages
         .map(
-          ([id, label, group]) =>
-            `${group ? `<p data-settings-group>${group}</p>` : ''}<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === page ? ' aria-current="page"' : ''}>${label}</a>`
+          ([id, label]) =>
+            `<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === section ? ' aria-current="page"' : ''}>${label}</a>`
         )
         .join('');
     }
@@ -340,8 +347,19 @@
             : `<label data-settings-switch><input name="update" type="checkbox" role="switch" aria-describedby="update-help"${data.update ? ' checked' : ''} /> Update</label>
         <p id="update-help">Restart server pulls from the installed branch’s upstream. Factory also checks for updates when no work can start and restarts when a newer commit is available.</p>`
         }
+        ${renderRunCapacity()}
         ${saveButton}
       </form>`;
+    }
+    function renderRunCapacity() {
+      const capacity = data.runCapacity;
+      return `<section aria-label="Run capacity"><h3>Run capacity</h3>${
+        capacity
+          ? `<p data-saved-run-capacity>Saved limit · ${esc(capacity.limit ?? 'Unlimited')}</p>
+             <label class="field">Simultaneous issue runs<input type="number" min="1" step="1" name="limit" placeholder="Unlimited" aria-describedby="run-capacity-help" value="${esc(capacity.limit)}"></label>
+             <p id="run-capacity-help">Leave blank for no limit. The limit applies across runners using this project’s Coordination store.</p>`
+          : `<p role="status">Run capacity unavailable${data.runCapacityError ? ' · ' + esc(data.runCapacityError) : '.'}</p>`
+      }</section>`;
     }
     function renderIssues() {
       if (data.kind === 'plain')
@@ -369,37 +387,53 @@
     function references(connection) {
       return `<ul data-settings-references>${connection.references.map((ref) => `<li><code>${esc(ref.name)}</code> · ${ref.available ? 'Available' : 'Unavailable'}${source(ref.source)}</li>`).join('')}</ul>`;
     }
+    function renderGitHub() {
+      const git = data.git;
+      return `<section aria-label="GitHub App connection">
+        <h3>GitHub App connection</h3>
+        <p>Environment variables on the Factory host</p>
+        ${references(git)}
+        <button class="small-button" type="button" data-settings-action="test-git">Test GitHub connection</button>
+        <p data-connection-result role="status"></p>
+        <details><summary>Required GitHub App permissions</summary>${pre(git.permissionsRequired)}</details>
+        </section>
+        <h3>Repository and pull requests</h3>
+        <form data-settings-form>
+        <label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label>
+        <label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label>
+        ${saveButton}</form>`;
+    }
     function renderGit() {
       const git = data.git;
-      return `<h3>Git repository</h3>${connectionLink('git-storage', 'Manage Git storage branches')}<p>Provider · GitHub</p><form data-settings-form><label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label><p>Remote · ${esc(git.remote)}</p><label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label><p>Leave blank to choose a target when setting up code delivery.</p>${saveButton}</form><h3>GitHub App connection</h3>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
-        ['admin-prune-worktrees', 'Prune Worktrees'],
-        ['admin-remote-open', 'Clean up remote branches'],
-        ['admin-local-open', 'Clean up local branches'],
-        ['admin-archive-open', 'Delete archived issues'],
-      ]
-        .map(
-          ([id, label]) =>
-            `<button class="small-button" type="button" data-settings-maintenance="${id}">${label}</button>`
-        )
-        .join('')}</div><a href="/?projectTab=admin" data-settings-admin>Open Admin</a>`;
+      return `<h3>Checkout</h3>
+        <p>Factory checkout branch · ${esc(git.checkoutBranch === '' ? 'Detached HEAD' : (git.checkoutBranch ?? 'Unavailable'))}</p>
+        <p>Remote · ${esc(git.remote)}</p>
+        ${connectionLink('github', 'Manage GitHub repository and pull requests')}
+        ${connectionLink('git-storage', 'Manage Git storage connections')}
+        <h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
+          ['admin-prune-worktrees', 'Prune Worktrees'],
+          ['admin-remote-open', 'Clean up remote branches'],
+          ['admin-local-open', 'Clean up local branches'],
+          ['admin-archive-open', 'Delete archived issues'],
+        ]
+          .map(
+            ([id, label]) =>
+              `<button class="small-button" type="button" data-settings-maintenance="${id}">${label}</button>`
+          )
+          .join('')}</div><a href="/?projectTab=admin" data-settings-admin>Open Admin</a>`;
     }
     function storeField(store, key, label) {
       const readonly = key === 'schema' || (key !== 'label' && !store.unsaved);
-      const required = ['label', 'urlEnv', 'userEnv', 'passwordEnv', 'table'].includes(key);
-      const pattern = key.endsWith('Env')
-        ? ` pattern="FACTORY_[A-Z0-9_]+_${key.slice(0, -3).toUpperCase()}" title="Use a FACTORY_ variable ending in _${key.slice(0, -3).toUpperCase()}"`
-        : '';
+      const required = ['label', 'urlEnv', 'userEnv', 'passwordEnv', 'table', 'bucketEnv', 'regionEnv'].includes(key);
+      let pattern = '';
+      if (key.endsWith('Env')) {
+        const suffix = key.slice(0, -3).toUpperCase();
+        pattern =
+          store.kind === 'postgres'
+            ? ` pattern="FACTORY_[A-Z0-9_]+_${suffix}" title="Use a FACTORY_ variable ending in _${suffix}"`
+            : ' pattern="[A-Z][A-Z0-9_]*" title="Enter an environment variable name"';
+      }
       return `<label class="field">${esc(label)}<input${required ? ' required' : ''}${pattern} name="store:${esc(store.id)}:${key}" value="${esc(store[key] || '')}"${readonly ? ' readonly' : ''} /></label>`;
-    }
-    function connectionUsage(id) {
-      const registry = data.storeRegistry;
-      const current = registry.profiles.find((p) => p.id === registry.profileDefault);
-      const labels = [];
-      if (current?.issueStore === id) labels.push('issues');
-      if (current?.artifactStore === id) labels.push('artifacts');
-      if (registry.coordination === id) labels.push('issue coordination');
-      if (registry.artifacts === id) labels.push('coordination files');
-      return labels.length ? 'Default for ' + labels.join(', ') : 'Not a default';
     }
     function configuredStore(store) {
       const fields = {
@@ -414,36 +448,54 @@
           ['region', 'Region'],
         ],
         s3: [
-          ['bucket', 'Bucket name'],
-          ['region', 'AWS region'],
+          store.bucket ? ['bucket', 'Bucket name'] : ['bucketEnv', 'Bucket name variable'],
+          store.region ? ['region', 'AWS region'] : ['regionEnv', 'AWS region variable'],
           ['prefix', 'Prefix (optional)'],
         ],
         git: [
           ['remote', 'Remote'],
-          ['branch', 'Queue branch'],
+          ['branch', 'Storage branch'],
         ],
         files: [],
       }[store.kind];
-      const diskUsage =
-        store.kind === 'postgres' && !store.unsaved
-          ? `<section data-store-usage><h4>Disk usage</h4><button type="button" class="small-button" data-store-usage-refresh="${esc(store.id)}">Refresh</button><p data-store-usage-status role="status"></p><ul data-store-usage-tables></ul></section>`
-          : '';
-      const details = [store.bucket, store.table, store.branch, store.urlEnv].find(Boolean);
-      const summary = store.unsaved ? 'New connection' : connectionUsage(store.id);
-      const body = `<fieldset data-store-check><legend>${esc(store.label)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${store.unsaved ? '<p>Save before testing this connection.</p>' : store.kind === 'postgres' ? postgresTools(store) : store.references?.length ? references(store) : ''}<button type="button" class="small-button" data-store-test="${esc(store.id)}"${store.unsaved ? ' disabled' : ''}>Test connection</button><p data-store-result="${esc(store.id)}" role="status"></p>${diskUsage}</fieldset>`;
+      const connectionCheck = store.kind === 'postgres' ? postgresConnectionCheck(store) : storeConnectionCheck(store);
+      const controls = store.unsaved ? draftConnectionCheck(store) : connectionCheck;
+      const remove = store.kind === 'files' ? '' : removeConnectionButton(store);
+      const body = `<fieldset data-store-check><legend>${esc(store.label)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${controls}${store.unsaved ? remove : ''}</fieldset>`;
       if (store.unsaved || store.kind === 'files') return body;
-      return `<details data-saved-connection><summary>${esc(store.label)}<small data-connection-summary>${esc([details, summary].filter(Boolean).join(' · '))}</small></summary>${body}</details>`;
+      return `<div data-connection-row><details data-saved-connection><summary>${esc(store.label)}</summary>${body}</details>${remove}</div>`;
     }
-    function postgresTools(store) {
-      const refs = new Map((store.references || []).map((ref) => [ref.name, ref]));
-      const variables = [store.urlEnv, store.userEnv, store.passwordEnv]
-        .filter(Boolean)
-        .map((name) => {
-          const ref = refs.get(name);
-          return `<li><span aria-hidden="true">${ref?.available ? '✅' : '❌'}</span> <code>${esc(name)}</code> · ${ref?.available ? 'Available' : 'Missing'}${source(ref?.source || 'Project environment')}</li>`;
-        })
-        .join('');
-      return `<section data-postgres-setup data-postgres-store="${esc(store.id)}"><h4>${esc(store.label)}</h4><ul data-postgres-env-checklist>${variables}</ul><button type="button" class="small-button" data-postgres-server-test="${esc(store.id)}">Test server connection</button><p data-postgres-server-result role="status"></p><button type="button" class="small-button" data-postgres-create="${esc(store.id)}"${verifiedPostgresStores.has(store.id) ? '' : ' disabled'}>Create database and prepare Coordination</button><p data-postgres-create-result role="status">${esc(postgresSetupMessages.get(store.id) || '')}</p>${preparedPostgresStores.has(store.id) ? `<button type="button" class="small-button" data-postgres-use-coordination="${esc(store.id)}">Use as Coordination store</button>` : ''}</section>`;
+    function draftConnectionCheck(store) {
+      if (store.kind === 'files') return '';
+      return `<button type="button" class="small-button" data-test-draft-connection="${esc(store.id)}">Test connection</button><p data-store-result role="status"></p>`;
+    }
+    function removeConnectionButton(store) {
+      return `<button type="button" data-remove-connection="${esc(store.id)}" aria-label="Remove ${esc(store.label)}">×</button>`;
+    }
+    function storeConnectionCheck(store) {
+      const id = esc(store.id);
+      return `${store.references?.length ? references(store) : ''}<button type="button" class="small-button" data-store-test="${id}">Test connection</button>${store.kind === 's3' ? `<button type="button" class="small-button" data-browse-artifact-store="${id}">Browse stored artifacts</button>` : ''}<p data-store-result="${id}" role="status"></p>`;
+    }
+    function postgresConnectionCheck(store) {
+      return `<section data-postgres-setup>${store.references?.length ? references(store) : ''}${postgresTestButton(store)}</section>`;
+    }
+    function postgresTestButton(store) {
+      return `<button type="button" class="small-button" data-postgres-server-test="${esc(store.id)}">Test connection</button><p data-postgres-server-result role="status"></p>`;
+    }
+    function postgresDatabaseTools(store) {
+      const id = esc(store.id);
+      return `<details data-saved-connection><summary>${esc(store.label)}</summary>
+        <fieldset data-postgres-setup data-postgres-store="${id}"><legend>${esc(store.label)}</legend>
+        ${postgresTestButton(store)}
+        <button type="button" class="small-button" data-postgres-create="${id}"${verifiedPostgresStores.has(store.id) ? '' : ' disabled'}>Create database and prepare Coordination</button>
+        <p data-postgres-create-result role="status">${esc(postgresSetupMessages.get(store.id) || '')}</p>
+        <section data-store-usage><h4>Disk usage</h4><button type="button" class="small-button" data-store-usage-refresh="${id}">Refresh</button><p data-store-usage-status role="status"></p><ul data-store-usage-tables></ul></section>
+        </fieldset></details>`;
+    }
+    function renderPostgresMaintenance() {
+      const stores = data.storeRegistry.stores.filter((store) => store.kind === 'postgres');
+      if (!stores.length) return '';
+      return `<details data-postgres-maintenance><summary>Postgres database setup and disk usage</summary>${stores.map(postgresDatabaseTools).join('')}</details>`;
     }
     function storeOptions(role, selected, retired = false) {
       const registry = data.storeRegistry;
@@ -500,28 +552,32 @@
       const registry = data.storeRegistry;
       const current = registry.profiles.find((p) => p.id === registry.profileDefault);
       if (!current) return '<p>Storage settings unavailable. Check your connections.</p>';
+      const bucket = registry.stores.find((store) => store.id === current.artifactStore && store.kind === 's3');
       const profiles = registry.profiles
         .filter((p) => !p.retired)
         .map((p) => `<option value="${esc(p.id)}"${current === p ? ' selected' : ''}>${esc(p.label)}</option>`)
         .join('');
-      return `<h3>Where data is saved</h3>
-        ${
-          registry.mode === 'local'
-            ? '<p>Factory uses local files. Switching to shared services requires a separate migration.</p>'
-            : '<p>Set up connections first. Each list shows only the connections that work here.</p>'
-        }<div data-storage-links>${Object.entries(connections)
-          .map(([id, [, label]]) => connectionLink(id, label))
-          .join('')}</div>
+      return `${settingsTabs(storageTabs, 'Data Storage')}
         <form data-settings-form data-store-settings>
-        <div data-storage-choices>${pair(current)}
-        ${roleChoice('coordination', 'Issue coordination<small>Work queue, locks and worker assignments</small>', pendingCoordinationStoreId || registry.coordination)}</div>
-        <p>Issue and artifact choices apply to new issues using the default profile. Folders can override it. Existing issues stay where they are.</p>
-        <p>Changing coordination moves shared data and requires idle workers.</p>
-        <details data-storage-advanced><summary>Advanced · Profiles and coordination files</summary>
-        <p>Large coordination records and operation receipts can use a separate connection. Changing it requires a transfer.</p>
+        <section data-storage-choices${hiddenOnOtherPage('storage')}>
+        ${connectionChoice(current, 'issue', 'Issue storage', 'Default for new issue records')}
+        ${manageStorageConnection('profile:' + current.id + ':issueStore')}
+        </section>
+        <section data-storage-choices${hiddenOnOtherPage('storage-artifacts')}>
+        ${connectionChoice(current, 'artifact', 'Artifact storage', 'Default for new issue artifacts')}
+        <div data-storage-links>${manageStorageConnection('profile:' + current.id + ':artifactStore')}
+        ${connectionLink('asset-storage', 'Browse stored artifacts', bucket?.id)}</div>
+        </section>
+        <section data-storage-choices${hiddenOnOtherPage('storage-coordination')}>
+        ${roleChoice('coordination', 'Issue coordination<small>Work queue, locks and worker assignments</small>', registry.coordination)}
+        ${manageStorageConnection('role:coordination')}
         ${roleChoice('artifact', 'Coordination files', registry.artifacts)}
+        ${manageStorageConnection('role:artifacts')}
+        <p>Changing coordination moves shared data and requires idle workers.</p>
+        </section>
+        <details data-storage-advanced${hiddenOnOtherPage('storage')}><summary>Advanced · Storage profiles</summary>
         <label class="field">Default profile<select name="profileDefault" required>${profiles}</select></label>
-        <p>A profile pairs issue and artifact storage. Edit the default pair above. Assign other profiles under Issues.</p>
+        <p>A profile pairs issue and artifact storage. Assign other profiles under Issues.</p>
         ${registry.profiles.map(configuredProfile).join('')}<button type="button" class="small-button" data-profile-add>Add profile</button>
         ${
           registry.mode === 'local'
@@ -532,6 +588,19 @@
             : ''
         }
         </details>${saveButton}</form>${recovery(registry)}`;
+    }
+    function manageStorageConnection(field) {
+      if (data.storeRegistry.mode === 'local') return '';
+      return `<button type="button" class="small-button" data-manage-storage-connection="${esc(field)}">Manage connection</button>`;
+    }
+    function openStorageConnection(button) {
+      const id = form().elements[button.dataset.manageStorageConnection].value;
+      const store = data.storeRegistry.stores.find((store) => store.id === id);
+      const entry = Object.entries(connections).find(([, [kind]]) => kind === store?.kind);
+      if (entry) select(entry[0]);
+    }
+    function hiddenOnOtherPage(target) {
+      return target === page ? '' : ' hidden';
     }
     function pendingDeletions(registry) {
       return (registry.pendingDeletions || [])
@@ -665,18 +734,6 @@
     }
     async function saveConnections(fields) {
       await saveStoreConfiguration(fields);
-      if (page !== 'git-storage' || data.storage?.provider !== 'github') return data;
-      const changes = Object.fromEntries(
-        data.storage.editableFields
-          .filter((key) => Object.hasOwn(fields, key) && fields[key] !== String(data.storage.configuration[key]))
-          .map((key) => [key, fields[key] === 'true'])
-      );
-      if (Object.keys(changes).length)
-        data.storage = await post('/api/project-settings', {
-          action: 'save-storage',
-          revision: data.storage.revision,
-          changes,
-        });
       return data;
     }
     function confirmTransfer(fields) {
@@ -721,8 +778,69 @@
           throw Error('The transfer is still pending. Check Transfer history and recovery before continuing.');
         issueStoreUI.finishMigration(confirmed, input);
       }
-      pendingCoordinationStoreId = '';
       return data;
+    }
+    function connectionDraft(id) {
+      const { unsaved: _unsaved, ...draft } = data.storeRegistry.stores.find((store) => store.id === id);
+      const prefix = 'store:' + id + ':';
+      for (const [name, value] of Object.entries(values())) {
+        if (!name.startsWith(prefix)) continue;
+        const key = name.slice(prefix.length);
+        if (value.trim()) draft[key] = value.trim();
+        else delete draft[key];
+      }
+      return draft;
+    }
+    async function testDraftConnection(button) {
+      const row = button.closest('fieldset');
+      for (const input of row.querySelectorAll('input')) if (!input.reportValidity()) return;
+      const output = row.querySelector('[data-store-result]');
+      button.disabled = true;
+      output.textContent = 'Testing connection…';
+      try {
+        const result = await post('/api/issue-store-action', {
+          action: 'test-draft-connection',
+          draft: connectionDraft(button.dataset.testDraftConnection),
+        });
+        output.textContent = result.message;
+      } catch (failure) {
+        output.textContent = failure.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    function removeConnection(button) {
+      const id = button.dataset.removeConnection;
+      const registry = data.storeRegistry;
+      if (registry.stores.some((store) => store.id === id && store.unsaved)) {
+        const original = baseline;
+        retainStoreFields(values());
+        registry.stores = registry.stores.filter((store) => store.id !== id);
+        render();
+        baseline = original;
+        return;
+      }
+      leave(() => void removeSavedConnection(id));
+    }
+    async function removeSavedConnection(storeId) {
+      busy = true;
+      view.inert = true;
+      showError();
+      try {
+        data.storeRegistry = await post('/api/issue-store-action', {
+          action: 'remove-connection',
+          storeId,
+          revision: data.storeRegistry.revision,
+        });
+        savedStoreConfiguration = JSON.stringify(storeConfiguration(data.storeRegistry));
+        render();
+        changed?.();
+      } catch (failure) {
+        showError(failure.message);
+      } finally {
+        busy = false;
+        view.inert = false;
+      }
     }
     function storeToTest(button) {
       const role = button.dataset.storeTestRole;
@@ -754,7 +872,7 @@
       const status = section.querySelector('[data-postgres-server-result]');
       const create = section.querySelector('[data-postgres-create]');
       button.disabled = true;
-      create.disabled = true;
+      if (create) create.disabled = true;
       status.textContent = 'Testing Postgres server connection…';
       try {
         const result = await post('/api/issue-store-action', {
@@ -762,7 +880,7 @@
           storeId,
         });
         verifiedPostgresStores.add(storeId);
-        create.disabled = false;
+        if (create) create.disabled = false;
         status.textContent = result.exists
           ? `Server connection verified; database ${result.database} already exists.`
           : `Server connection verified; database ${result.database} can be created.`;
@@ -785,12 +903,12 @@
           action: 'create-postgres-database',
           storeId,
         });
-        preparedPostgresStores.add(storeId);
         postgresSetupMessages.set(
           storeId,
-          `${result.created ? 'Database created' : 'Database already existed'}: ${result.database}. Choose Use as Coordination store to review and save the checked migration.`
+          `${result.created ? 'Database created' : 'Database already existed'}: ${result.database}. Select this connection under Issue coordination when you are ready to move coordination data.`
         );
         render();
+        content.querySelector('[data-postgres-maintenance]').open = true;
         content
           .querySelector('[data-postgres-store="' + storeId + '"]')
           ?.closest('details')
@@ -929,45 +1047,23 @@
         button.disabled = false;
       }
     }
-    function gitRules() {
-      const storage = data.storage;
-      if (storage?.provider !== 'github') return '';
-      const labels = {
-        sharedIssueQueueDirect: 'Publish directly to the queue branch',
-        sharedIssueQueueReviewRequired: 'Require review before publishing',
-      };
-      const fields = storage.editableFields
-        .map(
-          (key) =>
-            `<label class="field">${esc(labels[key] || key)}<select name="${esc(key)}"><option value="true"${storage.configuration[key] ? ' selected' : ''}>Enabled</option><option value="false"${storage.configuration[key] ? '' : ' selected'}>Disabled</option></select></label>`
-        )
-        .join('');
-      return `<details><summary>Git queue publishing rules</summary>
-      <p>These rules control how Factory shares issue updates on ${esc(storage.configuration.branch || 'the queue branch')}. They do not move issues. Restart Factory after changing them.</p>
-      ${fields}${source(storage.source)}</details>`;
-    }
-    function renderConnections() {
-      const registry = data.storeRegistry;
-      const [kind, title, noun, description] = connections[page];
-      const stores = registry.stores.filter((s) => s.kind === kind);
-      const add =
-        registry.mode === 'local'
-          ? '<p>This Factory uses local files. Moving to shared storage requires a separate migration.</p>'
-          : '';
-      return `<p>${description}</p>
-        <form data-settings-form data-storage-connections>
-        <div data-storage-links>${add}<button type="button" class="small-button" data-store-add>Add ${noun}</button>${connectionLink('storage', 'Choose where data is saved')}</div>
-        ${stores.length ? '<p>Adding a connection does not move data. To change a saved connection, add another one and select it in Storage.</p>' : '<p>No ' + title + ' connections yet.</p>'}
+    function renderNamedConnections() {
+      const [kind, , noun] = connections[page];
+      const stores = data.storeRegistry.stores.filter((store) => store.kind === kind);
+      return `<form data-settings-form data-storage-connections>
+        <button type="button" class="small-button" data-store-add><span aria-hidden="true">+</span> Add ${noun}</button>
         ${stores.map(configuredStore).join('')}
-        ${kind === 'git' ? gitRules() : ''}
-        ${stores.length || (kind === 'git' && data.storage?.editableFields.length) ? saveButton : ''}</form>
-        ${kind === 's3' ? connectionLink('asset-storage', 'Browse stored artifacts') : ''}`;
+        ${stores.length ? saveButton : ''}</form>`;
+    }
+    function renderDataConnections() {
+      return settingsTabs(connectionTabs, 'Data Connections') + renderNamedConnections();
     }
     function renderStorage() {
       const status = data.storage;
       const test = status?.provider === 'github' ? 'Test Git queue access' : 'Test local file access';
       return (
         renderStoreSettings() +
+        (page === 'storage-coordination' ? renderPostgresMaintenance() : '') +
         `<p>${esc(status?.provider === 'github' && status?.configuration.branch ? 'Git queue branch · ' + status.configuration.branch : status?.status)}</p><button class="small-button" type="button" data-settings-action="test-storage">${test}</button><p data-connection-result role="status"></p>`
       );
     }
@@ -1052,15 +1148,15 @@
     const renderers = {
       setup: () => guide.render(data),
       general: renderGeneral,
-      providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
-      ...Object.fromEntries(Object.keys(connections).map((id) => [id, renderConnections])),
+      providers: () => window.factoryProviderSettings.render(data, esc, saveButton, providerTab),
+      ...Object.fromEntries(connectionTabs.map(([id]) => [id, renderDataConnections])),
+      'git-storage': renderNamedConnections,
       issues: renderIssues,
-      'run-capacity': () =>
-        `<form data-settings-form><label class="field">Simultaneous issue runs<input type="number" min="1" step="1" name="limit" value="${esc(data.runCapacity.limit)}"></label><p>Leave blank for no limit. This limit applies across runners using this project’s Coordination store.</p>${saveButton}</form>`,
       app: renderApp,
       lifecycle: renderLifecycle,
       git: renderGit,
-      storage: renderStorage,
+      github: renderGitHub,
+      ...Object.fromEntries(storageTabs.map(([id]) => [id, renderStorage])),
       'asset-storage': () => '',
       skills: renderSkills,
       prompts: renderPrompts,
@@ -1083,13 +1179,17 @@
     }
     function render() {
       navigation();
-      document.getElementById('settings-page-title').textContent = pages.find(([id]) => id === page)[1];
+      const section = sectionPage();
+      document.getElementById('settings-page-title').textContent = pageLabels.get(page) ?? pageLabels.get(section);
       content.innerHTML = renderers[page]();
       clearTimeout(loginTimer);
       if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);
       if (page === 'asset-storage') {
-        window.renderProjectAssetStorage(content, data, esc);
-        content.insertAdjacentHTML('afterbegin', connectionLink('s3', 'Manage S3 buckets'));
+        const selected =
+          new URLSearchParams(location.search).get('artifactStore') ||
+          (data.stores.length === 1 ? data.stores[0].id : null);
+        window.renderProjectAssetStorage(content, data, esc, selected);
+        updateAssetTitle(content.querySelector('select[name="store"]')?.value);
       }
       window.factoryAgentOptions(content);
       baseline = snapshot();
@@ -1106,6 +1206,12 @@
             { once: true }
           );
       }
+    }
+    function updateAssetTitle(id) {
+      const bucket = data.stores.find((store) => store.id === id);
+      document.getElementById('settings-page-title').textContent = bucket
+        ? 'Bucket: ' + bucket.label
+        : 'Artifact Storage';
     }
     async function readAssetInventory(ticket, status) {
       const endpoint = '/api/project-asset-storage?status';
@@ -1130,7 +1236,7 @@
     }
     async function loadAssetStorage(ticket) {
       document.getElementById('settings-page-title').textContent = 'Artifact Storage';
-      content.innerHTML = connectionLink('s3', 'Manage S3 buckets') + '<p role="status">Listing artifacts in S3…</p>';
+      content.innerHTML = '<p role="status">Listing artifacts in S3…</p>';
       try {
         const inventory = await readAssetInventory(ticket, content.lastElementChild);
         if (ticket !== sequence) return;
@@ -1140,14 +1246,22 @@
         if (ticket !== sequence) return;
         showError(failure.message);
         content.innerHTML =
-          connectionLink('s3', 'Manage S3 buckets') +
           '<button type="button" class="small-button" data-asset-storage-retry>Retry inventory</button>';
       }
     }
     async function readSettings(value, path, ticket) {
+      if (value === 'general') {
+        const [general, capacity] = await Promise.all([
+          request(path),
+          request('/api/project-run-capacity').catch((failure) => ({ runCapacityError: failure.message })),
+        ]);
+        return { ...general, ...capacity };
+      }
       const result = await request(path);
-      if (ticket === sequence && (value === 'storage' || Object.hasOwn(connections, value))) {
-        const registry = await request('/api/issue-stores');
+      if (ticket === sequence && (storagePages.has(value) || Object.hasOwn(connections, value))) {
+        const registry = await request(
+          storagePages.has(value) ? '/api/issue-stores' : '/api/issue-stores?view=configuration'
+        );
         if (ticket === sequence) {
           result.storeRegistry = registry;
           savedStoreConfiguration = JSON.stringify(storeConfiguration(registry));
@@ -1193,11 +1307,9 @@
       if (!preserveScroll) content.textContent = 'Loading settings…';
       baseline = snapshot();
       navigation();
-      pendingCoordinationStoreId = value === 'storage' ? pendingCoordinationStoreId : '';
       if (value === 'asset-storage') return loadAssetStorage(ticket);
       const endpoints = {
         providers: '/api/ai-providers',
-        'run-capacity': '/api/project-run-capacity',
         app: '/api/project-app',
         issues: '/api/folder-settings?project=true',
         prompts: '/api/project-preferences',
@@ -1224,13 +1336,7 @@
     function notifySaved() {
       changed?.();
       window.dispatchEvent(new Event('factory-provider-settings-saved'));
-      content
-        .querySelector('[data-settings-status]')
-        ?.replaceChildren(
-          page === 'git-storage' && data.storage?.restartRequired
-            ? 'Saved. Restart Factory after changing Git publishing rules.'
-            : 'Saved'
-        );
+      content.querySelector('[data-settings-status]')?.replaceChildren('Saved');
     }
     function renderSavedSettings() {
       resetPrompts.clear();
@@ -1243,13 +1349,48 @@
     }
     function save() {
       if (busy || !form()) return false;
-      if (!dirty() && page !== 'git') {
+      if (!dirty() && page !== 'github') {
         notifySaved();
         return true;
       }
-      if ((page === 'storage' || Object.hasOwn(connections, page)) && !form().reportValidity()) return false;
-      if (page === 'storage' && !confirmTransfer(values())) return false;
+      if (
+        (page === 'general' || storagePages.has(page) || Object.hasOwn(connections, page)) &&
+        !form().reportValidity()
+      )
+        return false;
+      if (storagePages.has(page) && !confirmTransfer(values())) return false;
       return persistDraft();
+    }
+    function savedGeneralFields() {
+      return {
+        ...(data.autoRestart && { autoRestart: 'on' }),
+        ...(data.updateSupported !== false && data.update && { update: 'on' }),
+        ...(data.runCapacity && { limit: String(data.runCapacity.limit ?? '') }),
+      };
+    }
+    async function saveGeneral(fields) {
+      const saved = savedGeneralFields();
+      if (fields.limit !== saved.limit) {
+        Object.assign(
+          data,
+          await post('/api/project-settings', {
+            action: 'save-run-capacity',
+            limit: fields.limit === '' ? null : Number(fields.limit),
+          })
+        );
+        baseline = JSON.stringify([savedGeneralFields(), []]);
+      }
+      if (fields.autoRestart !== saved.autoRestart || fields.update !== saved.update) {
+        Object.assign(
+          data,
+          await post('/api/project-settings', {
+            action: 'save-auto-restart',
+            autoRestart: fields.autoRestart === 'on',
+            ...(data.updateSupported !== false && { update: fields.update === 'on' }),
+          })
+        );
+      }
+      return data;
     }
     async function persistDraft() {
       busy = true;
@@ -1259,12 +1400,7 @@
       try {
         const fields = values();
         const saves = {
-          general: () =>
-            post('/api/project-settings', {
-              action: 'save-auto-restart',
-              autoRestart: fields.autoRestart === 'on',
-              ...(data.updateSupported !== false && { update: fields.update === 'on' }),
-            }),
+          general: () => saveGeneral(fields),
           providers: () => post('/api/ai-providers', window.factoryProviderSettings.input(data, fields)),
           app: () => post('/api/project-app', { action: 'save', revision: data.revision, settings: fields }),
           issues: () =>
@@ -1286,18 +1422,13 @@
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
           'merge-repairs': () => post('/api/project-preferences', { revision: data.revision, mergeRepairs: fields }),
           ...Object.fromEntries(Object.keys(connections).map((id) => [id, () => saveConnections(fields)])),
-          storage: () => saveStoreSettings(fields),
-          git: () =>
+          ...Object.fromEntries(storageTabs.map(([id]) => [id, () => saveStoreSettings(fields)])),
+          github: () =>
             post('/api/project-settings', {
               action: 'save-git',
               revision: data.git.revision,
               provider: data.git.provider,
               ...fields,
-            }),
-          'run-capacity': () =>
-            post('/api/project-settings', {
-              action: 'save-run-capacity',
-              limit: fields.limit === '' ? null : Number(fields.limit),
             }),
         };
         data = await saves[page]();
@@ -1322,9 +1453,9 @@
       if (!unsaved.open) unsaved.showModal();
     }
     function closeView() {
-      pendingCoordinationStoreId = '';
       sequence++;
       view.hidden = true;
+      document.body.removeAttribute('data-settings-open');
       workspace.hidden = false;
       visibilityChanged(null);
       header.inert = false;
@@ -1334,22 +1465,33 @@
     function close() {
       leave(closeView);
     }
-    function select(value) {
+    function select(value, artifactStore) {
+      const selected = value === 'data-connections' ? 'postgres' : value;
       leave(() => {
-        updateUrl(value);
-        void load(value);
+        updateUrl(selected, artifactStore);
+        void load(selected);
       });
     }
+    function requestedSettingsPage() {
+      const { searchParams } = new URL(location.href);
+      const requested = searchParams.get('settings');
+      if (requested !== 'data-connections') return requested;
+      const connection = searchParams.get('connection');
+      return connectionPages.has(connection) ? connection : 'postgres';
+    }
     function open(value = 'general') {
-      const selected = Object.hasOwn(renderers, value) ? value : 'general';
-      if (!view.hidden) return select(selected);
+      const selected = Object.hasOwn(renderers, value) ? value : value === 'data-connections' ? 'postgres' : 'general';
+      const artifactStore =
+        selected === 'asset-storage' ? new URLSearchParams(location.search).get('artifactStore') : null;
+      if (!view.hidden) return select(selected, artifactStore);
       returnFocus = document.activeElement;
       view.hidden = false;
+      document.body.setAttribute('data-settings-open', '');
       workspace.hidden = true;
       visibilityChanged(view);
       header.inert = true;
       view.querySelector('[data-settings-close]').focus();
-      updateUrl(selected);
+      updateUrl(selected, artifactStore);
       void load(selected);
     }
     content.addEventListener('submit', (event) => {
@@ -1358,6 +1500,7 @@
       void save();
     });
     content.addEventListener('change', (event) => {
+      if (page === 'asset-storage' && event.target.name === 'store') updateAssetTitle(event.target.value);
       if (event.target.name === 'profileDefault') refreshProfiles();
       if (event.target.matches('[data-provider-enabled]')) void toggleProvider(event.target);
     });
@@ -1432,10 +1575,18 @@
             .focus({ preventScroll: true });
         },
       ],
+      [
+        '[data-provider-tab]',
+        (button) => {
+          providerTab = button.dataset.providerTab;
+          window.factoryProviderSettings.selectTab(content, providerTab);
+        },
+      ],
       ['[data-provider-copy]', copyProviderCommand],
       ['[data-provider-action]', (button) => leave(() => void providerAction(button))],
-      ['[data-settings-page]', (button) => select(button.dataset.settingsPage)],
+      ['[data-settings-page]', (button) => select(button.dataset.settingsPage, button.dataset.artifactStore)],
       ['[data-settings-close]', close],
+      ['[data-browse-artifact-store]', (button) => select('asset-storage', button.dataset.browseArtifactStore)],
       ['[data-asset-storage-retry]', () => load('asset-storage')],
       ['[data-restore-prompt]', restorePrompt],
       ['[data-restore-hotkeys]', restoreHotkeys],
@@ -1444,17 +1595,13 @@
       ['[data-settings-initialize]', initialize],
       ['[data-settings-create]', createDefaults],
       ['[data-store-add]', addStore],
+      ['[data-manage-storage-connection]', openStorageConnection],
+      ['[data-test-draft-connection]', testDraftConnection],
+      ['[data-remove-connection]', removeConnection],
       ['[data-profile-add]', addProfile],
       ['[data-store-test], [data-store-test-role]', testStore],
       ['[data-postgres-server-test]', testPostgresServer],
       ['[data-postgres-create]', createPostgresDatabase],
-      [
-        '[data-postgres-use-coordination]',
-        (button) => {
-          pendingCoordinationStoreId = button.dataset.postgresUseCoordination;
-          select('storage');
-        },
-      ],
       ['[data-store-usage-refresh]', refreshDiskUsage],
       ['[data-store-discover]', discoverStorageMoves],
       ['[data-store-resume-move]', (button) => leave(() => void resumeStorageMove(button))],
@@ -1611,7 +1758,7 @@
       }
     });
     window.addEventListener('popstate', () => {
-      const requested = new URL(location.href).searchParams.get('settings');
+      const requested = requestedSettingsPage();
       if (view.hidden) {
         if (requested) open(requested);
         return;
@@ -1620,7 +1767,7 @@
       if (requested) select(requested);
       else close();
     });
-    const requested = new URL(location.href).searchParams.get('settings');
+    const requested = requestedSettingsPage();
     if (requested) open(requested);
     function returnToWorkspace(action) {
       if (view.hidden) return action();

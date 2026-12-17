@@ -9,6 +9,7 @@ import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue
 
 const identity = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
 const envName = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
+const s3EnvironmentKeys = ['FACTORY_ARTIFACTS_BUCKET', 'FACTORY_ARTIFACTS_BUCKET_REGION'];
 function postgresEnvName(suffix, defaultName) {
   return z
     .string()
@@ -322,8 +323,9 @@ function connectionIdentity({ label: _label, ...fields }) {
   return JSON.stringify(fields);
 }
 
-function requireUnchangedDestinations(current, next) {
+function requireUnchangedDestinations(current, next, removedStoreId) {
   for (const store of current.stores) {
+    if (store.id === removedStoreId) continue;
     const destination = next.stores.find(({ id }) => id === store.id);
     requireThat(
       destination && connectionIdentity(store) === connectionIdentity(destination),
@@ -340,14 +342,14 @@ function requireRetainedProfiles(current, next) {
     );
 }
 
-export function writeStoreConfig(root, value, { expectedRevision, allowRoleChange = false } = {}) {
+export function writeStoreConfig(root, value, { expectedRevision, allowRoleChange = false, removedStoreId } = {}) {
   const current = readStoreConfig(root, { persistIdentity: true });
   requireThat(expectedRevision === current.revision, 'The store configuration changed. Refresh before saving.');
   const next = normalizeRegistry(value);
   const path = registryPath(root);
   requireProjectMode(path, current, next);
   requireProjectSelections(current, next, allowRoleChange);
-  requireUnchangedDestinations(current, next);
+  requireUnchangedDestinations(current, next, removedStoreId);
   requireRetainedProfiles(current, next);
   mkdirSync(dirname(path), { recursive: true });
   const temporary = path + '.' + randomUUID() + '.tmp';
@@ -390,6 +392,11 @@ export function safeStoreView(root) {
   const env = storeEnvironment(root);
   return {
     ...config,
+    s3Environment: s3EnvironmentKeys.map((name) => ({
+      name,
+      available: Boolean(env[name]),
+      source: 'Project environment',
+    })),
     stores: config.stores.map((store) => ({
       ...store,
       references: ['urlEnv', 'userEnv', 'passwordEnv', 'bucketEnv', 'regionEnv']
@@ -397,4 +404,10 @@ export function safeStoreView(root) {
         .map((key) => ({ name: store[key], available: Boolean(env[store[key]]), source: 'Project environment' })),
     })),
   };
+}
+
+export function validateDraftConnection(config, draft) {
+  const { revision: _revision, ...registry } = config;
+  const next = normalizeRegistry({ ...registry, stores: [...registry.stores, draft] });
+  return next.stores.at(-1);
 }

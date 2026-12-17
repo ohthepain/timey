@@ -342,7 +342,7 @@ async function checkQueueRemoval(page, service) {
 }
 
 async function setFixtureRunCapacity(page) {
-  await page.goto('/?settings=run-capacity');
+  await page.goto('/?settings=general');
   const settings = page.locator('#project-settings-view');
   await settings.getByRole('spinbutton', { name: 'Simultaneous issue runs' }).fill('1');
   await settings.getByRole('button', { name: 'Save', exact: true }).click();

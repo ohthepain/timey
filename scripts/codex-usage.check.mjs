@@ -58,6 +58,10 @@ test('standalone settings round-trip credit consent and default to a 5 percent p
   assert.equal(box.checked, false);
   assert.equal(container.querySelector('[name="disable:codex"]').value, '5');
   box.checked = true;
+  settings.selectTab(container, 'google');
+  assert.equal(container.querySelector('[data-provider="codex"]').hidden, true);
+  assert.equal(container.querySelector('[data-provider="google"]').hidden, false);
+  assert.equal(container.querySelector('[data-provider-tab="google"]').getAttribute('aria-current'), 'page');
   const fields = Object.fromEntries(new window.FormData(container.querySelector('form')));
   const saved = saveProviderSettings(root, settings.input(data, fields));
   assert.equal(saved.providers.find((p) => p.id === 'codex').allowCredits, true);

@@ -10,13 +10,19 @@
     references: (a, b) => a.references.length - b.references.length,
   };
 
-  window.renderProjectAssetStorage = (container, { assets, stores, unavailableReferenceSources }, esc) => {
+  window.renderProjectAssetStorage = (
+    container,
+    { assets, stores, unavailableReferenceSources },
+    esc,
+    selectedStore
+  ) => {
     if (!stores.length) {
       container.textContent = 'No S3 Artifact stores are configured for this project.';
       return;
     }
     const unavailable = stores.filter((store) => !store.available);
-    const option = (value, label = value) => `<option value="${esc(value)}">${esc(label)}</option>`;
+    const option = (value, label = value, selected = false) =>
+      `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
     const types = [...new Set(assets.map((asset) => asset.mediaType))].sort();
     const storeNames = new Map(stores.map(({ id, label }) => [id, label]));
     container.innerHTML = `
@@ -26,7 +32,7 @@
       ${unavailable.length ? `<p role="status">Stores unavailable: ${unavailable.map(({ label }) => esc(label)).join(', ')}.</p>` : ''}
       <div data-asset-filters>
         <label>Asset type <select name="type">${option('', 'All types')}${types.map((type) => option(type)).join('')}</select></label>
-        <label>Store <select name="store">${option('', 'All stores')}${stores.map(({ id, label }) => option(id, label)).join('')}</select></label>
+        <label>Store <select name="store">${option('', 'All stores')}${stores.map(({ id, label }) => option(id, label, id === selectedStore)).join('')}</select></label>
         <label>Recorded references <select name="references">
           <option value="">All assets</option><option value="found">References found</option><option value="zero">No recorded references</option>
         </select></label>
