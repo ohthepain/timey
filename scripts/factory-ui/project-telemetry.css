@@ -38,7 +38,7 @@
 .telemetry-table,
 .telemetry-triage > section {
   padding: 0.75rem;
-  border: 1px solid var(--line, #424242);
+  border: 1px solid var(--line, light-dark(#d0d0d0, #424242));
   border-radius: 0.5rem;
 }
 .telemetry-card canvas {
@@ -53,7 +53,7 @@
 .telemetry-card [data-unit] {
   display: block;
   margin-top: 0.5rem;
-  color: var(--muted, #c0c0c0);
+  color: var(--muted, light-dark(#373737, #c0c0c0));
 }
 .telemetry-legend,
 .telemetry-triage ul {
@@ -81,7 +81,7 @@
   padding: 0.5rem;
 }
 .telemetry-table tr {
-  border-top: 1px solid var(--line, #424242);
+  border-top: 1px solid var(--line, light-dark(#d0d0d0, #424242));
 }
 .project-telemetry details,
 .project-telemetry [data-view] {
@@ -92,6 +92,6 @@
 }
 .project-telemetry dialog {
   color: inherit;
-  background: #222;
+  background: light-dark(#f3f3f3, #222);
   max-width: min(44rem, 90vw);
 }

@@ -364,12 +364,15 @@
     function renderIssues() {
       if (data.kind === 'plain')
         return '<p>No project folder.md exists yet.</p><button type="button" data-settings-create>Create project defaults</button>';
-      return `<p>Project defaults are inherited by folders and issues unless overridden.</p><form data-settings-form><div class="folder-settings-fields">${data.fields
-        .filter(({ key }) =>
-          ['storage_profile', 'branch', 'skill', 'model', 'effort', 'selection_strategy'].includes(key)
-        )
-        .map((field) => window.factorySettingField(field, data.settings[field.key], 'settings'))
-        .join('')}</div>${source(data.path || 'folder.md')}${saveButton}</form>`;
+      const fields = (keys) =>
+        data.fields
+          .filter(({ key }) => keys.includes(key))
+          .map((field) => window.factorySettingField(field, data.settings[field.key], 'settings'))
+          .join('');
+      return `<p>Project defaults are inherited by folders and issues unless overridden.</p><form data-settings-form>
+        <section><h3>Issue Defaults</h3><div class="folder-settings-fields">${fields(['storage_profile', 'branch', 'skill', 'model', 'effort'])}</div></section>
+        <section><h3>Auto-group default</h3><div class="folder-settings-fields">${fields(['selection_strategy'])}</div></section>
+        ${source(data.path || 'folder.md')}${saveButton}</form>`;
     }
     function humanPolicyText(policy) {
       const policyText = [

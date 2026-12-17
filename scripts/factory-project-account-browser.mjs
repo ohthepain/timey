@@ -1,3 +1,4 @@
+import { developerAccounts, developerSessionBrowserCheck } from './flow-browser-developer-session.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -9,7 +10,7 @@ import { createFactoryServer } from './factory-ui/http.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 
 if (process.argv[2] === '--fixture') {
-  await checkAccount(process.argv[3]);
+  await checkAccount(process.argv[3], process.argv.includes('--developer-session'));
 } else {
   try {
     execFileSync('python3', ['scripts/auth-fixture.py', '--factory-account'], { stdio: 'inherit' });
@@ -18,7 +19,7 @@ if (process.argv[2] === '--fixture') {
   }
 }
 
-async function checkAccount(output) {
+async function checkAccount(output, developerSession) {
   const { base } = JSON.parse(readFileSync(join(output, 'browser-target.json'), 'utf8'));
   const project = join(output, 'project');
   mkdirSync(join(project, '.issues'), { recursive: true });
@@ -36,7 +37,7 @@ async function checkAccount(output) {
   );
 
   const service = new FactoryUI(project, { preview: true });
-  const factory = createFactoryServer(service, { projectAccountOrigin: base });
+  const factory = createFactoryServer(service, { projectAccountOrigin: base, developerAccounts });
   let browser;
   try {
     factory.listen(0, '127.0.0.1');
@@ -47,7 +48,9 @@ async function checkAccount(output) {
     const { chromium } = playwrightRequire('playwright');
     browser = await chromium.launch({ channel: 'chrome' });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const evidence = await exerciseAccount(page, { base, factoryOrigin, output });
+    const evidence = developerSession
+      ? await checkIndependentSessions(page, base, factoryOrigin)
+      : await exerciseAccount(page, { base, factoryOrigin, output });
     const path = join(output, 'project-account.json');
     writeFileSync(
       path,
@@ -59,6 +62,36 @@ async function checkAccount(output) {
     service.close();
     if (factory.listening) await new Promise((resolve) => factory.close(resolve));
   }
+}
+
+async function checkIndependentSessions(page, base, factoryOrigin) {
+  const email = 'independent@example.test';
+  const password = 'Disposable-timey-password-123!';
+  const auth = async (path, data) => {
+    const response = await page.request.post(base + '/api/auth/' + path, { headers: { origin: base }, data });
+    assert.equal(response.status(), 200);
+  };
+  const session = async () => (await (await page.request.get(base + '/api/auth/get-session')).json())?.user?.email;
+  await auth('sign-up/email', { username: 'independent', name: 'Independent user', email, password });
+  assert.equal(await session(), email);
+  await developerSessionBrowserCheck(page, factoryOrigin, {
+    async afterLogin() {
+      assert.equal(await session(), email);
+      await auth('sign-out', {});
+      assert.equal(await session(), undefined);
+      assert.equal((await (await page.request.get(factoryOrigin + '/api/developer-session')).json()).signedIn, true);
+      await auth('sign-in/email', { email, password });
+    },
+    async afterLogout() {
+      assert.equal(await session(), email);
+    },
+  });
+  return {
+    view: 'Reports',
+    loginAndLogout: 'passed',
+    realTimeySessionSurvivedFactoryLogout: true,
+    factorySessionSurvivedTimeyLogout: true,
+  };
 }
 
 async function exerciseAccount(page, { base, factoryOrigin, output }) {

@@ -48,19 +48,19 @@
   display: none;
 }
 [data-ai-action] {
-  border: 1px solid #465065;
+  border: 1px solid light-dark(#aeb6c7, #465065);
   border-radius: 4px;
   padding: 3px 7px;
-  background: #202736;
-  color: #e1e7f0;
+  background: light-dark(#e4e7ef, #202736);
+  color: light-dark(#0d121a, #e1e7f0);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 [data-ai-action][aria-pressed='true'] {
-  border-color: #548dff;
-  background: #245ed0;
-  color: #fff;
+  border-color: light-dark(#103784, #548dff);
+  background: light-dark(#4679df, #245ed0);
+  color: light-dark(#000000, #fff);
 }
 [data-ai-status] {
   max-width: 200px;
@@ -94,7 +94,7 @@
   align-items: center;
   padding: 3px;
   border-radius: 6px;
-  background: #151a24;
+  background: light-dark(#f8f9fb, #151a24);
   box-shadow: 0 1px 5px #0006;
   opacity: 1;
   pointer-events: auto;

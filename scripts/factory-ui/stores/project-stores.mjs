@@ -1,3 +1,4 @@
+import { currentMergeAttempt } from '../merge-checkpoint.mjs';
 import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
@@ -1122,9 +1123,30 @@ export function createProjectStores({
       async flushProgress(owner, { drain = false } = {}) {
         if (drain) await this.progressFlushes.get(owner.token);
         if (this.progressFlushes.has(owner.token)) return this.progressFlushes.get(owner.token);
-        const task = this.flushJournal(owner).finally(() => this.progressFlushes.delete(owner.token));
+        const task = this.retryMergeWrite(owner, () => this.flushJournal(owner)).finally(() =>
+          this.progressFlushes.delete(owner.token)
+        );
         this.progressFlushes.set(owner.token, task);
         return task;
+      },
+      async retryMergeWrite(owner, write, reconcile = () => {}) {
+        for (let retries = 0; ; retries++) {
+          try {
+            return await write();
+          } catch (error) {
+            if (![error.code === 'STORE_CONFLICT', retries < 5].every(Boolean)) throw error;
+            const current = await this.mergeConflictRecord(owner, error);
+            reconcile(current);
+          }
+        }
+      },
+      async mergeConflictRecord(owner, error) {
+        const record = await this.coordination.get(flowKey(owner.issueId));
+        if (!currentMergeAttempt(record?.value, owner)) throw error;
+        const claim = await this.coordination.owned(owner);
+        if (claim.value.stopRequested) throw error;
+        this.openJournal(owner).mergeConflict = true;
+        return record.value;
       },
       async flushJournal(owner) {
         const claim = await this.coordination.owned(owner);
@@ -1162,7 +1184,10 @@ export function createProjectStores({
         );
         return value;
       },
-      async finishAttempt(owner, { result, operationId, mergeTimingTail }) {
+      async finishAttempt(owner, options) {
+        return this.retryMergeWrite(owner, () => this.finishOwnedAttempt(owner, options));
+      },
+      async finishOwnedAttempt(owner, { result, operationId, mergeTimingTail }) {
         const op = await this.coordination.operation(operationId, 'finish-attempt', {
           owner,
           result,

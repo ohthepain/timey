@@ -14,7 +14,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-FACTORY_ACCOUNT = "--factory-account" in sys.argv
+DEVELOPER_SESSION = "--developer-session" in sys.argv
+FACTORY_ACCOUNT = "--factory-account" in sys.argv or DEVELOPER_SESSION
 EVIDENCE = ROOT / ".issues" / "evidence" if FACTORY_ACCOUNT else Path("/private/tmp")
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 OUT = Path(tempfile.mkdtemp(prefix="timey-auth-foundation-", dir=EVIDENCE))
@@ -287,8 +288,8 @@ try:
     else:
         raise RuntimeError("Application not ready; inspect application.log")
     if FACTORY_ACCOUNT:
-        subprocess.run(["node", "scripts/factory-project-account-browser.mjs", "--fixture", str(OUT)],
-                       cwd=ROOT, check=True)
+        subprocess.run(["node", "scripts/factory-project-account-browser.mjs", "--fixture", str(OUT)]
+                       + (["--developer-session"] if DEVELOPER_SESSION else []), cwd=ROOT, check=True)
     elif '--delete-content' in sys.argv:
         run('deletion-browser', ['python3', 'scripts/deletion-browser.py', str(OUT)], expected=0)
     elif '--edit-beats' in sys.argv:

@@ -1,5 +1,10 @@
 # Local factory UI
 
+Use the moon, sun, or computer in the top-right corner of the Factory header
+to choose **Dark**, **Light**, or **System**. Factory starts in System and
+follows device appearance changes while it is open. Dark and Light keep the
+chosen appearance. Factory remembers the selection in this browser on this device.
+
 The Factory settings gear opens **General** in a full-page view. The workspace
 header is hidden until you close settings. **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
@@ -110,8 +115,8 @@ and returning to **Investigate** restores your selection. **Automate me** contai
 the session history and the control to start a conversation.
 
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash and Factory settings gear sit at
-the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
+immediately after **Automate me**. The Git hash, Factory settings gear, developer account button, and theme choices
+appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
 
@@ -1534,3 +1539,15 @@ On standalone macOS, the sign-in button opens the provider’s native login in T
 Skip Postgres if you use files or Git. The storage step shows the default profile and explains which destinations support each role.
 
 The guide keeps tutorial choices in memory. Enabling a provider takes effect immediately. Login, installation and tests run only when requested. Open the linked settings pages to test and save actual changes. Select Setup guide again to resume during the same page session. Finish closes settings without changing credentials, moving data or starting work.
+
+## Factory developer login
+
+Set `FACTORY_DEVELOPER_ACCOUNTS` in the Factory server environment to a JSON object mapping each developer's username to a salted password hash. To generate one value, enter the developer's password at this Bash prompt. The command writes the salt and hash to standard output.
+
+```bash
+read -rs -p 'Developer password: ' developer_password
+printf '%s' "$developer_password" | node -e "const {randomBytes,scryptSync}=require('node:crypto');const salt=randomBytes(16);const password=require('node:fs').readFileSync(0);console.log(salt.toString('hex')+':'+scryptSync(password,salt,64).toString('hex'))"
+unset developer_password
+```
+
+Restart Factory after changing the account map. Select the user icon beside Settings to sign in from the current view. Select the same icon and choose **Log out** to end the session. Developer sessions expire after eight hours or when Factory restarts. The Factory developer cookie is separate from the Timey account. Hosted Factory continues to require operator access.

@@ -1,3 +1,4 @@
+import { ownedMergeAttempt, mergeCheckpointBasis, rebaseMergeCheckpoint } from './merge-checkpoint.mjs';
 import { FileReadCache } from './file-read-cache.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { sameOwner } from './stores/coordination.mjs';
@@ -397,6 +398,10 @@ export class FlowStore {
       generation: (previous?.generation || 0) + 1,
       owner: this.ownerForIssue?.(flow.issueId),
     };
+    if (ownedMergeAttempt(flow, pending.owner)) {
+      pending.mergeBasis =
+        previous?.mergeBasis ?? mergeCheckpointBasis(this.readCache.read(this.path(flow.issueId)), pending.owner);
+    }
     this.staged.set(flow.issueId, pending);
     this.writePending(flow.issueId, pending);
     return flow;
@@ -416,23 +421,32 @@ export class FlowStore {
   async flushStaged(issueId) {
     const publication = this.flowPublication(issueId);
     if (!publication) return;
-    const saved = await this.saveAuthoritative(
-      registeredProjectStores(this.root),
-      publication.flow,
-      publication.flow.revision,
-      publication.owner
-    );
+    const saved = await this.publishCheckpoint(publication);
     const current = this.staged.get(issueId);
     if (current?.generation === publication.generation) {
       this.staged.delete(issueId);
       const path = join(this.root, '.issues/store-runtime/pending-flows', issueId + '.json');
       if (existsSync(path)) unlinkSync(path);
     } else if (current) {
+      if (publication.rebasedOn) current.flow = rebaseMergeCheckpoint(current, publication.rebasedOn);
       current.flow.revision = saved.revision;
+      if (current.mergeBasis) current.mergeBasis = mergeCheckpointBasis(saved, current.owner);
       this.writePending(issueId, current);
     }
     unlinkSync(this.publicationPath(issueId));
     return saved;
+  }
+  async publishCheckpoint(publication) {
+    const { flow, owner } = publication;
+    const stores = registeredProjectStores(this.root);
+    let candidate = publication.rebasedOn ? rebaseMergeCheckpoint(publication, publication.rebasedOn) : flow;
+    const save = () => this.saveAuthoritative(stores, candidate, candidate.revision, owner);
+    if (!publication.mergeBasis) return save();
+    return stores.retryMergeWrite(owner, save, (current) => {
+      candidate = rebaseMergeCheckpoint(publication, current);
+      publication.rebasedOn = current;
+      writeJson(this.publicationPath(flow.issueId), publication);
+    });
   }
   publicationPath(issueId) {
     return join(this.root, '.issues/store-runtime/flow-publications', issueId + '.json');

@@ -9,7 +9,7 @@ export async function assertChatHeaderHidden(page) {
   return visibility;
 }
 
-export async function assertUserMessageBox(messages, text) {
+export async function assertUserMessageBox(messages, text, backgroundColor = 'rgb(35, 37, 37)') {
   const entry = messages.locator('article').filter({ has: messages.page().getByText(text, { exact: true }) });
   await entry.waitFor();
   const style = await entry.evaluate((node) => {
@@ -31,7 +31,7 @@ export async function assertUserMessageBox(messages, text) {
   assert.deepEqual(
     style,
     {
-      backgroundColor: 'rgb(35, 37, 37)',
+      backgroundColor,
       borderRadius: '9px',
       borderStyle: 'none',
       padding: '18px',

@@ -9,11 +9,11 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #b7c3d6;
+  color: light-dark(#242e3f, #b7c3d6);
 }
 .diagnostics-trigger:hover {
   border-color: var(--line);
-  color: #f0f3f8;
+  color: light-dark(#06090d, #f0f3f8);
 }
 body:has(#diagnostics-panel:popover-open) .diagnostics-trigger {
   color: var(--green);
@@ -32,7 +32,7 @@ body:has(#diagnostics-panel:popover-open) .diagnostics-trigger {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #212121;
+  background: light-dark(#f4f4f4, #212121);
   color: inherit;
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -66,7 +66,7 @@ body:has(#diagnostics-panel:popover-open) .diagnostics-trigger {
 }
 :where(#diagnostics-panel) p {
   margin: 4px 0;
-  color: #b5b5b5;
+  color: light-dark(#404040, #b5b5b5);
 }
 .diagnostics-quota,
 .diagnostics-row {
@@ -79,7 +79,7 @@ body:has(#diagnostics-panel:popover-open) .diagnostics-trigger {
   accent-color: var(--green);
 }
 .diagnostics-quota .diagnostics-low {
-  accent-color: #ff9090;
+  accent-color: light-dark(#560b0b, #ff9090);
 }
 .diagnostics-list {
   list-style: none;

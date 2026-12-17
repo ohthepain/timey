@@ -218,6 +218,22 @@ async function synchronize(workspace, target, invoke, prepare, state) {
   await mergeTarget(workspace, { branch: workspace.branch, head, target }, invoke, prepare, state);
 }
 
+async function requiresRecoveredBranchUpdate(ctx, provider, state, workspace, target) {
+  if (![ctx.recoveredMergeConflict?.(), !hasBossTarget(state)].every(Boolean)) return true;
+  const head = headOf(workspace);
+  if (includesCommit(workspace, head, target)) return false;
+  return githubRequiresUpdate(provider, state.pr, workspace.branch, head);
+}
+
+async function githubRequiresUpdate(provider, pr, branch, head) {
+  try {
+    await provider.ready(pr, branch, head, { waitForChecks: true });
+    return false;
+  } catch (error) {
+    return ['target-outdated', 'target-conflict'].includes(error.code);
+  }
+}
+
 async function resumePendingTargetMerge(workspace, target, pendingMerge, invoke, prepare, state) {
   requireThat(
     includesCommit(workspace, target, pendingMerge.target),
@@ -976,7 +992,8 @@ async function confirmMergePush(workspace, provider, pr) {
 
 async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
   const { head } = state.candidate;
-  if (state.pushed === head) return;
+  const linkedHead = flowPullRequestNumber(ctx.flow, workspace) === pr.number ? pr.head.sha : undefined;
+  if ([state.pushed, linkedHead].includes(head)) return;
   const { remote } = deliveryTarget(ctx.flow);
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
   const identity = { ...timingOf(state.candidate), pr: pr.number, branch: workspace.branch };
@@ -1479,7 +1496,7 @@ function requireMergeBranch(workspace) {
   );
 }
 
-async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
+async function updateMergeCandidate(ctx, workspace, invoke, state, execute, provider) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, workspace, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
   const moved = rolledContributionBase(ctx, state, workspace);
@@ -1492,7 +1509,10 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   const prepare = async () => {
     await projectMovedContribution(ctx, workspace, invoke, moved, target);
     const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
-    if (!(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)))
+    if (
+      !(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)) &&
+      (!provider || (await requiresRecoveredBranchUpdate(ctx, provider, state, workspace, target)))
+    )
       await synchronize(workspace, target, invoke, prepareDependencies, state);
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
@@ -2156,7 +2176,7 @@ async function reviewMerge(service, ctx, workspace, provider, pr, invoke, option
   if (state.batchFinal) await adoptBatchHead(ctx, workspace, pr, invoke, state);
   await installBatchRebuild(workspace, invoke, state.batchFinal);
   state.pullRequest = repairPullRequest(provider, pr);
-  await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
+  await updateMergeCandidate(ctx, workspace, invoke, state, options.execute, provider);
   const outcome = await advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state);
   if (outcome) return finishMerge(ctx, state, provider, workspace, outcome);
 }

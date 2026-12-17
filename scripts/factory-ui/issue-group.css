@@ -7,8 +7,8 @@
   flex: none;
   border-radius: 999px;
   padding: 2px 7px;
-  color: #382600;
-  background: #facc15;
+  color: light-dark(#fefbf6, #382600);
+  background: light-dark(#b99817, #facc15);
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
@@ -59,8 +59,8 @@ button[data-sub-issue],
   display: inline-block;
   border-radius: 999px;
   padding: 2px 6px;
-  color: #23384e;
-  background: #dce5ef;
+  color: light-dark(#ccdae8, #23384e);
+  background: light-dark(#0e161e, #dce5ef);
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
@@ -68,15 +68,15 @@ button[data-sub-issue],
 }
 
 .issue-badge[data-issue-badge='blocked'] {
-  color: #541d17;
-  background: #fac7be;
+  color: light-dark(#f1cecb, #541d17);
+  background: light-dark(#360e07, #fac7be);
 }
 
 .issue-badge[data-issue-badge='not-ready'],
 .issue-badge[data-issue-badge='needs-approval'],
 .issue-badge[data-issue-badge='needs-git-approval'] {
-  color: #4a3214;
-  background: #f5dcad;
+  color: light-dark(#f4e6d6, #4a3214);
+  background: light-dark(#473209, #f5dcad);
 }
 
 .issue-badge-controls {

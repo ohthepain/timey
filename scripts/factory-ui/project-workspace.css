@@ -11,9 +11,9 @@
   text-decoration: underline;
 }
 .issue-approve-control.approval-required {
-  --approval-text: #d7ffe4;
-  --approval-background: #205738;
-  --approval-border: #439565;
+  --approval-text: light-dark(#041f0d, #d7ffe4);
+  --approval-background: light-dark(#c5ead5, #205738);
+  --approval-border: light-dark(#7ec59c, #439565);
   color: var(--approval-text);
   border-color: var(--approval-border);
   background: var(--approval-background);
@@ -70,7 +70,7 @@
 }
 .night-error {
   color: var(--night-error-color);
-  --night-error-color: #ffaba5;
+  --night-error-color: light-dark(#460d09, #ffaba5);
 }
 .night-master textarea {
   display: block;
