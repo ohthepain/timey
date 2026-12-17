@@ -19,6 +19,12 @@ Starting **Merge** authorizes preparation of the existing PR. The runner uses th
 
 When Publish PR records the linked PR, an earlier Merge attempt that failed only because the branch had no PR moves into the attempt history. Merge is ready to run again. Newer failures and failures for other reasons stay visible.
 
+If another writer changes the stored revision during Merge, Factory reads the
+newer record and preserves the concurrent edit. While the same attempt owns
+the same PR, Factory checks GitHub again and continues automatically. A stored
+revision conflict alone does not require a PR branch update. If GitHub already
+merged the PR, Factory records the confirmed merge.
+
 1. Fetch the Destination before waiting for GitHub checks. If its current revision is missing from the issue branch, merge that revision locally and repair any conflicts in the issue checkout. When GitHub reports a conflict for a published candidate that already contains the fetched Destination, Merge stops and reports the disagreement.
 2. Push a changed issue commit to the existing PR so GitHub can run its required checks.
 3. Wait for GitHub to report readiness for the current PR commit. Fetch the Destination again before merging. If it advanced, repeat from step 1.

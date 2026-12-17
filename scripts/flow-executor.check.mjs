@@ -1,3 +1,4 @@
+import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
@@ -1658,7 +1659,9 @@ function mergeFixture(
     ...(verifyWork && { verifyWork }),
     readFocusedPasses,
     async mergeDelay(interval) {
-      await onWait?.(advanceTarget, interval);
+      await onWait?.(advanceTarget, interval, () => {
+        merged = true;
+      });
     },
     async execute(input) {
       const { command, cwd, args, log } = input;
@@ -6753,3 +6756,91 @@ test('block override reaches the provider while confirmed provider changes start
   );
   assert.match(f.calls.find((call) => call.method === 'start').instructions, /Keep the prior diagnosis/);
 });
+
+for (const scenario of ['up to date', 'optional update', 'behind', 'merged during recovery', 'superseded']) {
+  test('Published Merge revision conflict: ' + scenario, async (t) => {
+    const currentMerge = (saved) => saved.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1);
+    let pending = true;
+    const f = mergeFixture(t, {
+      onReady(pr) {
+        assert.equal(pr.number, 9);
+        if (!pending && scenario === 'behind' && pr.head.sha === original)
+          throw Object.assign(Error('GitHub requires the branch to be up to date'), { code: 'target-outdated' });
+        if (pending) throw Object.assign(Error('Required checks pending'), { code: 'STRATEGY_PENDING' });
+      },
+      async onWait(advance, _interval, markMerged) {
+        if (!pending) {
+          assert.equal(scenario, 'behind');
+          assert.ok(f.observations.some(({ operation, head }) => operation === 'push' && head !== original));
+          return;
+        }
+        pending = false;
+        const local = store.read(issue);
+        currentMerge(local).output = 'Following required checks on PR 9.';
+        store.stage(local, local.revision);
+        const peer = structuredClone(flow);
+        peer.folder = 'Updated by concurrent writer';
+        if (scenario === 'superseded') {
+          peer.blocks.find(({ kind }) => kind === 'merge').attempts.push({ id: 'replacement', status: 'running' });
+        }
+        await storage.project.saveFlow({
+          issueId: storage.id,
+          flow: peer,
+          owner,
+          expectedRevision: flow.revision,
+          operationId: 'peer-write',
+        });
+        if (['behind', 'optional update'].includes(scenario)) advance();
+        if (scenario === 'merged during recovery') markMerged();
+        await store.flush(storage.id);
+      },
+    });
+    await f.run('understand');
+    const original = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
+    f.publishHead(original);
+    const storage = await projectFlowFixture(t, (ctx) => f.executor.run(ctx), 'files', undefined, f);
+    const { flow, owner } = await admitMergeFixture(storage, 9, f.flow.workspace);
+    await storage.project.refresh();
+    const issue = storage.flows.selected(storage.id);
+    const store = storage.flows.store;
+    const controller = new AbortController();
+    storage.flows.active.set(storage.id, { storeOwner: owner, controller, attemptId: owner.attemptId });
+    const block = flow.blocks.find(({ kind }) => kind === 'merge');
+    await storage.flows.execute(issue, flow, block.id, owner.attemptId, controller, {
+      action: 'start',
+      confirmed: true,
+    });
+    const updated = (await storage.project.readIssue(storage.id)).flow;
+    const saved = currentMerge(updated);
+    if (scenario === 'superseded') {
+      assert.equal(saved.id, 'replacement');
+      assert.deepEqual(
+        f.observations.filter(({ operation }) => operation === 'merge'),
+        []
+      );
+      return;
+    }
+    assert.equal(saved.status, 'completed', saved.summary);
+    const { result } = saved;
+    assert.equal(result.pr, 9);
+    assert.equal(result.revision, 'actual-merge');
+    const changes = f.observations.filter(({ operation }) => operation === 'push');
+    assert.equal(changes.length, Number(scenario === 'behind'));
+    if (scenario === 'behind') {
+      assert.notEqual(result.head, original);
+      assert.ok(f.observations.some(({ operation, head }) => operation === 'ready' && head === result.head));
+    }
+    assert.equal(updated.folder, 'Updated by concurrent writer');
+    assert.match(currentMerge(updated).output, /Following required checks on PR 9/);
+    assert.equal(currentMerge(updated).id, owner.attemptId);
+    assert.equal(currentMerge(updated).result.revision, 'actual-merge');
+    assert.equal(currentMerge(updated).status, 'completed');
+    assert.equal(
+      f.observations.filter(({ operation }) => operation === 'merge').length,
+      Number(scenario !== 'merged during recovery')
+    );
+    t.diagnostic(
+      JSON.stringify({ pr: result.pr, revision: result.revision, folder: updated.folder, observations: f.observations })
+    );
+  });
+}

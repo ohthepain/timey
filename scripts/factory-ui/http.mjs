@@ -1597,6 +1597,7 @@ function readResource(service, request, response, owner) {
     '/investigation-followups-ui.js': 'investigation-followups-ui.js',
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
+    '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',
     '/issue-group.css': 'issue-group.css',

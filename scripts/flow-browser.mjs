@@ -1,3 +1,4 @@
+import { factoryThemeBrowserCheck } from './flow-browser-factory-theme.mjs';
 import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
@@ -1086,6 +1087,7 @@ try {
       });
     })
   );
+  await check(flowBrowserScenarioNames['--factory-theme'], () => factoryThemeBrowserCheck(browser, baseURL, output));
   await check(flowBrowserScenarioNames['--queue-header'], () =>
     queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate })
   );

@@ -1,5 +1,10 @@
 # Local factory UI
 
+Use the moon, sun, or computer in the top-right corner of the Factory header
+to choose **Dark**, **Light**, or **System**. Factory starts in System and
+follows device appearance changes while it is open. Dark and Light keep the
+chosen appearance. Factory remembers the selection in this browser on this device.
+
 The Factory settings gear opens **General** in a full-page view. The workspace
 header is hidden until you close settings. **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records

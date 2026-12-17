@@ -172,3 +172,40 @@
     flex-wrap: wrap;
   }
 }
+.factory-theme {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px;
+}
+.factory-theme-choice {
+  display: grid;
+  place-items: center;
+  position: relative;
+  border-radius: 3px;
+  cursor: pointer;
+  width: 27px;
+  height: 26px;
+}
+.factory-theme input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.factory-theme svg {
+  width: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.factory-theme-choice:has(:checked) {
+  color: light-dark(white, #202020);
+  background: light-dark(#35465f, #c4d4e8);
+}
+.factory-theme-choice:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+}

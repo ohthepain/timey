@@ -23,9 +23,9 @@
   display: grid;
   gap: 16px;
   padding: clamp(14px, 2.5vw, 22px);
-  border: 1px solid #373737;
+  border: 1px solid light-dark(#dcdcdc, #373737);
   border-radius: 12px;
-  background: #1c1d1d;
+  background: light-dark(#f9f9f9, #1c1d1d);
   overflow-wrap: anywhere;
 }
 [data-closure-entry] h3 {
