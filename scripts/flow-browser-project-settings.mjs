@@ -541,11 +541,17 @@ async function checkUnmodifiedToggle(page, observations) {
   observations.push({ check: 'Unmodified saved COLD consumes repeats and toggles on distinct presses', passed: true });
 }
 
-async function checkDefaultsAndSources({ page, project, poll, observations }) {
+export async function issueDefaultsBrowserCheck({ page, project, poll, screenshot }) {
+  initializeFolderSettings(project);
   const childBefore = readFileSync(join(project, 'user/Inbox/folder.md'), 'utf8');
   const dialog = await settingsPage(page, 'issues');
   const settings = readFolderSettings(project, project);
   await dialog.locator('[name="branch"]').waitFor();
+  const sections = dialog.locator('[data-settings-form] section');
+  assert.deepEqual(await sections.locator('h3').allTextContents(), ['Issue Defaults', 'Auto-group default']);
+  await sections.nth(0).locator('[name="branch"]').waitFor({ state: 'visible' });
+  const grouping = sections.nth(1).locator('[name="selection_strategy"]');
+  await grouping.waitFor({ state: 'visible' });
   for (const key of ['branch', 'skill', 'model', 'effort', 'selection_strategy']) {
     const control = dialog.locator(`[name="${key}"]`);
     await control.waitFor();
@@ -553,6 +559,12 @@ async function checkDefaultsAndSources({ page, project, poll, observations }) {
     assert.ok(detail.includes(settings.settings[key].value), key + ' displays its effective identifier');
     assert.ok(detail.includes(settings.settings[key].source), key + ' displays its effective source');
   }
+  const bounds = await sections.nth(1).locator('h3').boundingBox();
+  assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height);
+  await screenshot('issue-default-sections');
+  const strategy =
+    settings.settings.selection_strategy.value === 'same-blast-radius' ? 'different-blast-radii' : 'same-blast-radius';
+  await grouping.selectOption(strategy);
   await dialog.locator('[name="effort"]').selectOption('high');
   await clickSave(dialog);
   await poll(
@@ -560,7 +572,14 @@ async function checkDefaultsAndSources({ page, project, poll, observations }) {
     (value) => value.settings.effort.value === 'high',
     'Project default effort did not persist.'
   );
+  await settingsPage(page, 'issues');
+  assert.equal(await grouping.inputValue(), strategy);
+  assert.equal(await dialog.locator('[name="effort"]').inputValue(), 'high');
   assert.equal(readFileSync(join(project, 'user/Inbox/folder.md'), 'utf8'), childBefore);
+  assert.equal(readFolderSettings(project, join(project, 'user/Inbox')).settings.selection_strategy.value, strategy);
+}
+
+async function checkDefaultsAndSources({ page, observations }) {
   const lifecycle = await settingsPage(page, 'lifecycle');
   const content = await lifecycle.locator('#project-settings-content').innerText();
   assert.ok(content.includes('.issues/triage-labels.md'));
@@ -683,6 +702,7 @@ export async function projectSettingsBrowserChecks({
     await checkMergeRepairOverrides(scope);
     await checkPromptDrafts(scope);
     await checkHotkeyDrafts(scope);
+    await issueDefaultsBrowserCheck(scope);
     await checkDefaultsAndSources(scope);
     await checkMaintenanceHandoff(scope);
     await settingsPage(page, 'skills');

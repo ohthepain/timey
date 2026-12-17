@@ -17,6 +17,7 @@ export const providerCredentialKeys = {
 
 export function isFactoryCredentialName(name) {
   return (
+    name === 'FACTORY_DEVELOPER_ACCOUNTS' ||
     githubAppEnvironmentKeys.includes(name) ||
     /^FACTORY_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|_URL|_USER)$/.test(name) ||
     /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|TIMEY_QUEUE_GITHUB_TOKEN|TIMEY_SOFTWARE_FACTORY_GITHUB_[A-Z_]+)$/.test(
