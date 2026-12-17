@@ -1406,7 +1406,9 @@ mismatch in the Work summary.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
-joined with `=`. It stores both forms as the same command.
+joined with `=`. It stores both forms as the same command. Node and Vitest
+test-name filter arguments can use up to 16,384 characters, including the
+option prefix. Factory passes the full regular expression to the runner.
 When Factory rejects a focused command, its diagnostic identifies the entry in
 `focusedTests`, the rejected argument when present, and the rule it violated.
 

@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Retained attempt history after block removal",
+  "expectedTests": [
+    "saving Boss Batch on an existing batch restores delivery and retains its saved work",
+    "block graph rejects cycles and preserves attempted history"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:saving Boss Batch on an existing batch restores delivery and retains its saved work|block graph rejects cycles and preserves attempted history)$",
+    "scripts/flow.check.mjs"
+  ],
+  "source": {
+    "runId": "50178979607",
+    "jobId": "154751273655",
+    "checkout": "1fb9297b9d5bd8b788f9ff6050af9ffafda43792",
+    "tree": "136a9f89067588a0f8db5de93440038a4dea69c2"
+  }
+}
