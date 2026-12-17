@@ -1499,21 +1499,8 @@ function requireMergeBranch(workspace) {
 async function updateMergeCandidate(ctx, workspace, invoke, state, execute, provider) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, workspace, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
-  const moved = rolledContributionBase(ctx, state, workspace);
-  if (state.batch && ctx.flow.bossContribution && !moved)
-    requireThat(
-      includesCommit(workspace, target, workspace.base),
-      'The assigned batch no longer contains the original Work base. Reconcile the contribution before publishing.'
-    );
-  state.comparisonTarget = target;
   const prepare = async () => {
-    await projectMovedContribution(ctx, workspace, invoke, moved, target);
-    const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
-    if (
-      !(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)) &&
-      (!provider || (await requiresRecoveredBranchUpdate(ctx, provider, state, workspace, target)))
-    )
-      await synchronize(workspace, target, invoke, prepareDependencies, state);
+    await synchronizeCandidateTarget(ctx, workspace, invoke, state, execute, target, provider);
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
     return { head, tree: treeOf(workspace), target };
@@ -1528,6 +1515,50 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute, prov
     ...repairTimingContext(state, state.candidate.head),
   });
   return state.candidate;
+}
+
+async function synchronizeCandidateTarget(ctx, workspace, invoke, state, execute, target, provider) {
+  const moved = rolledContributionBase(ctx, state, workspace);
+  requireContributionBase(ctx.flow, state.batch, workspace, target, moved);
+  state.comparisonTarget = target;
+  await projectMovedContribution(ctx, workspace, invoke, moved, target);
+  const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
+  if (
+    !(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)) &&
+    (!provider || (await requiresRecoveredBranchUpdate(ctx, provider, state, workspace, target)))
+  )
+    await synchronize(workspace, target, invoke, prepareDependencies, state);
+}
+
+function resumingMerge(ctx, previous) {
+  return ctx.block.kind === 'merge' && (ctx.continuing || (previous && previous.status !== 'completed'));
+}
+
+async function refreshResumedTarget(service, ctx, workspace, invoke, options, state, resuming) {
+  if (!resuming) return;
+  requireMergeBranch(workspace);
+  const target = await fetchTarget(ctx, workspace, invoke, state, {
+    head: state.originalHead,
+    tree: treeOf(workspace),
+  }).catch((error) => {
+    ctx.signal.throwIfAborted();
+    const { remote, branch } = deliveryTarget(ctx.flow);
+    error.message = `Could not fetch ${remote}/${branch} before resuming Merge. ${error.message}`;
+    throw error;
+  });
+  if (!cleanCheckout(workspace)) {
+    const failure = pausedMergeRepair(service.root, ctx.block.attempts, state.originalHead);
+    requireThat(
+      !failure || target === failure.revision.comparisonTarget,
+      'The target revision changed since the paused repair. Preserve the repair edits before updating.'
+    );
+  }
+  const synchronize = () => synchronizeCandidateTarget(ctx, workspace, invoke, state, options.execute, target);
+  await synchronize().catch(async (error) => {
+    if (!state.conflicts.previouslyRecorded(error.conflict)) throw error;
+    await repairCandidate(service, ctx, workspace, error, options, state);
+    await synchronize();
+  });
 }
 
 async function adoptQueuedPreparation(ctx, workspace, state, target, invoke) {
@@ -1559,6 +1590,14 @@ function rolledContributionBase(ctx, state, workspace) {
   const published = parkedContributionTarget(ctx.block, state);
   if (published) return published;
   if (bossContribution.branch !== state.batch.branch) return workspace.base;
+}
+
+function requireContributionBase(flow, batch, workspace, target, moved) {
+  if (batch && flow.bossContribution && !moved)
+    requireThat(
+      includesCommit(workspace, target, workspace.base),
+      'The assigned batch no longer contains the original Work base. Reconcile the contribution before publishing.'
+    );
 }
 
 function parkedContributionTarget(block, { sourcePR, boss }) {
@@ -2642,6 +2681,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
             preparedMerge,
             timing,
             previousAttemptId: previous?.id,
+            resuming: resumingMerge(ctx, previous),
           }
         ),
       (basis) => prepareBehindBoss(service, ctx, workspace, basis, provider.config.repository, folder, options)
@@ -2914,6 +2954,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
     assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
     service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+    await refreshResumedTarget(service, ctx, workspace, invoke, options, state, delivery.resuming);
     await resumePausedRepair(service, ctx, workspace, provider, lookup, invoke, options, state);
     const recovered = await resumeUncertainMerge(ctx, workspace, provider, lookup, state);
     const outcome = await mergeOrRecover(service, ctx, workspace, provider, lookup, invoke, options, state, recovered);
