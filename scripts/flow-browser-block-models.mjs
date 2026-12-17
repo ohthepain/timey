@@ -164,7 +164,11 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     await page.reload();
     await page.locator('#most-recent-error').waitFor();
     await page.locator('#issue-tab-errors').click();
-    await page.locator('#issue-error-list').getByRole('button', { name: 'Open block details' }).click();
+    const latestModelError = page
+      .locator('#issue-error-list li')
+      .filter({ hasText: 'Model is disabled in Factory settings.' })
+      .first();
+    await latestModelError.getByRole('button', { name: 'Open block details' }).click();
     await select.waitFor();
     assert.equal(await page.locator(`.block-card[data-block="${work.id}"]`).getAttribute('aria-pressed'), 'true');
     await page.locator('[data-block-model-error]').scrollIntoViewIfNeeded();
