@@ -151,7 +151,7 @@ SecureString parameters in `eu-central-1`. ECS reads them when a new task starts
 
 Use a URL in the form `postgresql://HOST:5432/DATABASE?sslmode=require` and a
 database role for Factory. After ECS replaces the task, open **Project settings →
-Postgres → Test server connection**. Follow the [Postgres setup guide](agents/issue-stores.md#prepare-postgres)
+Data Connections → Postgres → Test connection**. Follow the [Postgres setup guide](agents/issue-stores.md#prepare-postgres)
 to prepare the dedicated database and select a storage destination.
 
 Before replacing a task, the rollout reads its task definition and drains Factory only if the running task has it enabled. This also covers a transition from a web-only task. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).

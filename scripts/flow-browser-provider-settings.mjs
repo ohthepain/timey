@@ -49,6 +49,7 @@ async function setupGuidanceScroll({ page, project, screenshot, id }) {
   try {
     const dialog = page.locator('#project-settings-view'),
       body = dialog.locator('.settings-body');
+    await dialog.locator(`[data-provider-tab="${id}"]`).click();
     const card = dialog.locator(`[data-provider="${id}"]`);
     const setupButton = card.locator('[data-provider-action="setup"]');
     await setupButton.waitFor();
@@ -167,18 +168,25 @@ async function checkWorkspace(page, view, screenshot) {
   const sidebarBounds = await sidebar.boundingBox();
   assert.ok(sidebarBounds.width > originalWidth, 'Settings must be checked with a resized sidebar.');
   await page.locator('#project-settings').click();
-  const { settingsBounds, categoryBounds, contentBounds, headerBottom } = await view.evaluate((element) => ({
-    settingsBounds: element.getBoundingClientRect().toJSON(),
-    categoryBounds: element.querySelector('nav').getBoundingClientRect().toJSON(),
-    contentBounds: element.querySelector('main').getBoundingClientRect().toJSON(),
-    headerBottom: document.querySelector('.factory-header').getBoundingClientRect().bottom,
-  }));
+  const { settingsBounds, categoryBounds, contentBounds, headingBounds, viewportHeight } = await view.evaluate(
+    (element) => ({
+      settingsBounds: element.getBoundingClientRect().toJSON(),
+      categoryBounds: element.querySelector('nav').getBoundingClientRect().toJSON(),
+      contentBounds: element.querySelector('main').getBoundingClientRect().toJSON(),
+      headingBounds: element.querySelector('.settings-heading').getBoundingClientRect().toJSON(),
+      viewportHeight: window.innerHeight,
+    })
+  );
   assert.equal(settingsBounds.width, projectBounds.width);
   assert.equal(settingsBounds.bottom, projectBounds.y + projectBounds.height);
-  assert.equal(settingsBounds.top, headerBottom);
+  assert.equal(settingsBounds.top, 0);
+  assert.equal(settingsBounds.bottom, viewportHeight);
+  assert.equal(headingBounds.top, settingsBounds.top);
+  assert.equal(headingBounds.width, settingsBounds.width);
+  assert.equal(await page.locator('.factory-header').isVisible(), false);
   assert.equal(categoryBounds.x, sidebarBounds.x);
   assert.equal(categoryBounds.width, sidebarBounds.width);
-  assert.equal(categoryBounds.top, settingsBounds.top);
+  assert.equal(categoryBounds.top, headingBounds.bottom);
   assert.equal(categoryBounds.bottom, settingsBounds.bottom);
   assert.equal(contentBounds.x, categoryBounds.x + categoryBounds.width);
   assert.equal(contentBounds.x + contentBounds.width, settingsBounds.x + settingsBounds.width);
@@ -188,6 +196,7 @@ async function checkWorkspace(page, view, screenshot) {
   await view.getByRole('button', { name: 'Close', exact: true }).click();
   await sidebar.waitFor();
   assert.equal(await view.isVisible(), false);
+  assert.equal(await page.locator('.factory-header').isVisible(), true);
   assert.equal(new URL(page.url()).searchParams.get('projectTab'), 'home');
   await screenshot('factory-project-restored');
   await resizer.press('ArrowLeft');
@@ -229,6 +238,7 @@ async function checkProviderDisable({ page, project, view, screenshot }) {
     );
     const warningBefore = await warningText.textContent();
     await banner.getByRole('button', { name: 'Factory settings' }).click();
+    await view.locator('[data-provider-tab="codex"]').click();
     const card = view.locator('[data-provider="codex"]');
     const warning = card.locator('input[name="warning:codex"]');
     assert.equal(await warning.inputValue(), '9');
@@ -360,6 +370,9 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     assert.equal(await projectApiKey.isChecked(), true);
     assert.match(await openAi.innerText(), /API-key sessions cannot report your ChatGPT quota/);
     await projectApiKey.uncheck();
+    await dialog.locator('[data-provider-tab="google"]').click();
+    assert.equal(await openAi.isVisible(), false);
+    assert.equal(await google.isVisible(), true);
     await google.locator('input[name="enabled:google:pro"]').check();
     await google.getByRole('checkbox', { name: /Gemini 4 Neon \(High\)/ }).check();
     await dialog.locator('[data-settings-page="issues"]').click();
@@ -368,6 +381,7 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     await dialog.locator('[data-settings-form] button[type="submit"]').click();
     await dialog.getByText('Saved', { exact: true }).waitFor();
     assert.equal(readProviderConfig(project).providers.codex.useProjectApiKey, false);
+    await dialog.locator('[data-provider-tab="codex"]').click();
     assert.match(await openAi.innerText(), /Saved sign-in choice: Codex CLI sign-in/);
     assert.deepEqual(readProviderConfig(project).providers.google.enabled, ['google:pro', neon]);
     assert.deepEqual(
@@ -380,6 +394,7 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     await dialog.locator(`select[name="model"] option[value="${neon}"]`).waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('select[name="model"] option[value="google:flash"]').count(), 0);
     await dialog.locator('[data-settings-page="providers"]').click();
+    await dialog.locator('[data-provider-tab="google"]').click();
     await google.locator('input[name="enabled:google:pro"]').waitFor();
     assert.equal(await projectApiKey.isChecked(), false);
     await checkAntigravityControls(page, project, google);

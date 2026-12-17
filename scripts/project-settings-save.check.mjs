@@ -23,7 +23,7 @@ async function settings(t, request, { hotkeys = {}, page = 'hotkeys' } = {}) {
   };
   window.factoryAgentOptions = () => {};
   window.FactoryHotkeys = { refresh: async () => {}, apply: () => {}, ...hotkeys };
-  for (const file of ['issue-store-ui.js', 'project-settings-ui.js'])
+  for (const file of ['issue-store-ui.js', 'project-asset-storage-ui.js', 'project-settings-ui.js'])
     window.eval(readFileSync(new URL('./factory-ui/' + file, import.meta.url), 'utf8'));
   const ui = window.createProjectSettingsUI({
     request: (path, options) =>
@@ -50,6 +50,124 @@ async function settings(t, request, { hotkeys = {}, page = 'hotkeys' } = {}) {
 function preferences() {
   return { revision: 'one', hotkeys: { defaults: {}, values: { newNote: 'Alt+N' } } };
 }
+
+test('Git checkout and GitHub delivery have separate settings pages', async (t) => {
+  const git = {
+    provider: 'github',
+    repository: 'example/project',
+    remote: 'origin',
+    target: 'main',
+    checkoutBranch: 'work',
+    revision: 'one',
+    references: [],
+    permissionsRequired: {},
+  };
+  const writes = [];
+  const { document, submit } = await settings(
+    t,
+    async (_path, options) => {
+      if (options) writes.push(JSON.parse(options.body));
+      return { git };
+    },
+    { page: 'git' }
+  );
+  assert.match(document.querySelector('#project-settings-content').textContent, /Factory checkout branch · work/);
+  assert.equal(document.querySelector('[data-settings-action="test-git"]'), null);
+  assert.equal(document.querySelector('[name="repository"]'), null);
+  document.querySelector('#settings-navigation [data-settings-page="github"]').click();
+  await tick();
+  assert.equal(document.querySelector('#settings-page-title').textContent, 'GitHub');
+  assert.ok(document.querySelector('[data-settings-action="test-git"]'));
+  assert.equal(document.querySelector('[name="repository"]').value, 'example/project');
+  document.querySelector('[name="target"]').value = 'release';
+  submit();
+  await tick();
+  assert.deepEqual(writes, [
+    { action: 'save-git', revision: 'one', provider: 'github', repository: 'example/project', target: 'release' },
+  ]);
+});
+
+test('Run capacity is saved from General without changing restart settings', async (t) => {
+  const writes = [];
+  const { document, submit, window } = await settings(
+    t,
+    async (path, options) => {
+      if (options) {
+        const input = JSON.parse(options.body);
+        writes.push(input);
+        return { runCapacity: { limit: input.limit } };
+      }
+      if (path === '/api/project-run-capacity') return { runCapacity: { limit: 4 } };
+      return { autoRestart: true, update: false };
+    },
+    { page: 'run-capacity' }
+  );
+  assert.equal(new URL(window.location.href).searchParams.get('settings'), 'general');
+  assert.equal(document.querySelector('[data-settings-page="run-capacity"]'), null);
+  const limit = document.querySelector('[name="limit"]');
+  assert.equal(limit.value, '4');
+  assert.match(document.querySelector('[data-saved-run-capacity]').textContent, /4$/);
+  limit.value = '';
+  submit();
+  await tick();
+  assert.deepEqual(writes, [{ action: 'save-run-capacity', limit: null }]);
+  assert.equal(document.querySelector('[name="autoRestart"]').checked, true);
+  assert.equal(document.querySelector('[name="limit"]').value, '');
+  assert.match(document.querySelector('[data-saved-run-capacity]').textContent, /Unlimited$/);
+});
+
+test('General restart preferences can be saved while Run capacity is unavailable', async (t) => {
+  const writes = [];
+  const { document, submit } = await settings(
+    t,
+    async (path, options) => {
+      if (options) {
+        writes.push(JSON.parse(options.body));
+        return { autoRestart: true, updateSupported: false };
+      }
+      if (path === '/api/project-run-capacity') throw Error('Coordination store offline');
+      return { autoRestart: false, updateSupported: false };
+    },
+    { page: 'general' }
+  );
+  assert.match(document.querySelector('[aria-label="Run capacity"]').textContent, /Coordination store offline/);
+  document.querySelector('[name="autoRestart"]').checked = true;
+  submit();
+  await tick();
+  assert.deepEqual(writes, [{ action: 'save-auto-restart', autoRestart: true }]);
+});
+
+test('a named S3 bucket is assigned separately under Artifact storage', async (t) => {
+  const fixture = storageFixture(t);
+  const { document, ui, submit } = await settings(t, fixture.request, { page: 's3' });
+  assert.equal(document.querySelector('[data-settings-references], [data-saved-connection]'), null);
+  document.querySelector('[data-store-add]').click();
+  document.activeElement.value = 'Team evidence';
+  const bucket = document.querySelector('[name$=":bucketEnv"]');
+  assert.equal(bucket.value, 'FACTORY_ARTIFACTS_BUCKET');
+  bucket.value = 'TEAM_EVIDENCE_BUCKET';
+  const region = document.querySelector('[name$=":regionEnv"]');
+  region.value = 'TEAM_EVIDENCE_REGION';
+  assert.ok(bucket.checkValidity() && region.checkValidity());
+  submit();
+  await tick();
+  const registered = fixture.read();
+  const store = registered.stores.at(-1);
+  assert.equal(store.bucketEnv, 'TEAM_EVIDENCE_BUCKET');
+  assert.equal(store.regionEnv, 'TEAM_EVIDENCE_REGION');
+  assert.equal(registered.profiles[0].artifactStore, 'git');
+  ui.open('storage-artifacts');
+  await tick();
+  const choice = document.querySelector('[name="profile:git:artifactStore"]');
+  assert.equal([...choice.options].find((option) => option.value === store.id).textContent, 'Team evidence · S3');
+  choice.value = store.id;
+  submit();
+  await tick();
+  const assigned = fixture.read();
+  assert.equal(assigned.profiles[0].artifactStore, store.id);
+  assert.equal(assigned.profiles[0].issueStore, registered.profiles[0].issueStore);
+  assert.equal(assigned.artifacts, registered.artifacts);
+});
 
 test('a confirmed settings save can close without waiting for another settings read', async (t) => {
   let saved = false;
@@ -283,7 +401,7 @@ test('Setup guide supports all sign-ins, optional Postgres and saved storage wit
   await tick();
   document.querySelector('#settings-navigation [data-settings-page="setup"]').click();
   await tick();
-  assert.match(text(), /Test server connection/);
+  assert.match(text(), /Test connection/);
   step(2);
   assert.match(text(), /Evidence <private>/);
   assert.equal(find('private'), null);
@@ -425,12 +543,35 @@ function storageFixture(t, overview = storageOverview(), config = storageSetting
   async function request(path, options) {
     if (!options) {
       if (path.startsWith('/api/issue-stores')) return safeStoreView(root);
+      if (path.startsWith('/api/project-asset-storage')) {
+        const stores = safeStoreView(root).stores.filter((store) => store.kind === 's3');
+        const assets = stores.map(({ id, label }) => ({
+          id,
+          name: label + ' artifact',
+          stores: [id],
+          bytes: 10,
+          mediaType: 'text/plain',
+          references: [],
+        }));
+        return {
+          phase: 'ready',
+          inventory: { assets, stores: stores.map((store) => ({ ...store, available: true })) },
+        };
+      }
       if (path.startsWith('/api/issue-store-disk-usage')) return { total: '0', tables: [] };
       return overview;
     }
     const input = JSON.parse(options.body);
     writes.push(input);
     if (input.action === 'test') return { message: 'Tested ' + input.storeId };
+    if (input.action === 'test-draft-connection') return { message: 'Draft connection verified.' };
+    if (input.action === 'remove-connection') {
+      const { revision, s3Environment, ...before } = safeStoreView(root);
+      before.stores = before.stores.filter(({ id }) => id !== input.storeId).map(({ references, ...store }) => store);
+      writeStoreConfig(root, before, { expectedRevision: revision, removedStoreId: input.storeId });
+      return safeStoreView(root);
+    }
+    if (input.action === 'test-postgres-server') return { database: 'factory_test', exists: true };
     assert.equal(input.action, 'configure');
     writeStoreConfig(root, input.config, { expectedRevision: input.revision });
     return safeStoreView(root);
@@ -439,15 +580,28 @@ function storageFixture(t, overview = storageOverview(), config = storageSetting
 }
 for (const [page, kind, key, value] of [
   ['postgres', 'postgres', 'urlEnv', 'FACTORY_TEAM_1_URL'],
-  ['s3', 's3', 'bucket', 'team-1'],
+  ['s3', 's3', 'bucketEnv', 'TEAM_1_BUCKET'],
   ['dynamodb', 'dynamodb', 'table', 'team-1'],
   ['git-storage', 'git', 'branch', 'team-1'],
 ]) {
   test(page + ' saves two separate connections and tests the selected one without moving data', async (t) => {
     const fixture = storageFixture(t);
     const before = fixture.read();
-    const { document, submit } = await settings(t, fixture.request, { page });
+    const { document, submit, window } = await settings(t, fixture.request, { page });
     const find = (s) => document.querySelector(s);
+    if (kind === 'git') {
+      assert.equal(find('#settings-page-title').textContent, 'Git storage');
+      assert.equal(find('[data-settings-tabs]'), null);
+    } else {
+      assert.equal(find('#settings-page-title').textContent, 'Data Connections');
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-settings-tabs] a')].map((link) => link.textContent),
+        ['Postgres', 'S3', 'DynamoDB']
+      );
+      assert.equal(new URL(window.location.href).searchParams.get('settings'), 'data-connections');
+      assert.equal(find('#settings-navigation [aria-current="page"]').textContent, 'Data Connections');
+    }
+    assert.equal(Boolean(find('[data-storage-connections] [data-settings-page="storage"]')), false);
     for (const n of [1, 2]) {
       find('[data-store-add]').click();
       const input = document.activeElement;
@@ -455,9 +609,27 @@ for (const [page, kind, key, value] of [
       input.value = 'Team ' + n;
       find('[name="' + input.name.replace(/label$/, key) + '"]').value = value.replace('1', String(n));
     }
+    const draftTest = document.querySelectorAll('[data-test-draft-connection]')[1];
+    draftTest.click();
+    await tick();
+    assert.equal(fixture.writes[0].action, 'test-draft-connection');
+    assert.equal(fixture.writes[0].draft.label, 'Team 2');
+    assert.deepEqual(fixture.read().stores, before.stores);
+    fixture.writes.length = 0;
     submit();
     await tick();
     assert.equal(find('#project-settings-error').textContent, '');
+    if (kind === 'postgres') {
+      assert.doesNotMatch(
+        find('[data-storage-connections]').textContent,
+        /Choose where data is saved|Adding a connection does not move data|Use a dedicated database/
+      );
+      assert.equal(find('[data-postgres-create], [data-store-usage]'), null);
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-saved-connection] summary')].map((summary) => summary.textContent),
+        ['Team 1', 'Team 2']
+      );
+    }
     const after = fixture.read();
     assert.deepEqual(after.profiles, before.profiles);
     assert.equal(after.coordination, before.coordination);
@@ -470,10 +642,48 @@ for (const [page, kind, key, value] of [
       assert.equal(store[key], value.replace('1', String(i + 1)));
       assert.equal(store.label, 'Team ' + (i + 1));
     }
-    find('[data-store-test="' + added[1].id + '"]').click();
-    await tick();
+    if (kind === 'postgres') {
+      const test = find('[data-postgres-server-test="' + added[1].id + '"]');
+      test.click();
+      await tick();
+      assert.match(
+        test.closest('section').querySelector('[data-postgres-server-result]').textContent,
+        /database factory_test already exists/
+      );
+    } else {
+      find('[data-store-test="' + added[1].id + '"]').click();
+      await tick();
+      assert.equal(find('[data-store-result="' + added[1].id + '"]').textContent, 'Tested ' + added[1].id);
+    }
     assert.equal(fixture.writes.at(-1).storeId, added[1].id);
-    assert.equal(find('[data-store-result="' + added[1].id + '"]').textContent, 'Tested ' + added[1].id);
+    if (kind === 's3') {
+      const browse = [...document.querySelectorAll('[data-browse-artifact-store]')];
+      assert.deepEqual(
+        browse.map((button) => button.dataset.browseArtifactStore),
+        added.map((store) => store.id)
+      );
+      browse[1].click();
+      await tick();
+      assert.equal(new URL(window.location.href).searchParams.get('artifactStore'), added[1].id);
+      assert.equal(find('#settings-page-title').textContent, 'Bucket: Team 2');
+      assert.doesNotMatch(find('#project-settings-content').textContent, /Manage S3 buckets/);
+      assert.equal(find('select[name="store"]').value, added[1].id);
+      assert.match(find('[data-asset-table]').textContent, /Team 2 artifact/);
+      assert.doesNotMatch(find('[data-asset-table]').textContent, /Team 1 artifact/);
+    }
+    if (kind === 's3') {
+      find('#settings-navigation [data-settings-page="data-connections"]').click();
+      await tick();
+      find('[data-settings-tabs] [data-settings-page="s3"]').click();
+      await tick();
+      find('[data-remove-connection="' + added[0].id + '"]').click();
+      await tick();
+      assert.equal(fixture.writes.pop().action, 'remove-connection');
+      assert.equal(
+        fixture.read().stores.some(({ id }) => id === added[0].id),
+        false
+      );
+    }
     find('#settings-navigation [data-settings-page="storage"]').click();
     await tick();
     for (const role of ['issue', 'artifact', 'coordination']) {
@@ -481,9 +691,16 @@ for (const [page, kind, key, value] of [
       const field = find('[name="' + name + '"]');
       assert.equal(field.value, 'git');
       assert.equal(
-        [...field.options].some((o) => o.value === added[0].id),
-        added[0].roles.includes(role)
+        [...field.options].some((o) => o.value === added[1].id),
+        added[1].roles.includes(role)
       );
+    }
+    if (kind === 'git') {
+      const manage = find('[data-manage-storage-connection="profile:git:issueStore"]');
+      manage.click();
+      await tick();
+      assert.equal(find('#settings-navigation [aria-current="page"]').textContent, 'Git');
+      assert.equal(find('#settings-page-title').textContent, 'Git storage');
     }
     assert.equal(fixture.writes.length, 2);
   });
@@ -578,11 +795,11 @@ test('preparing an S3 bucket keeps local storage active', async (t) => {
   const before = f.read();
   const { document, submit } = await settings(t, f.request, { page: 's3' });
   document.querySelector('[data-store-add]').click();
-  document.querySelector('[name$=":bucket"]').value = 'team-evidence';
+  document.querySelector('[name$=":bucketEnv"]').value = 'TEAM_EVIDENCE_BUCKET';
   submit();
   await tick();
   const after = f.read();
-  assert.equal(after.stores.at(-1).bucket, 'team-evidence');
+  assert.equal(after.stores.at(-1).bucketEnv, 'TEAM_EVIDENCE_BUCKET');
   assert.equal(after.mode, 'local');
   assert.equal(after.coordination, before.coordination);
   assert.equal(after.artifacts, before.artifacts);

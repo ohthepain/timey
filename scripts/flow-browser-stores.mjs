@@ -37,6 +37,7 @@ async function checkProjectStoreSettings(page, poll) {
     .locator(`[data-store-result="${storeId}"]`)
     .getByText('Store connection verified.', { exact: true })
     .waitFor();
+  await settings.getByRole('link', { name: 'Coordination', exact: true }).click();
   await settings.locator('[name="role:coordination"]').selectOption(storeId);
   await settings.locator('[name="role:artifacts"]').selectOption(storeId);
   const confirmations = ['coordination', 'artifacts'].map(async (role) => {
@@ -445,8 +446,10 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
   await page.keyboard.press('Escape');
   await page.goto('/?settings=storage');
   const settings = page.locator('#project-settings-view');
+  await settings.getByRole('link', { name: 'Coordination', exact: true }).click();
   await settings.locator('[name="role:coordination"]').waitFor();
   assert.equal(await settings.locator('[name="role:artifacts"]').count(), 1);
+  await settings.locator('[data-settings-tabs]').getByRole('link', { name: 'Issues', exact: true }).click();
   assert.equal(await settings.locator('input[type="password"]').count(), 0);
   await screenshot('project-issue-stores');
   await checkProjectStoreSettings(page, poll);

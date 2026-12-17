@@ -83,13 +83,15 @@
           <label data-provider-model><input type="checkbox" name="unmonitored:${provider.id}" value="true"${provider.allowUnmonitored ? ' checked' : ''} /><span>Allow work without quota monitoring<small>Unknown or stale allowance otherwise blocks work. Confirmed exhaustion pauses work unless credit use is enabled and available.</small></span></label>
 `;
   }
+  function panelVisibility(provider, selected) {
+    return provider.id === selected ? '' : ' hidden';
+  }
   window.factoryProviderSettings = {
-    render(data, esc, saveButton) {
-      return `<p>Choose models for this Factory installation. Each provider can use its native command-line sign-in or API-key environment variables. Setup sends no model prompt.</p><form data-settings-form>${data.providers
+    render(data, esc, saveButton, selected = 'codex') {
+      return `<nav data-settings-tabs aria-label="AI providers">${data.providers.map((provider) => `<button type="button" data-provider-tab="${esc(provider.id)}"${provider.id === selected ? ' aria-current="page"' : ''}>${esc(provider.name)}</button>`).join('')}</nav><form data-settings-form>${data.providers
         .map(
           (provider) => `
-        <fieldset data-provider="${provider.id}"${data.readOnly ? ' disabled' : ''}>
-          <legend>${esc(provider.name)}</legend>
+        <fieldset aria-label="${esc(provider.name)}" data-provider="${provider.id}"${panelVisibility(provider, selected)}${data.readOnly ? ' disabled' : ''}>
           <label class="provider-enable"><input type="checkbox" data-provider-enabled="${provider.id}"${provider.active ? ' checked' : ''} />Enabled</label>
           <div data-provider-configuration="${provider.id}"${provider.active ? '' : ' hidden'}>
             ${providerConfiguration(provider, esc)}
@@ -99,6 +101,14 @@
         .join(
           ''
         )}<p>Provider changes apply immediately. Save model and quota settings below.</p>${data.readOnly ? '<p>Open the owning Factory server to change these settings.</p>' : saveButton}</form>`;
+    },
+    selectTab(container, selected) {
+      for (const tab of container.querySelectorAll('[data-provider-tab]')) {
+        if (tab.dataset.providerTab === selected) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+      }
+      for (const panel of container.querySelectorAll('[data-provider]'))
+        panel.hidden = panel.dataset.provider !== selected;
     },
     input(data, fields) {
       return {

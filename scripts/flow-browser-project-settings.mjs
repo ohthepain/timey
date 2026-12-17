@@ -59,7 +59,17 @@ async function checkDirectPages({ page, screenshot, observations }) {
   await dialog.waitFor({ state: 'visible' });
   assert.ok((await dialog.boundingBox()).width >= 800, 'Desktop Settings has room for its sidebar and category page.');
   await page.locator('[data-settings-close]').click();
-  for (const name of ['issues', 'lifecycle', 'git', 'storage', 'skills', 'prompts', 'hotkeys', 'merge-repairs']) {
+  for (const name of [
+    'issues',
+    'lifecycle',
+    'git',
+    'github',
+    'storage',
+    'skills',
+    'prompts',
+    'hotkeys',
+    'merge-repairs',
+  ]) {
     const dialog = await settingsPage(page, name);
     assert.ok((await dialog.locator('#project-settings-content').innerText()).trim(), name + ' has content');
     await page.reload();
@@ -178,18 +188,27 @@ async function checkGitSettings({ page, project, observations }) {
   const origin = remotes.includes('origin') ? git(project, 'config', '--get', 'remote.origin.url') : null;
   git(project, 'config', 'remote.origin.url', 'https://github.com/test/fixture.git');
   try {
-    const dialog = await settingsPage(page, 'git');
+    let dialog = await settingsPage(page, 'git');
+    const branch = git(project, 'branch', '--show-current') || 'Detached HEAD';
+    await dialog.getByText('Factory checkout branch · ' + branch, { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Test GitHub connection' }).count(), 0);
+    dialog = await settingsPage(page, 'github');
     const headings = await dialog.locator('#project-settings-content h3').allTextContents();
-    assert.deepEqual(headings.slice(0, 2), ['Git repository', 'GitHub App connection']);
+    await dialog.getByRole('button', { name: 'Test GitHub connection', exact: true }).waitFor();
+    assert.equal(await dialog.locator('[data-store-add]').count(), 0);
+    assert.deepEqual(headings.slice(0, 2), ['GitHub App connection', 'Repository and pull requests']);
     assert.equal(await dialog.getByLabel('Repository', { exact: true }).inputValue(), 'test/fixture');
     await dialog.getByLabel('Default PR target', { exact: true }).fill('release/example');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await dialog.locator('[data-settings-status]').getByText('Saved', { exact: true }).waitFor();
-    await settingsPage(page, 'git');
+    await settingsPage(page, 'github');
     assert.equal(await dialog.getByLabel('Default PR target', { exact: true }).inputValue(), 'release/example');
     assert.equal(existsSync(legacy), false);
     assert.equal(JSON.parse(readFileSync(saved, 'utf8')).target, 'release/example');
-    observations.push({ check: 'Git settings save and reload above the App connection', passed: true });
+    observations.push({
+      check: 'Git and GitHub have separate settings, and PR target persists',
+      passed: true,
+    });
   } finally {
     rmSync(saved, { force: true });
     writeFileSync(legacy, previous);

@@ -1,6 +1,7 @@
 # Local factory UI
 
-The Factory settings gear opens **General** first. **Auto-restart** is off by
+The Factory settings gear opens **General** in a full-page view. The workspace
+header is hidden until you close settings. **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
 a restart request for that merge revision and destination branch. The pending
 banner appears while the installed Factory checkout still needs the revision.
@@ -1261,6 +1262,8 @@ the key only to the selected provider. Codex uses an in-memory login for the
 key. Claude and Gemini receive their native API-key variables. Restart Factory
 after rotating a provider key.
 
+The **AI providers** page has a tab for OpenAI, Anthropic, and Google. Switching tabs preserves unsaved model and quota changes.
+
 Under **Factory settings → AI providers → OpenAI**, **Use project API key when
 available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
 configured. Turn the option off and save to use the Codex CLI’s existing sign-in
@@ -1312,6 +1315,8 @@ destinations, beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASS
 If the installation used `.issues/github-app.json`, migrate the App ID, installation
 ID, and PEM key to the three GitHub App variables. Confirm the GitHub App
 connection in Settings and remove the old credential file.
+
+**Factory settings → Git** shows the current checkout, remote, Git storage connections, and maintenance operations. **Factory settings → GitHub** configures the GitHub App connection, repository, and pull request target.
 
 ### Configure the GitHub App locally
 

@@ -35,7 +35,7 @@ function readyRecord(queue, issue, delivery) {
   if (delivery.mode && selected !== delivery.mode) return false;
   try {
     const config = readProjectGitSettings(queue.root);
-    requireThat(config, 'Configure the repository in Git settings.');
+    requireThat(config, 'Configure the repository in GitHub settings.');
     const plan = approvedPlan(queue.root, issue.id);
     const basis = issueBasis(queue, issue, config, plan);
     if (delivery.readiness.basis !== basis) return false;

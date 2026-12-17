@@ -584,7 +584,18 @@ const independentActions = new Set([
 
 const localActions = new Map([
   ['/api/github-issues', ['view-all']],
-  ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
+  [
+    '/api/issue-store-action',
+    [
+      'configure',
+      'test',
+      'test-postgres-server',
+      'create-postgres-database',
+      'test-s3-environment',
+      'test-draft-connection',
+      'remove-connection',
+    ],
+  ],
   ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity', 'save-auto-restart']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],

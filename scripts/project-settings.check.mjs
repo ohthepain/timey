@@ -119,8 +119,12 @@ test('Local storage connection test checks existing read/write access without ch
   assert.equal(result.authenticated, null);
 });
 
-test('Git connection tests report authentication and required permissions without leaking token values', async (t) => {
+test('Git connection tests report permissions without requiring ownership or leaking tokens', async (t) => {
   const service = fixture(t, true);
+  service.ownServer = () => {
+    throw Error('Project is owned by another server.');
+  };
+  assert.throws(() => changeProjectSettings(service, { action: 'save-git' }), /owned by another server/);
   const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -188,6 +192,7 @@ test('Creating project defaults initializes the project root through its existin
 
 test('Git settings migrate existing delivery preferences and protect the distinct queue branch', (t) => {
   const { root, git } = gitFixture(t, 'git-settings-');
+  git('symbolic-ref', 'HEAD', 'refs/heads/number_2');
   git('remote', 'add', 'origin', 'git@github.com:fixture/timey.git');
   mkdirSync(join(root, '.issues'));
   writeFileSync(
@@ -207,6 +212,7 @@ test('Git settings migrate existing delivery preferences and protect the distinc
   const service = { root, ownServer() {} };
   const { git: connection } = readProjectSettingsOverview(service);
   assert.equal(connection.target, 'dev');
+  assert.equal(connection.checkoutBranch, 'number_2');
   const input = {
     action: 'save-git',
     revision: connection.revision,

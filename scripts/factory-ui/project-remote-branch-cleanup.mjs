@@ -13,7 +13,7 @@ const previewLifetime = 15 * 60 * 1000;
 
 function deliveryConfig(root) {
   const config = readProjectGitSettings(root);
-  requireThat(config, 'Configure the repository in Git settings before cleaning up remote branches.');
+  requireThat(config, 'Configure the repository in GitHub settings before cleaning up remote branches.');
   const { provider, repository, target } = config;
   requireThat(
     provider === 'github' && /^[\w.-]+\/[\w.-]+$/.test(repository) && typeof target === 'string' && target,

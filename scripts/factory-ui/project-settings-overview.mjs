@@ -54,6 +54,14 @@ function environmentCredentialReferences(environment) {
   }));
 }
 
+function checkoutBranch(root) {
+  try {
+    return git(root, 'branch', '--show-current');
+  } catch {
+    return null;
+  }
+}
+
 function connectionView(root) {
   const saved = readProjectGitSettings(root);
   const { remote = 'origin', repository, target = null } = saved ?? {};
@@ -64,6 +72,7 @@ function connectionView(root) {
     repository: repository ?? githubRemoteRepository(root, remote),
     remote,
     target,
+    checkoutBranch: checkoutBranch(root),
     revision: digest(JSON.stringify(saved)),
     configured: usesEnvironment,
     references: environmentCredentialReferences(environment),
@@ -97,7 +106,7 @@ function saveGitSettings(root, input) {
   const parsed = gitSettingsInput.safeParse(input);
   requireThat(parsed.success, 'Enter a GitHub repository as owner/name and an optional PR target branch.');
   const current = connectionView(root);
-  requireThat(input.revision === current.revision, 'Git settings changed. Reopen Settings before saving.');
+  requireThat(input.revision === current.revision, 'GitHub settings changed. Reopen Settings before saving.');
   const saved = readProjectGitSettings(root) ?? {};
   const { target = saved.target } = parsed.data;
   const branch = target || undefined;
@@ -126,7 +135,7 @@ function githubStorageView(root) {
       configuration: {},
       editableFields: [],
       status:
-        'GitHub queue configuration is incomplete. Set up the repository in Git settings and configure a dedicated queue branch.',
+        'GitHub queue configuration is incomplete. Set up the repository in GitHub settings and configure a dedicated queue branch.',
     };
   }
 }
@@ -300,6 +309,9 @@ async function openSource(path) {
 }
 
 export function changeProjectSettings(service, input) {
+  if (input.action === 'test-git') return testGitConnection(service.root);
+  if (input.action === 'test-storage')
+    return sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root);
   service.ownServer();
   const actions = {
     'save-auto-restart': () => ({
@@ -308,10 +320,7 @@ export function changeProjectSettings(service, input) {
     }),
     'open-lifecycle': () => openProjectSource(service.root, '.issues/triage-labels.md'),
     'open-policy': () => openSource(policySource),
-    'test-git': () => testGitConnection(service.root),
     'save-git': () => saveGitSettings(service.root, input),
-    'test-storage': () =>
-      sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root),
     'save-storage': () => saveStorage(service, input),
     'save-run-capacity': async () => {
       const store = await ensureProjectCoordination(service);

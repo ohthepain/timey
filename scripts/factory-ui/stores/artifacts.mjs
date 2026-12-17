@@ -702,6 +702,20 @@ async function openPostgresArtifacts(config, options) {
   }
 }
 
+export function testEnvironmentArtifactBucket(root, projectId) {
+  return testS3ArtifactConnection({ id: 'environment-s3', kind: 's3' }, { root, projectId });
+}
+
+export async function testS3ArtifactConnection(config, options) {
+  const store = new S3Artifacts(config, options);
+  try {
+    await store.probe();
+    return { ok: true, message: 'S3 bucket is accessible.' };
+  } finally {
+    store.client.destroy();
+  }
+}
+
 export async function openArtifactStore(config, options) {
   if (config.kind === 'files') return new FileArtifacts(config, options);
   if (config.kind === 's3') return new S3Artifacts(config, options);
