@@ -17,7 +17,7 @@
   white-space: nowrap;
 }
 .github-call-failed {
-  color: #ff9090;
+  color: light-dark(#560b0b, #ff9090);
 }
 :where(#github-calls, #postgres-calls) {
   position: fixed;
@@ -26,9 +26,9 @@
   width: min(420px, calc(100vw - 16px));
   margin: 0;
   padding: 12px;
-  border: 1px solid #444;
+  border: 1px solid light-dark(#cecece, #444);
   border-radius: 10px;
-  background: #212121;
+  background: light-dark(#f4f4f4, #212121);
   color: inherit;
   box-shadow: 0 8px 26px #0008;
 }
@@ -58,7 +58,7 @@
 }
 .call-history-list p {
   margin: 3px 0;
-  color: #aaa;
+  color: light-dark(#4a4a4a, #aaa);
   font-size: 12px;
 }
 .project-header {

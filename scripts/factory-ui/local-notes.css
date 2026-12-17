@@ -23,8 +23,8 @@
   font-size: 12px;
   padding: 8px;
   color: inherit;
-  background: #161616;
-  border: 1px solid #3a3a3a;
+  background: light-dark(#ffffff, #161616);
+  border: 1px solid light-dark(#d9d9d9, #3a3a3a);
   border-radius: 6px;
 }
 .local-note-editor-actions {
@@ -132,8 +132,8 @@
   gap: 5px;
   padding: 6px 10px 8px;
   color: inherit;
-  background: #232323;
-  border: 1px solid #3a3a3a;
+  background: light-dark(#f2f2f2, #232323);
+  border: 1px solid light-dark(#d9d9d9, #3a3a3a);
   border-radius: 8px;
   box-shadow: 0 8px 24px #0008;
 }

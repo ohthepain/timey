@@ -1,5 +1,10 @@
 # Local factory UI
 
+Use the moon, sun, or computer in the top-right corner of the Factory header
+to choose **Dark**, **Light**, or **System**. Factory starts in System and
+follows device appearance changes while it is open. Dark and Light keep the
+chosen appearance. Factory remembers the selection in this browser on this device.
+
 The Factory settings gear opens **General** in a full-page view. The workspace
 header is hidden until you close settings. **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
@@ -110,8 +115,8 @@ and returning to **Investigate** restores your selection. **Automate me** contai
 the session history and the control to start a conversation.
 
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash and Factory settings gear sit at
-the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
+immediately after **Automate me**. The Git hash, Factory settings gear, developer account button, and theme choices
+appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
 

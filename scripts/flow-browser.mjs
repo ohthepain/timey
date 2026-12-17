@@ -1,3 +1,4 @@
+import { factoryThemeBrowserCheck } from './flow-browser-factory-theme.mjs';
 import { developerAccounts, developerSessionBrowserCheck } from './flow-browser-developer-session.mjs';
 import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
@@ -1073,7 +1074,7 @@ try {
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
   coverage?.watch(browser);
   runner.browser = browser.version();
-  const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
+  const context = await browser.newContext({ baseURL, colorScheme: 'dark', viewport: { width: 1440, height: 960 } });
   if (traceFailures) {
     await context.tracing.start({ screenshots: true, snapshots: true });
     tracing = context.tracing;
@@ -1094,6 +1095,7 @@ try {
       });
     })
   );
+  await check(flowBrowserScenarioNames['--factory-theme'], () => factoryThemeBrowserCheck(browser, baseURL, output));
   await check(flowBrowserScenarioNames['--queue-header'], () =>
     queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate })
   );

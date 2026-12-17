@@ -54,6 +54,7 @@ export const flowBrowserScenarioNames = {
   '--sidebar-scroll': 'Sidebar lists resize and scroll independently',
   '--home-closure-activity': 'Home shows closure totals and daily Factory processing time',
   '--project-home': 'Project home investigates selected branches and reviews Automate me skills',
+  '--factory-theme': 'Factory appearance follows the device or a remembered explicit choice',
   '--queue-header': 'The Factory header scrolls the numbered queue with accessible, persistent Boss batch outlines',
   '--developer-session': 'Factory developer login returns to Reports and logs out from the user menu',
   '--issue-default-sections': 'Issue Defaults and Auto-group default display and save their effective values',

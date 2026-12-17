@@ -4993,6 +4993,7 @@ class IssueFlows {
             error,
             storeUnavailable(error) ? 'STORE_UNAVAILABLE' : undefined
           );
+        if (owner && block.kind === 'merge' && !storeUnavailable(error)) controller.abort(error);
         if (owner) this.pause(issue.id, 'Waiting for shared storage: ' + redactValue(error.message));
         else console.warn('Could not save block timing for ' + attemptId + ': ' + error.message);
       },
@@ -5062,6 +5063,7 @@ class IssueFlows {
               block,
               attempt,
               mergeTiming: timing,
+              recoveredMergeConflict: () => this.service.projectStores?.journals.get(owner?.token)?.mergeConflict,
               nightExecutionSkill: this.overnight.executionSkill(attempt.nightRunId),
               signal: controller.signal,
               continuing: input.action === 'continue',
