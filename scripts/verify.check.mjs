@@ -413,6 +413,7 @@ function copySourceSeparation(root) {
     'common.mjs',
     'project-env.mjs',
     'diagnostic-activity.mjs',
+    'codex-issue-usage.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
   mkdirSync(join(root, 'src/server'), { recursive: true });

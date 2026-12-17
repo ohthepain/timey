@@ -1,19 +1,24 @@
 {
   "version": 2,
-  "name": "Commit hooks enforce the staged Fallow audit",
+  "name": "Staged formatter and Git hooks verify the staged snapshot",
   "expectedTests": [
+    "staged formatter checks issue reports from an in-repository snapshot",
     "pre-commit hook blocks introduced dead code even when optional enforcement is disabled",
     "the pre-merge-commit hook audits a clean automatic merge before Git commits it"
   ],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(pre-commit hook blocks introduced dead code even when optional enforcement is disabled|the pre-merge-commit hook audits a clean automatic merge before Git commits it)$",
+    "--test-name-pattern=^(staged formatter checks issue reports from an in-repository snapshot|pre-commit hook blocks introduced dead code even when optional enforcement is disabled|the pre-merge-commit hook audits a clean automatic merge before Git commits it)$",
     "scripts/verify.check.mjs"
   ],
   "source": {
-    "attemptId": "6797a29a-f000-4a58-a172-b9e3473f5b0a",
-    "checkout": "33f90a8972157f92cf17aa748709e2eb2b74cd51",
-    "tree": "3562425571ed779e1918e06fa956b7bf1ae38e83"
+    "runId": "50050309450",
+    "jobId": "154295523977",
+    "checkout": "d82b4e58591ac94c0af55ae777fb49d60ee8cc46",
+    "tree": "5aa67613ff1d1b730d80cf83de080140c122b824"
+  },
+  "environment": {
+    "CI": "true"
   }
 }

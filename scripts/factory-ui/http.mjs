@@ -55,6 +55,7 @@ import { editProjectIssues } from './project-issues-bulk.mjs';
 import { projectIssueReportMatches, projectIssuesList } from './project-issues-list.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
+import { developerSessions } from './developer-session.mjs';
 import { createServer } from 'node:http';
 import { codexDeviceRoutes } from './device-routes.mjs';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
@@ -841,6 +842,7 @@ export function createFactoryServer(service, options = {}) {
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  service.developerSession = developerSessions(options.developerAccounts);
   const deviceRoute = codexDeviceRoutes(service, hosted, body);
   const mcp = remoteMcpRoute(
     service,
@@ -983,6 +985,8 @@ async function respond(service, request, response, token, port, accountOrigin, a
   if (request.method === 'GET' && url.pathname === '/api/flow-changes')
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
   response.setHeader('Content-Type', 'application/json');
+  if (url.pathname === '/api/developer-session')
+    return service.developerSession(request, response, body, actionOrigin.startsWith('https:'));
   if (request.method === 'POST' && url.pathname === '/api/codex-device') {
     requireThat(hosted && request.headers.host === hosted.host, 'Open the hosted Factory page to pair a device.');
     const browserId = /(?:^|;\s*)factory_codex_browser=([\w-]+)(?:;|$)/.exec(request.headers.cookie || '')?.[1];
@@ -1576,6 +1580,7 @@ function readResource(service, request, response, owner) {
     '/diagnostics.css': 'diagnostics.css',
     '/openai-connection-ui.js': 'openai-connection-ui.js',
     '/provider-settings-ui.js': 'provider-settings-ui.js',
+    '/developer-session-ui.js': 'developer-session-ui.js',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
     '/project-settings.css': 'project-settings.css',

@@ -55,6 +55,8 @@ export const flowBrowserScenarioNames = {
   '--home-closure-activity': 'Home shows closure totals and daily Factory processing time',
   '--project-home': 'Project home investigates selected branches and reviews Automate me skills',
   '--queue-header': 'The Factory header scrolls the numbered queue with accessible, persistent Boss batch outlines',
+  '--developer-session': 'Factory developer login returns to Reports and logs out from the user menu',
+  '--issue-default-sections': 'Issue Defaults and Auto-group default display and save their effective values',
   '--workspace-header': 'Workspace tabs and details reclaim the breadcrumb space and still update automatically',
   '--project-navigation': 'The shared Factory header keeps every project tab and relocated control usable',
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
