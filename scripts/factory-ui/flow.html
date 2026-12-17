@@ -285,11 +285,15 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .flow-main:has(#issue-discuss-panel:not([hidden])) {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
       #issue-discuss-panel {
         display: flex;
         flex-direction: column;
         flex: 1;
-        min-height: 12rem;
+        min-height: min(24rem, 100%);
         padding: 0 30px 16px;
       }
       #issue-discuss {
