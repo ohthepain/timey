@@ -747,6 +747,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         }),
       });
       await issueDiscuss.setVisible(true);
+      if (discussIssue === key) revealIssueChat();
     } catch (failure) {
       if (discussIssue !== key) return;
       error.hidden = false;
@@ -888,6 +889,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (id) void mountIssueDiscuss(id, key, fixer);
   }
 
+  function revealIssueChat() {
+    const panel = $('issue-discuss-panel');
+    if (panel.hidden) return;
+    const main = panel.closest('.flow-main');
+    const visible = main.getBoundingClientRect();
+    const bounds = panel.getBoundingClientRect();
+    const distance = Math.min(bounds.top - visible.top, bounds.bottom - visible.bottom);
+    if (distance > 0) main.scrollTop += distance;
+  }
+
   function setIssueTab(tab) {
     const url = new URL(location.href);
     if (tab === 'chat') {
@@ -900,6 +911,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     issueTab = tab;
     render();
+    if (tab === 'chat') revealIssueChat();
   }
 
   for (const button of issueTabs) button.addEventListener('click', () => setIssueTab(button.dataset.issueTab));
