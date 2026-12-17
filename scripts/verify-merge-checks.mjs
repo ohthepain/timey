@@ -113,7 +113,11 @@ function normalizeFocusedCommand(argv) {
 
 const argumentRules = [
   [(arg) => typeof arg === 'string', 'Use a string argument.'],
-  [(arg) => arg.length <= 500, 'Use at most 500 characters per argument.'],
+  [
+    (arg) => arg.length <= 500 || /^(?:--test-name-pattern|--testNamePattern)=/.test(arg),
+    'Use at most 500 characters per argument except test-name filters.',
+  ],
+  [(arg) => arg.length <= 16384, 'Use at most 16384 characters per test-name filter.'],
   [(arg) => !/[\r\n\0]/.test(arg), 'Arguments cannot contain line breaks or NUL characters.'],
 ];
 
