@@ -5363,6 +5363,7 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   let failed = true,
     downloads = 0;
   const f = mergeFixture(t, {
+    browser: executeCommand,
     onReady() {
       if (failed)
         assertChecks([
@@ -5434,6 +5435,38 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
     assert.match(readFileSync(check.log, 'utf8'), /GitHub-only browser failure/);
     assert.ok(check.log.startsWith(f.flow.workspace.checkout));
     writeFileSync(join(f.flow.workspace.checkout, 'source.txt'), 'CI repair\n');
+    const root = f.flow.workspace.checkout;
+    const expectedTests = Array.from({ length: 6 }, (_, index) =>
+      ('repair case ' + index + ' ').padEnd(index === 0 ? 86 : 87, 'x')
+    );
+    const pattern = '^(?:' + expectedTests.join('|') + ')$';
+    assert.equal(pattern.length, 532);
+    writeFileSync(
+      join(root, 'six.mjs'),
+      [
+        "import { test } from 'node:test';",
+        ...expectedTests.map((name) => 'test(' + JSON.stringify(name) + ', () => {});'),
+        "test('unselected', () => { throw Error('filter was lost'); });",
+      ].join('\n')
+    );
+    const manifest = '.github/pr-repair-tests/six.json';
+    mkdirSync(dirname(join(root, manifest)), { recursive: true });
+    writeFileSync(
+      join(root, manifest),
+      JSON.stringify({
+        version: 2,
+        name: 'Six selected cases',
+        expectedTests,
+        command: ['node', '--test', '--test-name-pattern', pattern, 'six.mjs'],
+        source: {
+          runId: '77',
+          jobId: '88',
+          checkout: f.git('-C', root, 'rev-parse', 'HEAD'),
+          tree: f.git('-C', root, 'rev-parse', 'HEAD^{tree}'),
+        },
+      })
+    );
+    f.git('-C', root, 'add', manifest, 'six.mjs');
     f.git('-C', f.flow.workspace.checkout, 'commit', '-am', 'Repair CI failure');
     failed = false;
     await turn(...args);
@@ -5471,6 +5504,8 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   );
   assert.equal(f.observations.filter(({ operation }) => operation === 'push').length, 2);
   const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
+  const compatibility = JSON.parse(readFileSync(receipt.compatibility.path, 'utf8'));
+  assert.ok(compatibility.checks.some((check) => check.name === 'Six selected cases' && check.passed));
   assert.deepEqual(
     receipt.checks.map(({ name }) => name),
     ['Verify']
