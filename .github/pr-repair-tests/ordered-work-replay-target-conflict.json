@@ -4,7 +4,7 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery|attributes discuss-response to the scenario that produced it|attributes notes-style to the scenario that produced it|attributes notes-console to the scenario that produced it)$",
+    "--test-name-pattern=^(?:ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery|attributes discuss-response to the scenario that produced it|attributes notes-style to the scenario that produced it|attributes notes-console to the scenario that produced it|replays only the paired Discuss stream suspension before the Notes console fault)$",
     "scripts/flow-executor.check.mjs",
     "scripts/flow-browser-attribution.check.mjs"
   ],
@@ -12,7 +12,8 @@
     "ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery",
     "attributes discuss-response to the scenario that produced it",
     "attributes notes-style to the scenario that produced it",
-    "attributes notes-console to the scenario that produced it"
+    "attributes notes-console to the scenario that produced it",
+    "replays only the paired Discuss stream suspension before the Notes console fault"
   ],
   "timeoutMs": 240000,
   "source": {
