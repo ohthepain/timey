@@ -827,11 +827,13 @@ Issues open on **Flow**. Select **Chat** to open the issue conversation and its
 draft in the main issue area, or **Issue settings** to edit the issue’s
 settings. The **⤢** button at the right of the tab bar expands the area by
 hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
-the inspector. **Most recent error** shows the full message below the tabs when
-Factory has retained an issue error. When delivery makes Work read-only, earlier
-errors remain in their block attempts. The banner can still show a current Close,
-Retro, or Cleanup error. Select **×** to hide the banner for the current page
-session.
+the inspector. The **Errors** tab lists retained issue blockers and all failed,
+blocked, or uncertain block attempts, including failures replaced by later
+retries. It shows each error's time, status, and resolution method when the flow
+recorded one. Successful retries mark earlier failures Fixed. Skipping or
+removing a block marks its failures Handled. A badge counts unresolved
+errors. Permission and live verification blockers remain visible with their
+required actions.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
 responses from capture through closure. Opening or refreshing either

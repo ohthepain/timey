@@ -1184,6 +1184,18 @@
             <button
               type="button"
               class="small-button"
+              id="issue-tab-errors"
+              role="tab"
+              data-issue-tab="errors"
+              aria-controls="issue-errors-panel"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Errors <span id="issue-error-badge" class="master-badge" data-compact hidden></span>
+            </button>
+            <button
+              type="button"
+              class="small-button"
               id="issue-tab-chat"
               role="tab"
               data-issue-tab="chat"
@@ -1261,20 +1273,6 @@
             ⤢
           </button>
         </div>
-        <section class="issue-recent-error" id="most-recent-error" aria-labelledby="most-recent-error-title" hidden>
-          <div class="issue-recent-error-heading">
-            <h2 id="most-recent-error-title">Most recent error</h2>
-            <button
-              type="button"
-              class="icon-button"
-              id="dismiss-recent-issue-error"
-              aria-label="Dismiss most recent error"
-            >
-              ×
-            </button>
-          </div>
-          <p id="retained-issue-error" hidden></p>
-        </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
           <h2 id="issue-blocker-context"></h2>
           <p id="issue-blocker-message" role="alert"></p>
@@ -2180,6 +2178,17 @@
             </form>
           </details>
           <div id="issue-discuss" class="project-discuss"></div>
+        </section>
+        <section
+          id="issue-errors-panel"
+          class="issue-settings-panel"
+          role="tabpanel"
+          aria-labelledby="issue-tab-errors"
+          hidden
+        >
+          <h2>Errors</h2>
+          <p id="issue-errors-empty" class="muted" hidden>No errors recorded for this issue.</p>
+          <ol id="issue-error-list" class="issue-error-list"></ol>
         </section>
         <section
           id="issue-annotations"

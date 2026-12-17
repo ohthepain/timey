@@ -1,5 +1,6 @@
 import { makeBlock } from './flow-store.mjs';
 import { requestBlock } from './flow-block-data.mjs';
+import { markBlockRetired } from './block-errors.mjs';
 
 export function setRetroBlock(flow, catalog) {
   const current = flow.blocks.find((block) => block.id === 'closure-retro');
@@ -24,6 +25,7 @@ function addRetro(flow, catalog) {
 }
 
 function retireRetro(flow, retro) {
+  markBlockRetired(flow, retro, 'Retro removed from the flow');
   flow.blocks = flow.blocks.filter((block) => block.id !== retro.id);
   if (retro.attempts.length || retro.comments.length) {
     flow.retiredBlocks = [...(flow.retiredBlocks || []), retro];

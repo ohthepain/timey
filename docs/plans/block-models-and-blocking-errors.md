@@ -28,10 +28,10 @@ Request defaults to the native Codex configuration and offers enabled,
 available Codex models. Selecting a model saves it for the next Request
 attempt.
 
-The issue page shows the current blocker in a red banner. It covers errors that prevent
-progress, including model availability, authentication, quota, verification and
-publication failures. It identifies the affected block and gives the reason.
-Ordinary UI failures, such as a failed rename, remain beside their controls.
+The issue page keeps actionable permission and live verification blockers in a
+red banner. The **Errors** tab lists retained issue blockers and every failed
+block attempt, including attempts that a later retry replaced. Ordinary UI
+failures, such as a failed rename, remain beside their controls.
 
 The blocking error persists across reloads and block selection. It remains until
 the failed step succeeds or is explicitly skipped or removed through permitted
@@ -54,15 +54,24 @@ Browsing a block does not replace the issue's last blocking error. A rejected
 Start or Resume, or a failed execution, records a durable issue-associated error,
 including when admission fails before an attempt exists.
 
-Show the most recent unresolved blocking error. Resolving that step's failures
-reveals the next remaining unresolved error, if any. Hide the section when none
-remain. Successful retry resolves that step's earlier blockers without deleting
-their history; other blocks' unresolved errors remain.
+Show every failed, blocked, or uncertain attempt and every retained issue blocker
+in the **Errors** tab, newest first. The tab badge counts unresolved entries.
+Successful retry marks earlier failures for the same block and child as Fixed.
+Skipping or removing a block marks its failures as Handled, including automatic
+skips and removals. Keep each resolution beside its source record with its
+status, time, and method. Older `resolvedAt` records display as Resolved with
+their saved time and an unknown method. Older errors in retired blocks display
+as Handled with unknown time or method when the saved flow cannot provide them.
 
 ## Implementation decisions
 
-- Use the issue heading area for the blocker banner and the existing
-  right-hand Details panel for model controls. This adds no workspace column.
+- Keep actionable permission and live verification blockers in the issue
+  heading area, and use the **Errors** tab for retained history. Keep model
+  controls in the existing right-hand Details panel. This adds no workspace
+  column.
+- Store each resolution beside its existing attempt or issue blocker, then
+  normalize both shapes through one history projection. A second event ledger
+  would duplicate the failure records that Flow already retains.
 - Resolve Use issue default through the frozen issue snapshot when one exists;
   otherwise use the existing issue, folder and project inheritance.
 - Offer enabled, available models compatible with the block. Retain an unavailable
@@ -74,7 +83,8 @@ their history; other blocks' unresolved errors remain.
   the existing explicit handoff policy and preserves history.
 - Identify each error's affected operation and block where applicable, preserve
   its reason and recorded time, and keep resolution separate from deleting history.
-- Dismissing the global banner does not resolve the retained blocking error.
+- Resolve retry errors only after the retry succeeds. Admission alone does not
+  resolve an error.
 - Preserve all existing restrictions on skipping, removing, approving and resuming
   work. Model edits and error resolution do not waive required checks.
 
@@ -91,9 +101,10 @@ without using one on their ordinary path. Required model information must reflec
 the actual execution path.
 
 Block attempt failures are durable, but route pause reasons currently live in
-memory. Preflight rejection can happen before an attempt exists. The existing
-Results section and dismissible global banner do not provide the requested
-durable, issue-associated error behavior.
+memory. Preflight rejection can happen before an attempt exists. The Errors tab
+projects durable attempt failures and issue blockers from their existing flow
+records. It does not include ordinary UI failures that remain beside their
+controls.
 
 Existing provider choices, quota pauses, explicit Resume, and native conversation
 ownership remain the starting constraints from the

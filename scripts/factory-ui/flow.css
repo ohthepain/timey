@@ -2977,31 +2977,6 @@ details[open] ~ [data-folder-settings-save] {
   overflow: auto;
   padding-inline: clamp(12px, 3vw, 30px);
 }
-.issue-recent-error {
-  margin: 12px clamp(12px, 3vw, 30px);
-  padding: 8px 12px;
-  border-inline-start: 2px solid #884341;
-  background: #302020;
-  overflow-wrap: anywhere;
-}
-.issue-recent-error h2 {
-  font-size: inherit;
-}
-.issue-recent-error-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 8px;
-}
-.issue-recent-error-heading .icon-button:hover {
-  background: transparent;
-}
-.issue-recent-error .issue-blocker {
-  margin: 4px 0 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
 @media (max-width: 540px) {
   .workspace[data-issue-expanded]:not([data-investigate-view]) {
     grid-template-columns: var(--sidebar-width, 124px) minmax(0, 1fr);

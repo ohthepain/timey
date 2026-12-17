@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { confirmedFlowMerge, staleObservedMerge } from './merged-issue.mjs';
 import { validBlockSkillName } from './skills.mjs';
 import { requireThat, writeJson, digest } from './common.mjs';
+import { markBlockRetired } from './block-errors.mjs';
 
 export function requireIssueId(id) {
   requireThat(typeof id === 'string' && /^[\w-]{1,100}$/.test(id), 'Choose a valid saved issue.');
@@ -307,7 +308,9 @@ export function rebuildRoute(flow, type, definition, nodes, catalog) {
       suggested: !block.attempts.length && node.suggested,
     };
   });
-  flow.retiredBlocks = [...(flow.retiredBlocks ?? []), ...flow.blocks.filter((block) => !retained.has(block.id))];
+  const removed = flow.blocks.filter((block) => !retained.has(block.id));
+  for (const block of removed) markBlockRetired(flow, block, 'Block removed from route');
+  flow.retiredBlocks = [...(flow.retiredBlocks ?? []), ...removed];
   flow.blocks = blocks;
   invalidateBlocks(flow, changedSkills);
   flow.routeType = type;
@@ -631,6 +634,7 @@ export function editFlow(flow, input, catalog, projectSkillNames = []) {
         ),
         'Stop or reconcile the block before removing it.'
       );
+      markBlockRetired(next, block, 'Block removed');
       if (block.attempts.length || block.comments.length || block.id.startsWith('target-'))
         (next.retiredBlocks ??= []).push(block);
       next.blocks = next.blocks.filter((item) => item.id !== block.id);

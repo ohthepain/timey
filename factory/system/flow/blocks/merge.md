@@ -2,7 +2,11 @@
 
 Check the existing PR and GitHub checks before repairing tests. If the PR is already merged, record GitHub's confirmed outcome without rerunning tests. Wait for pending checks; repair only failures observed on the current candidate.
 
-At the start of a new Merge run, abort any pending local merge before syncing the target into the issue branch. Push each new candidate, then wait for GitHub's required checks before merging the PR. Do not abort merges created by conflict repair within the same run.
+At the start of a new Merge run, abort any pending local merge before syncing the target into the issue branch. Do not abort merges created by conflict repair within the same run.
+
+Before every push of new commits to the candidate branch, including initial candidates and repairs, fetch the latest saved Destination branch from its remote and merge that revision into the candidate locally. Resolve all merge conflicts and commit the resolution before pushing. Confirm that the fetched target is an ancestor of the candidate, no merge is in progress, and there are no unresolved index entries or conflict markers introduced by the merge. Never push an unresolved candidate. If the target advances during preparation, repeat the sync and conflict resolution before pushing.
+
+Once the integrated candidate is committed and passes the normal Git hooks, push it promptly so GitHub CI can start. Run local verification of that exact candidate in parallel with GitHub's required checks rather than waiting for the local suite to finish before pushing. Both required local verification and GitHub checks must pass before merging the PR.
 
 If GitHub is still calculating mergeability or reports a conflict, sync the target before waiting for checks. Repair local Git conflicts immediately. If the candidate already contains the fetched target and GitHub reports a conflict, stop and report the disagreement.
 
@@ -10,7 +14,7 @@ Fetch Destination again before merging. If the target advanced, repeat from the 
 
 Temporary GitHub request failures get up to three retries with 1, 2 and 4 second delays. Retain the redacted error reason in progress and the final failure. Do not retry permission, authentication or validation failures. Before repeating an uncertain merge request, inspect the existing PR and recheck readiness through the protected merge guard; preserve the checkout. Stop interrupts retry backoff.
 
-Recover from required GitHub check failures within the same run. Use the failed run’s retained logs, repair the candidate, verify it, push it, and check GitHub again. Make up to three different repair attempts per distinct blocker. Stop for a required decision, unavailable permission, an unchanged candidate, or a repeated failing source tree.
+Recover from verification failures within the same run. Use the failed run’s retained logs, repair the candidate, repeat the pre-push target sync and conflict resolution, push the repaired candidate, and verify it locally alongside GitHub CI. Make up to three different repair attempts per distinct blocker. Stop for a required decision, unavailable permission, an unchanged candidate, or a repeated failing source tree.
 
 If a repair turn was interrupted, Retry continues in the original
 conversation when the issue commit, partial tracked edits, PR head and target
@@ -28,15 +32,16 @@ suite and reports each result by name. Preserve the behavior and assertions the
 tests protect. Record the focused commands and their actual results.
 
 Commit the repair through normal Git hooks so staged Fallow findings are fixed
-before it is committed. Factory checks formatting and Fallow against the fetched
-destination before pushing the current candidate. Fix any local findings before
-waiting for GitHub. Keep unrelated cleanup out of the repair. Merge as soon as
-the current candidate satisfies required checks and approvals.
+before it is committed. After publishing the integrated candidate, Factory
+checks formatting and Fallow against the fetched destination alongside GitHub
+CI. Fix any local findings and repeat the pre-push sync for the new candidate.
+Keep unrelated cleanup out of the repair. Merge as soon as the current candidate
+satisfies required local and GitHub checks and approvals.
 
 For a Stacked Master, preserve the child contributions listed in the saved Work
 result when repairing the assembled branch. Factory reruns the full stack suite
-when the candidate or destination changes. GitHub runs its required checks on
-the updated PR.
+when the candidate or destination changes, in parallel with GitHub's required
+checks on the updated PR.
 
 # Merge workflow
 
@@ -55,7 +60,7 @@ the updated PR.
 
 # System prompt
 
-Resolve straightforward conflicts and fix verification failures within the approved issue scope. Commit the repaired candidate in the issue checkout. Ask for human input if the fix needs a product decision, broader scope, or permission. Factory owns publication and the protected GitHub merge.
+Resolve straightforward conflicts and fix verification failures within the approved issue scope. Commit the repaired candidate in the issue checkout. Ask for human input if the fix needs a product decision, broader scope, or permission. Factory owns publication and the protected GitHub merge. Before every candidate push, Factory must fetch and merge the latest Destination locally and resolve all conflicts. Local verification of the published candidate can then run alongside GitHub CI.
 
 For test failures, name and reproduce the exact failing cases first. Fix their
 demonstrated cause, rerun those cases before broader checks, and add them to the

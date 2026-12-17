@@ -42,9 +42,12 @@ import {
 import { commandLogError } from './flow-command-error.mjs';
 import {
   issueErrorHistory,
+  handleBlockErrors,
   lastBlockingError,
+  markBlockRetired,
   retainBlockingError,
   resolveBlockingErrors,
+  resolveAttemptErrors,
   resolveRetryErrors,
   retryingBlocker,
 } from './block-errors.mjs';
@@ -977,6 +980,9 @@ class IssueFlows {
       const removed = flow.blocks.filter((block) =>
         ['close', 'retro', 'cleanup', 'delete-worktree'].includes(block.kind)
       );
+      for (const block of removed) {
+        markBlockRetired(flow, block, 'Block removed from investigation flow');
+      }
       flow.retiredBlocks = [...(flow.retiredBlocks || []), ...removed.filter((block) => block.attempts.length)];
       flow.blocks = flow.blocks.filter((block) => !removed.includes(block));
     }
@@ -2102,7 +2108,11 @@ class IssueFlows {
     const closedFlow = this.read(this.selected(issue.id));
     delete closedFlow.autoClose;
     setRetroBlock(closedFlow, catalog);
-    resolveBlockingErrors(closedFlow, 'close', ['close']);
+    resolveBlockingErrors(closedFlow, 'close', ['close'], {
+      status: 'fixed',
+      at: new Date().toISOString(),
+      method: 'Closure accepted',
+    });
     await this.store.save(closedFlow, closedFlow.revision);
     this.pause(issue.id, 'Issue closed');
     this.resumeClosure(issue.id);
@@ -2417,7 +2427,11 @@ class IssueFlows {
     );
     if (cleanupAttempt?.status === 'completed') {
       closing.complete = true;
-      resolveBlockingErrors(flow, null, ['close', 'retry-closure', 'continue-closure', 'skip-retro']);
+      resolveBlockingErrors(flow, null, ['close', 'retry-closure', 'continue-closure', 'skip-retro'], {
+        status: 'fixed',
+        at: new Date().toISOString(),
+        method: 'Closure completed',
+      });
       await this.store.save(flow, flow.revision);
       await this.githubClaims.release(issue);
       return;
@@ -2457,6 +2471,11 @@ class IssueFlows {
       if (!flow.closing) return;
       flow.closing.error = redactValue(error.message);
       flow.closing.errorAt = new Date().toISOString();
+      retainBlockingError(flow, {
+        action: 'continue-closure',
+        error: Error(flow.closing.error),
+        at: flow.closing.errorAt,
+      });
       await this.store.save(flow, flow.revision);
     } catch (failure) {
       if (failure.code !== 'STORE_CLAIMED')
@@ -2968,7 +2987,13 @@ class IssueFlows {
       if (input.action === 'skip-retro') {
         requireThat(flow.closing.retro && !flow.closing.filedRetro, 'There is no pending retro to skip.');
         flow.closing.skipRetro = true;
-        resolveBlockingErrors(flow, flow.blocks.find((block) => block.kind === 'retro')?.id);
+        const retroBlock = flow.blocks.find((block) => block.kind === 'retro');
+        if (retroBlock) {
+          const resolution = { status: 'handled', at: new Date().toISOString(), method: 'Retro skipped' };
+          handleBlockErrors(flow, retroBlock, resolution);
+          resolveBlockingErrors(flow, retroBlock.id, [], resolution);
+          resolveBlockingErrors(flow, null, ['skip-retro'], resolution);
+        }
         const retro = flow.blocks.find((block) => block.kind === 'retro')?.attempts.at(-1);
         if (retro && unresolvedAttempt(retro)) {
           retro.status = 'stopped';
@@ -4046,7 +4071,6 @@ class IssueFlows {
       },
       confirmedType: bossBatchIssueType,
     });
-    resolveBlockingErrors(flow, request.id);
     await this.store.save(flow, flow.revision);
     return this.view(issue.id);
   }
@@ -4820,7 +4844,6 @@ class IssueFlows {
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
-      resolveRetryErrors(flow, block.id, route);
       if (this.service.projectStores) {
         const admitted = await this.attemptMetadata(block, () =>
           this.service.projectStores.beginAttempt({
@@ -5129,6 +5152,20 @@ class IssueFlows {
         );
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
+        if (current.status === 'completed' && !current.invalidatedAt) {
+          const resolution = { status: 'fixed', at: current.endedAt, method: 'Successful retry' };
+          const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
+          if (savedBlock) resolveAttemptErrors(saved, savedBlock, current, resolution);
+          resolveRetryErrors(saved, blockId, this.active.get(issue.id)?.purpose === 'play', resolution);
+        } else if (current.status === 'skipped' && !current.invalidatedAt) {
+          const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
+          if (savedBlock)
+            handleBlockErrors(saved, savedBlock, {
+              status: 'handled',
+              at: current.endedAt,
+              method: 'Block skipped',
+            });
+        }
         if (timing) current.evidence = [...(current.evidence ?? []), timing.evidence(current)];
         recordFactoryBlocker(issue, saved, block, current, result, owner?.runnerId);
         const operational = operationalFlowResult(result);

@@ -1335,13 +1335,13 @@ a confirmed provider change retains a handoff and opens a fresh conversation.
 `native-codex-settings.mjs` reads the configured model for temporary Request and
 Retro helpers without exposing native credentials.
 
-`factory-ui/block-errors.mjs` projects the latest unresolved blocking error from
-retained attempts, admission errors and closure failures. Admission errors live
-in the existing Flow record even when no attempt could start. Success resolves
-only the relevant step's errors; permitted removal or Retro skip hides its
-blockers while retaining history. Passive inspection writes no error. The issue
-heading shows a blocker banner, and `block-model-ui.js` renders model controls
-in the existing Details panel. See the
+`factory-ui/block-errors.mjs` projects all failed attempts, admission errors and
+closure failures into the issue's Errors tab. Admission errors live in the
+existing Flow record even when no attempt could start. Successful retries mark
+earlier errors Fixed; block removal or Retro skip marks them Handled while
+retaining history. The tab badge counts unresolved entries. Permission and live
+verification blockers remain actionable in the issue heading, and
+`block-model-ui.js` renders model controls in the existing Details panel. See the
 [block model design](../plans/block-models-and-blocking-errors.md).
 
 The shared Flow UI owns the card layout, inspector sections, and controls.

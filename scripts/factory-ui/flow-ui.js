@@ -858,6 +858,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       button.tabIndex = selected ? 0 : -1;
     }
     if (issue) $('graph-region').hidden = issueTab !== 'flow';
+    $('issue-errors-panel').hidden = !issue || issueTab !== 'errors';
+    $('issue-discuss-panel').hidden = !issue || issueTab !== 'chat';
     $('issue-annotations').hidden = !issue || issueTab !== 'annotations';
     $('issue-settings').hidden = !issue || issueTab !== 'settings';
     $('issue-investigation-settings').hidden = !issue || issueTab !== 'investigation-settings';
@@ -4822,28 +4824,41 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   });
 
   let displayedIssueError;
-  const dismissedIssueErrors = new Map();
 
-  function issueErrorKey(error) {
-    return JSON.stringify([error.id, error.at, error.blockId, error.operation, error.message]);
-  }
-
-  function renderRecentIssueError(latest, urgent) {
-    const recent = $('most-recent-error');
-    const blocker = $('issue-blocker');
-    recent.hidden = !latest || dismissedIssueErrors.get(state.view.issue.id) === issueErrorKey(latest);
-    const retained = $('retained-issue-error');
-    retained.hidden = !urgent;
-    retained.textContent = urgent ? latest?.message || '' : '';
-    if (urgent && recent.previousElementSibling !== blocker) recent.before(blocker);
-    if (!urgent && blocker.parentElement !== recent) recent.append(blocker);
-  }
-
-  function recentIssueError(archived) {
-    if (!archived) return state.view?.issueErrorHistory?.latest;
-    const error = state.view.lastBlockingError;
-    const block = state.view.flow?.blocks.find(({ id }) => id === error?.blockId);
-    if (error?.operation === 'Close' || closureBlockKinds.has(block?.kind)) return error;
+  function renderIssueErrorHistory() {
+    const history = state.view?.issueErrorHistory || { errors: [], unresolvedCount: 0 };
+    const errors = history.errors || [];
+    const badge = $('issue-error-badge');
+    badge.hidden = history.unresolvedCount < 1;
+    badge.textContent = badge.hidden ? '' : String(history.unresolvedCount);
+    if (!badge.hidden) badge.setAttribute('aria-label', `${history.unresolvedCount} unresolved errors`);
+    else badge.removeAttribute('aria-label');
+    $('issue-errors-empty').hidden = errors.length > 0;
+    updateFolderMarkup(
+      $('issue-error-list'),
+      errors
+        .map((error) => {
+          const outcome = error.resolution?.status || 'unresolved';
+          const status = { fixed: 'Fixed', handled: 'Handled', resolved: 'Resolved' }[outcome] || 'Unresolved';
+          const occurred = date(error.at) || 'Time unknown';
+          const resolution = error.resolution
+            ? `<p>${escape(status)} ${date(error.resolution.at) || 'time unknown'} · ${escape(error.resolution.method || 'Method unknown')}</p>`
+            : '';
+          const block = state.view?.flow?.blocks.find(({ id }) => id === error.blockId);
+          const open = block
+            ? `<button type="button" class="small-button" data-error-block="${escape(block.id)}">Open block details</button>`
+            : '';
+          return `<li class="issue-results" data-view-key="${escape(error.id)}">
+            <header><h2>${escape(error.blockLabel || words(error.operation) || 'Issue')}</h2><span data-error-status="${escape(outcome)}">${escape(status)}</span></header>
+            <p class="muted">${escape(occurred)}${error.model ? ` · ${escape(error.model)}` : ''}</p>
+            <p>${escape(error.message)}</p>
+            ${resolution}
+            ${open}
+          </li>`;
+        })
+        .join(''),
+      'issue-error-list:' + (state.view?.issue.id || '')
+    );
   }
 
   function issueWorkReadOnly(issue) {
@@ -4855,8 +4870,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const [permission] = currentPermissions();
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
     const archived = issueWorkReadOnly(issue);
-    const recent = recentIssueError(archived);
-    renderRecentIssueError(recent, permission || (unavailable && !archived));
+    renderIssueErrorHistory();
     const error = permission
       ? {
           blockId: permission.blockId,
@@ -4864,7 +4878,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         }
       : unavailable && !archived
         ? { ...unavailable, message: unavailable.error }
-        : recent;
+        : null;
     displayedIssueError = error;
     $('issue-blocker').hidden = !error;
     $('issue-blocker-message').hidden = Boolean(permission);
@@ -4883,15 +4897,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const precedingAction = $(permission ? 'issue-permission-review' : 'waiting-block');
     if (release.previousElementSibling !== precedingAction) precedingAction.after(release);
   }
-  $('dismiss-recent-issue-error').addEventListener('click', () => {
-    const latest = recentIssueError(issueWorkReadOnly(state.view?.issue));
-    if (!latest) return;
-    dismissedIssueErrors.set(state.view.issue.id, issueErrorKey(latest));
-    $('most-recent-error').hidden = true;
-    $('issue-tabs').querySelector('[aria-selected="true"]')?.focus();
-  });
-  $('issue-blocker-open').addEventListener('click', () => {
-    const blockId = displayedIssueError?.blockId;
+  function openIssueBlockError(blockId) {
     if (!blockId) return;
     state.tab = 'details';
     issueExpanded = false;
@@ -4902,7 +4908,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('inspector-body')
       .querySelector('[data-block-model-error], [name="model"], .block-progress')
       ?.scrollIntoView({ block: 'center' });
+  }
+  $('issue-error-list').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-error-block]');
+    if (button) openIssueBlockError(button.dataset.errorBlock);
   });
+  $('issue-blocker-open').addEventListener('click', () => openIssueBlockError(displayedIssueError?.blockId));
   function renderIssueTimestamps(issue) {
     const timestamps = $('issue-timestamps');
     timestamps.hidden = !issue;
