@@ -289,14 +289,38 @@
       }
       .flow-main:has(#issue-discuss-panel:not([hidden])) {
         overflow-y: auto;
+        scrollbar-gutter: stable;
         overscroll-behavior: contain;
+      }
+      .flow-main:has(#issue-discuss-panel:not([hidden]))::-webkit-scrollbar {
+        width: 10px;
+      }
+      .flow-main:has(#issue-discuss-panel:not([hidden]))::-webkit-scrollbar-thumb {
+        background: var(--muted);
+        border: 3px solid transparent;
+        background-clip: padding-box;
+        border-radius: 5px;
       }
       #issue-discuss-panel {
         display: flex;
         flex-direction: column;
-        flex: 1;
-        min-height: min(24rem, 100%);
+        position: relative;
+        flex: none;
+        height: min(var(--issue-chat-height, 75%), 100%);
+        margin-top: auto;
         padding: 0 30px 16px;
+      }
+      #issue-chat-divider {
+        position: absolute;
+        inset: 0 0 auto;
+        height: 8px;
+        border-top: 1px solid var(--line);
+        cursor: ns-resize;
+        touch-action: none;
+        z-index: 1;
+      }
+      #issue-discuss-draft {
+        resize: none;
       }
       #issue-discuss {
         display: flex;
@@ -1319,6 +1343,15 @@
             ⤢
           </button>
         </div>
+        <section id="most-recent-error" class="issue-results" aria-labelledby="most-recent-error-title" hidden>
+          <header>
+            <h2 id="most-recent-error-title">Most recent error</h2>
+            <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
+              ×
+            </button>
+          </header>
+          <p id="recent-error-message"></p>
+        </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
           <h2 id="issue-blocker-context"></h2>
           <p id="issue-blocker-message" role="alert"></p>
@@ -2207,6 +2240,17 @@
           <div id="issue-activity" class="issue-activity"></div>
         </div>
         <section id="issue-discuss-panel" role="tabpanel" aria-labelledby="issue-tab-chat" hidden>
+          <div
+            id="issue-chat-divider"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-controls="issue-discuss"
+            aria-label="Resize issue chat"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="65"
+            tabindex="0"
+          ></div>
           <h2 id="issue-fixer-title" hidden></h2>
           <nav id="issue-related-chats" aria-label="Issue conversations" hidden></nav>
           <p id="issue-chat-lock" class="muted" role="status" hidden>
@@ -2410,11 +2454,7 @@
             <span data-master-delivery></span>
             <a href="#master-run-progress">View full progress feed</a>
           </p>
-          <h2>Codex progress</h2>
-          <div role="log" aria-label="Codex commentary">
-            <p class="muted" id="master-run-empty"></p>
-            <ol class="master-run-commentary" id="master-run-commentary" hidden></ol>
-          </div>
+          <div id="master-run-feed"></div>
         </section>
         <section id="issue-grouping" class="issue-grouping" aria-label="Grouped issues" hidden></section>
         <div class="inspector-body" id="inspector-body" role="tabpanel" aria-labelledby="tab-details">

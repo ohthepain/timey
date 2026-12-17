@@ -931,7 +931,7 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   await assertSequentialWheel(page, order[0], order[1]);
   gates[0].resolve();
   await page
-    .locator('#issue-blocker-message')
+    .locator('#recent-error-message')
     .getByText(/Waiting for the fixture approval/)
     .waitFor();
   assert.deepEqual(
@@ -962,7 +962,7 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   assert.deepEqual(new Set(calls.map(({ issueId }) => issueId)), new Set([master]));
   const recentError = page.locator('#most-recent-error');
   await recentError.getByText('Waiting for the fixture approval.', { exact: false }).waitFor();
-  await page.locator('#dismiss-recent-issue-error').click();
+  await page.locator('#dismiss-recent-error').click();
   await recentError.waitFor({ state: 'hidden' });
 }
 
@@ -1020,7 +1020,7 @@ function installRetryChat(service, issueId) {
 }
 
 async function assertBlocker(page, text) {
-  const alert = page.locator('#issue-blocker-message');
+  const alert = page.locator('#recent-error-message');
   await alert.getByText(text, { exact: true }).waitFor();
   assert.equal(await page.locator('#issue-results').getByText(text, { exact: true }).isVisible(), false);
   assert.equal(await page.locator('#error-banner').getByText(text, { exact: true }).isVisible(), false);
@@ -1083,7 +1083,7 @@ async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, don
   return {
     block: 'other-work',
     outcome: other().status,
-    retained: await page.locator('#issue-blocker-message').innerText(),
+    retained: await page.locator('#recent-error-message').innerText(),
   };
 }
 
@@ -1097,7 +1097,8 @@ async function retryInChat(page) {
 
 async function retryInBlock(page) {
   await page.locator('#tab-details').click();
-  await page.locator('#issue-blocker-open').click();
+  await page.locator('#issue-tab-errors').click();
+  await page.locator('#issue-error-list [data-error-block="work"]').first().click();
   const [response] = await Promise.all([
     page.waitForResponse(
       (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'
@@ -1148,7 +1149,7 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
     await assertBlocker(page, 'Fixture Work failure ' + (index + 2));
     await poll(() => !flows.active.has(issueId), Boolean, 'Previous attempt still owns the issue.');
     await named.waitFor({ state: 'hidden' });
-    observations.push({ entry, during, liveStatus, after: await page.locator('#issue-blocker-message').innerText() });
+    observations.push({ entry, during, liveStatus, after: await page.locator('#recent-error-message').innerText() });
   }
   const chatPrompts = await page.locator('#issue-discuss-recommendations button').allTextContents();
   assert.deepEqual(chatPrompts, ['Inspect the retry outcome']);

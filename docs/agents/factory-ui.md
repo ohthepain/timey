@@ -246,7 +246,8 @@ the run. An attached sub-issue's **Request** tab replaces its block graph and
 shows its original request and proof status. The sub-issue also links to the
 master and shows **Master delivery** and updates tagged with its full issue ID.
 Detach the sub-issue to restore its saved Flow. The master lists all individual
-results under **Sub-issue proof**.
+results under **Sub-issue proof**. In Merge, **Codex progress** and **Sub-issue proof**
+start collapsed. Each keeps its open or closed state as updates arrive.
 Codex can address an update to multiple attached issues by listing their IDs
 in `[Issues: first-id, second-id]` after the progress marker.
 
@@ -388,7 +389,8 @@ The Details tab shows declared **Inputs** first. Each input can use a Manual
 value or a matching upstream **Source**; unique Markdown source matches are
 selected by default. **Outputs** are read-only fields from the latest run, while
 earlier results remain in attempt history. The collapsed **System prompt** section
-lets a block use prompt text or one of the skills allowed by its Markdown. Block
+lets a block use prompt text or one of the skills allowed by its Markdown.
+Select a passage in the prompt and use the usual copy shortcut to copy that passage. Block
 Markdown can type fields as `text`, `long text`, `number`, `boolean`, `choice`,
 `filename`, or `url`; untyped fields use text controls. Choice options are JSON
 arrays. Filename inputs choose repository files and save relative paths; URL
@@ -830,12 +832,14 @@ heading.
 
 Issues open on **Flow**. Select **Chat** to open the issue conversation and its
 draft in the main issue area, or **Issue settings** to edit the issue’s
-settings. The **⤢** button at the right of the tab bar expands the area by
+settings. Drag anywhere along the top border of the issue chat panel to show more
+or less of the conversation. Its bottom edge stays in place. The **⤢** button at the right of the tab bar expands the area by
 hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. The **Errors** tab lists retained issue blockers and all failed,
 blocked, or uncertain block attempts, including failures replaced by later
 retries. It shows each error's time, status, and resolution method when the flow
-recorded one. Successful retries mark earlier failures Fixed. Skipping or
+recorded one. **Most recent error** shows the message. To open its block, select
+**Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
 removing a block marks its failures Handled. A badge counts unresolved
 errors. Permission and live verification blockers remain visible with their
 required actions.
