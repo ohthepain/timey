@@ -2260,9 +2260,9 @@ Fixtures inject provider execution and make no live model turn.
 
 `node scripts/flow-browser.mjs --block-models` saves a model through Details,
 checks that earlier results remain valid, disables the saved model, and observes
-its inline error. A rejected Run displays a persistent blocker banner across block
-selection and reload. Saving an available replacement starts no work; explicit
-Run resolves the blocker. The scenario saves unavailable and recovered
+its inline error. The Errors tab retains the rejected Run across block selection and reload
+and links back to Work. Saving an available replacement leaves the error unresolved.
+A successful retry marks the retained error Fixed. The scenario saves unavailable and recovered
 screenshots. Provider observations and execution results are disposable fixtures;
 this does not establish live model entitlements or output quality.
 
