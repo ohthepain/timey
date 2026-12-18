@@ -1,9 +1,13 @@
+import { mergeDisclosuresBrowserChecks } from './flow-browser-merge-disclosures.mjs';
+import { recentErrorBrowserChecks } from './flow-browser-recent-error.mjs';
+import { issueChatResizeBrowserCheck } from './flow-browser-issue-chat-resize.mjs';
 import { factoryThemeBrowserCheck } from './flow-browser-factory-theme.mjs';
 import { developerAccounts, developerSessionBrowserCheck } from './flow-browser-developer-session.mjs';
 import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { queueHeaderBrowserChecks } from './flow-browser-queue-header.mjs';
+import { projectPublishBrowserCheck } from './flow-browser-project-publish.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
@@ -243,6 +247,7 @@ const assets = [
   'diagnostics.css',
   'hotkeys-ui.js',
   'investigation-followups-ui.js',
+  'project-publish-ui.js',
   'project-home-ui.js',
   'closure-review-ui.js',
   'closure-review.css',
@@ -1082,6 +1087,9 @@ try {
   page = await context.newPage();
   observeBrowserPage(page);
   await check(flowBrowserScenarioNames['--developer-session'], () => developerSessionBrowserCheck(page, baseURL));
+  await check(flowBrowserScenarioNames['--project-publish'], () =>
+    projectPublishBrowserCheck({ page, project, screenshot })
+  );
   await check(flowBrowserScenarioNames['--workspace-header'], () =>
     withQueueConfiguration({ page, project, root }, () => {
       installBrowserHumanInput(project, root);
@@ -1603,6 +1611,15 @@ try {
   );
   if (process.argv.includes(flowBrowserOrderModifier)) await noChangesCheck();
   await check(followupsCheck, () => flowFollowupsBrowserChecks({ page, service, logs, screenshot }));
+  await check(flowBrowserScenarioNames['--merge-disclosures'], () =>
+    mergeDisclosuresBrowserChecks({ page, service, project, screenshot, output })
+  );
+  await check(flowBrowserScenarioNames['--recent-error'], () =>
+    recentErrorBrowserChecks({ page, service, project, screenshot, output })
+  );
+  await check(flowBrowserScenarioNames['--issue-chat-resize'], () =>
+    issueChatResizeBrowserCheck({ page, project, service })
+  );
   await check(flowBrowserScenarioNames['--inbox-chat-reading'], () =>
     inboxChatBrowserChecks({ page, service, project, poll, screenshot, output })
   );

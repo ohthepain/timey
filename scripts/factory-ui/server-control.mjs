@@ -95,7 +95,8 @@ export function serverControl(service, restart) {
       'factory-integration.lock',
     ].filter((name) => existsSync(join(service.root, '.issues', name)));
     return {
-      actions: runs.size + flow.length + cleanup.length + background.length,
+      actions:
+        runs.size + flow.length + cleanup.length + background.length + Number(Boolean(service.releases?.running)),
       operations: conversation.operations,
       uncertain: conversation.uncertain,
       chats: chats.length,

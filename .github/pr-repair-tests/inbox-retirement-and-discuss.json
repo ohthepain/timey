@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "Retired block history and Discuss refresh behavior",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:saving Boss Batch on an existing batch restores delivery and retains its saved work|block graph rejects cycles and preserves attempted history|Discuss activity persists through streaming and refresh, and stops for input and terminal states|Discuss keeps expanded tool activity and highlighted text through unchanged and growing refreshes|Discuss visibly reports a locked conversation while waiting and shows the reason after pausing|Discuss keeps an edited draft when a paused chat loses its queued message)$",
+    "scripts/flow.check.mjs",
+    "scripts/interface-state.check.mjs"
+  ],
+  "expectedTests": [
+    "saving Boss Batch on an existing batch restores delivery and retains its saved work",
+    "block graph rejects cycles and preserves attempted history",
+    "Discuss activity persists through streaming and refresh, and stops for input and terminal states",
+    "Discuss keeps expanded tool activity and highlighted text through unchanged and growing refreshes",
+    "Discuss visibly reports a locked conversation while waiting and shows the reason after pausing",
+    "Discuss keeps an edited draft when a paused chat loses its queued message"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "50163164798",
+    "jobId": "154694829211",
+    "checkout": "7eec71d45d2019ec676078745e0f3f61333ab6a8",
+    "tree": "8385647a7dc98f62d8fb32041ce8f465fa42560f"
+  }
+}

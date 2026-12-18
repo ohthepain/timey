@@ -470,3 +470,45 @@ window.createSkillComposer = function createSkillComposer(form, draft, load) {
     },
   };
 };
+
+function bindIssueChatDivider(handle) {
+  const panel = handle.parentElement;
+  const main = panel.parentElement;
+  let drag;
+
+  function resize(height, bottom) {
+    const limit = main.clientHeight;
+    const size = Math.min(limit, Math.max(Math.min(128, limit), height));
+    panel.style.setProperty('--issue-chat-height', size + 'px');
+    main.scrollTop += panel.getBoundingClientRect().bottom - bottom;
+  }
+
+  new ResizeObserver(() => {
+    if (panel.clientHeight && main.clientHeight)
+      handle.setAttribute('aria-valuenow', Math.round((100 * panel.offsetHeight) / main.clientHeight));
+  }).observe(panel);
+
+  handle.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const bounds = panel.getBoundingClientRect();
+    drag = { y: event.clientY, height: bounds.height, bottom: bounds.bottom };
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (drag && handle.hasPointerCapture(event.pointerId)) resize(drag.height + drag.y - event.clientY, drag.bottom);
+  });
+  handle.addEventListener('lostpointercapture', () => {
+    drag = null;
+  });
+  handle.addEventListener('keydown', (event) => {
+    const delta = { ArrowUp: 24, ArrowDown: -24 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const bounds = panel.getBoundingClientRect();
+    resize(bounds.height + delta, bounds.bottom);
+  });
+}
+
+const issueChatDivider = document.getElementById('issue-chat-divider');
+if (issueChatDivider) bindIssueChatDivider(issueChatDivider);

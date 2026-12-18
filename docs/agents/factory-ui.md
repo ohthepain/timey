@@ -246,7 +246,8 @@ the run. An attached sub-issue's **Request** tab replaces its block graph and
 shows its original request and proof status. The sub-issue also links to the
 master and shows **Master delivery** and updates tagged with its full issue ID.
 Detach the sub-issue to restore its saved Flow. The master lists all individual
-results under **Sub-issue proof**.
+results under **Sub-issue proof**. In Merge, **Codex progress** and **Sub-issue proof**
+start collapsed. Each keeps its open or closed state as updates arrive.
 Codex can address an update to multiple attached issues by listing their IDs
 in `[Issues: first-id, second-id]` after the progress marker.
 
@@ -346,8 +347,14 @@ current PR** completes Publish using the existing PR.
 Publish and Merge retry temporary Git transport and GitHub API failures after
 increasing delays. If a push or PR operation loses its reply, Factory checks
 the remote state before trying the write again. An extended outage pauses the
-block and retains the last error. **Retry** checks the remote outcome first
-when Factory still has an uncertain write.
+block and retains the last error. When Merge resumes, Factory fetches the
+configured target branch. If the issue branch already contains the fetched
+commit, Merge continues immediately. Otherwise, Factory merges that commit into
+the issue branch before continuing. For a protected Boss batch, Factory first
+validates and adopts any landed batch repair so the target merge includes it.
+A failed fetch or a merge conflict pauses
+Merge and shows the reason. If a previous write lost its reply, Factory still
+checks the remote outcome before repeating the write.
 
 Work and Merge run focused tests and retain their results. Publish uses the
 committed issue branch to create or update the PR.
@@ -388,7 +395,8 @@ The Details tab shows declared **Inputs** first. Each input can use a Manual
 value or a matching upstream **Source**; unique Markdown source matches are
 selected by default. **Outputs** are read-only fields from the latest run, while
 earlier results remain in attempt history. The collapsed **System prompt** section
-lets a block use prompt text or one of the skills allowed by its Markdown. Block
+lets a block use prompt text or one of the skills allowed by its Markdown.
+Select a passage in the prompt and use the usual copy shortcut to copy that passage. Block
 Markdown can type fields as `text`, `long text`, `number`, `boolean`, `choice`,
 `filename`, or `url`; untyped fields use text controls. Choice options are JSON
 arrays. Filename inputs choose repository files and save relative paths; URL
@@ -830,12 +838,14 @@ heading.
 
 Issues open on **Flow**. Select **Chat** to open the issue conversation and its
 draft in the main issue area, or **Issue settings** to edit the issue’s
-settings. The **⤢** button at the right of the tab bar expands the area by
+settings. Drag anywhere along the top border of the issue chat panel to show more
+or less of the conversation. Its bottom edge stays in place. The **⤢** button at the right of the tab bar expands the area by
 hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. The **Errors** tab lists retained issue blockers and all failed,
 blocked, or uncertain block attempts, including failures replaced by later
 retries. It shows each error's time, status, and resolution method when the flow
-recorded one. Successful retries mark earlier failures Fixed. Skipping or
+recorded one. **Most recent error** shows the message. To open its block, select
+**Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
 removing a block marks its failures Handled. A badge counts unresolved
 errors. The dismissible **Most recent error** banner retains the latest error
 without a navigation action. Use the corresponding Errors entry to open block
@@ -1553,3 +1563,9 @@ unset developer_password
 ```
 
 Restart Factory after changing the account map. Select the user icon beside Settings to sign in from the current view. Select the same icon and choose **Log out** to end the session. Developer sessions expire after eight hours or when Factory restarts. The Factory developer cookie is separate from the Timey account. Hosted Factory continues to require operator access.
+
+## Project releases
+
+Open **Publish** at the right of the second header row. Choose origin branches and preview the release to inspect included issues, pull requests, unattributed changes, version and approval requirements. Changing a selection clears the preview. **Confirm Publish** starts delivery. **Promote** selects a verified candidate and has its own preview and confirmation.
+
+**Release History** shows delivery progress, verification, deployments and related releases. Follow an issue link to its Factory page or select a version on an issue page to open its release record.

@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Protected batch Retry adopts the landed repair before merging an advanced target",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Protected Boss batch Retry reruns for a different target commit with the same tree$",
+    "scripts/boss-batch-delivery.check.mjs"
+  ],
+  "expectedTests": ["Protected Boss batch Retry reruns for a different target commit with the same tree"],
+  "environment": { "CI": "true" },
+  "source": {
+    "runId": "50187881785",
+    "jobId": "154780791668",
+    "checkout": "f8456dc41a07c6b11a8f0b9c8d27b56414457789",
+    "tree": "beb87e912c957b58649b54c8d543cd4d49ae1349"
+  }
+}

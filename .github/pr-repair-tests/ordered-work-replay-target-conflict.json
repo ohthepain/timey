@@ -4,7 +4,7 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery|attributes discuss-response to the scenario that produced it|attributes notes-style to the scenario that produced it|attributes notes-console to the scenario that produced it)$",
+    "--test-name-pattern=^(?:ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery|attributes discuss-response to the scenario that produced it|attributes notes-style to the scenario that produced it|attributes notes-console to the scenario that produced it|replays only the paired Discuss stream suspension before the Notes console fault)$",
     "scripts/flow-executor.check.mjs",
     "scripts/flow-browser-attribution.check.mjs"
   ],
@@ -12,13 +12,13 @@
     "ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery",
     "attributes discuss-response to the scenario that produced it",
     "attributes notes-style to the scenario that produced it",
-    "attributes notes-console to the scenario that produced it"
+    "attributes notes-console to the scenario that produced it",
+    "replays only the paired Discuss stream suspension before the Notes console fault"
   ],
   "timeoutMs": 240000,
   "source": {
-    "runId": "48367955330",
-    "jobId": "148531968394",
-    "checkout": "41b9bf1522781a3e76085d52752b3392488dade9",
-    "tree": "dde2f1bda8b8f0a676c15cb9e4c2c6bdc29059fa"
+    "attemptId": "411821c0-3d5d-4f90-9603-84156e911590",
+    "checkout": "de7e7869906a2584be0d332cf51012ef6e24c9c4",
+    "tree": "b3624a6f3de590f1505a02fa311d740d6ed07765"
   }
 }
