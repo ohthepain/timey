@@ -346,8 +346,14 @@ current PR** completes Publish using the existing PR.
 Publish and Merge retry temporary Git transport and GitHub API failures after
 increasing delays. If a push or PR operation loses its reply, Factory checks
 the remote state before trying the write again. An extended outage pauses the
-block and retains the last error. **Retry** checks the remote outcome first
-when Factory still has an uncertain write.
+block and retains the last error. When Merge resumes, Factory fetches the
+configured target branch. If the issue branch already contains the fetched
+commit, Merge continues immediately. Otherwise, Factory merges that commit into
+the issue branch before continuing. For a protected Boss batch, Factory first
+validates and adopts any landed batch repair so the target merge includes it.
+A failed fetch or a merge conflict pauses
+Merge and shows the reason. If a previous write lost its reply, Factory still
+checks the remote outcome before repeating the write.
 
 Work and Merge run focused tests and retain their results. Publish uses the
 committed issue branch to create or update the PR.

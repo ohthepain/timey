@@ -39,6 +39,9 @@ export function mergeConflictJournal(root, folder, { attempt, block }) {
       prepareConflictMessage(checkout, event.paths);
       return event;
     },
+    previouslyRecorded(event) {
+      return prior.some((entry) => entry.id === event?.id && matches(entry, event.candidate, event.target));
+    },
     validatePriorResolutions(checkout, head) {
       if (!prior.length) return;
       const resolutions = localMergeCommits(checkout, head);

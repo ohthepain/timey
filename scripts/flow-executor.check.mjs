@@ -1620,6 +1620,7 @@ function mergeFixture(
     onWait,
     repair,
     onGit,
+    fetchFrom,
     onPush,
     onRemoteHead,
     onReady,
@@ -1670,7 +1671,14 @@ function mergeFixture(
       onGit?.(args);
       const git = (...values) =>
         execFileSync('git', ['-C', cwd, ...values], { encoding: 'utf8', stdio: 'pipe' }).trim();
-      if (args[0] === 'fetch') return git('update-ref', 'refs/remotes/origin/dev', f.git('rev-parse', 'dev'));
+      if (args[0] === 'fetch') {
+        if (fetchFrom)
+          return executeCommand({
+            ...input,
+            args: ['-c', 'url.' + fetchFrom() + '.insteadOf=git@github.com:test/fixture.git', ...args],
+          });
+        return git('update-ref', 'refs/remotes/origin/dev', f.git('rev-parse', 'dev'));
+      }
       if (args[0] === 'ls-remote') {
         await onRemoteHead?.(args);
         const actual = publishedHead || f.flow.workspace.base;
@@ -3551,6 +3559,76 @@ test('Merge requires approval of its exact commit and target', async (t) => {
   );
   assert.equal(f.calls.filter((item) => item.method === 'guard').at(-1).args[2], 'merge');
 });
+
+for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
+  test('Paused Merge refresh before remaining steps: ' + outcome, async (t) => {
+    const events = [];
+    const f = mergeFixture(t, {
+      fetchFrom: () => remote,
+      onGit(args) {
+        if (args[0] === 'fetch') events.push('fetch');
+      },
+      onLookup() {
+        events.push('lookup');
+        if (targetAtResume) {
+          assert.ok(events.includes('fetch'), 'Fetch before PR lookup.');
+          f.git('-C', checkout, 'merge-base', '--is-ancestor', targetAtResume, 'HEAD');
+        }
+      },
+    });
+    const remote = join(f.root, '.issues', 'target.git');
+    f.git('init', '--bare', remote);
+    f.git('push', remote, 'dev');
+    let targetAtResume;
+    await f.run('understand');
+    const { checkout } = f.flow.workspace;
+    writeFileSync(join(checkout, 'source.txt'), 'Issue change.\n');
+    f.git('-C', checkout, 'commit', '-am', 'Issue change');
+    const paused = await f.run('merge', humanFirstMerge);
+    assert.equal(paused.status, 'blocked');
+    const previousHead = f.git('-C', checkout, 'rev-parse', 'HEAD');
+    if (outcome === 'advanced') f.advanceTarget();
+    if (outcome === 'conflict') {
+      writeFileSync(join(f.root, 'source.txt'), 'Concurrent change.\n');
+      f.git('commit', '-am', 'Conflicting target');
+    }
+    f.git('push', remote, 'dev');
+    targetAtResume = f.git('rev-parse', 'dev');
+    if (outcome === 'advanced' || outcome === 'conflict') {
+      assert.notEqual(f.git('-C', checkout, 'rev-parse', 'refs/remotes/origin/dev'), targetAtResume);
+    }
+    if (outcome === 'fetch failure') renameSync(remote, remote + '.offline');
+    events.length = 0;
+    f.observations.length = 0;
+    const resume = approveMerge(f, paused);
+    if (outcome === 'fetch failure' || outcome === 'conflict') {
+      await assert.rejects(resume, (error) => {
+        if (outcome === 'conflict') {
+          assert.match(error.message, /conflict/i);
+          const journal = error.evidence.find(({ key }) => key === 'mergeConflicts');
+          assert.deepEqual(JSON.parse(readFileSync(journal.path, 'utf8')).events[0].paths, ['source.txt']);
+        } else {
+          assert.match(error.message, /Could not fetch origin\/dev before resuming Merge/);
+          assert.match(error.commandOutput, /does not appear to be a git repository/i);
+        }
+        return true;
+      });
+      assert.deepEqual(events, ['fetch']);
+      assert.deepEqual(f.observations, []);
+    } else {
+      const resumed = await resume;
+      assert.equal(events[0], 'fetch');
+      assert.ok(events.includes('lookup'));
+      if (outcome === 'contained') {
+        assert.equal(f.git('-C', checkout, 'rev-parse', 'HEAD'), previousHead);
+        assert.equal(resumed.result.revision, 'actual-merge');
+      } else {
+        assert.notEqual(f.git('-C', checkout, 'rev-parse', 'HEAD'), previousHead);
+        assert.equal(resumed.result.mergeConfirmation.target, targetAtResume);
+      }
+    }
+  });
+}
 
 test('Automatic Merge can continue from a previously saved approval handoff', async (t) => {
   const f = mergeFixture(t);
