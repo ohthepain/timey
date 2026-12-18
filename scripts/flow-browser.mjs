@@ -4,6 +4,7 @@ import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fi
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { queueHeaderBrowserChecks } from './flow-browser-queue-header.mjs';
+import { projectPublishBrowserCheck } from './flow-browser-project-publish.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
@@ -243,6 +244,7 @@ const assets = [
   'diagnostics.css',
   'hotkeys-ui.js',
   'investigation-followups-ui.js',
+  'project-publish-ui.js',
   'project-home-ui.js',
   'closure-review-ui.js',
   'closure-review.css',
@@ -1082,6 +1084,9 @@ try {
   page = await context.newPage();
   observeBrowserPage(page);
   await check(flowBrowserScenarioNames['--developer-session'], () => developerSessionBrowserCheck(page, baseURL));
+  await check(flowBrowserScenarioNames['--project-publish'], () =>
+    projectPublishBrowserCheck({ page, project, screenshot })
+  );
   await check(flowBrowserScenarioNames['--workspace-header'], () =>
     withQueueConfiguration({ page, project, root }, () => {
       installBrowserHumanInput(project, root);

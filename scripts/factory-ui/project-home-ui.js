@@ -278,11 +278,12 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     block.dataset.aiSource = content;
     window.FactoryTextControls.refresh();
   }
-  function updateChatVisibility(visible, projectTab, discuss, reports, boss) {
+  function updatePanelVisibility(visible, projectTab, discuss, reports, boss, publish) {
     const chats = new Map([
       ['discuss', discuss],
       ['reports', reports],
       ['boss', boss],
+      ['publish', publish],
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
     boss.setAdminVisible(visible && projectTab === 'admin');
@@ -307,6 +308,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     });
     const boss = window.createBossChatUI({ request, post });
     const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
+    const publish = window.createProjectPublishUI({ request, post });
     const reports = window.createProjectReportsUI({ request, post });
     const review = window.createClosureReviewUI({ request, post, navigateIssue, escape });
     window.createProjectAdminUI({ request, post });
@@ -381,7 +383,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       $('project-tests').hidden = tab !== 'tests';
       $('project-automate').hidden = tab !== 'automate';
       night.setVisible(state.visible && tab === 'night');
-      updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
+      updatePanelVisibility(state.visible, projectTab, discuss, reports, boss, publish);
       updateTabSelection();
       loadVisiblePanel();
     }
@@ -890,11 +892,12 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
         state.visible = value;
         showHome(value);
         updateTabSelection();
-        updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
+        updatePanelVisibility(state.visible, projectTab, discuss, reports, boss, publish);
         syncIssuesFrame();
         night.setVisible(value && projectTab === 'night');
         if (value && !wasVisible) void refreshWorkspace();
       },
+      showIssueReleases: publish.showIssue,
       canAddNightIssue: night.canAdd,
       addNightIssue: night.addIssue,
       planNightFolder(folder) {

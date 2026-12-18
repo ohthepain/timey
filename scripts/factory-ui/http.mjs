@@ -1,3 +1,4 @@
+import { projectReleases } from './project-releases.mjs';
 import { chatContext } from './chat-context.mjs';
 import { mergeStoreFailures } from './merge-store-failures.mjs';
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
@@ -724,6 +725,9 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       assertProviderActive(service.root, value.provider);
       return runProviderAction(service.root, value, { hosted: service.hosted || Boolean(openAiOperator.getStore()) });
     },
+    '/api/releases/preview': () => service.releases.preview(value),
+    '/api/releases/confirm': () => service.releases.confirm(value, process.env.FACTORY_PUBLIC_ORIGIN || origin),
+    '/api/releases/retry': () => service.releases.retry(value),
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
     '/api/project-preferences': () => saveProjectPreferences(service, value),
@@ -837,6 +841,7 @@ export function createFactoryServer(service, options = {}) {
   const accountOrigin = projectAccountOrigin(
     options.projectAccountOrigin ?? process.env.FACTORY_PROJECT_ACCOUNT_ORIGIN
   );
+  service.releases = projectReleases(service, options.releases);
   service.serverControl = serverControl(service, options.restart);
   service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange);
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
@@ -901,8 +906,15 @@ export function createFactoryServer(service, options = {}) {
   }
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss;
+  let releaseTimer;
   server.once('listening', () => {
     service.telemetry.start();
+    if (service.reviewMode !== 'preview') {
+      releaseTimer = setInterval(() => {
+        void service.releases.tick().catch((error) => console.warn('Release delivery: ' + error.message));
+      }, 5000);
+      releaseTimer.unref();
+    }
     const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
     stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
     void service.autoRestart
@@ -913,6 +925,7 @@ export function createFactoryServer(service, options = {}) {
     flushDiagnosticActivity();
     service.fixer?.close();
     stopBoss?.();
+    clearInterval(releaseTimer);
     void service.telemetry.close();
     service.flowChanges.close();
     service.serverControl.close();
@@ -1157,6 +1170,7 @@ async function read(service, request, response, owner) {
       ...providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
       browserLoginAvailable: !service.hosted && !openAiOperator.getStore() && service.reviewMode !== 'preview',
     }),
+    '/api/releases': () => service.releases.view(url.searchParams),
     '/api/project-settings': () => readProjectSettingsOverview(service),
     '/api/project-run-capacity': () => runCapacitySettings(service),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).view(),
@@ -1581,6 +1595,7 @@ function readResource(service, request, response, owner) {
     '/openai-connection-ui.js': 'openai-connection-ui.js',
     '/provider-settings-ui.js': 'provider-settings-ui.js',
     '/developer-session-ui.js': 'developer-session-ui.js',
+    '/project-publish-ui.js': 'project-publish-ui.js',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
     '/project-settings.css': 'project-settings.css',

@@ -254,6 +254,7 @@
     <script src="/project-telemetry-ui.js" defer></script>
     <link rel="stylesheet" href="/project-telemetry.css" data-issue-secondary-style />
     <script src="/closure-review-ui.js" defer></script>
+    <script src="/project-publish-ui.js" defer></script>
     <script src="/project-home-ui.js" defer></script>
     <script src="/investigation-issue-ui.js" defer></script>
     <script src="/investigation-flow-controls-ui.js" defer></script>
@@ -658,6 +659,15 @@
         <div id="factory-project-account" class="factory-project-account">
           <!-- project-account -->
         </div>
+        <a
+          id="project-tab-publish"
+          class="small-button"
+          href="/?projectTab=publish"
+          role="tab"
+          data-project-tab="publish"
+          aria-controls="project-publish"
+          >Publish</a
+        >
       </div>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <strong id="factory-queue-label">Queue</strong>
@@ -1087,6 +1097,7 @@
                 <a id="open-issue-on-github" class="small-button" target="_blank" rel="noopener noreferrer" hidden
                   >Open on GitHub</a
                 >
+                <span id="issue-releases"></span>
                 <span id="github-workflow-status" class="muted" hidden></span>
                 <button class="small-button" id="inspect-github-claim" type="button" hidden>Run claim</button>
                 <button
@@ -1811,6 +1822,23 @@
             <p id="closure-review-status" class="closure-review-feedback muted" role="status">Loading closures…</p>
             <p id="closure-review-error" class="home-error" role="alert"></p>
             <div id="closure-review-days" class="closure-review-days"></div>
+          </section>
+          <section
+            id="project-publish"
+            class="project-home-content"
+            role="tabpanel"
+            aria-labelledby="project-tab-publish"
+            hidden
+          >
+            <h1>Publish</h1>
+            <nav aria-label="Release operations">
+              <button type="button" data-release-view="publish">Publish</button>
+              <button type="button" data-release-view="promote">Promote</button>
+              <button type="button" data-release-view="history">Release History</button>
+            </nav>
+            <form id="release-form"></form>
+            <p id="release-status" role="status"></p>
+            <div id="release-details"></div>
           </section>
           <section
             id="project-reports"
