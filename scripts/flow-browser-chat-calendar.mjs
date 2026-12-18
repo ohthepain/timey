@@ -104,11 +104,30 @@ export async function assertChatCalendar({ page, discuss, conversation, output, 
   try {
     discuss.save({ ...conversation, messages: calendarMessages() });
     const viewer = await context.newPage();
+    const pageErrors = [];
+    viewer.on('pageerror', (error) => pageErrors.push(error.message));
     await viewer.clock.setFixedTime(new Date(now));
     await viewer.goto(origin + path);
     if (issueId) await viewer.locator('#issue-tab-chat').click();
     const log = viewer.locator(selector);
-    await log.getByText('Midnight fixture message 5', { exact: true }).waitFor();
+    try {
+      await log.getByText('Midnight fixture message 5', { exact: true }).waitFor();
+    } catch (error) {
+      const state = await viewer
+        .evaluate(
+          (selector) => ({
+            connection: document.querySelector('#connection-status')?.textContent.trim(),
+            discussError: document.querySelector(selector.replace('-messages', '-error'))?.textContent.trim(),
+            messageIds: [...document.querySelectorAll(selector + ' [data-discuss-message]')].map(
+              (message) => message.dataset.discussMessage
+            ),
+          }),
+          selector
+        )
+        .catch((readError) => ({ readError: readError.message }));
+      console.error('Chat calendar viewer', JSON.stringify({ url: viewer.url(), ...state, pageErrors }));
+      throw error;
+    }
     const transcript = await renderedTranscript(log);
     assert.deepEqual(transcript, expectedTranscript(locale, olderDate));
     const placements = await timePlacement(log);

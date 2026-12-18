@@ -183,6 +183,8 @@ a UK locale and Project Discuss uses a US locale. Both checks verify the first
 divider, Yesterday, Today, a date change in UTC within the same local day, and
 the placement of each time opposite its sender icon. They save
 `issue-discuss-calendar.json`, `project-discuss-calendar.json`, and screenshots.
+If the final fixture message fails to appear, the command log includes the
+viewer URL, connection status, Discuss error, rendered message IDs, and page errors.
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
