@@ -577,6 +577,11 @@ Publish PR receives both values with distinct labels. Publication requires a cle
 committed candidate. Verification of an uncommitted tree remains valid after that exact tree is committed, and expires when
 its content changes.
 
+**Project release candidate**:
+A verified revision delivered by Project Publish and identified by a numbered
+semantic version tag such as `v1.5.0-rc.2`. Promotion starts from that exact
+revision. Its final release keeps a link to the candidate.
+
 **Flow destination**:
 The GitHub branch used as the PR base and by Merge. It follows the
 starting branch until the operator pins a branch or the issue gets a PR.

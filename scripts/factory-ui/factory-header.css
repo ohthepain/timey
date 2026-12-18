@@ -225,3 +225,26 @@
   gap: 4px;
   margin: 12px 0;
 }
+
+:where(#project-tab-publish) {
+  margin-inline-start: auto;
+}
+:where(#release-form) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+  margin-block: 1rem;
+}
+:where(#release-form) label {
+  display: grid;
+  gap: 0.25rem;
+}
+:where(#release-details) article {
+  padding-block: 1rem;
+  border-block-start: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+:where(#release-details) pre {
+  white-space: pre-wrap;
+}

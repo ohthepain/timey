@@ -183,6 +183,8 @@ a UK locale and Project Discuss uses a US locale. Both checks verify the first
 divider, Yesterday, Today, a date change in UTC within the same local day, and
 the placement of each time opposite its sender icon. They save
 `issue-discuss-calendar.json`, `project-discuss-calendar.json`, and screenshots.
+If the final fixture message fails to appear, the command log includes the
+viewer URL, connection status, Discuss error, rendered message IDs, and page errors.
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
@@ -1346,7 +1348,8 @@ The browser assertions name the scenario that produced an unexpected error, and
 `browser.log.json` retains the shard's browser events. Run
 `node --test scripts/flow-browser-attribution.check.mjs` to replay the sequence
 with an unexpected Discuss response, a Local Notes style change, and a Local
-Notes console error in separate fixture runs.
+Notes console error in separate fixture runs. On macOS, each run uses
+`caffeinate -is` to keep the host awake while Chromium observes the live stream.
 Include `--project-night` to check the note link and issue header against the
 number assigned by the shared store after Work All Night creates numbered issues.
 
@@ -2260,9 +2263,9 @@ Fixtures inject provider execution and make no live model turn.
 
 `node scripts/flow-browser.mjs --block-models` saves a model through Details,
 checks that earlier results remain valid, disables the saved model, and observes
-its inline error. A rejected Run displays a persistent blocker banner across block
-selection and reload. Saving an available replacement starts no work; explicit
-Run resolves the blocker. The scenario saves unavailable and recovered
+its inline error. The Errors tab retains the rejected Run across block selection and reload
+and links back to Work. Saving an available replacement leaves the error unresolved.
+A successful retry marks the retained error Fixed. The scenario saves unavailable and recovered
 screenshots. Provider observations and execution results are disposable fixtures;
 this does not establish live model entitlements or output quality.
 

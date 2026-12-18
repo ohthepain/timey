@@ -1346,12 +1346,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       .querySelectorAll('#inspector-body input, #inspector-body select, #inspector-body textarea')
       .forEach((field) => {
         const closureSetting = ['retro-setting', 'auto-close-setting', 'issue-folder-locked'].includes(field.id);
-        field.disabled =
+        const locked =
           busy ||
           frozen ||
           (attached && Boolean(field.closest('#request-form, #block-form, [data-block-model-row]'))) ||
           (field.name === 'model' && Boolean(state.view?.blockModels?.[activeBlock()?.id]?.locked)) ||
           (closureSetting && state.view?.issue?.status === 'closed');
+        const promptText = field.matches('textarea[name="prompt"]');
+        field.disabled = locked && !promptText;
+        if (promptText) field.readOnly = locked;
       });
     document.querySelectorAll('#inspector-body button[type="submit"]').forEach((button) => {
       button.disabled = busy || frozen;
@@ -2697,6 +2700,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderAttachChoice();
   }
 
+  function masterSection(title, body) {
+    if (activeBlock()?.kind !== 'merge') return `<h2>${title}</h2>${body}`;
+    return `<details data-preserve="${escape(state.issueId)}-${title}"><summary>${title}</summary>${body}</details>`;
+  }
+
   function renderIssueGrouping() {
     const panel = $('issue-grouping');
     const grouping = state.view?.grouping;
@@ -2731,9 +2739,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       html.push(`<p>Earlier work and evidence in ${issueLink(formerMaster)}</p>`);
     if (children?.length) {
       html.push(
-        `<h2>Sub-issue proof</h2><ul class="folder-run-results">${children
-          .map((child) => renderSubIssue(child, groupReasons.get(child.id)))
-          .join('')}</ul>`
+        masterSection(
+          'Sub-issue proof',
+          `<ul class="folder-run-results">${children
+            .map((child) => renderSubIssue(child, groupReasons.get(child.id)))
+            .join('')}</ul>`
+        )
       );
     }
     if (detachedChildren?.length) {
@@ -2755,13 +2766,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     panel.hidden = !run;
     if (!run) return;
     renderMasterDelivery(run);
-    const empty = $('master-run-empty');
-    const updates = $('master-run-commentary');
-    updateFolderMarkup(updates, run.commentary.map(masterCommentaryEntry).join(''));
-    updates.hidden = !run.commentary.length;
-    empty.hidden = !updates.hidden;
     const message = run.masterId ? 'No updates tagged for this sub-issue.' : 'No commentary yet.';
-    if (empty.textContent !== message) empty.textContent = message;
+    const content = run.commentary.length
+      ? `<ol class="master-run-commentary" id="master-run-commentary">${run.commentary.map(masterCommentaryEntry).join('')}</ol>`
+      : `<p class="muted" id="master-run-empty">${message}</p>`;
+    updateFolderMarkup(
+      $('master-run-feed'),
+      masterSection('Codex progress', `<div role="log" aria-label="Codex commentary">${content}</div>`)
+    );
   }
 
   function renderAttachedIssueSummary(child) {
@@ -4865,12 +4877,31 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
   }
 
+  const dismissedRecentErrors = new Map();
+
+  function renderRecentIssueError(issue, archived) {
+    const latest = state.view?.issueErrorHistory?.latest;
+    const key = latest && JSON.stringify([latest.id, latest.at, latest.message]);
+    const recent = $('most-recent-error');
+    recent.hidden = archived || !latest || dismissedRecentErrors.get(issue?.id) === key;
+    recent.dataset.errorKey = key || '';
+    $('recent-error-message').textContent = latest?.message || '';
+  }
+
+  $('dismiss-recent-error').addEventListener('click', () => {
+    const recent = $('most-recent-error');
+    dismissedRecentErrors.set(state.view.issue.id, recent.dataset.errorKey);
+    recent.hidden = true;
+    $('issue-tabs').querySelector('[aria-selected="true"]')?.focus();
+  });
+
   function renderBlockingError() {
     const issue = state.view?.issue;
     const [permission] = currentPermissions();
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
     const archived = issueWorkReadOnly(issue);
     renderIssueErrorHistory();
+    renderRecentIssueError(issue, archived);
     const error = permission
       ? {
           blockId: permission.blockId,
@@ -4993,6 +5024,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderFolderWorkspace();
     const issue = state.view?.issue;
     $('issue-heading').hidden = !issue;
+    projectHome.showIssueReleases(issue?.id);
     $('issue-type-label').textContent = issue
       ? words(
           state.view.flow.blocks.find((block) => block.kind === 'request')?.data?.fields?.type ||

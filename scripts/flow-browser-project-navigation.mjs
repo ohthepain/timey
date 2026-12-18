@@ -39,6 +39,7 @@ const projectTabs = [
     screenshot: 'project-navigation-automate',
   },
   { name: 'Admin', route: 'admin', target: '#admin-prune-worktrees' },
+  { name: 'Publish', route: 'publish', target: '#release-form' },
 ];
 
 async function checkHeaderBounds(page, header) {
@@ -65,7 +66,8 @@ async function checkHeaderPositions(page, header) {
     return {
       header: element.getBoundingClientRect().toJSON(),
       rightPadding: parseFloat(getComputedStyle(element).paddingRight),
-      tabs: [...element.querySelectorAll('[role="tab"]')].map((tab) => ({
+      publish: bounds('#project-tab-publish'),
+      tabs: [...element.querySelectorAll('.project-workspace-tabs [role="tab"]')].map((tab) => ({
         name: tab.getAttribute('aria-label') || tab.textContent.trim(),
         ...tab.getBoundingClientRect().toJSON(),
       })),
@@ -89,7 +91,7 @@ async function checkHeaderPositions(page, header) {
   );
   assert.ok(
     tabs.every((tab) => Math.abs(centerY(tab) - centerY(gear)) <= 2),
-    'Every tab is on the top row.'
+    'The project workspace tab list occupies the top row.'
   );
   assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
   assert.ok(adjacent(revision, gear), 'The gear follows the Git hash.');
@@ -102,6 +104,8 @@ async function checkHeaderPositions(page, header) {
   );
   assert.ok(Math.abs(centerY(github) - centerY(codex)) <= 1, 'The monitors share the second row.');
   assert.ok(Math.abs(centerY(github) - centerY(postgres)) <= 1, 'PostgreSQL shares the second row.');
+  assert.ok(Math.abs(centerY(layout.publish) - centerY(github)) <= 1, 'Publish shares the second row.');
+  assert.ok(Math.abs(layout.publish.right + rightPadding - bounds.right) <= 1, 'Publish is at the right edge.');
   assert.ok(adjacent(github, postgres), 'PostgreSQL follows GitHub.');
   assert.ok(adjacent(postgres, codex), 'Codex follows PostgreSQL.');
   return { viewport: page.viewportSize(), ...layout };
@@ -651,7 +655,7 @@ export async function projectNavigationBrowserChecks({
   const desktop = { width: 1440, height: 960 };
   const narrow = { width: 390, height: 844 };
   const header = page.locator('.factory-header');
-  const tablist = header.locator('.project-workspace-tabs');
+  const tablist = header;
   const navigation = { page, header, tablist, screenshot };
   await page.setViewportSize(desktop);
   await page.goto('/');
