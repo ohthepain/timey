@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Factory provider settings save enablement and quota warnings",
+  "command": ["node", "scripts/flow-browser.mjs", "--ai-providers"],
+  "source": {
+    "runId": "50198922163",
+    "jobId": "154815004615",
+    "checkout": "521a0eb5869c7692ea60b4ebcbecea348a4323f9",
+    "tree": "d723f44301fcb172661266253457258cbd362c2a"
+  }
+}

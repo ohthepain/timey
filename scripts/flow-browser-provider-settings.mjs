@@ -394,9 +394,10 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     await dialog.locator(`select[name="model"] option[value="${neon}"]`).waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('select[name="model"] option[value="google:flash"]').count(), 0);
     await dialog.locator('[data-settings-page="providers"]').click();
+    await dialog.locator('[data-provider-tab="codex"]').click();
+    assert.equal(await projectApiKey.isChecked(), false);
     await dialog.locator('[data-provider-tab="google"]').click();
     await google.locator('input[name="enabled:google:pro"]').waitFor();
-    assert.equal(await projectApiKey.isChecked(), false);
     await checkAntigravityControls(page, project, google);
     await setupGuidanceScroll({ page, project, screenshot, id: 'anthropic' });
     await setupGuidanceScroll({ page, project, screenshot, id: 'google' });
