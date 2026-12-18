@@ -10,7 +10,12 @@ import { initializeProviderConfig, readProviderConfig, saveProviderEnabled } fro
 import { observeProvider, saveProviderSettings } from './factory-ui/provider-runtime.mjs';
 import { saveConversationState } from './factory-ui/conversation-store.mjs';
 import { blockExecutionSettings } from './factory-ui/block-models.mjs';
-import { lastBlockingError, retainBlockingError, resolveBlockingErrors } from './factory-ui/block-errors.mjs';
+import {
+  issueErrorHistory,
+  lastBlockingError,
+  retainBlockingError,
+  resolveBlockingErrors,
+} from './factory-ui/block-errors.mjs';
 
 function fixture(t) {
   const { root, git } = gitFixture(t, 'block-model-errors-');
@@ -237,6 +242,20 @@ test('newest unresolved blocker survives reconciliation; success reveals older e
   flow.blocks.pop();
   assert.equal(lastBlockingError(flow), null);
   assert.equal(flow.blockingErrors.length, 2);
+});
+
+test('error history orders same-millisecond blockers by recording order', () => {
+  const flow = { blocks: [] };
+  const at = '2026-12-17T21:00:00.000Z';
+  const first = retainBlockingError(flow, { action: 'update-worktree', error: Error('First blocker'), at });
+  const second = retainBlockingError(flow, { action: 'play', error: Error('Second blocker'), at });
+  const history = issueErrorHistory(flow, lastBlockingError(flow));
+  assert.equal(history.latest.id, second.id);
+  assert.deepEqual(
+    history.errors.map(({ id }) => id),
+    [second.id, first.id]
+  );
+  assert.equal(history.unresolvedCount, 2);
 });
 
 test('Request accepts a Codex model while command blocks have no configurable model', async (t) => {
