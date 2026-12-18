@@ -203,7 +203,7 @@ export async function flowFolderSettingsBrowserChecks({
     await page.getByText('Selection strategy copied to your user folder.', { exact: true }).waitFor();
     const copy = metadata(settingsPath).selection_strategy;
     assert.match(copy, /^user\/selection-strategies\/.+\.md$/);
-    assert.match(readFileSync(join(project, copy), 'utf8'), /Select issues/);
+    assert.match(readFileSync(join(project, copy), 'utf8'), /Select independent issues/);
 
     const selectAlpha = page.locator('#folder-member-list input[value="' + ids[0] + '"]');
     await selectAlpha.check();

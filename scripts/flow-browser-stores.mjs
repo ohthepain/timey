@@ -323,7 +323,13 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
   await page.goto('/');
   const registry = await api('issue-stores');
   const storeId = 'browser-issues';
-  const { selected: _selected, source: _source, revision, ...config } = registry;
+  const revision = registry.revision;
+  const config = Object.fromEntries(
+    ['version', 'projectId', 'mode', 'profileDefault', 'coordination', 'artifacts', 'profiles', 'stores'].map((key) => [
+      key,
+      registry[key],
+    ])
+  );
   config.stores = registry.stores.map(({ references: _references, ...store }) => store);
   config.stores.push({
     id: storeId,
