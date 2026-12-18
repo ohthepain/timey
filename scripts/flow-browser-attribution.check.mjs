@@ -19,8 +19,9 @@ for (const [fault, scenario, diagnostic] of [
   test(`attributes ${fault} to the scenario that produced it`, () => {
     const output = join(directory, fault);
     const flags = ['--ci-part=1b', '--project-discuss', '--sidebar-labels', '--local-notes'];
-    const args = ['scripts/flow-browser.mjs', ...flags];
-    const run = spawnSync(process.execPath, args, {
+    const wrapper = process.platform === 'darwin' ? ['/usr/bin/caffeinate', '-is'] : [];
+    const command = [...wrapper, process.execPath, 'scripts/flow-browser.mjs', ...flags];
+    const run = spawnSync(command[0], command.slice(1), {
       encoding: 'utf8',
       env: { ...process.env, TIMEY_FLOW_BROWSER_OUTPUT: output, TIMEY_FLOW_BROWSER_FIXTURE_FAULT: fault },
     });
@@ -64,7 +65,7 @@ for (const [fault, scenario, diagnostic] of [
       join(directory, fault + '.json'),
       JSON.stringify(
         {
-          command: ['node', ...args],
+          command,
           candidate: { revision: candidate.revision, tree: candidate.tree, clean: candidate.clean },
           fault,
           results,

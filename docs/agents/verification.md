@@ -1346,7 +1346,8 @@ The browser assertions name the scenario that produced an unexpected error, and
 `browser.log.json` retains the shard's browser events. Run
 `node --test scripts/flow-browser-attribution.check.mjs` to replay the sequence
 with an unexpected Discuss response, a Local Notes style change, and a Local
-Notes console error in separate fixture runs.
+Notes console error in separate fixture runs. On macOS, each run uses
+`caffeinate -is` to keep the host awake while Chromium observes the live stream.
 Include `--project-night` to check the note link and issue header against the
 number assigned by the shared store after Work All Night creates numbered issues.
 
