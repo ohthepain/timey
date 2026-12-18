@@ -1338,8 +1338,10 @@ execution settings, describes fixed helper and conditional repair models, and
 checks live provider availability before admission. Each attempt saves the model
 it actually uses. A model-only edit preserves prior results and pauses autoplay;
 a confirmed provider change retains a handoff and opens a fresh conversation.
-`native-codex-settings.mjs` reads the configured model for temporary Request and
-Retro helpers without exposing native credentials.
+`native-codex-settings.mjs` reads the native default for Request and Retro
+without exposing credentials. When Request has a selected model,
+`discussion-codex.mjs` writes it directly into the isolated session configuration
+without requiring a runner-wide Codex configuration or Python.
 
 `factory-ui/block-errors.mjs` projects all failed attempts, admission errors and
 closure failures into the issue's Errors tab. Admission errors live in the

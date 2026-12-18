@@ -43,7 +43,7 @@ class DiscussionCodex extends CodexConnection {
     mkdirSync(this.home, { mode: 0o700 });
   }
   configureRuntime(authentication) {
-    const settings = { ...configuredCodexSettings(), ...(this.model ? { model: this.model } : {}) };
+    const settings = this.model ? { model: this.model } : configuredCodexSettings();
     if (!authentication.args.length)
       symlinkSync(join(authentication.home || defaultCodexHome(), 'auth.json'), join(this.home, 'auth.json'));
     writeFileSync(join(this.home, 'config.toml'), configuration(settings, this.home, this.suppliedText), {
@@ -51,11 +51,14 @@ class DiscussionCodex extends CodexConnection {
     });
   }
   async connect() {
+    let failure = 'Could not prepare the selected OpenAI connection. Check the runner and saved login.';
     try {
       const authentication = await this.selectedAuthentication();
       this.authentication = authentication;
       this.usesProjectApiKey = Boolean(authentication.args.length);
+      failure = 'Could not prepare temporary Codex settings. Check the selected model and runner configuration.';
       this.configureRuntime(authentication);
+      failure = 'Could not start the temporary Codex process. Check the Codex installation on the runner.';
       const env = { PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };
       this.child = spawn('codex', [...authentication.args, 'app-server', '--listen', 'stdio://'], {
         cwd: this.cwd,
@@ -74,11 +77,12 @@ class DiscussionCodex extends CodexConnection {
         capabilities: { experimentalApi: Boolean(this.tools) },
       });
       this.send({ method: 'initialized' });
+      failure = 'Codex could not verify the selected OpenAI login. Check the connection on the runner.';
       await authentication.authenticate((method, params) => this.call(method, params));
       return result;
     } catch {
       this.close();
-      throw Error('Temporary discussion could not start with the configured login.');
+      throw Error(failure);
     }
   }
   request(message) {

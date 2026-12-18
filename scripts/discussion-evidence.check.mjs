@@ -26,6 +26,10 @@ appendFileSync(log, JSON.stringify({config: readFileSync(process.env.CODEX_HOME 
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 createInterface({input: process.stdin}).on('line', line => {
   const request = JSON.parse(line);
+  if (request.method === 'account/login/start') {
+    appendFileSync(log, JSON.stringify({method: request.method, type: request.params.type}) + '\\n');
+    return send({id: request.id, result: {type: 'apiKey'}});
+  }
   appendFileSync(log, JSON.stringify(request) + '\\n');
   if (request.id === undefined) return;
   if (request.method === 'thread/start') return send({id: request.id, result: {thread: {id: 'fixture', ephemeral: true, path: null}}});
@@ -97,6 +101,20 @@ test('temporary discussions link complete large inputs and context while permitt
     await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(existsSync(dirname(contextFile.path)), false);
   assert.equal(readFileSync(join(f.root, 'recent.txt'), 'utf8'), 'recent project work');
+});
+
+test('Request starts with the selected model and project API key on an unconfigured Codex host', async (t) => {
+  const f = provider(t);
+  process.env.CODEX_HOME = join(f.root, 'empty-home');
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(f.root, '.env'), 'FACTORY_OPENAI_API_KEY=fixture-only\n');
+  const runtime = createTextDiscussionRuntime(undefined, { root: f.root, model: 'selected-model' });
+  t.after(() => runtime.close());
+  await runtime.begin({ task: 'Clarify the request' });
+  assert.equal(await runtime.ask('Review the request'), 'Reviewed.');
+  const records = f.records();
+  assert.match(records[0].config, /^model = "selected-model"$/m);
+  assert.equal(records.find(({ method }) => method === 'account/login/start')?.type, 'apiKey');
 });
 
 test('Request clarification uses only supplied text without repository tools or instructions', async (t) => {
