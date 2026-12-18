@@ -862,6 +862,9 @@ async function closeSequentialMaster({ page, flows, master, order, candidate, pr
   };
   provider.findByBranch = async () => ({ number: delivery.number });
   provider.inspectExternalDelivery = async () => delivery;
+  const proofTitle = page.locator('#issue-grouping').getByText('Sub-issue proof', { exact: true });
+  await proofTitle.waitFor();
+  if (await proofTitle.evaluate((title) => title.matches('details:not([open]) > summary'))) await proofTitle.click();
   const verdicts = page.locator('#issue-grouping [data-group-child]').getByText(/^Passed: Fixture check passed/);
   await verdicts.last().waitFor();
   assert.deepEqual(
