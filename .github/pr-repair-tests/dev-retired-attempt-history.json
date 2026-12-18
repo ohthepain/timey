@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Retired attempts preserve saved history and resolutions",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:saving Boss Batch on an existing batch restores delivery and retains its saved work|block graph rejects cycles and preserves attempted history|error history orders same-millisecond blockers by recording order)$",
+    "scripts/flow.check.mjs",
+    "scripts/block-model-errors.check.mjs"
+  ],
+  "source": {
+    "runId": "50154530739",
+    "jobId": "154667394711",
+    "checkout": "f73de6c17a3130965a544e91448fe8a64192302f",
+    "tree": "7edc27ceb606fe6eb3dfe4f9ebfe91fecc82a60e"
+  },
+  "expectedTests": [
+    "saving Boss Batch on an existing batch restores delivery and retains its saved work",
+    "block graph rejects cycles and preserves attempted history",
+    "error history orders same-millisecond blockers by recording order"
+  ]
+}

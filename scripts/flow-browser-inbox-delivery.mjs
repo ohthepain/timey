@@ -15,6 +15,7 @@ import {
   installBrowserHumanInput,
   removeBrowserIssue,
   revealInboxRow,
+  openLatestMatchingIssueError,
 } from './flow-browser-fixture.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import { assertChatCalendar } from './flow-browser-chat-calendar.mjs';
@@ -861,6 +862,9 @@ async function closeSequentialMaster({ page, flows, master, order, candidate, pr
   };
   provider.findByBranch = async () => ({ number: delivery.number });
   provider.inspectExternalDelivery = async () => delivery;
+  const proofTitle = page.locator('#issue-grouping').getByText('Sub-issue proof', { exact: true });
+  await proofTitle.waitFor();
+  if (await proofTitle.evaluate((title) => title.matches('details:not([open]) > summary'))) await proofTitle.click();
   const verdicts = page.locator('#issue-grouping [data-group-child]').getByText(/^Passed: Fixture check passed/);
   await verdicts.last().waitFor();
   assert.deepEqual(
@@ -1097,8 +1101,7 @@ async function retryInChat(page) {
 
 async function retryInBlock(page) {
   await page.locator('#tab-details').click();
-  await page.locator('#issue-tab-errors').click();
-  await page.locator('#issue-error-list [data-error-block="work"]').first().click();
+  await openLatestMatchingIssueError(page, /Fixture Work failure/);
   const [response] = await Promise.all([
     page.waitForResponse(
       (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'

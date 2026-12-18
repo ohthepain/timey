@@ -847,7 +847,9 @@ retries. It shows each error's time, status, and resolution method when the flow
 recorded one. **Most recent error** shows the message. To open its block, select
 **Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
 removing a block marks its failures Handled. A badge counts unresolved
-errors. Permission and live verification blockers remain visible with their
+errors. The dismissible **Most recent error** banner retains the latest error
+without a navigation action. Use the corresponding Errors entry to open block
+details. Permission and live verification blockers remain visible with their
 required actions.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and

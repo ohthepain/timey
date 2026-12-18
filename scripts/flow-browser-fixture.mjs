@@ -95,3 +95,13 @@ export async function submitClose(dialog) {
   assert.ok(response.ok(), await response.text());
   await dialog.waitFor({ state: 'hidden' });
 }
+
+export async function openLatestMatchingIssueError(page, text) {
+  await page.locator('#issue-tab-errors').click();
+  await page
+    .locator('#issue-error-list li')
+    .filter({ hasText: text })
+    .first()
+    .getByRole('button', { name: 'Open block details' })
+    .click();
+}

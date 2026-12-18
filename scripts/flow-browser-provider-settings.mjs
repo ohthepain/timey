@@ -25,12 +25,14 @@ function installationRecipe(id) {
 }
 
 async function setupGuidanceScroll({ page, project, screenshot, id }) {
+  const viewport = page.viewportSize();
   const original = structuredClone(providerCatalogs(project)[id] || {});
   const recipe = installationRecipe(id);
   const entered = Promise.withResolvers(),
     release = Promise.withResolvers(),
     requests = [];
   observeProvider(project, id, { ready: false, setup: null, message: 'Not set up' });
+  await page.setViewportSize({ width: viewport.width, height: 540 });
   await page.goto('/?settings=providers');
   const removeAction = await fixtureRoute(page, '**/api/ai-provider-action', async (route) => {
     const input = route.request().postDataJSON();
@@ -53,6 +55,9 @@ async function setupGuidanceScroll({ page, project, screenshot, id }) {
     const card = dialog.locator(`[data-provider="${id}"]`);
     const setupButton = card.locator('[data-provider-action="setup"]');
     await setupButton.waitFor();
+    await body.evaluate((element) => {
+      element.scrollTop = 0;
+    });
     await setupButton.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const before = await body.evaluate((element) => element.scrollTop);
     assert.ok(before > 0, 'Setup starts with the settings page scrolled.');
@@ -97,6 +102,7 @@ async function setupGuidanceScroll({ page, project, screenshot, id }) {
       observeProvider(project, id, { ...original, setup: original.setup || null });
       await page.evaluate(() => window.dispatchEvent(new Event('factory-provider-settings-saved')));
     }
+    await page.setViewportSize(viewport);
   }
 }
 
@@ -225,6 +231,9 @@ async function checkProviderDisable({ page, project, view, screenshot }) {
     return { turn: { id: 'fixture-turn' } };
   };
   try {
+    const config = readProviderConfig(project);
+    config.providers.codex.disable = 2;
+    writeFileSync(providerConfigPath(project), JSON.stringify(config.providers));
     observeProvider(project, id, {
       ready: true,
       models: [{ id: model, name: 'Fixture Codex model' }],
@@ -394,9 +403,10 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     await dialog.locator(`select[name="model"] option[value="${neon}"]`).waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('select[name="model"] option[value="google:flash"]').count(), 0);
     await dialog.locator('[data-settings-page="providers"]').click();
+    await dialog.locator('[data-provider-tab="codex"]').click();
+    assert.equal(await projectApiKey.isChecked(), false);
     await dialog.locator('[data-provider-tab="google"]').click();
     await google.locator('input[name="enabled:google:pro"]').waitFor();
-    assert.equal(await projectApiKey.isChecked(), false);
     await checkAntigravityControls(page, project, google);
     await setupGuidanceScroll({ page, project, screenshot, id: 'anthropic' });
     await setupGuidanceScroll({ page, project, screenshot, id: 'google' });

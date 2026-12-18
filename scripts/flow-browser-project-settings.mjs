@@ -36,12 +36,12 @@ async function settingsPage(page, name) {
   await page.goto('/?settings=' + name);
   const dialog = page.locator('#project-settings-view');
   await dialog.waitFor({ state: 'visible' });
-  await dialog.locator(`[data-settings-page="${name}"][aria-current="page"]`).waitFor();
+  await dialog.locator('#settings-navigation').locator(`[data-settings-page="${name}"][aria-current="page"]`).waitFor();
   return dialog;
 }
 
 async function choosePage(page, name) {
-  await page.locator(`[data-settings-page="${name}"]`).click();
+  await page.locator('#settings-navigation').locator(`[data-settings-page="${name}"]`).click();
 }
 
 async function unsavedChoice(page, choice) {
@@ -74,7 +74,10 @@ async function checkDirectPages({ page, screenshot, observations }) {
     assert.ok((await dialog.locator('#project-settings-content').innerText()).trim(), name + ' has content');
     await page.reload();
     await dialog.waitFor({ state: 'visible' });
-    await dialog.locator(`[data-settings-page="${name}"][aria-current="page"]`).waitFor();
+    await dialog
+      .locator('#settings-navigation')
+      .locator(`[data-settings-page="${name}"][aria-current="page"]`)
+      .waitFor();
     assert.equal(new URL(page.url()).searchParams.get('settings'), name);
     await screenshot('project-settings-' + name);
     observations.push({ check: 'Direct page and reload', page: name, passed: true });

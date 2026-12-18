@@ -281,7 +281,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     );
   } finally {
     await page.goto('about:blank', { waitUntil: 'commit' });
-    await page.emulateMedia({ colorScheme: null });
+    await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize(viewport);
     for (const { id } of fixture) await run.cancel(id);
     await run.cancel(holder);

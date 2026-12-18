@@ -176,9 +176,9 @@ function sameError(left, right) {
 }
 
 function uniqueHistoryErrors(errors) {
-  return [...new Map(errors.map((error) => [error.id || `${error.at}:${error.message}`, error])).values()].sort(
-    (left, right) => (right.at || '').localeCompare(left.at || '')
-  );
+  return [...new Map(errors.map((error) => [error.id || `${error.at}:${error.message}`, error])).values()]
+    .reverse()
+    .sort((left, right) => (right.at || '').localeCompare(left.at || ''));
 }
 
 function isUnresolved(error) {
