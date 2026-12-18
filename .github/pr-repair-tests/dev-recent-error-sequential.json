@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Sequential master saves its child order and pauses at the blocked child",
+  "command": ["node", "scripts/flow-browser.mjs", "--sequential-master", "--issue-blocker-retries"],
+  "source": {
+    "runId": "50154530744",
+    "jobId": "154660769779",
+    "checkout": "f73de6c17a3130965a544e91448fe8a64192302f",
+    "tree": "7edc27ceb606fe6eb3dfe4f9ebfe91fecc82a60e"
+  }
+}

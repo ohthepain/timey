@@ -4865,12 +4865,31 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
   }
 
+  const dismissedRecentErrors = new Map();
+
+  function renderRecentIssueError(issue, archived) {
+    const latest = state.view?.issueErrorHistory?.latest;
+    const key = latest && JSON.stringify([latest.id, latest.at, latest.message]);
+    const recent = $('most-recent-error');
+    recent.hidden = archived || !latest || dismissedRecentErrors.get(issue?.id) === key;
+    recent.dataset.errorKey = key || '';
+    $('recent-error-message').textContent = latest?.message || '';
+  }
+
+  $('dismiss-recent-error').addEventListener('click', () => {
+    const recent = $('most-recent-error');
+    dismissedRecentErrors.set(state.view.issue.id, recent.dataset.errorKey);
+    recent.hidden = true;
+    $('issue-tabs').querySelector('[aria-selected="true"]')?.focus();
+  });
+
   function renderBlockingError() {
     const issue = state.view?.issue;
     const [permission] = currentPermissions();
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
     const archived = issueWorkReadOnly(issue);
     renderIssueErrorHistory();
+    renderRecentIssueError(issue, archived);
     const error = permission
       ? {
           blockId: permission.blockId,

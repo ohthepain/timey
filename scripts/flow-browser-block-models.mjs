@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { writeBrowserIssue, openLatestMatchingIssueError } from './flow-browser-fixture.mjs';
 import { initializeProviderConfig, readProviderConfig, saveProviderEnabled } from './factory-ui/provider-config.mjs';
 import { observeProvider, saveProviderSettings } from './factory-ui/provider-runtime.mjs';
 
@@ -155,22 +155,22 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     await page.locator('[data-block-model-error]').waitFor();
     assert.match(await page.locator('[data-block-model-error]').textContent(), /disabled/);
     assert.equal(await select.inputValue(), 'anthropic:opus');
-    assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+    assert.equal(await page.locator('#most-recent-error').isVisible(), false);
     await page.locator('#run-block').click();
-    await page.locator('#issue-blocker').waitFor();
-    assert.match(await page.locator('#issue-blocker-message').textContent(), /disabled/);
+    await page.locator('#most-recent-error').waitFor();
+    assert.match(await page.locator('#recent-error-message').textContent(), /disabled/);
     await block(request.id);
-    assert.equal(await page.locator('#issue-blocker').isVisible(), true);
+    assert.equal(await page.locator('#most-recent-error').isVisible(), true);
     await page.reload();
-    await page.locator('#issue-blocker').waitFor();
-    await page.locator('#issue-blocker-open').click();
+    await page.locator('#most-recent-error').waitFor();
+    await openLatestMatchingIssueError(page, /disabled/);
     await select.waitFor();
     assert.equal(await page.locator(`.block-card[data-block="${work.id}"]`).getAttribute('aria-pressed'), 'true');
     await page.locator('[data-block-model-error]').scrollIntoViewIfNeeded();
     await screenshot('block-model-unavailable');
     await select.selectOption('anthropic:sonnet');
     await saveModel('anthropic:sonnet');
-    assert.equal(await page.locator('#issue-blocker').isVisible(), true);
+    assert.equal(await page.locator('#most-recent-error').isVisible(), true);
     await page.locator('#run-block').click();
     await poll(
       () => service.flows.read(issue).blocks.find((b) => b.id === work.id).attempts[1]?.status,

@@ -1183,7 +1183,16 @@ test('saving Boss Batch on an existing batch restores delivery and retains its s
     ['request', 'merge', 'close']
   );
   assert.deepEqual(restored.blocks.find(({ kind }) => kind === 'merge').attempts, merge.attempts);
-  assert.deepEqual(restored.retiredBlocks.find(({ kind }) => kind === 'investigate').attempts, [investigationAttempt]);
+  const retiredInvestigation = restored.retiredBlocks.find(({ kind }) => kind === 'investigate');
+  const { retiredAt } = retiredInvestigation;
+  assert.ok(Number.isFinite(Date.parse(retiredAt)));
+  assert.deepEqual(retiredInvestigation.attempts, [
+    {
+      ...investigationAttempt,
+      resolvedAt: retiredAt,
+      resolution: { status: 'handled', at: retiredAt, method: 'Block removed from route' },
+    },
+  ]);
   for (const key of ['bossBatch', 'workspace', 'startingPoint', 'destination', 'bossContributions'])
     assert.deepEqual(restored[key], changed[key], key);
   assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), base);
@@ -2381,7 +2390,17 @@ test('block graph rejects cycles and preserves attempted history', (t) => {
     removed.blocks.some((block) => block.id === 'work'),
     false
   );
-  assert.deepEqual(removed.retiredBlocks[0].attempts, [{ id: 'attempt', status: 'blocked' }]);
+  const retiredWork = removed.retiredBlocks[0];
+  const { retiredAt } = retiredWork;
+  assert.ok(Number.isFinite(Date.parse(retiredAt)));
+  assert.deepEqual(retiredWork.attempts, [
+    {
+      id: 'attempt',
+      status: 'blocked',
+      resolvedAt: retiredAt,
+      resolution: { status: 'handled', at: retiredAt, method: 'Block removed' },
+    },
+  ]);
 });
 
 test('Work waits for its Update Branch prerequisite even when Work uses a parallel lane', async (t) => {

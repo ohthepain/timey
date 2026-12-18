@@ -269,7 +269,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await screenshot('project-discuss');
   await page.emulateMedia({ colorScheme: 'light' });
   const lightPreference = await assertUserMessageBox(messages, 'Hold response', 'rgb(241, 241, 241)');
-  await page.emulateMedia({ colorScheme: null });
+  await page.emulateMedia({ colorScheme: 'dark' });
   writeFileSync(
     join(output, 'project-discuss-user-boxes.json'),
     JSON.stringify({ chatBackground, firstUserBox, laterUserBox, lightPreference }, null, 2) + '\n'

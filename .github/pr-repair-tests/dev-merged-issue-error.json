@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Merged issues preserve history and expose only closure controls",
+  "command": ["node", "scripts/flow-browser.mjs", "--merged-issue"],
+  "source": {
+    "runId": "50154530744",
+    "jobId": "154660770232",
+    "checkout": "f73de6c17a3130965a544e91448fe8a64192302f",
+    "tree": "7edc27ceb606fe6eb3dfe4f9ebfe91fecc82a60e"
+  }
+}
