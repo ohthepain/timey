@@ -1049,7 +1049,7 @@ test('browser interaction failures block aggregate verification while remaining 
   assert.equal(summary.checks.find((check) => check.name === 'build').passed, true);
 });
 
-test('branch verification reports missing saved cases and oversized filters before the full suite', (t) => {
+test('branch verification reports missing saved cases and oversized paths before the full suite', (t) => {
   const { root, run, interfacePath } = aggregateFixture(t);
   for (const script of ['pr-repair-tests.mjs', 'pr-repair-case-reporter.mjs', 'flow-integration-tests.json']) {
     writeFileSync(join(root, 'scripts', script), readFileSync(join('scripts', script)));
@@ -1072,8 +1072,8 @@ test('branch verification reports missing saved cases and oversized filters befo
     join(root, oversized),
     JSON.stringify({
       ...record,
-      name: 'Oversized filter',
-      command: record.command.with(2, '--test-name-pattern=' + 'x'.repeat(501)),
+      name: 'Oversized path',
+      command: record.command.with(3, 'x'.repeat(501) + '.mjs'),
     })
   );
   for (const path of [record.command.at(-1), named, oversized]) formatFixtureFile(root, path);
@@ -1082,7 +1082,7 @@ test('branch verification reports missing saved cases and oversized filters befo
   const check = summary.checks.find(({ name }) => name === 'affected-compatibility');
   assert.ok(check, result.stdout + result.stderr);
   const output = readFileSync(check.log, 'utf8');
-  assert.match(output, /Oversized filter.*at most 500 characters/);
+  assert.match(output, /Oversized path.*at most 500 characters/);
   assert.match(output, /Expected Node cases did not pass: missing/);
   assert.equal(
     summary.checks.some(({ name }) => name === 'factory'),

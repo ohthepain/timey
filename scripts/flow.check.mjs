@@ -1183,13 +1183,14 @@ test('saving Boss Batch on an existing batch restores delivery and retains its s
     ['request', 'merge', 'close']
   );
   assert.deepEqual(restored.blocks.find(({ kind }) => kind === 'merge').attempts, merge.attempts);
-  const retired = restored.retiredBlocks.find(({ kind }) => kind === 'investigate');
-  assert.ok(Number.isFinite(Date.parse(retired.retiredAt)));
-  assert.deepEqual(retired.attempts, [
+  const retiredInvestigation = restored.retiredBlocks.find(({ kind }) => kind === 'investigate');
+  const { retiredAt } = retiredInvestigation;
+  assert.ok(Number.isFinite(Date.parse(retiredAt)));
+  assert.deepEqual(retiredInvestigation.attempts, [
     {
       ...investigationAttempt,
-      resolvedAt: retired.retiredAt,
-      resolution: { at: retired.retiredAt, method: 'Block removed from route', status: 'handled' },
+      resolvedAt: retiredAt,
+      resolution: { status: 'handled', at: retiredAt, method: 'Block removed from route' },
     },
   ]);
   for (const key of ['bossBatch', 'workspace', 'startingPoint', 'destination', 'bossContributions'])
@@ -2389,14 +2390,15 @@ test('block graph rejects cycles and preserves attempted history', (t) => {
     removed.blocks.some((block) => block.id === 'work'),
     false
   );
-  const [retired] = removed.retiredBlocks;
-  assert.ok(Number.isFinite(Date.parse(retired.retiredAt)));
-  assert.deepEqual(retired.attempts, [
+  const retiredWork = removed.retiredBlocks[0];
+  const { retiredAt } = retiredWork;
+  assert.ok(Number.isFinite(Date.parse(retiredAt)));
+  assert.deepEqual(retiredWork.attempts, [
     {
       id: 'attempt',
       status: 'blocked',
-      resolvedAt: retired.retiredAt,
-      resolution: { at: retired.retiredAt, method: 'Block removed', status: 'handled' },
+      resolvedAt: retiredAt,
+      resolution: { status: 'handled', at: retiredAt, method: 'Block removed' },
     },
   ]);
 });
