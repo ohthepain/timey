@@ -155,38 +155,54 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     await page.locator('[data-block-model-error]').waitFor();
     assert.match(await page.locator('[data-block-model-error]').textContent(), /disabled/);
     assert.equal(await select.inputValue(), 'anthropic:opus');
-    assert.equal(await page.locator('#most-recent-error').isVisible(), false);
+    assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+    const recentError = page.locator('#most-recent-error');
+    assert.equal(await recentError.isVisible(), false);
+    const errorsTab = page.locator('#issue-tab-errors');
+    const errorBadge = page.locator('#issue-error-badge');
+    assert.equal(await errorBadge.isVisible(), false);
     await page.locator('#run-block').click();
-    await page.locator('#most-recent-error').waitFor();
+    await recentError.waitFor();
     assert.match(await page.locator('#recent-error-message').textContent(), /disabled/);
-    await block(request.id);
-    assert.equal(await page.locator('#most-recent-error').isVisible(), true);
-    await page.reload();
-    await page.locator('#most-recent-error').waitFor();
-    await page.locator('#issue-tab-errors').click();
-    const latestModelError = page
+    await errorBadge.waitFor();
+    await errorsTab.click();
+    const disabledModel = page
       .locator('#issue-error-list li')
       .filter({ hasText: 'Model is disabled in Factory settings.' })
       .first();
-    await latestModelError.getByRole('button', { name: 'Open block details' }).click();
+    await disabledModel.getByText('Unresolved', { exact: true }).waitFor();
+    const errorId = await disabledModel.getAttribute('data-view-key');
+    const retainedError = page.locator(`#issue-error-list li[data-view-key="${errorId}"]`);
+    await page.locator('#issue-tab-flow').click();
+    await block(request.id);
+    assert.equal(await recentError.isVisible(), true);
+    assert.equal(await errorBadge.isVisible(), true);
+    await page.reload();
+    await recentError.waitFor();
+    await errorsTab.click();
+    await retainedError.getByText('Unresolved', { exact: true }).waitFor();
+    await retainedError.getByRole('button', { name: 'Open block details' }).click();
     await select.waitFor();
     assert.equal(await page.locator(`.block-card[data-block="${work.id}"]`).getAttribute('aria-pressed'), 'true');
     await page.locator('[data-block-model-error]').scrollIntoViewIfNeeded();
     await screenshot('block-model-unavailable');
     await select.selectOption('anthropic:sonnet');
     await saveModel('anthropic:sonnet');
-    assert.equal(await page.locator('#most-recent-error').isVisible(), true);
+    assert.equal(await recentError.isVisible(), true);
+    await errorsTab.click();
+    await retainedError.getByText('Unresolved', { exact: true }).waitFor();
+    await retainedError.getByRole('button', { name: 'Open block details' }).click();
     await page.locator('#run-block').click();
     await poll(
       () => service.flows.read(issue).blocks.find((b) => b.id === work.id).attempts[1]?.status,
       (value) => value === 'completed',
       'Retry did not complete.'
     );
-    await page
-      .getByRole('region', { name: 'Most recent error' })
-      .getByText(/disabled/)
-      .waitFor();
+    await errorsTab.click();
+    await retainedError.getByText('Fixed', { exact: true }).waitFor();
+    assert.match(await retainedError.textContent(), /Model is disabled in Factory settings/);
     await screenshot('block-model-recovered');
+    await page.locator('#issue-tab-flow').click();
     await block(flow.blocks.find((b) => b.kind === 'publish').id);
     assert.equal(await page.locator('#inspector-body [name="model"]').count(), 0);
   } finally {

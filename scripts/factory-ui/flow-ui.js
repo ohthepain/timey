@@ -5024,6 +5024,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderFolderWorkspace();
     const issue = state.view?.issue;
     $('issue-heading').hidden = !issue;
+    projectHome.showIssueReleases(issue?.id);
     $('issue-type-label').textContent = issue
       ? words(
           state.view.flow.blocks.find((block) => block.kind === 'request')?.data?.fields?.type ||

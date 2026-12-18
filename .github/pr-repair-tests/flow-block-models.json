@@ -3,8 +3,8 @@
   "name": "Block models preserve history and surface persistent blockers",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--storage-status", "--block-models"],
   "source": {
-    "attemptId": "e73f13bb-7604-4f32-a051-795bf56c6ca6",
-    "checkout": "e60e2567bacf5ab7724d84e83316cbcbd75d5ddb",
-    "tree": "f7db04e7834f48ff551ed538be002c6c7caf78c4"
+    "attemptId": "411821c0-3d5d-4f90-9603-84156e911590",
+    "checkout": "2eb0dd33595cab039e1ba857413d80f5d14871e3",
+    "tree": "a9fdd322b0ca1642086350488ff53c4fd19793ea"
   }
 }

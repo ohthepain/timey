@@ -1248,6 +1248,12 @@ Factory issue references in open and unarchived closed reports.
 `project-archive-deletion.mjs` owns the Admin archive deletion preview and batch.
 It binds deletion to the archived report contents and uses the same local branch
 cleanup for explicitly selected branches associated with the deleted reports.
+Project Publish uses `project-releases.mjs` to bind a confirmation to its preview
+and save delivery progress in the persistent workspace under `.issues/releases/`.
+`factory-release-preview.mjs` compares origin revisions and resolves Factory issue
+links. `factory-release-delivery.mjs` resumes confirmed records and tags the
+verified merge. See [Project Publish](factory-ui.md#project-releases).
+
 `flow-delivery.mjs` reads live destination branches, prepares the publication
 preview, and records the confirmed GitHub delivery for Close.
 Explicit Publish fetches a destination commit missing from the local object

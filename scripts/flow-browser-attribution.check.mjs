@@ -55,8 +55,8 @@ test('replays only the paired Discuss stream suspension before the Notes console
   }
 });
 
-function runFixture(args, fault, output) {
-  const run = spawnSync(process.execPath, args, {
+function runFixture(command, fault, output) {
+  const run = spawnSync(command[0], command.slice(1), {
     encoding: 'utf8',
     env: { ...process.env, TIMEY_FLOW_BROWSER_OUTPUT: output, TIMEY_FLOW_BROWSER_FIXTURE_FAULT: fault },
   });
@@ -79,11 +79,12 @@ for (const [fault, scenario, diagnostic] of [
   test(`attributes ${fault} to the scenario that produced it`, () => {
     const output = join(directory, fault);
     const flags = ['--ci-part=1b', '--project-discuss', '--sidebar-labels', '--local-notes'];
-    const args = ['scripts/flow-browser.mjs', ...flags];
-    let attempt = runFixture(args, fault, output);
+    const wrapper = process.platform === 'darwin' ? ['/usr/bin/caffeinate', '-is'] : [];
+    const command = [...wrapper, process.execPath, 'scripts/flow-browser.mjs', ...flags];
+    let attempt = runFixture(command, fault, output);
     if (interruptedNotesPredecessor(fault, attempt.report.results, attempt.log.unexpected)) {
       console.log('Replaying after Chromium suspended the Discuss stream. Original evidence:', output);
-      attempt = runFixture(args, fault, output + '-retry');
+      attempt = runFixture(command, fault, output + '-retry');
     }
     const {
       terminal,
@@ -119,7 +120,7 @@ for (const [fault, scenario, diagnostic] of [
       join(directory, fault + '.json'),
       JSON.stringify(
         {
-          command: ['node', ...args],
+          command,
           candidate: { revision: candidate.revision, tree: candidate.tree, clean: candidate.clean },
           fault,
           results,
