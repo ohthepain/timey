@@ -9,6 +9,10 @@ function discussFixture(t) {
     runScripts: 'outside-only',
   });
   const { window } = dom;
+  window.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
   const observers = [];
   window.MutationObserver = class extends window.MutationObserver {
     constructor(callback) {

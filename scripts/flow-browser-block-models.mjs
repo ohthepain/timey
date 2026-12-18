@@ -156,10 +156,14 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     assert.match(await page.locator('[data-block-model-error]').textContent(), /disabled/);
     assert.equal(await select.inputValue(), 'anthropic:opus');
     assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+    const recentError = page.locator('#most-recent-error');
+    assert.equal(await recentError.isVisible(), false);
     const errorsTab = page.locator('#issue-tab-errors');
     const errorBadge = page.locator('#issue-error-badge');
     assert.equal(await errorBadge.isVisible(), false);
     await page.locator('#run-block').click();
+    await recentError.waitFor();
+    assert.match(await page.locator('#recent-error-message').textContent(), /disabled/);
     await errorBadge.waitFor();
     await errorsTab.click();
     const disabledModel = page
@@ -171,8 +175,10 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     const retainedError = page.locator(`#issue-error-list li[data-view-key="${errorId}"]`);
     await page.locator('#issue-tab-flow').click();
     await block(request.id);
+    assert.equal(await recentError.isVisible(), true);
     assert.equal(await errorBadge.isVisible(), true);
     await page.reload();
+    await recentError.waitFor();
     await errorsTab.click();
     await retainedError.getByText('Unresolved', { exact: true }).waitFor();
     await retainedError.getByRole('button', { name: 'Open block details' }).click();
@@ -182,6 +188,7 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     await screenshot('block-model-unavailable');
     await select.selectOption('anthropic:sonnet');
     await saveModel('anthropic:sonnet');
+    assert.equal(await recentError.isVisible(), true);
     await errorsTab.click();
     await retainedError.getByText('Unresolved', { exact: true }).waitFor();
     await retainedError.getByRole('button', { name: 'Open block details' }).click();

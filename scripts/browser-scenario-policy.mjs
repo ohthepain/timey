@@ -7,6 +7,10 @@ const proposalsCheck = 'Pending proposals can be approved or deleted after confi
 
 export const flowBrowserScenarioNames = {
   '--activity-indicators': 'Activity dots stay anchored and reflect actual work',
+  '--merge-disclosures':
+    'Merge retains independent progress and proof disclosures and supports copying a prompt passage',
+  '--recent-error': 'Most recent error shows its message and error history opens the associated block',
+  '--issue-chat-resize': 'The issue chat resizes from its top border with its bottom edge anchored',
   '--chat-progress': 'Issue and project chats retain semantic progress',
   '--codex-block-feedback': 'Codex commands preserve readable Flow feedback and keep their detailed log',
   '--chat-context': 'Chat composers show current context and update their breakdown after compaction',

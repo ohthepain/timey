@@ -91,7 +91,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   await page.clock.install();
   await page.goto('/?issue=' + id);
   await page.locator('#issue-playback[data-playback-mode="resume"]').waitFor();
-  await page.locator('#issue-blocker').getByText(blocker, { exact: true }).waitFor();
+  await page.locator('#most-recent-error').getByText(blocker, { exact: true }).waitFor();
   observations.set(id, { pr: { ...pr, mergedAt: new Date().toISOString(), revision: 'confirmed-merge' } });
   await page.clock.fastForward(60_000);
   await expectResolved(page);
