@@ -589,3 +589,54 @@ test('local-note turns offer Prototype and Yes to all only from their dedicated 
   suggestions = { prototypePrompt: ' ', yesToAll: 'true' };
   assert.deepEqual((await f.provider.turn(f.session, f.message, f.context)).recommendations, []);
 });
+
+function missingProjectThread(t, probe = 'thread not loaded: old-thread') {
+  const f = fixture(t);
+  const hosted = process.env.FACTORY_HOSTED;
+  process.env.FACTORY_HOSTED = '1';
+  t.after(() => {
+    if (hosted === undefined) delete process.env.FACTORY_HOSTED;
+    else process.env.FACTORY_HOSTED = hosted;
+  });
+  Object.assign(f.session, {
+    threadId: 'old-thread',
+    startup: { status: 'ready', issueFolderTool: true },
+    executionConnection: { machine: 'remote', method: 'apiKey' },
+    activeMessageId: f.message.id,
+    messages: [
+      { role: 'assistant', text: 'Use the blue option.', status: 'completed' },
+      { ...f.message, role: 'user', status: 'sent' },
+      { role: 'assistant', replyTo: f.message.id, text: '', status: 'running' },
+    ],
+  });
+  f.connection.profile = f.session.executionConnection;
+  const call = f.connection.call.bind(f.connection);
+  f.connection.call = async (method, params) => {
+    if (method === 'thread/resume' && params.threadId === 'old-thread')
+      throw Error('no rollout found for thread id old-thread');
+    if (method === 'thread/read' && params.threadId === 'old-thread' && probe) throw Error(probe);
+    return call(method, params);
+  };
+  return f;
+}
+
+test('hosted Project Chat carries recent history into a replacement thread and sends the request once', async (t) => {
+  const f = missingProjectThread(t);
+  await f.provider.turn(f.session, f.message, f.context);
+  assert.equal(f.session.priorConversations[0].threadId, 'old-thread');
+  assert.equal(f.session.threadId, 'thread');
+  const turns = f.calls.filter(({ method }) => method === 'provider/turn');
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].params.threadId, 'thread');
+  assert.match(turns[0].params.prompt, /Use the blue option/);
+  assert.equal(turns[0].params.prompt.split(f.message.text).length, 2);
+});
+
+test('Project Chat keeps the original thread when a second lookup cannot confirm its absence', async (t) => {
+  for (const probe of [null, 'thread not loaded: old-thread-other', 'timeout']) {
+    const f = missingProjectThread(t, probe);
+    await assert.rejects(f.provider.turn(f.session, f.message, f.context), /no rollout found/);
+    assert.equal(f.session.threadId, 'old-thread');
+    assert.ok(!f.calls.some(({ method }) => ['thread/start', 'provider/turn'].includes(method)));
+  }
+});
