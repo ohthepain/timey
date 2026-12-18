@@ -349,7 +349,9 @@ the remote state before trying the write again. An extended outage pauses the
 block and retains the last error. When Merge resumes, Factory fetches the
 configured target branch. If the issue branch already contains the fetched
 commit, Merge continues immediately. Otherwise, Factory merges that commit into
-the issue branch before continuing. A failed fetch or a merge conflict pauses
+the issue branch before continuing. For a protected Boss batch, Factory first
+validates and adopts any landed batch repair so the target merge includes it.
+A failed fetch or a merge conflict pauses
 Merge and shows the reason. If a previous write lost its reply, Factory still
 checks the remote outcome before repeating the write.
 

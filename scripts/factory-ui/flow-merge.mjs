@@ -1029,6 +1029,12 @@ function fetchBatchHead(ctx, workspace, invoke, state) {
   );
 }
 
+async function fetchAndAdoptBatchHead(ctx, workspace, invoke, state) {
+  const remoteHead = await fetchBatchHead(ctx, workspace, invoke, state);
+  await adoptBatchHead(ctx, workspace, { head: { sha: remoteHead } }, invoke, state);
+  return remoteHead;
+}
+
 async function adoptBatchHead(ctx, workspace, pr, invoke, state) {
   const local = headOf(workspace);
   if (local === pr.head.sha) {
@@ -1546,19 +1552,24 @@ async function refreshResumedTarget(service, ctx, workspace, invoke, options, st
     error.message = `Could not fetch ${remote}/${branch} before resuming Merge. ${error.message}`;
     throw error;
   });
-  if (!cleanCheckout(workspace)) {
-    const failure = pausedMergeRepair(service.root, ctx.block.attempts, state.originalHead);
-    requireThat(
-      !failure || target === failure.revision.comparisonTarget,
-      'The target revision changed since the paused repair. Preserve the repair edits before updating.'
-    );
-  }
+  requirePausedRepairTarget(service, ctx, workspace, state, target);
+  if (requiresProtectedBatchUpdate(state) && !includesCommit(workspace, state.originalHead, target))
+    await fetchAndAdoptBatchHead(ctx, workspace, invoke, state);
   const synchronize = () => synchronizeCandidateTarget(ctx, workspace, invoke, state, options.execute, target);
   await synchronize().catch(async (error) => {
     if (!state.conflicts.previouslyRecorded(error.conflict)) throw error;
     await repairCandidate(service, ctx, workspace, error, options, state);
     await synchronize();
   });
+}
+
+function requirePausedRepairTarget(service, ctx, workspace, state, target) {
+  if (cleanCheckout(workspace)) return;
+  const failure = pausedMergeRepair(service.root, ctx.block.attempts, state.originalHead);
+  requireThat(
+    !failure || target === failure.revision.comparisonTarget,
+    'The target revision changed since the paused repair. Preserve the repair edits before updating.'
+  );
 }
 
 async function adoptQueuedPreparation(ctx, workspace, state, target, invoke) {
@@ -2229,8 +2240,7 @@ function batchPublication(ctx, pr) {
 }
 
 async function publishVerifiedBatch(service, ctx, workspace, provider, invoke, options, state) {
-  const remoteHead = await fetchBatchHead(ctx, workspace, invoke, state);
-  await adoptBatchHead(ctx, workspace, { head: { sha: remoteHead } }, invoke, state);
+  const remoteHead = await fetchAndAdoptBatchHead(ctx, workspace, invoke, state);
   await installBatchRebuild(workspace, invoke, state.batchFinal);
   await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
   await checkLocalMergeEvidence(service, ctx, workspace, options, state);
