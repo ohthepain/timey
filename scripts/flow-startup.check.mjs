@@ -15,6 +15,7 @@ function startup(hidden = false, locks) {
   const start = source.indexOf('  let changes;');
   assert.ok(start > 0, 'Exercise the real Flow startup and subscription code.');
   const loads = [];
+  const state = { issueId: null, pending: false, loading: false };
   const streams = [];
   const timers = new Map();
   const intervals = new Map();
@@ -39,7 +40,7 @@ function startup(hidden = false, locks) {
     window: { navigator: { locks }, addEventListener: document.addEventListener, dispatchEvent() {} },
     startup: undefined,
     EventSource,
-    state: { issueId: null, pending: false, loading: false },
+    state,
     load: (...args) => loads.push(args),
     setTimeout: (callback) => {
       const id = timers.size + 1;
@@ -51,7 +52,7 @@ function startup(hidden = false, locks) {
     renderErrors() {},
     serverControlUI: { watchConnection() {} },
   });
-  return { document, loads, streams, listeners, timers, intervals };
+  return { document, loads, streams, listeners, timers, intervals, state };
 }
 
 test('Flow HTML defines the graph helpers before loading the interactive workspace', () => {
@@ -117,6 +118,18 @@ test('Direct links start inert and issue switches allow block selection', (t) =>
   assert.equal($('rename-issue').textContent, 'Fresh issue');
   assert.equal(graph.hidden, true);
   assert.equal(graph.querySelector('[data-block]'), null);
+});
+
+test('Opening a stream during a selection avoids a duplicate read but reconnects refresh it', () => {
+  const f = startup();
+  f.state.loading = true;
+  const open = f.streams[0].listeners.get('open');
+  open();
+  assert.equal(f.timers.size, 0);
+  open();
+  f.state.loading = false;
+  for (const callback of f.timers.values()) callback();
+  assert.equal(f.loads.length, 2);
 });
 
 test('Flow loads its first issue snapshot without waiting for the live stream to open', () => {

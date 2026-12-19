@@ -881,6 +881,10 @@ tab is hidden.
 
 The Flow sidebar carries a graph for each issue. On a switch, users can select
 a block and inspect its status and intent while the current request runs.
+The preview carries editable settings and the saved revision for ordinary
+block edits and starts. Save sends only changed fields. The same server
+guards apply to preview and full actions. The server checks Git status in
+parallel with building the inspector and waits for the result before replying.
 Direct links keep their inert startup preview. The tab retains up to eight
 recent selections for one minute. Reuse requires matching issue metadata,
 Flow revision and catalog revision. Every switch still fetches current data.

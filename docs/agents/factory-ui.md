@@ -146,8 +146,10 @@ Opening or refreshing Project home starts neither operation. See the
 
 Selecting an issue opens its [explicit flow workspace](../adr/0013-explicit-issue-flows.md).
 When you switch issues, you can select a block and read its status and intent
-while **Loading issue details…** appears. On a first visit, editing and running
-blocks wait for the full details. When you return to an unchanged issue within
+while **Loading issue details…** appears. Eligible blocks let you edit the name,
+lane and iteration count and choose Run or Retry immediately. Saving and running
+still check the saved revision. Prompts, child selection and actions such as
+Publish and Merge wait for full details. When you return to an unchanged issue within
 a minute, Factory can reopen its full inspector while checking for updates.
 
 The browser's Back and Forward buttons and history menu traverse project pages,

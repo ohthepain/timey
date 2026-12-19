@@ -716,11 +716,16 @@ export function readInitialIssueView(service, id) {
   return { initial: true, issue: summary, flow: flowPreview(flow) };
 }
 
-function flowPreview(flow) {
+function previewEditable(issue, flow) {
+  return !issue.closed && issue.state !== 'needs-approval' && !flow.request && !flow.bossBatch && !mergedDelivery(flow);
+}
+
+function flowPreview(flow, editable = false) {
   let visible = flow.blocks;
   for (const block of flow.blocks.filter((item) => delegatedBatchPublish(flow, item)))
     visible = withoutBlock(visible, block);
-  const blocks = visible.map(({ id, kind, definition, label, lane, after, suggested, attempts }) => {
+  const blocks = visible.map((block) => {
+    const { id, kind, definition, label, lane, after, suggested, attempts, iterations, readOnly } = block;
     const attempt = attempts.at(-1);
     return {
       id,
@@ -730,19 +735,22 @@ function flowPreview(flow) {
       lane,
       after,
       suggested,
+      iterations,
+      readOnly,
       attempts: attempt
         ? [
             {
               id: attempt.id,
               status: attempt.status,
               invalidatedAt: attempt.invalidatedAt,
+              supersededByPR: Boolean(attempt.supersededByPR),
               startedAt: attempt.startedAt,
             },
           ]
         : [],
     };
   });
-  return { blocks, revision: flow.revision, target: { branch: flow.target?.branch } };
+  return { blocks, editable, revision: flow.revision, target: { branch: flow.target?.branch } };
 }
 
 function captureIdentity(
@@ -1060,6 +1068,15 @@ class IssueFlows {
       this.service.lifecycleTasks?.has(issue.id) ||
       this.service.issueChats?.active?.has(issue.id) ||
       Boolean(claim?.attemptId);
+    const preview = flowPreview(flow, !masterId && !active && !activeBlock && previewEditable(issue, flow));
+    if (
+      preview.editable &&
+      preview.blocks.some((block) => ['blocked', 'failed', 'stopped'].includes(block.attempts[0]?.status))
+    ) {
+      preview.nativeRecovery = /^(anthropic|google):/.test(
+        this.issueSettings(issue, flow, resolveFolder).values.model || ''
+      );
+    }
     const approvals = this.agentApprovals(issue.id);
     const observation = issue.github_issue?.workflow && this.githubSync.saved(issue.id).observation;
     const github = githubWorkflowLink(issue, observation);
@@ -1081,7 +1098,7 @@ class IssueFlows {
       ...(sequentialMaster(issue) && { subIssueOrder: orderedMasterChildren(issue, flow).map(({ id }) => id) }),
       folder: flow.folder,
       flowRevision: flow.revision,
-      flowPreview: flowPreview(flow),
+      flowPreview: preview,
       folderLocked: Boolean(flow.folderLocked),
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
@@ -1399,10 +1416,11 @@ class IssueFlows {
     const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
     const observedFlow = issue && readFlow(issue);
     const closureWasBusy = this.closureBusy(id);
+    const pendingStatus = [];
     const [{ records: annotations, incoming, warning: annotationsWarning }, environment, queues, settings] =
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
-        observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
+        observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingStatus }),
         this.executionQueues(),
         this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly),
       ]);
@@ -1423,11 +1441,12 @@ class IssueFlows {
       queues,
       claims,
     });
+    const legacyFolders = this.legacyFolders();
     const sidebar = {
       folders: [
         ...new Set([
           ...folderSettings.map(({ name }) => name),
-          ...this.legacyFolders(),
+          ...legacyFolders,
           ...index.map((issue) => issue.folder).filter(Boolean),
         ]),
       ],
@@ -1444,7 +1463,7 @@ class IssueFlows {
       folderMigrationErrors: this.folderMigrationErrors,
       ...settings,
       ...sidebar,
-      legacyFolders: this.legacyFolders(),
+      legacyFolders,
       ...this.overnight.workspaceView(requestOnly),
       catalog,
       catalogErrors,
@@ -1454,7 +1473,7 @@ class IssueFlows {
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
-    const resolved = await this.issueResolved(issue, readFlow(issue), { bossBatch });
+    const resolved = await this.issueResolved(issue, savedFlow, { bossBatch });
     const { membershipFlow, openBatchState, batchTermination, membership } = await this.bossBatchView(
       savedFlow,
       queues,
@@ -1497,6 +1516,7 @@ class IssueFlows {
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
+    await Promise.all(pendingStatus);
     const { runId: _fixerRunId, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
     return {
       ...data,

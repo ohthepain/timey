@@ -1669,8 +1669,15 @@ test('external target changes and worktree deletion are observed without startin
   });
   const view = await flows.view(id);
   assert.equal(view.flow.blocks.filter((b) => b.kind === 'update-branch').length, 1);
+  assert.equal(view.environment.dirty, false);
+  const unsaved = join(checkout, 'unsaved.txt');
+  writeFileSync(unsaved, 'local edit');
+  assert.equal((await flows.view(id, { selectedOnly: true })).environment.dirty, true);
+  rmSync(unsaved);
   git('worktree', 'remove', checkout);
-  assert.equal((await observer.observe(flow)).worktreeExists, false);
+  const missing = await observer.observe(flow);
+  assert.equal(missing.worktreeExists, false);
+  assert.equal(missing.dirty, null);
 });
 
 test('Request intake preserves report scope, proof and explicit types', async (t) => {
