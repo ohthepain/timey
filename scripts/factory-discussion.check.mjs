@@ -201,6 +201,7 @@ test('temporary discussion lists enabled skills and invokes selected skills with
   const skills = await f.discussion.skills(f.input, f.owner);
   assert.deepEqual(skills.map(({ name }) => name).sort(), [
     'archive',
+    'catch-up',
     'create-issues',
     'generate-report',
     'local-note',

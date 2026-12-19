@@ -39,50 +39,59 @@ function legacyLifecycle(service, flow) {
 function legacyWorkspace(record = {}) {
   return record.work || record.chatCheckout || null;
 }
+async function observeDivergence(root, result) {
+  if (!result.targetRevision || !result.worktreeExists) return;
+  try {
+    const counts = await flowGit(root, 'rev-list', '--left-right', '--count', `${result.targetRevision}...HEAD`);
+    const [behind, ahead] = counts.split(/\s+/).map(Number);
+    Object.assign(result, { behind, ahead });
+  } catch (error) {
+    result.error = [result.error, error.message].filter(Boolean).join('\n');
+  }
+}
+
+async function observeChanges(root, result) {
+  try {
+    result.dirty = Boolean(await flowGit(root, 'status', '--porcelain', '--untracked-files=normal'));
+  } catch (error) {
+    result.error = [result.error, error.message].filter(Boolean).join('\n');
+  }
+}
+
 export function createFlowObserver(service, options = {}) {
   const remote = new Map();
-  async function observe(flow, { refresh = false, backgroundRemote = false } = {}) {
+  async function observe(flow, { refresh = false, backgroundRemote = false, pendingStatus } = {}) {
     const workspace = flowWorkspace(service, flow);
     const checkout = workspace?.checkout;
-    const root = checkout && existsSync(checkout) ? checkout : service.root;
+    const worktreeExists = checkout ? existsSync(checkout) : null;
+    const root = worktreeExists ? checkout : service.root;
     const result = {
       observedAt: new Date().toISOString(),
-      worktreeExists: checkout ? existsSync(checkout) : null,
+      worktreeExists,
+      dirty: null,
       targetBranch: deliveryTarget(flow).branch,
       pr: null,
     };
+    const status = worktreeExists === false ? null : observeChanges(root, result);
     const queries = await Promise.allSettled([
       flowGit(root, 'branch', '--show-current'),
       flowGit(root, 'rev-parse', 'HEAD'),
-      flowGit(root, 'status', '--porcelain', '--untracked-files=normal'),
       deliveryTarget(flow).branch ? resolveTarget(service.root, deliveryTarget(flow)) : null,
     ]);
-    const [branch, head, dirty, targetState] = queries.map((entry) =>
-      entry.status === 'fulfilled' ? entry.value : null
-    );
+    const [branch, head, targetState] = queries.map((entry) => (entry.status === 'fulfilled' ? entry.value : null));
     const target = targetState?.revision;
     Object.assign(result, {
       branch: result.worktreeExists ? branch : workspace?.branch || null,
       sourceBranch: checkout ? null : branch,
       head: checkout && !result.worktreeExists ? null : head,
-      dirty: (checkout && !result.worktreeExists) || dirty === null ? null : Boolean(dirty),
       targetRevision: target,
       localTargetRevision: targetState?.localRevision,
     });
     observePendingMerge(checkout, result);
     const failures = queries.filter((entry) => entry.status === 'rejected');
-    if (failures.length) result.error = failures.map((entry) => entry.reason.message).join('\n');
-    await observeStartingBranch(root, flow, result).catch(() => {});
-    if (target && checkout && result.worktreeExists) {
-      try {
-        const [behind, ahead] = (await flowGit(root, 'rev-list', '--left-right', '--count', `${target}...HEAD`))
-          .split(/\s+/)
-          .map(Number);
-        Object.assign(result, { behind, ahead });
-      } catch (error) {
-        result.error = error.message;
-      }
-    }
+    if (failures.length)
+      result.error = [result.error, ...failures.map((entry) => entry.reason.message)].filter(Boolean).join('\n');
+    await Promise.all([observeStartingBranch(root, flow, result).catch(() => {}), observeDivergence(root, result)]);
     const record = legacyLifecycle(service, flow);
     const number = flowPullRequestNumber(flow, workspace) ?? record?.work?.pr;
     const merged = mergedDelivery(flow);
@@ -92,6 +101,8 @@ export function createFlowObserver(service, options = {}) {
       await observeRemote(flow, number, workspace?.branch, { refresh, backgroundRemote });
       Object.assign(result, currentIssueObservation(flow.issueId, number, remote.get(flow.issueId)));
     }
+    if (pendingStatus) pendingStatus.push(status);
+    else await status;
     return result;
   }
   function observeRemote(flow, number, branch, { refresh, backgroundRemote }) {
@@ -182,10 +193,10 @@ async function observeStartingBranch(root, flow, result) {
   Object.assign(result, { startingBranchRevision: revision, startingBranchBehind: Number(behind) });
 }
 async function resolveTarget(root, target) {
-  const local = await flowGit(root, 'rev-parse', '--verify', `refs/heads/${target.branch}`).catch(() => null);
-  const remote = await flowGit(root, 'rev-parse', '--verify', `refs/remotes/${target.remote}/${target.branch}`).catch(
-    () => null
-  );
+  const [local, remote] = await Promise.all([
+    flowGit(root, 'rev-parse', '--verify', `refs/heads/${target.branch}`).catch(() => null),
+    flowGit(root, 'rev-parse', '--verify', `refs/remotes/${target.remote}/${target.branch}`).catch(() => null),
+  ]);
   if (!local && !remote)
     throw Error(
       `Target ${target.branch} is unavailable. Fetch it with Git or edit the project delivery configuration.`
