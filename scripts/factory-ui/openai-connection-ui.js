@@ -21,6 +21,7 @@ window.factoryConnectionLabel = (connection) =>
   let loginMachine;
   let pairing;
   let loginTimer;
+  let planPending = false;
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -59,7 +60,10 @@ window.factoryConnectionLabel = (connection) =>
     header.hidden = false;
     for (const button of header.querySelectorAll('[data-openai-machine]'))
       button.setAttribute('aria-pressed', String(button.dataset.openaiMachine === view.selected));
-    header.querySelector('#openai-settings span').textContent = methods[view.selectedMethod];
+    header.querySelector('#openai-settings span').textContent =
+      view.selectedMethod === 'chatgpt' && view.credentials.chatgpt.plan
+        ? 'ChatGPT plan'
+        : methods[view.selectedMethod];
     document.getElementById('openai-health').textContent = health(view);
   }
   function actionButton(parent, label, callback) {
@@ -186,7 +190,8 @@ window.factoryConnectionLabel = (connection) =>
             : 'Configure the SecureString in Systems Manager and replace the ECS task to load a rotated key.'
         )
       );
-    } else renderChatLogin(section, view, credential);
+    } else if (credential.plan) renderPlan(section, credential);
+    else renderChatLogin(section, view, credential);
   }
   function loginDescription(credential) {
     if (credential.message) return credential.message;
@@ -196,6 +201,120 @@ window.factoryConnectionLabel = (connection) =>
   }
   function canSignIn(view, credential) {
     return view.online && !credential.available && (view.machine === 'local' || credential.canSignIn);
+  }
+  function manageUsage() {
+    const link = element('a', 'Manage usage');
+    link.href = 'https://chatgpt.com/settings/usage';
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    return link;
+  }
+  function renderPlan(section, credential) {
+    section.append(element('p', loginDescription(credential)));
+    if (credential.available) {
+      section.append(manageUsage());
+      actionButton(section, 'Disconnect ChatGPT', disconnectPlan);
+      return;
+    }
+    section.append(
+      element(
+        'p',
+        'Use your ChatGPT Plus or Pro plan for eligible requests on this private server. On the computer running this browser, start the sign-in helper in your checkout.'
+      ),
+      element('code', 'node scripts/factory-chatgpt.mjs')
+    );
+    actionButton(section, 'Continue with ChatGPT', startPlan).dataset.openaiLogin = '';
+  }
+  async function disconnectPlan() {
+    const ticket = generation;
+    const { revoked } = await connection('plan-disconnect', 'remote');
+    const view = await connection('inspect', 'remote');
+    if (ticket !== generation) return;
+    show(view);
+    if (selected.selected === 'remote') renderHeader(view);
+    message.textContent = revoked
+      ? 'ChatGPT disconnected.'
+      : 'Local credentials cleared. Revocation was not confirmed. Disconnect Factory in ChatGPT settings.';
+  }
+  function openConsentTab() {
+    const popup = window.open('about:blank', '_blank');
+    if (!popup) throw Error('Allow pop-ups for Factory to sign in with ChatGPT.');
+    popup.opener = null;
+    return popup;
+  }
+  async function startPlan() {
+    const ticket = generation;
+    const popup = openConsentTab();
+    planPending = true;
+    try {
+      const { url } = await connection('plan-start', 'remote');
+      if (ticket !== generation) return popup.close();
+      popup.location.replace(url);
+      renderReceipt();
+    } catch (error) {
+      popup.close();
+      if (ticket === generation) planPending = false;
+      throw error;
+    }
+  }
+  function renderReceipt() {
+    save.hidden = true;
+    message.textContent = '';
+    const input = element('input', '');
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.setAttribute('aria-label', 'One-time sign-in receipt');
+    options.replaceChildren(
+      element(
+        'p',
+        'Approve plan usage in the new tab. Paste only the one-time receipt from your own local sign-in helper.'
+      ),
+      input
+    );
+    actionButton(options, 'Finish sign-in', async () => {
+      const receipt = input.value.trim();
+      input.value = '';
+      if (!receipt) throw Error('Paste the one-time sign-in receipt.');
+      await finishPlan(receipt);
+    });
+  }
+  async function finishPlan(receipt) {
+    const ticket = generation;
+    let result;
+    try {
+      result = await connection('plan-finish', 'remote', { receipt });
+    } catch (error) {
+      if (ticket === generation) {
+        planPending = false;
+        show(draft);
+      }
+      throw error;
+    }
+    if (ticket !== generation) return;
+    planPending = false;
+    return confirmPlan(result);
+  }
+  function confirmPlan(result) {
+    if (!result.firstUse) return choosePlan();
+    options.replaceChildren(
+      element('h3', 'Your ChatGPT plan is connected'),
+      element(
+        'p',
+        'After you save ChatGPT as your connection, eligible new requests use your plan. Review or change limits in ChatGPT settings.'
+      ),
+      manageUsage()
+    );
+    message.textContent = '';
+    actionButton(options, 'Got it', choosePlan);
+  }
+  async function choosePlan() {
+    const ticket = ++generation;
+    const view = await connection('inspect', 'remote');
+    if (ticket !== generation) return;
+    show(view);
+    options.querySelector('[value=chatgpt]').click();
+    message.textContent =
+      'Save settings to use ChatGPT for new work. Existing conversations keep their original connection.';
   }
   function renderChatLogin(section, view, credential) {
     section.append(element('p', loginDescription(credential)));
@@ -291,6 +410,8 @@ window.factoryConnectionLabel = (connection) =>
   }
   dialog.addEventListener('close', () => {
     generation++;
+    if (planPending) void connection('plan-cancel', 'remote').catch(() => {});
+    planPending = false;
     clearTimeout(loginTimer);
     if (loginId) void connection('cancel-login', loginMachine, { loginId }).catch(() => {});
     loginId = null;
@@ -337,7 +458,7 @@ window.factoryConnectionLabel = (connection) =>
     }
   };
   function panelCanRefresh() {
-    return dialog.open && !loginId;
+    return dialog.open && !loginId && !planPending;
   }
   function updateOpenPanel(view) {
     if (!panelCanRefresh()) return;

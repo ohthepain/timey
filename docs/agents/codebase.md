@@ -1452,6 +1452,8 @@ but cannot establish a complete fresh account snapshot. Gemini ACP context usage
 is not account allowance. Both remain unknown unless supported allowance data
 exist; the explicit unmonitored-work option governs admission.
 
+For [Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), `scripts/factory-chatgpt.mjs` handles the local callback. `chatgpt-plan-oauth.mjs` verifies the grant. `chatgpt-plan-store.mjs` serializes refresh and disconnect operations for each encrypted registration in `chatgpt-plan-vault.mjs`. `chatgpt-plan-runtime.mjs` configures the Responses provider and resumes idle threads after token renewal.
+
 `provider-settings-ui.js` renders the provider controls and persistent warning
 banner in Flow. `project-settings-ui.js` retains the shared Factory
 settings Save and unsaved-change handling. Provider enablement saves immediately.
