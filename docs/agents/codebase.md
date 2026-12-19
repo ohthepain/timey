@@ -881,10 +881,12 @@ tab is hidden.
 
 The Flow sidebar carries a graph for each issue. On a switch, users can select
 a block and inspect its status and intent while the current request runs.
-The preview carries editable settings and the saved revision for ordinary
-block edits and starts. Save sends only changed fields. The same server
-guards apply to preview and full actions. The server checks Git status in
-parallel with building the inspector and waits for the result before replying.
+The preview carries editable settings, saved prompt text or skill, the
+revision and eligible child IDs and labels for grouped Work. Preview and full
+views use the same prompt editor and child selection logic. Save sends only changed fields. The same server
+guards apply to preview and full actions. For saved Flows, the server starts Git
+status before reading the block catalog and folder settings. It waits for the
+result after building the inspector and child list.
 Direct links keep their inert startup preview. The tab retains up to eight
 recent selections for one minute. Reuse requires matching issue metadata,
 Flow revision and catalog revision. Every switch still fetches current data.
@@ -895,8 +897,9 @@ reads can pass `catalogRevision` to omit an unchanged block catalog.
 
 Each Flow view shares folder documents and provider settings across its rows
 and block models. The next view reads the documents again. Under `user/skills`,
-discovery reuses child directory names while the directory identity, modification
-time and change time match. Mutation checks resolve current settings.
+discovery reuses directory entries, including the presence of SKILL.md and
+folder.md, while the directory identity, modification time and change time match.
+Existing folder documents are read again even on a directory cache hit. Mutation checks resolve current settings.
 `merged-issue.mjs` identifies retained merged delivery and defines the read-only
 policy. Flow operations and HTTP mutation guards enforce it; metadata helpers
 also reject changes to saved merged issues. The observer refreshes linked PRs

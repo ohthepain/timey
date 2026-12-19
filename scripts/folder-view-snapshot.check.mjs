@@ -224,3 +224,41 @@ test('cached skill directories still expose new nested issue folders and externa
   assert.ok(names().includes('skills/custom/Moved'));
   assert.ok(!names().includes(name));
 });
+
+test('skill directory membership is reused until a skill or settings file appears or disappears', (t) => {
+  const { root } = fixture(t);
+  const directory = join(root, 'user/skills/test-lookup');
+  fs.mkdirSync(directory, { recursive: true });
+  const skill = join(directory, 'SKILL.md');
+  const settings = join(directory, 'folder.md');
+  const inspect = () => {
+    const snapshot = createFolderSettingsSnapshot(root);
+    const choices = snapshot.resolve(root, null).fields.find((field) => field.key === 'skill').choices;
+    return [
+      choices.some((choice) => choice.value === 'test-lookup'),
+      snapshot.folders.some((folder) => folder.name === 'skills/test-lookup'),
+    ];
+  };
+  assert.deepEqual(inspect(), [false, false]);
+  fs.writeFileSync(skill, '# Test');
+  assert.deepEqual(inspect(), [true, false]);
+  const original = fs.lstatSync;
+  const probes = [];
+  fs.lstatSync = (path, ...args) => {
+    if (path === skill || path === settings) probes.push(path);
+    return original(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(inspect(), [true, false]);
+    assert.deepEqual(probes, []);
+  } finally {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+  }
+  fs.unlinkSync(skill);
+  fs.copyFileSync(join(root, 'user/Alpha/folder.md'), settings);
+  assert.deepEqual(inspect(), [false, true]);
+  fs.unlinkSync(settings);
+  assert.deepEqual(inspect(), [false, false]);
+});

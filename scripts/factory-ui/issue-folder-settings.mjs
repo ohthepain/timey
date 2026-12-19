@@ -167,7 +167,11 @@ function roots(root) {
 let previousSkills = new Map();
 
 function childDirectories(directory) {
-  return readdirSync(directory, { withFileTypes: true })
+  return directoryPaths(directory, readdirSync(directory, { withFileTypes: true }));
+}
+
+function directoryPaths(directory, entries) {
+  return entries
     .filter((item) => item.isDirectory() && !item.name.startsWith('.') && !skipped.has(item.name))
     .map((item) => join(directory, item.name));
 }
@@ -175,8 +179,20 @@ function childDirectories(directory) {
 function skillDirectories(directory, info, skills) {
   const key = [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
   const existing = previousSkills.get(directory);
-  const children = existing?.key === key ? existing.children : childDirectories(directory);
-  skills.set(directory, { key, children });
+  if (existing?.key === key) {
+    skills.set(directory, existing);
+    return existing.children;
+  }
+  const entries = readdirSync(directory, { withFileTypes: true });
+  const children = directoryPaths(directory, entries);
+  skills.set(directory, {
+    key,
+    children,
+    hasSettings: entries.some((entry) => entry.name.toLowerCase() === settingsName),
+    hasSkill:
+      entries.some((entry) => entry.name.toUpperCase() === 'SKILL.MD') &&
+      Boolean(stat(join(directory, 'SKILL.md'))?.isFile()),
+  });
   return children;
 }
 
@@ -191,9 +207,10 @@ export function readIssueFolderSettings(
     const info = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
     if (visited.has(directory) || !info?.isDirectory() || !ownedDirectory(root, directory)) return;
     visited.add(directory);
+    const descendants = children(directory, info);
     const data = basicSettings(directory, read(directory));
     if (data) folders.push({ ...descriptor(root, directory, data.id), ...data });
-    for (const child of children(directory, info)) visit(child);
+    for (const child of descendants) visit(child);
   }
   for (const directory of roots(root)) visit(directory);
   const counts = new Map();
@@ -642,11 +659,13 @@ export function resolveFolderSettings(project, name, { snapshot } = {}) {
 export function createFolderSettingsSnapshot(project) {
   const root = realpathSync(project);
   const documents = new Map();
+  const skills = new Map();
   const read = (directory) => {
+    if (skills.get(directory)?.hasSettings === false)
+      return { exists: false, source: '', errors: [], path: join(directory, settingsName) };
     if (!documents.has(directory)) documents.set(directory, readDocument(directory));
     return documents.get(directory);
   };
-  const skills = new Map();
   const skillsRoot = join(root, 'user', 'skills');
   const children = (directory, info) =>
     within(skillsRoot, directory) ? skillDirectories(directory, info, skills) : childDirectories(directory);
@@ -654,7 +673,7 @@ export function createFolderSettingsSnapshot(project) {
   const snapshot = {
     root,
     folders: readIssueFolderSettings(root, { includeCopies: true, includeBroken: true, read, children }),
-    fields: folderSettingsFields(root, { branchChoices: false, models }),
+    fields: folderSettingsFields(root, { branchChoices: false, models, skills }),
   };
   previousSkills = skills;
   const views = new Map();

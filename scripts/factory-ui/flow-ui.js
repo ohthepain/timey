@@ -4420,15 +4420,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function groupWorkChildren(block) {
-    return ['work', 'tdd', 'edit'].includes(block.kind) ? state.view.grouping?.children || [] : [];
+    if (!['work', 'tdd', 'edit'].includes(block.kind)) return [];
+    if (!state.view) return previewControls(block)?.workChildren ?? [];
+    const { grouping } = state.view;
+    if (grouping?.sequential || grouping?.stacked) return [];
+    return grouping?.children ?? [];
   }
 
   function workScopePicker(block) {
     const children = groupWorkChildren(block);
-    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return '';
-    if (!children.length || isRunning(block) || state.view.issue.readOnly) return '';
+    if (!children.length || isRunning(block) || state.view?.issue.readOnly) return '';
     const excluded = excludedWorkChildren.get(draftKey());
-    return `<section class="detail-section" aria-label="Work scope"><div class="section-label">Sub-issues for this run</div>${children
+    return `<section class="detail-section" data-view-key="work-scope" aria-label="Work scope"><div class="section-label">Sub-issues for this run</div>${children
       .map(
         (child) =>
           `<label class="check-row"><input type="checkbox" data-work-child="${escape(child.id)}"${excluded?.has(child.id) ? '' : ' checked'} />${escape(issueLabel(child))}</label>`
@@ -4437,7 +4440,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function selectedWorkChildren(block) {
-    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return undefined;
     const children = groupWorkChildren(block);
     const excluded = excludedWorkChildren.get(draftKey());
     if (!excluded?.size || !children.length) return;
@@ -4628,7 +4630,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const follow =
       conversation && (inspectorRender?.scope !== scope || view.follows(body, view.captureSelection(body)));
     body.toggleAttribute('data-chat-scroll', conversation);
-    const field = body.querySelector('[data-view-key=block-settings] :focus');
+    const field = body.querySelector('[data-view-key=block-settings] :focus, .system-prompt :focus');
     view.render(body, html, scope);
     if (field && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
     if (follow && !view.dragging(body)) body.scrollTop = body.scrollHeight;
@@ -4661,12 +4663,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       closureBlockKinds.has(block.kind)
     )
       return;
-    return { run: previewRunAction(block), revision: preview.revision, nativeRecovery: preview.nativeRecovery };
+    return {
+      run: previewRunAction(block),
+      revision: preview.revision,
+      nativeRecovery: preview.nativeRecovery,
+      workChildren: preview.workChildren,
+    };
   }
 
   function previewRunAction(block) {
-    if (['publish', 'merge', 'delete-worktree'].includes(block.kind) || excludedWorkChildren.get(draftKey())?.size)
-      return;
+    if (['publish', 'merge', 'delete-worktree'].includes(block.kind)) return;
     const attempt = latest(block);
     if (attempt?.status === 'uncertain') return;
     return ['failed', 'blocked', 'stopped'].includes(status(block)) ? 'continue' : 'start';
@@ -4683,7 +4689,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function previewForm(block) {
     if (!previewControls(block) || block.kind === 'request') return '';
-    return `<form id="block-form">${blockSettings(block, { ...block, ...draft() })}${saveRow()}</form>`;
+    const values = { ...block, ...draft() };
+    const prompt = systemPromptEditor(block, values, state.pending ? ' disabled' : '');
+    return `<form id="block-form">${prompt}${blockSettings(block, values)}${saveRow()}</form>`;
   }
 
   function previewDetails(block, style) {
@@ -4691,7 +4699,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return '<div class="inspector-empty"><span aria-hidden="true">↖</span><p>Select an issue and a block to inspect its intent, progress and evidence.</p></div>';
     const attempt = latest(block);
     const progress = attempt?.invalidatedAt ? 'invalidated' : attempt?.status || blockDefaultStatus(block);
-    return `<section class="detail-section"><div class="section-label">${escape(words(progress))}</div><p class="detail-copy">${escape(style.description)}</p></section>${previewForm(block)}`;
+    return `<section class="detail-section"><div class="section-label">${escape(words(progress))}</div><p class="detail-copy">${escape(style.description)}</p></section>${workScopePicker(block)}${previewForm(block)}`;
   }
 
   function renderInspector() {
@@ -5620,14 +5628,28 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     return changes;
   }
-  async function savePreview() {
+  function promptChanges(values) {
+    const promptMode = values.get('prompt-mode') || 'text';
+    return {
+      prompt: promptMode === 'text' ? String(values.get('prompt') || '') : '',
+      ...blockSkillChanges(values, promptMode),
+    };
+  }
+
+  function previewChanges(form) {
+    const { comment, prompt, skill, 'prompt-mode': mode, ...changes } = draft();
+    if (prompt !== undefined || skill !== undefined || mode !== undefined)
+      Object.assign(changes, promptChanges(new FormData(form)));
+    return changes;
+  }
+
+  async function savePreview(form) {
     const block = previewSelection();
     const controls = previewControls(block);
     if (!controls || block.kind === 'request') return;
     const key = draftKey();
-    const changes = { ...draft() };
-    delete changes.comment;
-    if (Object.keys(changes).some((field) => !['label', 'lane', 'iterations'].includes(field)))
+    const changes = previewChanges(form);
+    if (Object.keys(changes).some((field) => !['label', 'lane', 'iterations', 'prompt', 'skill'].includes(field)))
       return showError('Wait for full details to save the rest of your draft.');
     if (!Object.keys(changes).length) return;
     const result = await action('update', { blockId: block.id, changes }, { previewRevision: controls.revision });
@@ -5637,14 +5659,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function saveBlock(event) {
     event.preventDefault();
     const block = activeBlock();
-    if (!block) return savePreview();
+    if (!block) return savePreview(event.target);
     const key = draftKey();
     const values = new FormData(event.target);
-    const promptMode = values.get('prompt-mode') || 'text';
-    let changes = {
-      prompt: promptMode === 'text' ? String(values.get('prompt') || '') : '',
-      ...blockSkillChanges(values, promptMode),
-    };
+    let changes = promptChanges(values);
     if (values.has('label')) changes.label = String(values.get('label') || '');
     if (values.has('lane')) changes.lane = Number(values.get('lane') || 0);
     if (values.has('model')) changes.model = String(values.get('model') || '');
@@ -5830,13 +5848,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (!state.view) {
       if (controls?.run !== name) return;
-      const result = await action(
-        block.kind === 'request' ? 'run-request' : name,
-        { blockId: block.id, confirmedAgentRecovery: nativeRecovery, ...investigationRunInput(block) },
-        { previewRevision: controls.revision }
-      );
-      if (result) await load(true);
-      return;
+      return submitBlock(name, block, nativeRecovery, {}, controls.revision);
     }
     const approval = mergeApproval(block);
     if (block.kind === 'close') return openClosure();
@@ -5853,17 +5865,27 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       if (state.view.autoplay?.blockId === block.id) await action('cancel-confirmation', { blockId: block.id });
       return;
     }
-    const workIssueIds = selectedWorkChildren(block);
-    if (workIssueIds?.length === 0) return showError('Select at least one sub-issue to work on.');
-    const result = await action(block.kind === 'request' ? 'run-request' : name, {
-      blockId: block.id,
-      confirmedAgentRecovery: nativeRecovery,
-      ...investigationRunInput(block),
+    return submitBlock(name, block, nativeRecovery, {
       ...(branchConflictAnswer && { branchConflictAnswer }),
-      ...(workIssueIds && { workIssueIds }),
       ...(confirmed ? { confirmed: true } : {}),
       ...(approval ? { mergeToken: approval.token } : {}),
     });
+  }
+
+  async function submitBlock(name, block, nativeRecovery, confirmations, previewRevision) {
+    const workIssueIds = selectedWorkChildren(block);
+    if (workIssueIds?.length === 0) return showError('Select at least one sub-issue to work on.');
+    const result = await action(
+      block.kind === 'request' ? 'run-request' : name,
+      {
+        blockId: block.id,
+        confirmedAgentRecovery: nativeRecovery,
+        ...investigationRunInput(block),
+        ...(workIssueIds && { workIssueIds }),
+        ...confirmations,
+      },
+      { previewRevision }
+    );
     if (result) await load(true);
   }
 

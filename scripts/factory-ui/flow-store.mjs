@@ -343,12 +343,15 @@ export class FlowStore {
     return join(this.directory, id, 'flow.json');
   }
   read(issue, target, catalog) {
+    return this.readExisting(issue, target) ?? newFlow(issue, target, catalog);
+  }
+  readExisting(issue, target) {
     const pending = this.pendingFlow(issue.id);
     if (pending) return structuredClone(pending.flow);
     const path = this.path(issue.id);
     if (!existsSync(path)) {
       this.readCache.forget(path);
-      return newFlow(issue, target, catalog);
+      return;
     }
     const record = this.readCache.read(path);
     validateSavedFlow(record, issue.id);
