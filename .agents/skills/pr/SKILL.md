@@ -9,7 +9,19 @@ metadata:
     url: 'https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md'
 ---
 
-Use this template for writing the PR body:
+## Publishing a Timey PR
+
+Leave Factory-managed publication to Factory. For a separately authorized PR,
+use [StrategyProvider](../../../scripts/factory-ui/strategy-provider.mjs) with
+the owning checkout, repository `ohthepain/timey` and intended target.
+Call `provider.publish({ branch }, verifiedHeadSha, { title, body, draft })`
+after pushing the verified commit. Default to a draft unless requested otherwise.
+This path requires the configured GitHub App and checks the author, branch,
+commit and target. Confirm the returned author is `timey-software-factory[bot]`.
+If App authentication or publication fails, report the blocker. Never retry
+with a personal account. Preserve existing PRs unless replacement is authorized.
+
+## Writing the PR body
 
 ```markdown
 ## Summary

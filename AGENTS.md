@@ -2,6 +2,8 @@
 
 Follow this repo's adapters over skill defaults.
 
+- Create every Timey pull request through the Timey Software Factory GitHub App, including PRs opened outside Factory. Follow the [PR publication instructions](.agents/skills/pr/SKILL.md). Verify the author is `timey-software-factory[bot]` so Paul can approve. If App publication is unavailable, stop publication and report the blocker. Never fall back to a personal login or personal GitHub connector.
+
 - Before progress updates or final replies, read the [communication guidance](docs/agents/operating.md#communication).
 - For `/factory`, issue browsing, human input, or worker launches, read the [factory interface](docs/agents/factory.md).
 - Before ticket, triage, spec, or implementation work, read [tracker conventions](docs/agents/issue-tracker.md).
