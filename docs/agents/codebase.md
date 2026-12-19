@@ -938,6 +938,10 @@ attachment snapshots and explicit Stop/Resume/Retry/Steer. It never enters the i
 scheduler. `project-discuss-provider.mjs` connects those conversations to native
 Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
+For hosted Project Chat with a remote API key, a failed resume can start a
+replacement Codex thread only when Codex reports the exact thread missing
+and a separate read confirms it is unavailable. Factory retains the original
+thread ID and transcript and passes recent messages to the replacement.
 The Chats sidebar shares one asynchronous scan per project and rereads only
 transcripts whose files have changed since the previous scan.
 Folder Chat uses the same conversation store. Its owner is the selected
