@@ -105,3 +105,95 @@ test('hosted header selects by keyboard, cancels setup, and tests the requested 
   assert.equal(await local.getAttribute('aria-pressed'), 'true');
   assert.ok(!calls.some(({ action }) => action === 'save'));
 });
+
+test('Remote ChatGPT requires explicit save and keeps API-key billing available', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const html = source('flow.html');
+  const calls = [];
+  let available = false;
+  let method = 'apiKey';
+  const profile = () => ({
+    machine: 'remote',
+    selected: 'remote',
+    method,
+    selectedMethod: method,
+    online: true,
+    paired: true,
+    name: 'Remote Factory server',
+    version: String(available),
+    credentials: {
+      apiKey: { available: true },
+      chatgpt: { plan: true, available, maskedIdentity: 'p•••@example.org' },
+    },
+  });
+  await page.route('https://factory.example/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body:
+        '<base href="https://factory.example/"><style>' +
+        source('flow.css') +
+        source('factory-header.css') +
+        '</style>' +
+        html.match(/<dialog id="openai-dialog"[\s\S]*?<\/dialog>/)[0] +
+        html.match(/<header class="factory-header"[\s\S]*?<\/header>/)[0] +
+        '<script type="application/json" id="openai-initial">' +
+        JSON.stringify(profile()) +
+        '</script>',
+    })
+  );
+  await page.goto('https://factory.example/');
+  await page.context().route('https://auth.openai.com/**', (route) => route.fulfill({ body: 'Mock consent' }));
+  await page.route('https://factory.example/api/openai-connection', async (route) => {
+    const input = route.request().postDataJSON();
+    calls.push(input.action);
+    if (input.action === 'plan-start')
+      return route.fulfill({ json: { url: 'https://auth.openai.com/api/accounts/authorize' } });
+    if (input.action === 'plan-finish') {
+      if (input.receipt === 'expired') return route.fulfill({ status: 400, json: { error: 'Receipt expired.' } });
+      assert.equal(input.receipt, 'fixture-receipt');
+      available = true;
+      return route.fulfill({ json: { connected: true, firstUse: true } });
+    }
+    if (input.action === 'save') method = input.method;
+    if (input.action === 'plan-disconnect') {
+      available = false;
+      return route.fulfill({ json: { revoked: true } });
+    }
+    await route.fulfill({ json: profile() });
+  });
+  await page.addScriptTag({ content: source('openai-connection-ui.js') });
+  const panel = page.getByRole('dialog');
+  const click = (name) => panel.getByRole('button', { name, exact: true }).click({ timeout: 5000 });
+  const settings = page.getByRole('button', { name: /OpenAI settings/ });
+  await settings.click();
+  await panel.getByText('node scripts/factory-chatgpt.mjs').waitFor({ timeout: 5000 });
+  await click('Continue with ChatGPT');
+  await panel.getByLabel('One-time sign-in receipt').fill('expired', { timeout: 5000 });
+  await click('Finish sign-in');
+  await panel.getByText('Receipt expired.').waitFor({ timeout: 5000 });
+  assert.equal(await panel.getByLabel('One-time sign-in receipt').count(), 0);
+  await click('Continue with ChatGPT');
+  await panel.getByLabel('One-time sign-in receipt').fill('fixture-receipt', { timeout: 5000 });
+  await click('Finish sign-in');
+  await click('Got it');
+  await panel.getByText(/Signed in · p/).waitFor({ timeout: 5000 });
+  assert.equal(await panel.getByRole('checkbox').count(), 0);
+  assert.equal(
+    await panel.getByRole('link', { name: 'Manage usage' }).getAttribute('href'),
+    'https://chatgpt.com/settings/usage'
+  );
+  assert.equal(await panel.getByLabel('One-time sign-in receipt').count(), 0);
+  assert.equal(method, 'apiKey');
+  await click('Save settings');
+  await settings.getByText('ChatGPT plan').waitFor({ timeout: 5000 });
+  await settings.click();
+  await click('Disconnect ChatGPT');
+  await panel.getByText('ChatGPT disconnected.').waitFor({ timeout: 5000 });
+  await panel.getByRole('radio', { name: 'API key' }).check();
+  await click('Save settings');
+  await settings.getByText('API key').waitFor({ timeout: 5000 });
+  assert.equal(method, 'apiKey');
+  assert.ok(!calls.includes('login'));
+});

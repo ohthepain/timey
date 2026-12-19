@@ -1,6 +1,7 @@
+import { guardPlanParams, retainPlanThread, resumePlanTurn } from './chatgpt-plan-runtime.mjs';
 import { isCodexWriterConflict } from './codex-thread-writer.mjs';
 import { checkCodexRunnerVersion } from './codex-runner-capabilities.mjs';
-import { codexApiAuthentication, usesCodexProjectApiKey } from './codex-authentication.mjs';
+import { runtimeAuthentication, usesCodexProjectApiKey } from './codex-authentication.mjs';
 import { nativeAgentCommand } from './native-agent-command.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { assertProviderActive, guardProviderWork } from './provider-runtime.mjs';
@@ -50,6 +51,8 @@ export class CodexConnection {
     this.declineMcpElicitation = declineMcpElicitation;
     this.mcpTools = mcpTools;
     this.model = model;
+    this.planThreads = new Map();
+    this.detachedThreads = new Map();
     this.pending = new Map();
     this.requests = new Map();
     this.turns = new Map();
@@ -70,7 +73,7 @@ export class CodexConnection {
   }
   async selectedAuthentication() {
     if (this.profile) await checkCodexRunnerVersion();
-    return codexApiAuthentication(this.root, this.profile);
+    return runtimeAuthentication(this.root, this.profile);
   }
   async connect() {
     this.phase('connecting', 'initialize');
@@ -85,19 +88,10 @@ export class CodexConnection {
     requireThat(!this.closing, 'This Codex connection closed before startup completed.');
     const authentication = await this.selectedAuthentication();
     this.authentication = authentication;
-    this.usesProjectApiKey = Boolean(authentication.args.length);
-    this.child = spawn(nativeAgentCommand(this.command), [...authentication.args, ...toolArgs, ...this.args], {
-      env: { ...cleanEnvironment(), ...(authentication.home && { CODEX_HOME: authentication.home }) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    this.child.on('error', (error) => this.disconnected(error));
-    this.child.on('exit', () =>
-      this.disconnected(Error('Codex disconnected. Reconcile the saved conversation before resuming.'))
-    );
-    createInterface({ input: this.child.stdout }).on('line', (line) => this.receive(line));
-    this.child.stderr.on('data', () => {}); // Do not forward local configuration or credential diagnostics to the browser.
+    this.usesProjectApiKey = authentication.projectKey;
+    this.launchCodex(authentication, toolArgs);
     const initialized = await this.call('initialize', {
-      clientInfo: { name: 'timey_factory_ui', title: 'Timey factory', version: '1.0.0' },
+      clientInfo: authentication.clientInfo ?? { name: 'timey_factory_ui', title: 'Timey factory', version: '1.0.0' },
       capabilities: { experimentalApi: this.experimentalApi },
     });
     this.send({ method: 'initialized' });
@@ -109,6 +103,24 @@ export class CodexConnection {
     }
     this.phase('connected', 'initialize');
     return initialized;
+  }
+  launchCodex(authentication, toolArgs) {
+    this.child = spawn(nativeAgentCommand(this.command), [...authentication.args, ...toolArgs, ...this.args], {
+      env: {
+        ...cleanEnvironment(),
+        ...authentication.environment(),
+        ...(authentication.home && { CODEX_HOME: authentication.home }),
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.on('error', (error) => this.disconnected(error));
+    const child = this.child;
+    child.on('exit', () => {
+      if (child === this.child)
+        this.disconnected(Error('Codex disconnected. Reconcile the saved conversation before resuming.'));
+    });
+    createInterface({ input: this.child.stdout }).on('line', (line) => this.receive(authentication.redact(line)));
+    this.child.stderr.on('data', () => {}); // Do not forward local configuration or credential diagnostics to the browser.
   }
   async prepareChatTools() {
     if (!this.mcpTools) return [];
@@ -130,6 +142,7 @@ export class CodexConnection {
     this.child.stdin.write(JSON.stringify(value) + '\n');
   }
   call(method, params, onSlow = null, timeoutMs = 30000) {
+    if (this.usesPlan) guardPlanParams(method, params);
     return new Promise((resolve, reject) => {
       const id = ++this.serial;
       this.phase('requested', method, params.threadId);
@@ -186,6 +199,7 @@ export class CodexConnection {
       const result = message.result;
       if (['thread/start', 'thread/resume'].includes(pending.method)) {
         const threadId = result?.thread?.id || pending.threadId;
+        retainPlanThread(this, threadId, pending.params);
         const previous = this.threadDiagnostics.get(threadId);
         this.threadDiagnostics.set(threadId, {
           ...previous,
@@ -388,7 +402,18 @@ export class CodexConnection {
       newChatModelSettings(root).model
     );
   }
-  async turn(threadId, cwd, prompt, outputSchema, extraInput = [], settings = null, receipt = null) {
+  requiresGuard(root) {
+    return this.profile || readProviderConfig(root);
+  }
+  async guardTurn(root, settings, threadId, turn) {
+    const model = this.turnModel(settings, threadId, root);
+    turn.guard = await guardProviderWork(root, model, () => interruptCodexTurn(this, threadId), this);
+    turn.meter.observeBilling(turn.guard.billing);
+  }
+  get usesPlan() {
+    return Boolean(this.authentication?.expiresAt);
+  }
+  validateTurn(threadId, prompt, settings) {
     requireThat(
       !settings || agentModel(settings.model).provider === 'codex',
       'This workflow requires a Codex model. Use a native-agent chat or ordinary Flow block for Claude and Gemini.'
@@ -396,6 +421,10 @@ export class CodexConnection {
     validateTextInput(prompt);
     this.assertAuthenticationCurrent();
     requireThat(!this.turns.has(threadId), 'This conversation already has running work.');
+  }
+  async turn(threadId, cwd, prompt, outputSchema, extraInput = [], settings = null, receipt = null) {
+    if (this.usesPlan) await resumePlanTurn(this, threadId);
+    this.validateTurn(threadId, prompt, settings);
     let resolve, reject;
     const completion = new Promise((yes, no) => {
       resolve = yes;
@@ -416,11 +445,7 @@ export class CodexConnection {
     this.turns.set(threadId, turn);
     try {
       const root = this.root || cwd;
-      if (this.profile || readProviderConfig(root)) {
-        const model = this.turnModel(settings, threadId, root);
-        turn.guard = await guardProviderWork(root, model, () => interruptCodexTurn(this, threadId), this);
-        meter.observeBilling(turn.guard.billing);
-      }
+      if (this.requiresGuard(root)) await this.guardTurn(root, settings, threadId, turn);
       const request = () => {
         turn.guard?.assert();
         this.requireTurnAdmission?.();

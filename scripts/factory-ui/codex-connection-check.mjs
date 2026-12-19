@@ -1,5 +1,5 @@
 import { AgentProcess } from './agent-process.mjs';
-import { codexApiAuthentication, codexProjectKeyAuthentication } from './codex-authentication.mjs';
+import { runtimeAuthentication, codexProjectKeyAuthentication } from './codex-authentication.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,8 @@ function watchResponse() {
 }
 
 function checkRuntime(auth, home, profile, watch) {
-  if (profile?.method === 'chatgpt') symlinkSync(join(auth.home, 'auth.json'), join(home, 'auth.json'));
+  if (profile?.method === 'chatgpt' && !auth.expiresAt)
+    symlinkSync(join(auth.home, 'auth.json'), join(home, 'auth.json'));
   writeFileSync(
     join(home, 'config.toml'),
     'web_search = "disabled"\n[features]\nshell_tool = false\napps = false\nplugins = false\nhooks = false\nbrowser_use = false\ncomputer_use = false\nimage_generation = false\nmulti_agent = false\nview_image = false\n',
@@ -38,7 +39,7 @@ function checkRuntime(auth, home, profile, watch) {
   return new AgentProcess({
     command: 'codex',
     args: [...auth.args, 'app-server', '--listen', 'stdio://'],
-    env: { ...cleanEnvironment(), CODEX_HOME: home },
+    env: { ...cleanEnvironment(), ...auth.environment(), CODEX_HOME: home },
     cwd: home,
     protocol: 'codex',
     event: (message) => watch.event(message),
@@ -50,7 +51,7 @@ function checkRuntime(auth, home, profile, watch) {
 
 async function startCheck(agent, auth, home) {
   await agent.call('initialize', {
-    clientInfo: { name: 'timey_connection_check', version: '1' },
+    clientInfo: auth.clientInfo ?? { name: 'timey_connection_check', version: '1' },
     capabilities: { experimentalApi: true },
   });
   agent.send({ method: 'initialized' });
@@ -93,7 +94,9 @@ function success(profile) {
 }
 
 export async function checkCodexProjectConnection(root, profile) {
-  const auth = profile ? codexApiAuthentication(root, profile) : codexProjectKeyAuthentication(root);
+  const auth = profile
+    ? await runtimeAuthentication(root, profile)
+    : { ...codexProjectKeyAuthentication(root), environment: () => ({}) };
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'factory-codex-check-')));
   const watch = watchResponse();
   let agent, timer;

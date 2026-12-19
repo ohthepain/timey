@@ -55,11 +55,11 @@ class DiscussionCodex extends CodexConnection {
     try {
       const authentication = await this.selectedAuthentication();
       this.authentication = authentication;
-      this.usesProjectApiKey = Boolean(authentication.args.length);
+      this.usesProjectApiKey = authentication.projectKey;
       failure = 'Could not prepare temporary Codex settings. Check the selected model and runner configuration.';
       this.configureRuntime(authentication);
       failure = 'Could not start the temporary Codex process. Check the Codex installation on the runner.';
-      const env = { PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };
+      const env = { ...authentication.environment(), PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };
       this.child = spawn('codex', [...authentication.args, 'app-server', '--listen', 'stdio://'], {
         cwd: this.cwd,
         env,
@@ -71,9 +71,9 @@ class DiscussionCodex extends CodexConnection {
         this.onEnd?.();
       });
       this.child.stderr.on('data', () => {});
-      createInterface({ input: this.child.stdout }).on('line', (line) => this.receive(line));
+      createInterface({ input: this.child.stdout }).on('line', (line) => this.receive(authentication.redact(line)));
       const result = await this.call('initialize', {
-        clientInfo: { name: 'timey_ephemeral_discussion', version: '1' },
+        clientInfo: authentication.clientInfo ?? { name: 'timey_ephemeral_discussion', version: '1' },
         capabilities: { experimentalApi: Boolean(this.tools) },
       });
       this.send({ method: 'initialized' });

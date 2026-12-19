@@ -1299,6 +1299,8 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
+On a [private server configured for Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), run `node scripts/factory-chatgpt.mjs` on the browser computer. Select **Remote → ChatGPT → Continue with ChatGPT** and paste the helper's receipt into Factory. Choose **Save settings**. The computer can go offline after sign-in. Use **Manage usage** to check your plan limits. This connection has no live Codex allowance reading or Factory credit override. You can still select **API key** for new work.
+
 ### Monitor Codex usage
 
 Open **Pulse** and choose **Codex by issue**, **Codex by project** or **Codex by night run**. Each view shows up to 500 recently active groups from this installation. Totals include paired turns once the server accepts their terminal report. Disconnected work may appear late. Unattributed turns remain separate. Resetting Codex history clears all three totals on this installation.
