@@ -113,7 +113,12 @@ async function sample(page, issue, edit = false) {
   assert.equal((await result.json()).issue.id, issue.id);
   await page.locator('#graph[data-issue="' + issue.id + '"]').waitFor();
   assert.equal(await label.inputValue(), edit ? 'Draft label' : issue.label);
-  if (edit) await label.fill(issue.label);
+  if (edit) {
+    assert.ok(await label.evaluate((field) => document.activeElement === field), 'Refresh must preserve typing focus');
+    await page.keyboard.type(' continued');
+    assert.equal(await label.inputValue(), 'Draft label continued');
+    await label.fill(issue.label);
+  }
   assert.equal(await card.getAttribute('aria-pressed'), 'true');
   return timing;
 }

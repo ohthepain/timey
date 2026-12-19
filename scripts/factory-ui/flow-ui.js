@@ -4374,7 +4374,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       block.kind === 'sol'
         ? `<label class="field">Iterations<input type="number" name="iterations" data-field="iterations" min="1" max="20" value="${escape(values.iterations || 1)}" /></label>`
         : '';
-    return `<section class="detail-section"><div class="section-label">Block settings</div><label class="field">Name<input name="label" data-field="label" value="${escape(values.label || '')}" /></label><div class="field-row"><label class="field">Parallel lane<select name="lane" data-field="lane">${lanes.join('')}</select></label>${iterations}</div></section>`;
+    return `<section class="detail-section" data-view-key="block-settings"><div class="section-label">Block settings</div><label class="field">Name<input name="label" data-field="label" value="${escape(values.label || '')}" /></label><div class="field-row"><label class="field">Parallel lane<select name="lane" data-field="lane">${lanes.join('')}</select></label>${iterations}</div></section>`;
   }
 
   function blockDetails(block) {
@@ -4628,7 +4628,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const follow =
       conversation && (inspectorRender?.scope !== scope || view.follows(body, view.captureSelection(body)));
     body.toggleAttribute('data-chat-scroll', conversation);
+    const field = body.querySelector('[data-view-key=block-settings] :focus');
     view.render(body, html, scope);
+    if (field && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
     if (follow && !view.dragging(body)) body.scrollTop = body.scrollHeight;
     observeInspectorHistory(body, conversation);
   }
