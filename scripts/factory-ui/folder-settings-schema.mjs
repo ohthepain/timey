@@ -1,4 +1,4 @@
-import { providerModelChoices, providerModelMetadata } from './provider-runtime.mjs';
+import { providerModelSnapshot } from './provider-runtime.mjs';
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -62,7 +62,7 @@ function dynamicChoices(project, kind) {
   return [];
 }
 
-export function folderSettingsFields(project, { branchChoices = true } = {}) {
+export function folderSettingsFields(project, { branchChoices = true, models = providerModelSnapshot(project) } = {}) {
   const modified = info(reference).mtimeMs;
   if (registry?.modified !== modified) {
     const text = readFileSync(reference, 'utf8');
@@ -77,19 +77,34 @@ export function folderSettingsFields(project, { branchChoices = true } = {}) {
       'The system folder settings reference has an invalid field.'
     );
     const choices = [
-      ...(key === 'model' ? (providerModelChoices(project) ?? field.choices ?? []) : field.choices || []),
+      ...(key === 'model' ? (models.choices ?? field.choices ?? []) : field.choices || []),
       ...(field.kind === 'branch' && !branchChoices ? [] : dynamicChoices(project, field.kind)),
     ];
     return {
       key,
       ...field,
-      ...(key === 'model' ? { availability: providerModelMetadata(project) } : {}),
+      ...(key === 'model' ? { availability: models.metadata } : {}),
       ...(field.kind === 'storage-profile'
         ? { fallback: readStoreConfig(project).profileDefault, fallbackSource: 'Project storage profile default' }
         : {}),
       choices: choices.filter(({ value }, index) => choices.findIndex((entry) => entry.value === value) === index),
     };
   });
+}
+
+export function withBranchChoices(project, fields) {
+  const branches = dynamicChoices(project, 'branch');
+  return fields.map((field) =>
+    field.kind === 'branch'
+      ? {
+          ...field,
+          choices: [
+            ...field.choices,
+            ...branches.filter(({ value }) => !field.choices.some((choice) => choice.value === value)),
+          ],
+        }
+      : field
+  );
 }
 
 export function validateSettingValue(

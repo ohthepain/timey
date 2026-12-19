@@ -145,6 +145,11 @@ Opening or refreshing Project home starts neither operation. See the
 [project home design](../plans/project-home.md).
 
 Selecting an issue opens its [explicit flow workspace](../adr/0013-explicit-issue-flows.md).
+When you switch issues, you can select a block and read its status and intent
+while **Loading issue details…** appears. On a first visit, editing and running
+blocks wait for the full details. When you return to an unchanged issue within
+a minute, Factory can reopen its full inspector while checking for updates.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is

@@ -1093,15 +1093,51 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     state.issueUnavailable = issueUnavailable;
     if (issueUnavailable) {
+      recentSelections.delete(state.issueId);
       state.view = null;
       state.blockId = null;
     } else if (result.flow && result.issue && result.issue.id === state.issueId) {
-      state.view = result;
+      state.view = rememberSelection(result);
       if (!activeBlock()) restoreBlock();
     }
     if (result.error) state.error = result.error;
     render();
     confirmObservedClose(result);
+  }
+
+  const recentSelections = new Map();
+
+  function rememberSelection(result) {
+    const id = result.issue.id;
+    recentSelections.delete(id);
+    if (result.catalogRevision && !result.storeStatus?.unavailable && !result.error) {
+      recentSelections.set(id, { result, at: Date.now() });
+      if (recentSelections.size > 8) recentSelections.delete(recentSelections.keys().next().value);
+    }
+    return result;
+  }
+
+  function restoreSelection(id) {
+    const saved = recentSelections.get(id);
+    if (!saved || Date.now() - saved.at >= 60_000 || state.connectionError || state.index.storeStatus?.unavailable)
+      return null;
+    const { result } = saved;
+    const row = state.index.issues.find((item) => item.id === id);
+    const previous = result.issues?.find((item) => item.id === id);
+    if (
+      !row ||
+      !previous ||
+      row.readOnly !== previous.readOnly ||
+      row.masterId !== previous.masterId ||
+      row.storeId !== previous.storeId ||
+      result.catalogRevision !== state.index.catalogRevision ||
+      row.flowRevision !== result.flow.revision ||
+      row.updated !== result.issue.updated ||
+      row.title !== result.issue.title ||
+      row.state !== result.issue.state
+    )
+      return null;
+    return result;
   }
 
   function withSelectedRow(issues, selection) {
@@ -1124,7 +1160,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const revision = state.sidebarRevision;
     try {
       const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds, runCapacity } =
-        await waitForFlowResponse((signal) => json('/api/flow', { signal }), 15_000);
+        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1150,6 +1186,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  let knownCatalog;
   async function readFlowSnapshot(issue, refresh, signal) {
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
@@ -1158,9 +1195,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const selectedOnly = Boolean(issue && !requestOnly);
     if (requestOnly) query.set('view', 'request');
     else if (selectedOnly) query.set('view', 'selected');
-    const read = () => {
+    const cached = knownCatalog;
+    if (cached) query.set('catalogRevision', cached.revision);
+    const read = async () => {
       const params = query.toString();
-      return json(params ? '/api/flow?' + params : '/api/flow', { signal });
+      const result = await json(params ? '/api/flow?' + params : '/api/flow', { signal });
+      if (cached && result.catalogRevision === cached.revision) result.catalog = cached.entries;
+      else if (result.catalogRevision && result.catalog)
+        knownCatalog = { revision: result.catalogRevision, entries: result.catalog };
+      return result;
     };
     try {
       return { result: await read(), issueUnavailable: false, selectedOnly };
@@ -1173,7 +1216,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
-  async function load(force = false, remote = false) {
+  async function load(force = false, remote = false, { refreshIndex = force } = {}) {
     if (serverControlUI.isWaitingForServer()) return;
     if (!force && (state.pending || state.loading)) return;
     if (force) state.controller?.abort();
@@ -1208,7 +1251,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         applyView(result, { issueUnavailable, selectedOnly });
         void refreshIssueStore();
       }
-      if (selectedOnly) void refreshSidebar(force);
+      if (selectedOnly) void refreshSidebar(refreshIndex);
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
@@ -1260,6 +1303,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.controller?.abort();
     state.sequence += 1;
     state.loading = false;
+    recentSelections.delete(selected);
     state.pending = true;
     let groupingReset;
     try {
@@ -1531,11 +1575,21 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     restoreWorkspace(options);
   }
 
+  function hasInteractivePreview(issue) {
+    const graph = $('graph');
+    return issue && issue === state.issueId && !state.view && graph.dataset.initialIssue === issue && !graph.inert;
+  }
+
   function restoreWorkspace({ reveal = false } = {}) {
     state.showBlockErrorOutput = false;
     markdownEditor.close();
-    finishInitialPreview();
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
+    if (hasInteractivePreview(issue)) {
+      state.requestedBlock = block;
+      renderInspector();
+      return;
+    }
+    finishInitialPreview();
     if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
     if (issue && issue === state.issueId && state.view) {
@@ -1572,11 +1626,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.deleteBlockId = null;
     state.graphScrollIntent = null;
     state.graphScrollAnchor = null;
-    state.view = null;
+    state.view = restoreSelection(issue);
+    if (state.view) restoreBlock();
     state.error = '';
     window.dispatchEvent(new CustomEvent('factory-workspace-changed'));
     render();
-    void load(true);
+    void load(true, false, { refreshIndex: !state.index.issues.length });
   }
 
   window.addEventListener('popstate', restoreWorkspace);
@@ -1593,7 +1648,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         { issue: state.issueId, block: id, projectTab: projectHome.isInvestigating() ? 'investigate' : null },
         { reveal: true }
       );
-    if (armDeletion) state.deleteBlockId = state.blockId;
+    if (armDeletion && state.view) state.deleteBlockId = state.blockId;
   }
 
   function issueRowStatus(issue) {
@@ -3703,6 +3758,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const flow = state.view?.flow;
     const attached = state.view?.masterRun?.child;
     renderAttachedIssueSummary(attached);
+    if (!flow && state.issueId && !state.issueUnavailable && issueTab === 'flow') {
+      const issue = state.index.issues.find(({ id }) => id === state.issueId);
+      if (issue) {
+        window.factoryFlowGraph.renderPreview({ issue, flow: issue.flowPreview }, { selectable: true });
+        return;
+      }
+    }
     $('graph').hidden = !flow || Boolean(attached);
     $('workspace-empty').hidden = !!flow;
     if (!flow || attached) return;
@@ -4567,19 +4629,41 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     observeInspectorHistory(body, conversation);
   }
 
+  function previewSelection() {
+    if (!hasInteractivePreview(state.issueId)) return;
+    const graph = $('graph');
+    const preview = state.index.issues.find(({ id }) => id === state.issueId)?.flowPreview;
+    const block = preview?.blocks.find(({ id }) => id === state.requestedBlock);
+    for (const card of graph.querySelectorAll('[data-block]')) {
+      const selected = card.dataset.block === block?.id;
+      card.setAttribute('aria-pressed', String(selected));
+      card.classList.toggle('selected', selected);
+    }
+    return block;
+  }
+
+  function previewDetails(block, style) {
+    if (!block)
+      return '<div class="inspector-empty"><span aria-hidden="true">↖</span><p>Select an issue and a block to inspect its intent, progress and evidence.</p></div>';
+    const attempt = latest(block);
+    const progress = attempt?.invalidatedAt ? 'invalidated' : attempt?.status || blockDefaultStatus(block);
+    return `<section class="detail-section"><div class="section-label">${escape(words(progress))}</div><p class="detail-copy">${escape(style.description)}</p></section>`;
+  }
+
   function renderInspector() {
     const attached = Boolean(state.view?.masterRun?.child);
     $('inspector-title').hidden = attached;
-    $('inspector-tabs').hidden = attached;
+    $('inspector-tabs').hidden = attached || !state.view;
     $('inspector-body').hidden = attached;
     if (attached) return;
-    const block = activeBlock();
+    const current = activeBlock();
+    const block = current || previewSelection();
     const style = blockStyle(block?.definition ?? block?.kind);
     $('inspector-title').style.setProperty('--block-color', style.color);
     $('inspector-symbol').textContent = block ? style.icon : '◇';
     $('inspector-block-name').textContent = block?.label || 'Select a block';
-    renderBlockRunControl(block);
-    renderBlockDeletion(block);
+    renderBlockRunControl(current);
+    renderBlockDeletion(current);
     setBusy(state.pending);
     const artifacts = (state.view?.artifacts || []).filter((artifact) => artifact.blockId === block?.id);
     $('artifact-count').textContent = artifacts.length || '';
@@ -4589,7 +4673,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     body.setAttribute('aria-labelledby', `tab-${state.tab}`);
     const scope = JSON.stringify([state.issueId, block?.id, state.tab]);
     const html = !state.view
-      ? '<div class="inspector-empty"><span aria-hidden="true">↖</span><p>Select an issue and a block to inspect its intent, progress and evidence.</p></div>'
+      ? previewDetails(block, style)
       : state.tab === 'artifacts'
         ? renderArtifacts(block, artifacts)
         : state.tab === 'conversation'
@@ -4599,7 +4683,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             : '<p class="inline-empty">Add a block to begin this issue.</p>';
     if (inspectorRender?.scope === scope && inspectorRender.html === html) return;
     renderInspectorContent(body, html, scope);
-    if (block) view.write('flow-selection:' + state.issueId, { blockId: state.blockId, tab: state.tab });
+    if (current) view.write('flow-selection:' + state.issueId, { blockId: state.blockId, tab: state.tab });
     inspectorRender = { scope, html };
   }
 
@@ -7251,7 +7335,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   graph.addEventListener('lostpointercapture', finishBlockDrag);
   graph.addEventListener('keydown', async (event) => {
     const card = event.target.closest('[data-block]');
-    if (!card || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if (!state.view || !card || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const blocks = state.view.flow.blocks;
     const at = blocks.findIndex((block) => block.id === card.dataset.block);
     const target = blocks[at + (event.key === 'ArrowUp' ? -1 : 1)];

@@ -74,7 +74,10 @@ function recordProviderObservation(root, id, patch) {
   enforce(state);
 }
 export function modelAvailability(root, model, now = Date.now()) {
-  const config = readProviderConfig(root);
+  return availabilityForConfig(root, readProviderConfig(root), model, now);
+}
+
+function availabilityForConfig(root, config, model, now) {
   if (!config) return { status: 'available', reason: 'Legacy configuration' };
   const id = providerForModel(model),
     policy = config.providers[id];
@@ -94,20 +97,23 @@ function catalogAvailability(catalog = {}, policy, model, now) {
   return quotaAvailability(policy, quota, model, now);
 }
 const usableModel = (value) => ['available', 'warning', 'unmonitored'].includes(value.status);
-export function providerModelChoices(root) {
-  if (!readProviderConfig(root)) return null;
-  return Object.values(runtime(root).catalogs)
-    .flatMap((catalog) => catalog.models || [])
-    .filter((model) => usableModel(modelAvailability(root, model.id)))
-    .map((model) => ({ value: model.id, label: model.name, description: model.description || model.name }));
-}
-export function providerModelMetadata(root) {
+export function providerModelSnapshot(root) {
   const config = readProviderConfig(root);
-  if (!config) return null;
+  const now = Date.now();
+  const availability = (model) => availabilityForConfig(root, config, model, now);
+  if (!config) return { choices: null, metadata: null, availability };
+  const advertised = Object.values(providerCatalogs(root)).flatMap((catalog) => catalog.models || []);
   const ids = new Set(Object.values(config.providers).flatMap((policy) => policy.enabled));
-  for (const catalog of Object.values(providerCatalogs(root)))
-    for (const model of catalog.models || []) ids.add(model.id);
-  return Object.fromEntries([...ids].map((id) => [id, modelAvailability(root, id)]));
+  for (const model of advertised) ids.add(model.id);
+  const metadata = Object.fromEntries([...ids].map((id) => [id, availability(id)]));
+  const choices = advertised
+    .filter((model) => usableModel(metadata[model.id]))
+    .map((model) => ({ value: model.id, label: model.name, description: model.description || model.name }));
+  return { choices, metadata, availability };
+}
+
+export function providerModelChoices(root) {
+  return providerModelSnapshot(root).choices;
 }
 function terminalAvailable(initialize) {
   return initialize && process.platform === 'darwin' && process.env.FACTORY_HOSTED !== '1';

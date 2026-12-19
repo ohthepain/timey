@@ -82,7 +82,7 @@
           svg.replaceChildren(...graphEdges(blocks, nodes).map((edge) => edgePath(nodes, bounds, edge)));
         }
 
-        window.factoryFlowGraph = { graphLayers, drawConnections };
+        window.factoryFlowGraph = { graphLayers, drawConnections, renderPreview };
 
         function element(tag, className, value) {
           const node = document.createElement(tag);
@@ -97,7 +97,9 @@
         }
 
         function previewCard(block) {
-          const card = element('div', block.suggested ? 'block-card suggested' : 'block-card');
+          const card = element('button', block.suggested ? 'block-card suggested' : 'block-card');
+          card.type = 'button';
+          card.setAttribute('aria-pressed', 'false');
           card.dataset.block = block.id;
           card.dataset.node = block.id;
           const type = block.kind.replaceAll('-', ' ');
@@ -120,7 +122,7 @@
           return node;
         }
 
-        function renderPreview({ issue, flow }) {
+        function renderPreview({ issue, flow }, { selectable = false } = {}) {
           const heading = $('issue-heading');
           const graph = $('graph');
           heading.hidden = false;
@@ -130,9 +132,14 @@
           $('issue-number').textContent = issue.issueNumber == null ? '' : '#' + issue.issueNumber;
           $('issue-subtitle-summary').textContent = 'Loading issue details…';
           $('workspace-empty').hidden = true;
-          graph.hidden = false;
-          graph.inert = true;
+          graph.hidden = !flow;
+          graph.inert = !selectable;
+          delete graph.dataset.issue;
           graph.dataset.initialIssue = issue.id;
+          if (!flow) {
+            graph.replaceChildren();
+            return;
+          }
           const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
           svg.setAttribute('class', 'graph-lines');
           svg.setAttribute('aria-hidden', 'true');
