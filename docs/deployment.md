@@ -277,9 +277,24 @@ report basis, and closure reasons. Use `issue_status` for on-demand execution
 state. Factory still owns decisions such as approvals and exceptions for
 outstanding closure proof. MCP marks write tools for client confirmation.
 
+### Remote ChatGPT on your own server
+
+Use [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) for your own eligible plan on a private, self-hosted installation. Dedicate the runner, queue and storage to one trusted project and one operator. Only run code you trust. Work runs under the same Unix identity as Factory. Keep the feature off on shared services.
+
+1. Set `factory_enabled = true` and configure exactly one OIDC subject in `factory_operator_subjects`. Use an HTTPS Factory origin.
+2. Generate 32 random bytes with a secure generator. Store the 64 hexadecimal characters as an SSM SecureString named `/timey/<environment>/FACTORY_CHATGPT_PLAN_SECRET`. Keep the value out of Terraform variables, logs and the checkout. Retain this key across deploys. Factory uses it to encrypt the registration and tokens on EFS under `/var/factory/workspace/chatgpt-plan`.
+3. Set `factory_chatgpt_plan_enabled = true` and deploy. You can keep `FACTORY_OPENAI_API_KEY` configured for API billing.
+4. On the computer running your browser, install the checkout dependencies with `pnpm install` and run `node scripts/factory-chatgpt.mjs`. The helper listens on loopback port 14555 for one callback.
+5. Open **OpenAI settings → Remote → ChatGPT → Continue with ChatGPT**. Approve plan usage and paste the helper's one-time receipt into the same Factory tab within five minutes. Keep the receipt private. Factory exchanges the code on the server. The helper can exit after the callback.
+6. Choose **Test ChatGPT** to send a short request against your allowance. Choose **Save settings** for new work. A model list alone cannot confirm access. If quota monitoring blocks work, review **Allow work without quota monitoring** before enabling it.
+
+Factory uses the [Codex app-server Responses integration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server). It renews access between turns. Restart a temporary discussion if access expires. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for limits. Factory never switches a plan request to API billing automatically.
+
+To disable the integration, finish active work, save **API key** for new work and choose **Disconnect ChatGPT**. If revocation fails, remove Factory in ChatGPT settings. Disconnect clears the tokens and retains the registration for the same account. Turn off `factory_chatgpt_plan_enabled` and redeploy.
+
 ### Dedicated hosted ChatGPT execution
 
-The shared ECS deployment runs every Factory worker as Unix user 2000. It can use the project API key. Remote ChatGPT requires a separate Linux service for one OIDC subject and one project. Provision the service on a dedicated host or container with a private checkout, private storage, and its own mount and PID namespaces. Only that subject's work may be admitted to this service. Keep its queue and stores inaccessible to other operators' writers. A shared multi-operator queue needs separate execution services before it can offer Remote ChatGPT.
+The shared ECS deployment runs every Factory worker as Unix user 2000. It can use the project API key. Native Codex ChatGPT sign-in requires a separate Linux service for one OIDC subject and one project. Provision the service on a dedicated host or container with a private checkout, private storage, and its own mount and PID namespaces. Only that subject's work may be admitted to this service. Keep its queue and stores inaccessible to other operators' writers. A shared multi-operator queue needs separate execution services before it can offer Remote ChatGPT.
 
 Run the service as a dedicated non-root Unix account with a private home (mode 0700). Reserve that UID for the operator's service. Use a UID of at least 1000 distinct from the shared Factory UID 2000. Set the hosted OIDC allowlist to the exact subject. Route only the authenticated listener for that deployment to the service.
 

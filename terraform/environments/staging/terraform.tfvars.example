@@ -19,6 +19,8 @@ factory_enabled            = false
 # factory_listener_rule_priority     = 310
 # factory_project_url                = "https://github.com/OWNER/timey.git"
 # factory_project_revision           = "0000000000000000000000000000000000000000"
+# Set up the private plan encryption key before opting in. See docs/deployment.md.
+# factory_chatgpt_plan_enabled       = true
 # factory_operator_subjects          = ["OIDC_SUBJECT"]
 # factory_oidc_client_id             = "OIDC_CLIENT_ID"
 # Enable MCP after configuring an OAuth authorization server for https://staging.factoryfresh.org/mcp.

@@ -1,3 +1,4 @@
+import { isPlanProfile, planAction, planStatus } from './chatgpt-plan-store.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -35,6 +36,10 @@ function preferences(service, operator) {
 }
 
 function hostedChat(root, profile) {
+  if (isPlanProfile(root, profile)) {
+    const status = planStatus(root, profile);
+    return status.available ? { ...status, credentialRef: codexCredentialRef(root, profile) } : status;
+  }
   if (!isolatedHostedCodex(root, profile)) return { available: false, message: isolation };
   const chat = cachedRunnerChat(root, profile);
   const available = chat.status === 'signed-in';
@@ -164,7 +169,11 @@ export function requireSavedOperatorConnection(service, connection) {
 }
 
 function requireSavedRemote(service, connection) {
-  requireThat(connection.method === 'apiKey' || isolatedHostedCodex(service.root, connection), isolation);
+  const allowed =
+    connection.method === 'apiKey' ||
+    isPlanProfile(service.root, connection) ||
+    isolatedHostedCodex(service.root, connection);
+  requireThat(allowed, isolation);
   requireThat(
     connection.runnerId === 'remote' && codexCredentialRef(service.root, connection) === connection.credentialRef,
     'The saved remote credential is unavailable. Reconnect it to continue.'
@@ -210,6 +219,7 @@ export function openAiView(service, machine) {
           available: Boolean(credential.available),
           maskedIdentity: credential.maskedIdentity,
           expired: credential.expired,
+          plan: credential.plan,
           canSignIn: credential.canSignIn,
           message: credential.message,
         },
@@ -238,7 +248,8 @@ export function openAiView(service, machine) {
 async function inspectRunner(service, state, profile) {
   if (state.machine === 'remote') {
     try {
-      await codexRunnerSettings(service.root, profile, 'status');
+      if (state.connection.credentials.chatgpt.plan) await checkCodexRunnerVersion();
+      else await codexRunnerSettings(service.root, profile, 'status');
     } catch (error) {
       return { ...openAiView(service, state.machine), upgrade: error.message };
     }
@@ -264,7 +275,7 @@ async function testMethod(service, input, profile, invoke) {
 
 function runnerLoginAction(service, input, state, profile, invoke) {
   if (state.machine === 'remote') {
-    requireThat(isolatedHostedCodex(service.root, profile), isolation);
+    requireThat(!state.connection.credentials.chatgpt.plan && isolatedHostedCodex(service.root, profile), isolation);
     return codexRunnerSettings(service.root, profile, input.action, input.loginId);
   }
   requireThat(state.connection.online, 'Reconnect this computer to sign in.');
@@ -283,9 +294,18 @@ export async function openAiAction(service, input) {
   };
   const invoke = (action, payload) =>
     service.codexDevices.invoke(operator.operatorId, operator.browserId, action, payload);
+  if (['plan-start', 'plan-cancel', 'plan-finish', 'plan-disconnect'].includes(input.action)) {
+    requireThat(isPlanProfile(service.root, profile), isolation);
+    return planAction(service.root, profile, operator.browserId, input);
+  }
   if (input.action === 'inspect') return inspectRunner(service, state, profile);
   if (['login', 'cancel-login', 'login-status'].includes(input.action))
     return runnerLoginAction(service, input, state, profile, invoke);
+  return applyMethod(service, input, state, profile, invoke);
+}
+
+function applyMethod(service, input, state, profile, invoke) {
+  const { pref, machine, connection } = state;
   const selection = { select: pref.methods[machine], save: input.method, test: input.method };
   const method = selection[input.action];
   requireThat(methods.includes(method), 'Choose an OpenAI authentication method.');
@@ -297,7 +317,8 @@ export async function openAiAction(service, input) {
 function savedCreditRefs(service, state, input, method, current) {
   if (input.action !== 'save') return current.creditRefs;
   const { machine, connection } = state;
-  const consent = [method === 'chatgpt', input.allowCredits === true].every(Boolean);
+  const { chatgpt = {} } = connection.credentials;
+  const consent = [method === 'chatgpt', input.allowCredits === true, !chatgpt.plan].every(Boolean);
   if (consent)
     requireThat(
       input.version === openAiView(service, machine).version,
@@ -328,7 +349,8 @@ async function saveSelection(service, state, input, method) {
 export async function operatorQuota(service, force) {
   const view = openAiView(service);
   if (view.method === 'apiKey') return { status: 'api-key' };
-  if (!view.credentials.chatgpt.available) return { status: 'unavailable' };
+  const { plan, available } = view.credentials.chatgpt;
+  if (![available, !plan].every(Boolean)) return { status: 'unavailable' };
   const profile = currentOperatorConnection(service);
   if (profile.machine === 'remote') return readCodexQuota({ root: service.root, profile, force });
   return service.codexDevices.invoke(profile.operatorId, openAiOperator.getStore().browserId, 'quota', {

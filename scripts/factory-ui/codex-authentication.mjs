@@ -1,3 +1,5 @@
+import { isPlanProfile, planIdentity, planVersion } from './chatgpt-plan-store.mjs';
+import { planAuthentication } from './chatgpt-plan-runtime.mjs';
 import { isolatedHostedCodex } from './codex-host-isolation.mjs';
 import { codexProfileHome, savedCodexLogin } from './codex-profile-home.mjs';
 import { digest, requireThat } from './common.mjs';
@@ -25,9 +27,13 @@ export function usesCodexProjectApiKey(root) {
 }
 
 // Profiles come from an authorized assignment on this runner. The browser never supplies credentials.
+function chatIdentity(root, profile) {
+  return isPlanProfile(root, profile) ? planIdentity(root, profile) : savedCodexLogin(root, profile)?.email;
+}
+
 export function codexCredentialRef(root, profile) {
   if (![profile.projectId, profile.operatorId, profile.runnerId].every(Boolean)) return null;
-  const identities = { apiKey: configuredKey, chatgpt: (path) => savedCodexLogin(path, profile)?.email };
+  const identities = { apiKey: configuredKey, chatgpt: (path) => chatIdentity(path, profile) };
   if (!Object.hasOwn(identities, profile.method)) return null;
   const identity = identities[profile.method](root);
   if (!identity) return null;
@@ -73,6 +79,7 @@ function authorizePersonalLogin(root, profile) {
 }
 
 export function codexCredentialVersion(root, profile) {
+  if (isPlanProfile(root, profile)) return planVersion(root, profile);
   if (profile.method === 'chatgpt') return savedCodexLogin(root, profile)?.version;
   return codexCredentialRef(root, profile);
 }
@@ -97,13 +104,29 @@ export function verifyCodexAccount(root, profile, account) {
     );
 }
 
-export function codexApiAuthentication(root, profile) {
-  if (!profile) return defaultAuthentication(root);
+function requireReference(root, profile) {
   const ref = codexCredentialRef(root, profile);
   requireThat(
     [Boolean(ref), ref === profile.credentialRef].every(Boolean),
     'The saved OpenAI credential is unavailable or has changed. Open settings on this machine.'
   );
+}
+
+export async function runtimeAuthentication(root, profile) {
+  if (!isPlanProfile(root, profile)) {
+    const auth = codexApiAuthentication(root, profile);
+    return { ...auth, projectKey: Boolean(auth.args.length), redact: (line) => line, environment: () => ({}) };
+  }
+  requireReference(root, profile);
+  const auth = await planAuthentication(root, profile, planIdentity(root, profile), planVersion(root, profile));
+  requireReference(root, profile);
+  return auth;
+}
+
+export function codexApiAuthentication(root, profile) {
+  if (!profile) return defaultAuthentication(root);
+  requireReference(root, profile);
+  requireThat(!isPlanProfile(root, profile), 'ChatGPT plan usage requires the Responses provider.');
   const auth = profileAuthentication(root, profile);
   const version = codexCredentialVersion(root, profile);
   async function verify(call) {

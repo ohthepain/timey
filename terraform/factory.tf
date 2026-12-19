@@ -1,8 +1,23 @@
 data "aws_caller_identity" "current" {}
 
+variable "factory_chatgpt_plan_enabled" {
+  description = "Enable ChatGPT plan authorization on a trusted self-hosted Factory with one operator and one private project."
+  type        = bool
+  default     = false
+}
+
 locals {
   factory_hostname = trimprefix(var.factory_origin, "https://")
-  factory_environment = var.factory_enabled ? [
+  factory_plan_environment = var.factory_chatgpt_plan_enabled ? [
+    { name = "FACTORY_CHATGPT_PLAN_HOME", value = "/var/factory/workspace/chatgpt-plan" },
+  ] : []
+  factory_plan_secrets = var.factory_chatgpt_plan_enabled ? [
+    {
+      name      = "FACTORY_CHATGPT_PLAN_SECRET"
+      valueFrom = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/FACTORY_CHATGPT_PLAN_SECRET"
+    },
+  ] : []
+  factory_environment = var.factory_enabled ? concat([
     { name = "FACTORY_ENABLED", value = "1" },
     { name = "FACTORY_HOSTED", value = "1" },
     { name = "FACTORY_BIND_HOST", value = "0.0.0.0" },
@@ -15,7 +30,7 @@ locals {
     { name = "FACTORY_RUN_LIMIT", value = "1" },
     { name = "FACTORY_LOCK_PATH", value = "/var/factory/workspace/.factory-runner.lock" },
     { name = "FACTORY_IMAGE_REVISION_FILE", value = "/opt/factory/factory-image-revision.json" },
-  ] : []
+  ], local.factory_plan_environment) : []
   factory_storage_parameters = {
     FACTORY_ARTIFACTS_BUCKET          = "FACTORY_ARTIFACTS_BUCKET"
     FACTORY_ARTIFACTS_BUCKET_REGION   = "FACTORY_ARTIFACTS_BUCKET_REGION"
@@ -37,7 +52,7 @@ locals {
     { name = "FACTORY_GITHUB_APP_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
     { name = "FACTORY_GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
     { name = "FACTORY_OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
-  ], local.factory_storage_secrets) : []
+  ], local.factory_storage_secrets, local.factory_plan_secrets) : []
   factory_secret_arns = distinct([for secret in local.factory_secrets : secret.valueFrom])
   factory_port_mappings = var.factory_enabled ? [
     { name = "factory", containerPort = 4317, hostPort = 4317, protocol = "tcp" },

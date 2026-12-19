@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { realpathSync, writeFileSync, readFileSync } from 'node:fs';
 import { gitFixture } from './git-fixture.mjs';
 import {
   openAiOperator,
@@ -83,5 +83,46 @@ test('hosted preferences isolate operators and browsers and pin attempts to a ru
     assert.equal(openAiView(service).selected, 'local');
     assert.ok(!JSON.stringify(openAiView(service, 'remote')).includes(secret));
     assert.equal(readFileSync(join(root, '.env'), 'utf8'), 'FACTORY_OPENAI_API_KEY=' + secret);
+  });
+});
+
+test('only the dedicated owner can authorize plan usage and a failed registration keeps the API key usable', async (t) => {
+  const root = realpathSync(gitFixture(t, 'plan-operator-').root);
+  const home = realpathSync(gitFixture(t, 'plan-private-').root);
+  const config = {
+    FACTORY_HOSTED: '1',
+    FACTORY_WORKSPACE: root,
+    FACTORY_PUBLIC_ORIGIN: 'https://factory.example.org',
+    FACTORY_CHATGPT_PLAN_SECRET: 'ab'.repeat(32),
+    FACTORY_CHATGPT_PLAN_HOME: join(home, 'plan'),
+    FACTORY_OPERATOR_SUBJECTS: 'owner',
+    FACTORY_OPENAI_API_KEY: 'fixture-only',
+  };
+  for (const [key, value] of Object.entries(config)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+  }
+  const service = { root };
+  const action = (action) => openAiAction(service, { machine: 'remote', action });
+  await openAiOperator.run({ operatorId: 'other', browserId: 'browser' }, async () => {
+    await assert.rejects(action('plan-start'), /private filesystem/);
+  });
+  await openAiOperator.run({ operatorId: 'owner', browserId: 'browser' }, async () => {
+    assert.equal(openAiView(service).credentials.chatgpt.plan, true);
+    await assert.rejects(action('login'), /private filesystem/);
+    const { url } = await action('plan-start');
+    assert.equal(new URL(url).hostname, 'auth.openai.com');
+    await action('plan-cancel');
+    await assert.rejects(action('plan-finish'), /again in this browser/);
+    process.env.FACTORY_CHATGPT_PLAN_SECRET = 'cd'.repeat(32);
+    const view = openAiView(service);
+    assert.equal(view.credentials.chatgpt.available, false);
+    assert.match(view.credentials.chatgpt.message, /encryption key/);
+    assert.equal(view.credentials.apiKey.available, true);
+    assert.equal(currentOperatorConnection(service).method, 'apiKey');
   });
 });

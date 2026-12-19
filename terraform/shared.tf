@@ -81,6 +81,10 @@ resource "terraform_data" "configuration" {
       error_message = "Factory needs the full 40-character project revision."
     }
     precondition {
+      condition     = !var.factory_chatgpt_plan_enabled || (var.factory_enabled && length(var.factory_operator_subjects) == 1)
+      error_message = "ChatGPT plan usage requires a dedicated Factory with exactly one operator."
+    }
+    precondition {
       condition     = !var.factory_enabled || length(var.factory_operator_subjects) > 0
       error_message = "Factory needs at least one operator subject."
     }
