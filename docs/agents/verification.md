@@ -1,5 +1,14 @@
 # Verification
 
+Run `node --test scripts/flow-switch-browser.check.mjs` with Chrome to measure
+issue switching. The test holds selected responses for at least 900 ms to
+reproduce the observed staging delay. It records the time from each click to
+the frame after the correct heading and blocks appear. It checks that the
+preview stays read-only, a late response cannot replace the current issue,
+and a live block can be selected afterward. The delay isolates rendering from
+server speed. Run `node --test scripts/factory-refresh.check.mjs scripts/folder-view-snapshot.check.mjs`
+to check catalog refresh, sidebar data, settings reads and external edits.
+
 `node --test scripts/factory-remote-mcp.check.mjs` uses an authenticated MCP
 client and a disposable Factory project. It checks the issue lifecycle against
 Factory’s browser API, verifies waiting decisions and blockers, and checks

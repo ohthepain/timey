@@ -1265,12 +1265,19 @@ async function read(service, request, response, owner) {
         return { folder: null, error: error.message };
       }
     },
-    '/api/flow': () =>
-      flows(service).view(issue(selectedIssue), {
+    '/api/flow': async () => {
+      const sidebarOnly = !selectedIssue && url.searchParams.get('view') === 'sidebar';
+      const result = await flows(service).view(issue(selectedIssue), {
+        sidebarOnly,
         requestOnly: url.searchParams.get('view') === 'request',
         selectedOnly: url.searchParams.get('view') === 'selected',
         refresh: url.searchParams.get('refresh') === 'true',
-      }),
+      });
+      if (sidebarOnly) return result;
+      const catalogRevision = digest(JSON.stringify(result.catalog));
+      if (url.searchParams.get('catalogRevision') === catalogRevision) delete result.catalog;
+      return { ...result, catalogRevision };
+    },
     '/api/flow-files': () => flows(service).files(issue(selectedIssue)),
     '/api/merge-repair-history': () => flows(service).mergeRepairHistory(issue(selectedIssue)),
     '/api/flow-file': () => {

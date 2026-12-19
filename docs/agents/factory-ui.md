@@ -145,6 +145,10 @@ Opening or refreshing Project home starts neither operation. See the
 [project home design](../plans/project-home.md).
 
 Selecting an issue opens its [explicit flow workspace](../adr/0013-explicit-issue-flows.md).
+When you switch issues, Factory shows the last graph from the sidebar with
+**Loading issue details…**. The graph stays read-only until Factory receives
+the current issue. You can switch again while it loads.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is

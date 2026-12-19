@@ -1,4 +1,4 @@
-import { modelAvailability, providerModelMetadata } from './provider-runtime.mjs';
+import { providerModelSnapshot } from './provider-runtime.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJson, requireThat } from './common.mjs';
@@ -21,14 +21,19 @@ function readLocalSettings(root) {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { issues: {} };
 }
 
-export function readModelSettings(root, { initialize = false, resolveFolder = resolveFolderSettings } = {}) {
+export function readModelSettings(root, { initialize = false, resolveFolder = resolveFolderSettings, models } = {}) {
   if (initialize) initializeFolderSettings(root);
-  const { values, errors, fields = folderSettingsFields(root, { branchChoices: false }) } = resolveFolder(root, null);
+  models ??= providerModelSnapshot(root);
+  const {
+    values,
+    errors,
+    fields = folderSettingsFields(root, { branchChoices: false, models }),
+  } = resolveFolder(root, null);
   return {
     defaults: { model: values.model, effort: values.effort },
     errors,
-    defaultAvailability: modelAvailability(root, values.model),
-    availability: providerModelMetadata(root),
+    defaultAvailability: models.availability(values.model),
+    availability: models.metadata,
     models: fields
       .find(({ key }) => key === 'model')
       .choices.map(({ value, label, description }) => ({

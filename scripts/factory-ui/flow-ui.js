@@ -1124,7 +1124,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const revision = state.sidebarRevision;
     try {
       const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds, runCapacity } =
-        await waitForFlowResponse((signal) => json('/api/flow', { signal }), 15_000);
+        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1150,6 +1150,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  let knownCatalog;
   async function readFlowSnapshot(issue, refresh, signal) {
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
@@ -1158,9 +1159,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const selectedOnly = Boolean(issue && !requestOnly);
     if (requestOnly) query.set('view', 'request');
     else if (selectedOnly) query.set('view', 'selected');
-    const read = () => {
+    const cached = knownCatalog;
+    if (cached) query.set('catalogRevision', cached.revision);
+    const read = async () => {
       const params = query.toString();
-      return json(params ? '/api/flow?' + params : '/api/flow', { signal });
+      const result = await json(params ? '/api/flow?' + params : '/api/flow', { signal });
+      if (cached && result.catalogRevision === cached.revision) result.catalog = cached.entries;
+      else if (result.catalogRevision && result.catalog)
+        knownCatalog = { revision: result.catalogRevision, entries: result.catalog };
+      return result;
     };
     try {
       return { result: await read(), issueUnavailable: false, selectedOnly };
@@ -1173,7 +1180,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
-  async function load(force = false, remote = false) {
+  async function load(force = false, remote = false, { refreshIndex = force } = {}) {
     if (serverControlUI.isWaitingForServer()) return;
     if (!force && (state.pending || state.loading)) return;
     if (force) state.controller?.abort();
@@ -1208,7 +1215,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         applyView(result, { issueUnavailable, selectedOnly });
         void refreshIssueStore();
       }
-      if (selectedOnly) void refreshSidebar(force);
+      if (selectedOnly) void refreshSidebar(refreshIndex);
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
@@ -1576,7 +1583,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.error = '';
     window.dispatchEvent(new CustomEvent('factory-workspace-changed'));
     render();
-    void load(true);
+    void load(true, false, { refreshIndex: !state.index.issues.length });
   }
 
   window.addEventListener('popstate', restoreWorkspace);
@@ -3703,6 +3710,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const flow = state.view?.flow;
     const attached = state.view?.masterRun?.child;
     renderAttachedIssueSummary(attached);
+    if (!flow && state.issueId && !state.issueUnavailable && issueTab === 'flow') {
+      const issue = state.index.issues.find(({ id }) => id === state.issueId);
+      if (issue) {
+        window.factoryFlowGraph.renderPreview({ issue, flow: issue.flowPreview });
+        return;
+      }
+    }
     $('graph').hidden = !flow || Boolean(attached);
     $('workspace-empty').hidden = !!flow;
     if (!flow || attached) return;

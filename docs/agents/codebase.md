@@ -879,8 +879,16 @@ shared storage, GitHub and missed file events. Unchanged snapshots leave the
 issue view in place. The stream carries no issue contents and closes when the
 tab is hidden.
 
-Each Flow view shares a folder settings snapshot across its issue rows. The
-snapshot lasts for that view only; mutation checks resolve current settings.
+The Flow sidebar carries a read-only graph for each issue. The browser uses
+the same preview renderer for direct links and switches. It replaces the preview
+only when the selected request is still current. The sidebar refresh uses
+`/api/flow?view=sidebar` and skips branch choices and folder forms. Other Flow
+reads can pass `catalogRevision` to omit an unchanged block catalog.
+
+Each Flow view shares folder documents and provider settings across its rows
+and block models. The next view reads the documents again. Under `user/skills`,
+discovery reuses child directory names while the directory identity, modification
+time and change time match. Mutation checks resolve current settings.
 `merged-issue.mjs` identifies retained merged delivery and defines the read-only
 policy. Flow operations and HTTP mutation guards enforce it; metadata helpers
 also reject changes to saved merged issues. The observer refreshes linked PRs

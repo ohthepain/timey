@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { initializeProviderConfig, providerConfigPath } from './factory-ui/provider-config.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
@@ -121,7 +122,7 @@ test('one view reuses observed choices when validating explicit issue overrides'
     syncBuiltinESMExports();
   });
   const first = await flows.view(issues[0].id);
-  assert.equal(scans, 3, 'Folder discovery and the two view field lists cover all issue overrides.');
+  assert.ok(scans <= 2, 'Folder discovery and field choices cover all issue overrides.');
   assert.equal(first.issueSettings.values.skill, 'first');
   fs.mkdirSync(join(skills, 'second'));
   fs.writeFileSync(join(skills, 'second/SKILL.md'), '# Second\n');
@@ -162,4 +163,64 @@ test('folder restoration ignores unregistered archives while the store snapshot 
   assert.ok(flows.folders().includes('Archived folder'));
   assert.equal(flows.selected(id).location, 'archive');
   assert.equal(fs.readFileSync(path, 'utf8'), report);
+});
+
+test('selected Flow reads one provider policy and one copy of each inherited settings document', async (t) => {
+  const { root, flows, issues } = fixture(t);
+  initializeProviderConfig(root);
+  const paths = [providerConfigPath(root), join(root, 'user/Alpha/folder.md'), join(root, 'folder.md')];
+  const reads = new Map(paths.map((path) => [fs.realpathSync(path), 0]));
+  const original = fs.readFileSync;
+  fs.readFileSync = (path, ...args) => {
+    if (typeof path === 'string' && /(?:ai-providers.json|folder.md)$/.test(path) && fs.existsSync(path)) {
+      const key = fs.realpathSync(path);
+      if (reads.has(key)) reads.set(key, reads.get(key) + 1);
+    }
+    return original(path, ...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+  });
+  const view = await flows.view(issues[0].id, { selectedOnly: true });
+  assert.equal(view.issue.id, issues[0].id);
+  assert.ok(
+    view.issueSettings.fields
+      .find((field) => field.key === 'branch')
+      .choices.some((choice) => choice.value === 'release')
+  );
+  assert.ok(Object.keys(view.blockModels).length);
+  for (const [path, count] of reads) assert.equal(count, 1, path);
+});
+
+test('cached skill directories still expose new nested issue folders and external settings changes', (t) => {
+  const { root } = fixture(t);
+  const parent = join(root, 'user/skills/custom');
+  fs.mkdirSync(parent, { recursive: true });
+  const names = () => createFolderSettingsSnapshot(root).folders.map((folder) => folder.name);
+  const name = 'skills/custom/Children';
+  assert.ok(!names().includes(name));
+  const original = fs.readdirSync;
+  let repeated = 0;
+  fs.readdirSync = (path, ...args) => {
+    if (fs.realpathSync(path) === fs.realpathSync(parent)) repeated++;
+    return original(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.ok(!names().includes(name));
+    assert.equal(repeated, 0);
+  } finally {
+    fs.readdirSync = original;
+    syncBuiltinESMExports();
+  }
+  createIssueFolderSettings(root, name);
+  assert.ok(names().includes(name));
+  const path = join(parent, 'Children/folder.md');
+  fs.writeFileSync(path, fs.readFileSync(path, 'utf8').replace(/^branch: .*$/m, 'branch: release'));
+  assert.equal(createFolderSettingsSnapshot(root).resolve(root, name).values.branch, 'release');
+  fs.renameSync(join(parent, 'Children'), join(parent, 'Moved'));
+  assert.ok(names().includes('skills/custom/Moved'));
+  assert.ok(!names().includes(name));
 });

@@ -82,7 +82,7 @@
           svg.replaceChildren(...graphEdges(blocks, nodes).map((edge) => edgePath(nodes, bounds, edge)));
         }
 
-        window.factoryFlowGraph = { graphLayers, drawConnections };
+        window.factoryFlowGraph = { graphLayers, drawConnections, renderPreview };
 
         function element(tag, className, value) {
           const node = document.createElement(tag);
@@ -130,9 +130,14 @@
           $('issue-number').textContent = issue.issueNumber == null ? '' : '#' + issue.issueNumber;
           $('issue-subtitle-summary').textContent = 'Loading issue details…';
           $('workspace-empty').hidden = true;
-          graph.hidden = false;
+          graph.hidden = !flow;
           graph.inert = true;
+          delete graph.dataset.issue;
           graph.dataset.initialIssue = issue.id;
+          if (!flow) {
+            graph.replaceChildren();
+            return;
+          }
           const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
           svg.setAttribute('class', 'graph-lines');
           svg.setAttribute('aria-hidden', 'true');

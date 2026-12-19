@@ -17,10 +17,12 @@ import { readProjectGitSettings } from './project-git-settings.mjs';
 import { requireAvailableDirectory } from './folder-trash.mjs';
 import {
   folderSettingsFields,
+  withBranchChoices,
   validateSettingValue,
   validateFieldValue,
   normalizeFolderStorageSettings,
 } from './folder-settings-schema.mjs';
+import { providerModelSnapshot } from './provider-runtime.mjs';
 import { uiDirectory } from './ui-source.mjs';
 
 export { validateSettingValue } from './folder-settings-schema.mjs';
@@ -106,8 +108,7 @@ function readDocument(directory) {
   return { exists: true, source, path, header, doc, data: plainObject(data) ? data : {}, errors };
 }
 
-function basicSettings(directory) {
-  const record = readDocument(directory);
+function basicSettings(directory, record = readDocument(directory)) {
   if (!record.exists) return null;
   let id = record.data?.id;
   if (!folderId.test(typeof id === 'string' ? id : '')) {
@@ -163,18 +164,36 @@ function roots(root) {
   return [...new Set(result)];
 }
 
-export function readIssueFolderSettings(project, { includeCopies = false, includeBroken = false } = {}) {
+let previousSkills = new Map();
+
+function childDirectories(directory) {
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((item) => item.isDirectory() && !item.name.startsWith('.') && !skipped.has(item.name))
+    .map((item) => join(directory, item.name));
+}
+
+function skillDirectories(directory, info, skills) {
+  const key = [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':');
+  const existing = previousSkills.get(directory);
+  const children = existing?.key === key ? existing.children : childDirectories(directory);
+  skills.set(directory, { key, children });
+  return children;
+}
+
+export function readIssueFolderSettings(
+  project,
+  { includeCopies = false, includeBroken = false, read = readDocument, children = childDirectories } = {}
+) {
   const root = realpathSync(project);
   const folders = [];
   const visited = new Set();
   function visit(directory) {
-    if (visited.has(directory) || !stat(directory)?.isDirectory() || !ownedDirectory(root, directory)) return;
+    const info = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+    if (visited.has(directory) || !info?.isDirectory() || !ownedDirectory(root, directory)) return;
     visited.add(directory);
-    const data = basicSettings(directory);
+    const data = basicSettings(directory, read(directory));
     if (data) folders.push({ ...descriptor(root, directory, data.id), ...data });
-    for (const item of readdirSync(directory, { withFileTypes: true }))
-      if (item.isDirectory() && !item.name.startsWith('.') && !skipped.has(item.name))
-        visit(join(directory, item.name));
+    for (const child of children(directory, info)) visit(child);
   }
   for (const directory of roots(root)) visit(directory);
   const counts = new Map();
@@ -233,12 +252,12 @@ function inheritedField(root, chain, field) {
   return fallback;
 }
 
-function inheritedSettings(root, directory, record, fields) {
+function inheritedSettings(root, directory, record, fields, read = readDocument) {
   const chain = [{ directory, record }];
   let parent = directory;
   while (parent !== root) {
     parent = dirname(parent);
-    chain.push({ directory: parent, record: readDocument(parent) });
+    chain.push({ directory: parent, record: read(parent) });
   }
   const settings = {};
   const errors = [];
@@ -275,13 +294,13 @@ function metadataErrors(record, folder, folders, project) {
   return errors;
 }
 
-export function readFolderSettings(project, directory, { branchChoices = true, snapshot } = {}) {
+export function readFolderSettings(project, directory, { branchChoices = true, snapshot, read = readDocument } = {}) {
   const location = scope(project, directory);
   const { root, canConfigure } = location;
   requireThat(!snapshot || snapshot.root === root, 'The folder snapshot belongs to another project.');
   const fields = snapshot?.fields ?? folderSettingsFields(root, { branchChoices });
-  const record = canConfigure ? readDocument(location.directory) : { exists: false, source: '', errors: [] };
-  const basic = record.exists ? basicSettings(location.directory) : null;
+  const record = canConfigure ? read(location.directory) : { exists: false, source: '', errors: [] };
+  const basic = record.exists ? basicSettings(location.directory, record) : null;
   const github = githubFolderSetting(record.data);
   const folder = { ...descriptor(root, location.directory, basic?.id), ...github.value };
   const revision = digest(JSON.stringify([location.directory, record.source]));
@@ -298,7 +317,7 @@ export function readFolderSettings(project, directory, { branchChoices = true, s
       canConfigure,
       repairable: false,
     };
-  const inherited = inheritedSettings(root, location.directory, record, fields);
+  const inherited = inheritedSettings(root, location.directory, record, fields, read);
   const folders = snapshot?.folders ?? readIssueFolderSettings(root, { includeCopies: true, includeBroken: true });
   const errors = [
     ...record.errors,
@@ -622,20 +641,33 @@ export function resolveFolderSettings(project, name, { snapshot } = {}) {
 
 export function createFolderSettingsSnapshot(project) {
   const root = realpathSync(project);
+  const documents = new Map();
+  const read = (directory) => {
+    if (!documents.has(directory)) documents.set(directory, readDocument(directory));
+    return documents.get(directory);
+  };
+  const skills = new Map();
+  const skillsRoot = join(root, 'user', 'skills');
+  const children = (directory, info) =>
+    within(skillsRoot, directory) ? skillDirectories(directory, info, skills) : childDirectories(directory);
+  const models = providerModelSnapshot(root);
   const snapshot = {
     root,
-    folders: readIssueFolderSettings(root, { includeCopies: true, includeBroken: true }),
-    fields: folderSettingsFields(root, { branchChoices: false }),
+    folders: readIssueFolderSettings(root, { includeCopies: true, includeBroken: true, read, children }),
+    fields: folderSettingsFields(root, { branchChoices: false, models }),
   };
+  previousSkills = skills;
   const views = new Map();
   const settings = new Map();
   snapshot.read = (directory) => {
     const requested = resolve(root, directory);
     const key = stat(requested)?.isDirectory() ? realpathSync(requested) : requested;
-    if (!views.has(key)) views.set(key, readFolderSettings(root, key, { snapshot }));
+    if (!views.has(key)) views.set(key, readFolderSettings(root, key, { snapshot, read }));
     return structuredClone(views.get(key));
   };
   return {
+    models,
+    issueFields: () => withBranchChoices(root, structuredClone(snapshot.fields)),
     folders: structuredClone(snapshot.folders),
     read: snapshot.read,
     resolve(projectRoot, name) {

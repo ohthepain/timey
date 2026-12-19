@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { captureFixture } from './factory-capture-fixture.mjs';
+import { startFactoryHttp } from './factory-http-fixture.mjs';
+import { userBlocks } from './factory-ui/block-catalog.mjs';
 import { JSDOM } from 'jsdom';
 
 test('Flow navigation loads another issue while an earlier block check is pending and rejects stale results', async (t) => {
@@ -124,7 +128,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
   document.body.append(next);
   next.click();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests, ['/api/flow?issue=two&view=selected', '/api/flow']);
+  assert.deepEqual(requests, ['/api/flow?issue=two&view=selected', '/api/flow?view=sidebar']);
   assert.equal(editorCloses, 1, 'Navigating to a new issue closes the Markdown editor.');
   assert.equal($('rename-issue').textContent, 'Issue two');
   assert.deepEqual(state.index.issues.map(({ title }) => title).sort(), ['Current issue two', 'Saved issue one']);
@@ -185,4 +189,41 @@ test('proposal deletion waits for confirmation without the ordinary action deadl
   release.resolve({ confirmed: true });
   assert.deepEqual(await deletion, { confirmed: true });
   await ordinary;
+});
+
+test('Flow switches reuse only unchanged catalogs and the sidebar carries a read-only graph', async (t) => {
+  const { root, service } = captureFixture(t);
+  const { url, cookie } = await startFactoryHttp(t, service);
+  const read = async (query) => {
+    const response = await fetch(url + '/api/flow?' + query, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const id = '20261025-existing';
+  const selected = 'view=selected&issue=' + id;
+  const initial = await read(selected);
+  assert.ok(initial.catalog.length && initial.catalogRevision);
+  const sidebar = await read('view=sidebar');
+  assert.equal(sidebar.catalog, undefined);
+  assert.equal(sidebar.branches, undefined);
+  assert.equal(sidebar.folderSettings, undefined);
+  const row = sidebar.issues.find((issue) => issue.id === id);
+  assert.deepEqual(
+    row.flowPreview.blocks.map((block) => block.id),
+    initial.flow.blocks.map((block) => block.id)
+  );
+  assert.ok(row.flowPreview.blocks.every((block) => !block.data && !block.details));
+  const cached = selected + '&catalogRevision=' + initial.catalogRevision;
+  const warm = await read(cached);
+  assert.equal(warm.issue.id, id);
+  assert.equal(warm.catalog, undefined);
+  assert.equal(warm.catalogRevision, initial.catalogRevision);
+  mkdirSync(join(root, userBlocks), { recursive: true });
+  writeFileSync(
+    join(root, userBlocks, 'work.md'),
+    '# Project Work\n\nReview the patch.\n\n# System prompt\n\nInspect the changed catalog.\n'
+  );
+  const changed = await read(cached);
+  assert.notEqual(changed.catalogRevision, initial.catalogRevision);
+  assert.match(changed.catalog.find(({ id }) => id === 'work').prompt, /Inspect the changed catalog/);
 });

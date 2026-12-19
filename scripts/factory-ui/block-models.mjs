@@ -24,17 +24,14 @@ export function blockExecutionSettings(service, issue, flow, block, { validate =
   if (validate) requireValidExecutionSettings(resolved, block.model);
   return { model: block.model || resolved.values.model, effort: resolved.values.effort };
 }
-function fixedModel(root, block, defaults, choices) {
+function fixedModel(root, block, defaults, choices, available) {
   if (block.kind === 'sol') {
     const sol = (providerCatalogs(root).codex?.models || choices).filter((model) =>
       /\bsol\b/i.test(model.id + ' ' + model.name)
     );
     return (
-      (
-        sol.find((model) =>
-          ['available', 'warning', 'unmonitored'].includes(modelAvailability(root, model.id).status)
-        ) || sol[0]
-      )?.id || null
+      (sol.find((model) => ['available', 'warning', 'unmonitored'].includes(available(model.id).status)) || sol[0])
+        ?.id || null
     );
   }
   if (block.kind === 'retro') return configuredCodexSettings().model;
@@ -52,10 +49,10 @@ function nativeCodexModel() {
   }
 }
 
-function effectiveModel(root, block, defaults, choices, kind) {
+function effectiveModel(root, block, defaults, choices, kind, available) {
   if (kind === 'select') return block.model || defaults.model;
   try {
-    return fixedModel(root, block, defaults, choices);
+    return fixedModel(root, block, defaults, choices, available);
   } catch {
     return null;
   }
@@ -67,6 +64,10 @@ function fixedModelReason(block) {
   return 'This operation uses its native Codex helper model.';
 }
 
+function modelLookup(root, observed) {
+  return observed?.models?.availability ?? ((id) => modelAvailability(root, id));
+}
+
 export function blockModelView(service, issue, flow, block, observed) {
   const kind = blockModelKind(block);
   if (kind === 'none') return { kind };
@@ -74,9 +75,10 @@ export function blockModelView(service, issue, flow, block, observed) {
   const defaults = observed?.defaults || blockExecutionSettings(service, issue, flow, { ...block, model: '' });
   const request = block.kind === 'request';
   const defaultModel = request ? nativeCodexModel() : defaults.model;
-  const model = effectiveModel(service.root, block, { model: defaultModel }, settings.models, kind);
+  const available = modelLookup(service.root, observed);
+  const model = effectiveModel(service.root, block, { model: defaultModel }, settings.models, kind, available);
   const availability = model
-    ? modelAvailability(service.root, model)
+    ? available(model)
     : {
         status: 'unavailable',
         reason:
@@ -92,7 +94,7 @@ export function blockModelView(service, issue, flow, block, observed) {
     reason: kind === 'fixed' ? fixedModelReason(block) : null,
     reasonInTooltip: block.kind === 'merge',
     availability,
-    defaultAvailability: defaultModel ? modelAvailability(service.root, defaultModel) : availability,
+    defaultAvailability: defaultModel ? available(defaultModel) : availability,
     choices: kind === 'select' ? modelChoices(block, settings) : [],
     conversationAgent: binding?.threadId ? sessionAgent(binding.threadId) : null,
     locked: modelEditingLocked(service, issue, block),
@@ -144,9 +146,10 @@ export async function assertBlockModelAvailable(service, issue, flow, block) {
   return view;
 }
 
-export function issueBlockModels(service, issue, flow, issueSettings, resolveFolder) {
+export function issueBlockModels(service, issue, flow, issueSettings, resolveFolder, models) {
   const observed = {
-    settings: readModelSettings(service.root, { resolveFolder }),
+    models,
+    settings: readModelSettings(service.root, { resolveFolder, models }),
     conversation: conversationState(service.root, issue.id),
     defaults: issueSettings
       ? { model: issueSettings.values.model, effort: issueSettings.values.effort }

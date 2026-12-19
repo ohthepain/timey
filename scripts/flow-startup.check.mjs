@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { createFlowChanges } from './factory-ui/flow-changes.mjs';
 
 function startup(hidden = false, locks) {
@@ -74,6 +75,36 @@ test('Flow HTML defines the graph helpers before loading the interactive workspa
     [[first], [second]]
   );
   assert.equal(typeof drawConnections, 'function');
+});
+
+test('Switching issues immediately replaces the previous graph with a read-only preview', (t) => {
+  const dom = new JSDOM(readFileSync(new URL('./factory-ui/flow.html', import.meta.url), 'utf8'), {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const $ = (id) => window.document.getElementById(id);
+  window.eval($('factory-flow-startup').textContent);
+  const { renderPreview } = window.factoryFlowGraph;
+  const graph = $('graph');
+  for (const id of ['one', 'two', 'one']) {
+    renderPreview({
+      issue: { id, title: 'Issue ' + id },
+      flow: { blocks: [{ id, kind: 'work', label: 'Task ' + id, attempts: [{ status: 'completed' }] }] },
+    });
+    assert.equal($('rename-issue').textContent, 'Issue ' + id);
+    assert.equal($('issue-heading').inert, true);
+    assert.equal(graph.inert, true);
+    assert.equal(graph.hidden, false);
+    assert.equal(graph.querySelectorAll('[data-block]').length, 1);
+    assert.equal(graph.querySelector('.block-label').textContent, 'Task ' + id);
+    assert.equal(graph.querySelector('.block-status').textContent, 'completed');
+  }
+  renderPreview({ issue: { id: 'new', title: 'Fresh issue' } });
+  assert.equal($('rename-issue').textContent, 'Fresh issue');
+  assert.equal(graph.hidden, true);
+  assert.equal(graph.querySelector('[data-block]'), null);
 });
 
 test('Flow loads its first issue snapshot without waiting for the live stream to open', () => {

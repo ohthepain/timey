@@ -183,7 +183,7 @@ import {
   resolveIssueExecutionSettings,
   requireValidExecutionSettings,
 } from './issue-execution-settings.mjs';
-import { folderSettingsFields, validateSettingValue } from './folder-settings-schema.mjs';
+import { validateSettingValue } from './folder-settings-schema.mjs';
 import {
   createIssueFolderSettings,
   createFolderSettingsSnapshot,
@@ -707,15 +707,20 @@ export function readInitialIssueView(service, id) {
   const { content } = readSavedReport(root, id);
   const issue = { ...reportMetadata(content), id, content };
   const flow = (service.flows?.store ?? new FlowStore(root)).read(issue, flowTarget(root));
-  for (const block of flow.blocks.filter((item) => delegatedBatchPublish(flow, item)))
-    flow.blocks = withoutBlock(flow.blocks, block);
   const summary = {
     id,
     title: issue.title,
     issueNumber: savedIssueNumbers(root, [id])[id],
     readOnly: true,
   };
-  flow.blocks = flow.blocks.map(({ id, kind, label, lane, after, suggested, attempts }) => {
+  return { initial: true, issue: summary, flow: flowPreview(flow) };
+}
+
+function flowPreview(flow) {
+  let visible = flow.blocks;
+  for (const block of flow.blocks.filter((item) => delegatedBatchPublish(flow, item)))
+    visible = withoutBlock(visible, block);
+  const blocks = visible.map(({ id, kind, label, lane, after, suggested, attempts }) => {
     const attempt = attempts.at(-1);
     return {
       id,
@@ -736,12 +741,7 @@ export function readInitialIssueView(service, id) {
         : [],
     };
   });
-  const { blocks, revision, target } = flow;
-  return {
-    initial: true,
-    issue: summary,
-    flow: { blocks, revision, target: { branch: target?.branch } },
-  };
+  return { blocks, revision: flow.revision, target: { branch: flow.target?.branch } };
 }
 
 function captureIdentity(
@@ -1080,6 +1080,7 @@ class IssueFlows {
       ...(sequentialMaster(issue) && { subIssueOrder: orderedMasterChildren(issue, flow).map(({ id }) => id) }),
       folder: flow.folder,
       flowRevision: flow.revision,
+      flowPreview: flowPreview(flow),
       folderLocked: Boolean(flow.folderLocked),
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
@@ -1336,12 +1337,21 @@ class IssueFlows {
     }
   }
 
-  async branchView(requestOnly) {
-    if (requestOnly) return { branches: [] };
+  async workspaceSettings(snapshot, requestOnly, sidebarOnly) {
+    if (sidebarOnly) return {};
+    if (requestOnly) return { branches: [], folderSettings: [] };
+    const settings = {
+      folderSettings: snapshot.folders.map((folder) => this.folderSettingsView(folder, snapshot)),
+    };
     try {
-      return { branches: await this.codeBranches() };
+      settings.defaultFolder = snapshot.defaultFolder().name;
     } catch (error) {
-      return { branches: [], branchCatalogError: error.message };
+      settings.defaultFolderError = error.message;
+    }
+    try {
+      return { ...settings, branches: await this.codeBranches() };
+    } catch (error) {
+      return { ...settings, branches: [], branchCatalogError: error.message };
     }
   }
 
@@ -1376,7 +1386,7 @@ class IssueFlows {
     });
   }
 
-  async view(id, { requestOnly = false, selectedOnly = false, refresh = false } = {}) {
+  async view(id, { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false } = {}) {
     const storage = await this.storageView(id, { refresh });
     const { claims, ownership, issues, issue } = this.issueViewContext(id);
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
@@ -1388,12 +1398,12 @@ class IssueFlows {
     const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
     const observedFlow = issue && readFlow(issue);
     const closureWasBusy = this.closureBusy(id);
-    const [{ records: annotations, incoming, warning: annotationsWarning }, branchView, environment, queues] =
+    const [{ records: annotations, incoming, warning: annotationsWarning }, environment, queues, settings] =
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
-        this.branchView(requestOnly),
         observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
         this.executionQueues(),
+        this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly),
       ]);
     const queued = bossQueuedIssues(queues);
     queues.headerBatches = await this.visibleHeaderBatches(
@@ -1412,12 +1422,7 @@ class IssueFlows {
       queues,
       claims,
     });
-    const data = {
-      ...storage,
-      ...(annotationsWarning && { annotationsWarning }),
-      project: basename(this.service.root),
-      folderMigrationErrors: this.folderMigrationErrors,
-      ...branchView,
+    const sidebar = {
       folders: [
         ...new Set([
           ...folderSettings.map(({ name }) => name),
@@ -1426,24 +1431,23 @@ class IssueFlows {
         ]),
       ],
       ...this.issueFolderIndex(folderSettings),
-      folderSettings: requestOnly
-        ? []
-        : folderSettings.map((folder) => this.folderSettingsView(folder, folderSnapshot)),
-      legacyFolders: this.legacyFolders(),
-      ...this.overnight.workspaceView(requestOnly),
-      catalog,
-      catalogErrors,
       issues: index,
       queuedIssueIds: [...queued],
       runCapacity: queues.runCapacity,
     };
-    if (!requestOnly) {
-      try {
-        data.defaultFolder = folderSnapshot.defaultFolder().name;
-      } catch (error) {
-        data.defaultFolderError = error.message;
-      }
-    }
+    if (sidebarOnly) return sidebar;
+    const data = {
+      ...storage,
+      ...(annotationsWarning && { annotationsWarning }),
+      project: basename(this.service.root),
+      folderMigrationErrors: this.folderMigrationErrors,
+      ...settings,
+      ...sidebar,
+      legacyFolders: this.legacyFolders(),
+      ...this.overnight.workspaceView(requestOnly),
+      catalog,
+      catalogErrors,
+    };
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
@@ -1529,7 +1533,14 @@ class IssueFlows {
       ...(issue.issue_group && {
         liveProof: liveProofSummary(issue, flow, environment.worktreeExists && proofWorkspace),
       }),
-      blockModels: issueBlockModels(this.service, issue, savedFlow, issueSettings, resolveFolder),
+      blockModels: issueBlockModels(
+        this.service,
+        issue,
+        savedFlow,
+        issueSettings,
+        resolveFolder,
+        folderSnapshot.models
+      ),
       ...issueErrors(savedFlow),
       openBrowserReplayWarnings: unresolvedWorkReplays(savedFlow.blocks, environment.head ?? environment.pr?.head).map(
         orderedReplayMessage
@@ -1539,9 +1550,7 @@ class IssueFlows {
       liveVerificationReviews: liveVerificationReviews(this.service, issue, savedFlow),
       issueSettings: {
         ...issueSettings,
-        fields: folderSettingsFields(this.service.root).filter(({ key }) =>
-          ['branch', 'skill', 'model', 'effort'].includes(key)
-        ),
+        fields: folderSnapshot.issueFields().filter(({ key }) => ['branch', 'skill', 'model', 'effort'].includes(key)),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex, selectedOnly ? readFlow : null),
       masterRun,
@@ -1571,7 +1580,7 @@ class IssueFlows {
         proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
-      startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
+      startingPointEditable: !settings.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
       artifacts: this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest }),
