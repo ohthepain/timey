@@ -44,6 +44,7 @@ import { projectUserSkills } from './skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { execFile } from 'node:child_process';
+import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { issueStorageDirectory, migrateClosedIssues, storedIssuePath } from './issue-report-storage.mjs';
 import { listIssueStorage, moveIssueStorage, readIssueStorageReport, storedIssueId } from './issue-storage-actions.mjs';
@@ -1347,17 +1348,35 @@ async function read(service, request, response, owner) {
   };
   if (Object.hasOwn(routes, url.pathname)) {
     const result = await routes[url.pathname]();
-    const pending = service.pendingIssueDeletions;
-    if (
-      pending?.size &&
-      ['/api/flow', '/api/queue', '/api/project-issues', '/api/issue-storage'].includes(url.pathname) &&
-      result.issues
-    )
-      return response.end(JSON.stringify({ ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) }));
-    return response.end(JSON.stringify(result));
+    const visible = visibleResult(result, service.pendingIssueDeletions, url.pathname);
+    if (url.pathname === '/api/flow') return sendFlow(request, response, visible);
+    return response.end(JSON.stringify(visible));
   }
   response.statusCode = 404;
   response.end(JSON.stringify({ error: 'Not found' }));
+}
+
+function visibleResult(result, pending, path) {
+  if (
+    !pending?.size ||
+    !['/api/flow', '/api/queue', '/api/project-issues', '/api/issue-storage'].includes(path) ||
+    !result.issues
+  )
+    return result;
+  return { ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) };
+}
+
+async function sendFlow(request, response, result) {
+  const json = JSON.stringify(result);
+  response.setHeader('Vary', 'Accept-Encoding');
+  const accepts = (request.headers['accept-encoding'] || '').split(',').some((value) => {
+    const match = /^gzip(?:\s*;\s*q=([\d.]+))?$/i.exec(value.trim());
+    return match && Number(match[1] ?? 1) > 0;
+  });
+  if (!accepts || json.length < 4096) return response.end(json);
+  const compressed = await promisify(gzip)(json, { level: 1 });
+  response.setHeader('Content-Encoding', 'gzip');
+  response.end(compressed);
 }
 
 function storageResponse(service, location) {

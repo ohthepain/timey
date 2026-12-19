@@ -77,7 +77,7 @@ test('Flow HTML defines the graph helpers before loading the interactive workspa
   assert.equal(typeof drawConnections, 'function');
 });
 
-test('Switching issues immediately replaces the previous graph with a read-only preview', (t) => {
+test('Direct links start inert and issue switches allow block selection', (t) => {
   const dom = new JSDOM(readFileSync(new URL('./factory-ui/flow.html', import.meta.url), 'utf8'), {
     runScripts: 'outside-only',
     pretendToBeVisual: true,
@@ -101,6 +101,18 @@ test('Switching issues immediately replaces the previous graph with a read-only 
     assert.equal(graph.querySelector('.block-label').textContent, 'Task ' + id);
     assert.equal(graph.querySelector('.block-status').textContent, 'completed');
   }
+  renderPreview(
+    {
+      issue: { id: 'switch', title: 'Another issue' },
+      flow: { blocks: [{ id: 'verify', kind: 'verify', attempts: [] }] },
+    },
+    { selectable: true }
+  );
+  const card = graph.querySelector('button[data-block="verify"]');
+  card.focus();
+  assert.equal(window.document.activeElement, card);
+  assert.equal(graph.inert, false);
+  assert.equal($('issue-heading').inert, true);
   renderPreview({ issue: { id: 'new', title: 'Fresh issue' } });
   assert.equal($('rename-issue').textContent, 'Fresh issue');
   assert.equal(graph.hidden, true);

@@ -194,14 +194,18 @@ test('proposal deletion waits for confirmation without the ordinary action deadl
 test('Flow switches reuse only unchanged catalogs and the sidebar carries a read-only graph', async (t) => {
   const { root, service } = captureFixture(t);
   const { url, cookie } = await startFactoryHttp(t, service);
-  const read = async (query) => {
-    const response = await fetch(url + '/api/flow?' + query, { headers: { cookie } });
+  const read = async (query, encoding = 'br, gzip') => {
+    const response = await fetch(url + '/api/flow?' + query, { headers: { cookie, 'accept-encoding': encoding } });
+    assert.equal(response.headers.get('vary'), 'Accept-Encoding');
+    if (query.includes('view=selected'))
+      assert.equal(response.headers.get('content-encoding'), encoding === 'gzip;q=0' ? null : 'gzip');
     assert.equal(response.status, 200);
     return response.json();
   };
   const id = '20261025-existing';
   const selected = 'view=selected&issue=' + id;
   const initial = await read(selected);
+  assert.deepEqual((await read(selected, 'gzip;q=0')).flow.blocks, initial.flow.blocks);
   assert.ok(initial.catalog.length && initial.catalogRevision);
   const sidebar = await read('view=sidebar');
   assert.equal(sidebar.catalog, undefined);

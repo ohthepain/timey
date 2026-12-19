@@ -879,9 +879,13 @@ shared storage, GitHub and missed file events. Unchanged snapshots leave the
 issue view in place. The stream carries no issue contents and closes when the
 tab is hidden.
 
-The Flow sidebar carries a read-only graph for each issue. The browser uses
-the same preview renderer for direct links and switches. It replaces the preview
-only when the selected request is still current. The sidebar refresh uses
+The Flow sidebar carries a graph for each issue. On a switch, users can select
+a block and inspect its status and intent while the current request runs.
+Direct links keep their inert startup preview. The tab retains up to eight
+recent selections for one minute. Reuse requires matching issue metadata,
+Flow revision and catalog revision. Every switch still fetches current data.
+Flow responses of at least 4096 characters use gzip when requested.
+The sidebar refresh uses
 `/api/flow?view=sidebar` and skips branch choices and folder forms. Other Flow
 reads can pass `catalogRevision` to omit an unchanged block catalog.
 

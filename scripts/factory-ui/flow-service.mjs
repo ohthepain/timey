@@ -720,11 +720,12 @@ function flowPreview(flow) {
   let visible = flow.blocks;
   for (const block of flow.blocks.filter((item) => delegatedBatchPublish(flow, item)))
     visible = withoutBlock(visible, block);
-  const blocks = visible.map(({ id, kind, label, lane, after, suggested, attempts }) => {
+  const blocks = visible.map(({ id, kind, definition, label, lane, after, suggested, attempts }) => {
     const attempt = attempts.at(-1);
     return {
       id,
       kind,
+      definition,
       label,
       lane,
       after,
