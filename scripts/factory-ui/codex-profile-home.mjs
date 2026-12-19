@@ -4,13 +4,18 @@ import { join } from 'node:path';
 import { digest, requireThat } from './common.mjs';
 import { owningProjectRoot } from './project-env.mjs';
 
+export function hostedRemoteKey(profile) {
+  return process.env.FACTORY_HOSTED === '1' && profile?.machine === 'remote' && profile.method === 'apiKey';
+}
+
 export function codexProfileDirectory(root, profile) {
   requireThat(
-    profile.operatorId && profile.runnerId && profile.projectId,
+    [profile.operatorId, profile.runnerId, profile.projectId].every(Boolean),
     'Choose an operator, project and runner before signing in.'
   );
   const id = digest(JSON.stringify([owningProjectRoot(root), profile.projectId, profile.runnerId, profile.operatorId]));
-  return join(homedir(), '.factory', 'codex-connections', id);
+  const base = hostedRemoteKey(profile) ? process.env.CODEX_HOME : null;
+  return join(base || join(homedir(), '.factory'), 'codex-connections', id);
 }
 
 export function savedCodexLogin(root, profile) {

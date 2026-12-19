@@ -743,3 +743,39 @@ test('Fargate restart reports a stable but rolled-back deployment as a failure',
   assert.notEqual(result.status, 0);
   assert.match(result.calls, /ecs update-service.*dynamodb delete-item/s);
 });
+
+test('hosted project key profiles retain rollouts across task replacements without sharing identities', async (t) => {
+  const { codexProfileHome } = await import('./factory-ui/codex-profile-home.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'factory-hosted-profiles-'));
+  const previous = new Map(['HOME', 'CODEX_HOME', 'FACTORY_HOSTED'].map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const mount = join(root, 'volume', 'codex-home');
+  const profile = {
+    method: 'apiKey',
+    machine: 'remote',
+    operatorId: 'operator',
+    projectId: 'project',
+    runnerId: 'runner',
+    credentialRef: 'a'.repeat(64),
+  };
+  const boot = (task) => {
+    const env = factoryEnvironment({ CODEX_HOME: mount, FACTORY_HOME: join(root, task) });
+    for (const key of previous.keys()) process.env[key] = env[key];
+    return codexProfileHome(root, profile);
+  };
+  const first = boot('first');
+  writeFileSync(join(first, 'rollout.jsonl'), 'saved turn');
+  const replacement = boot('replacement');
+  assert.equal(readFileSync(join(replacement, 'rollout.jsonl'), 'utf8'), 'saved turn');
+  assert.ok(replacement.startsWith(mount + '/'));
+  for (const key of ['operatorId', 'projectId', 'runnerId', 'credentialRef'])
+    assert.notEqual(codexProfileHome(root, { ...profile, [key]: 'b'.repeat(64) }), replacement);
+  for (const change of [{ machine: 'local' }, { method: 'chatgpt' }])
+    assert.ok(codexProfileHome(root, { ...profile, ...change }).startsWith(process.env.HOME + '/'));
+});
