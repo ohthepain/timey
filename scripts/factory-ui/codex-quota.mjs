@@ -1,3 +1,4 @@
+import { isPlanProfile } from './chatgpt-plan-store.mjs';
 import { creditBalance } from './codex-credits.mjs';
 import { defaultCodexCredentialVersion, codexCredentialVersion } from './codex-authentication.mjs';
 import { acquireCodexMetadata, CodexAccountConnection } from './codex-account.mjs';
@@ -67,7 +68,11 @@ export function readCodexQuota({
   force = false,
   connect = () => (profile ? acquireCodexMetadata(root, profile) : new CodexAccountConnection(root)),
 } = {}) {
-  const quota = quotaForConnection(root, profile);
+  if (isPlanProfile(root, profile)) return { status: 'unavailable', checkedAt: Date.now() };
+  return cachedQuota(quotaForConnection(root, profile), force, connect);
+}
+
+function cachedQuota(quota, force, connect) {
   if (quota.pending) return quota.pending;
   if (!force && fresh(quota.snapshot)) return quota.snapshot;
   quota.pending = fetchQuota(connect)
