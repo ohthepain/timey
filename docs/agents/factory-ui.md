@@ -6,7 +6,11 @@ follows device appearance changes while it is open. Dark and Light keep the
 chosen appearance. Factory remembers the selection in this browser on this device.
 
 The Factory settings gear opens **General** in a full-page view. The workspace
-header is hidden until you close settings. **Auto-restart** is off by
+header is hidden until you close settings. **Project name** is the first setting.
+It changes the header, Project Home and Boss greetings for this Factory installation.
+Clear it and save to use the folder name again.
+
+**Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
 a restart request for that merge revision and destination branch. The pending
 banner appears while the installed Factory checkout still needs the revision.

@@ -29,8 +29,7 @@ function shouldGreet({ greet, type, outcome }) {
   return greet || (type === 'run-slot-request' && outcome?.status === 'granted');
 }
 
-function greeting({ scope }, projectName) {
-  const project = projectName.charAt(0).toUpperCase() + projectName.slice(1);
+function greeting({ scope }, project) {
   const names = {
     issue: Number.isSafeInteger(scope.issueNumber) ? 'issue #' + scope.issueNumber : 'issue ' + scope.issueId,
     night: 'Night Run',
@@ -50,7 +49,7 @@ function withIssueSender({ message, scope }) {
   return scope.kind === 'issue' && message.role === 'user' ? { ...message, issueId: scope.issueId } : message;
 }
 
-export function bossExchange(record, projectName = 'project', { includeOutcomeLink = false } = {}) {
+export function bossExchange(record, projectName = 'Project', { includeOutcomeLink = false } = {}) {
   const { message, outcome } = record;
   const salutation = shouldGreet(record) ? greeting(record, projectName) : '';
   if (announcements.has(record.type)) return [{ ...message, text: salutation + message.text }];

@@ -14,7 +14,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { bossProjectName } from './project-settings.mjs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
@@ -559,7 +560,7 @@ export class ProjectDiscuss {
     const messages = await mirroredBossMessages(
       this.service.projectStores?.coordination,
       view.selected,
-      basename(this.service.root)
+      bossProjectName(this.service.root)
     );
     view.selected.messages = [...view.selected.messages, ...messages].sort((a, b) =>
       (a.createdAt || '').localeCompare(b.createdAt || '')

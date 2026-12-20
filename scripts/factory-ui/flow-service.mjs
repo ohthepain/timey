@@ -123,6 +123,7 @@ import {
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { BlockCatalog } from './block-catalog.mjs';
+import { projectNames } from './project-settings.mjs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { parse, stringify } from 'yaml';
@@ -1508,6 +1509,7 @@ class IssueFlows {
       ...storage,
       ...(annotationsWarning && { annotationsWarning }),
       project: basename(this.service.root),
+      projectName: projectNames(this.service.root).projectName,
       folderMigrationErrors: this.folderMigrationErrors,
       ...settings,
       ...sidebar,

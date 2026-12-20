@@ -1,8 +1,10 @@
+import { changeProjectSettings } from './factory-ui/project-settings-overview.mjs';
+import { readProjectSettings, bossProjectName } from './factory-ui/project-settings.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { safeStoreView, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { JSDOM } from 'jsdom';
 
@@ -85,6 +87,36 @@ test('Git checkout and GitHub delivery have separate settings pages', async (t) 
   assert.deepEqual(writes, [
     { action: 'save-git', revision: 'one', provider: 'github', repository: 'example/project', target: 'release' },
   ]);
+});
+
+test('General starts with Project name and clearing it restores the folder name', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-name-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const service = { root, ownServer() {} };
+  const { document, submit } = await settings(
+    t,
+    async (path, options) => {
+      if (path === '/api/project-run-capacity') return { runCapacity: { limit: 4 } };
+      assert.equal(path, '/api/project-settings');
+      return options ? changeProjectSettings(service, JSON.parse(options.body)) : readProjectSettings(root);
+    },
+    { page: 'general' }
+  );
+  const first = () => document.querySelector('[data-settings-form] input');
+  assert.equal(first().name, 'projectName');
+  assert.equal(first().placeholder, basename(root));
+  const name = 'my "Factory" & <team>';
+  first().value = '  ' + name + '  ';
+  submit();
+  await tick();
+  assert.equal(first().value, name);
+  assert.equal(readProjectSettings(root).project, name);
+  assert.equal(bossProjectName(root), name);
+  first().value = '';
+  submit();
+  await tick();
+  assert.equal(readProjectSettings(root).project, basename(root));
+  assert.equal(first().value, '');
 });
 
 test('Run capacity is saved from General without changing restart settings', async (t) => {

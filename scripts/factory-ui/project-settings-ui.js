@@ -339,6 +339,8 @@
     }
     function renderGeneral() {
       return `<p>New to Factory? <button type="button" class="small-button" data-settings-page="setup">Start setup guide →</button></p><form data-settings-form>
+        <label class="field">Project name<input type="text" name="projectName" maxlength="100" placeholder="${esc(data.folderName)}" value="${esc(data.projectName)}" aria-describedby="project-name-help"></label>
+        <p id="project-name-help">Leave blank to use the project folder name.</p>
         <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
         <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch.</p>
         ${
@@ -1366,6 +1368,7 @@
     }
     function savedGeneralFields() {
       return {
+        projectName: data.projectName ?? '',
         ...(data.autoRestart && { autoRestart: 'on' }),
         ...(data.updateSupported !== false && data.update && { update: 'on' }),
         ...(data.runCapacity && { limit: String(data.runCapacity.limit ?? '') }),
@@ -1391,6 +1394,12 @@
             autoRestart: fields.autoRestart === 'on',
             ...(data.updateSupported !== false && { update: fields.update === 'on' }),
           })
+        );
+      }
+      if (fields.projectName !== saved.projectName) {
+        Object.assign(
+          data,
+          await post('/api/project-settings', { action: 'save-project-name', projectName: fields.projectName })
         );
       }
       return data;
