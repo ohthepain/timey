@@ -310,18 +310,19 @@
         border-radius: 5px;
       }
       #issue-discuss-panel {
+        --divider-height: 8px;
         display: flex;
         flex-direction: column;
         position: relative;
         flex: none;
         height: min(var(--issue-chat-height, 75%), 100%);
         margin-top: auto;
-        padding: 0 30px 16px;
+        padding: var(--divider-height) 30px 16px;
       }
       #issue-chat-divider {
         position: absolute;
         inset: 0 0 auto;
-        height: 8px;
+        height: var(--divider-height);
         border-top: 1px solid var(--line);
         cursor: ns-resize;
         touch-action: none;
