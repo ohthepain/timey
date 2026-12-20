@@ -62,7 +62,7 @@ function changedCheckout(selection, issue, path, relatedIssue) {
   return selection.issue === issue && (selection.checkout !== path || selection.relatedIssue !== relatedIssue);
 }
 
-export function createFlowChanges(root, onSourceFileChange) {
+export function createFlowChanges(root, onSourceFileChange, invalidate) {
   const streams = new Map();
   const watchers = new Map();
   const pending = new Set();
@@ -90,7 +90,11 @@ export function createFlowChanges(root, onSourceFileChange) {
     else if (!transient.test(name)) sourceChanged(name);
   }
 
-  function notify(topic = 'flow', issue) {
+  function change(topic, id) {
+    if (topic !== 'actions') invalidate?.(id);
+  }
+  function notify(topic = 'flow', issue, checkoutIssue) {
+    change(topic, checkoutIssue);
     const events = changeEvents[topic];
     for (const [response, selection] of streams) {
       if (!includesIssue(selection, issue)) continue;
@@ -247,7 +251,7 @@ export function createFlowChanges(root, onSourceFileChange) {
     if (changed) {
       sync();
       // The snapshot used to discover this checkout may predate the watcher.
-      notify('flow', issue);
+      notify('flow', issue, issue);
     }
   }
 

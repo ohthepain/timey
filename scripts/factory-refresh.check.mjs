@@ -197,6 +197,7 @@ test('Flow switches reuse only unchanged catalogs and the sidebar carries a read
   const read = async (query, encoding = 'br, gzip') => {
     const response = await fetch(url + '/api/flow?' + query, { headers: { cookie, 'accept-encoding': encoding } });
     assert.equal(response.headers.get('vary'), 'Accept-Encoding');
+    assert.match(response.headers.get('server-timing'), /^flow;dur=\d+\.\d$/);
     if (query.includes('view=selected'))
       assert.equal(response.headers.get('content-encoding'), encoding === 'gzip;q=0' ? null : 'gzip');
     assert.equal(response.status, 200);
@@ -230,4 +231,45 @@ test('Flow switches reuse only unchanged catalogs and the sidebar carries a read
   const changed = await read(cached);
   assert.notEqual(changed.catalogRevision, initial.catalogRevision);
   assert.match(changed.catalog.find(({ id }) => id === 'work').prompt, /Inspect the changed catalog/);
+});
+
+test('Hosted Flow reuses unchanged selections across navigation and rechecks changed issues', async (t) => {
+  const { service } = captureFixture(t);
+  service.hosted = true;
+  const { url, cookie } = await startFactoryHttp(t, service);
+  const id = '20261025-existing';
+  const read = async (query) => {
+    const response = await fetch(url + '/api/flow?' + query, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const selected = 'view=selected&issue=' + id;
+  const initial = await read(selected);
+  const compact = selected + '&catalogRevision=' + initial.catalogRevision;
+  await read('view=sidebar');
+  await read(compact);
+  const view = t.mock.method(service.flows, 'view');
+  assert.equal((await read(compact)).catalog, undefined);
+  const again = await read(selected);
+  assert.deepEqual(again.catalog, initial.catalog);
+  assert.equal(again.issue.id, id);
+  assert.equal(view.mock.callCount(), 0);
+
+  service.flowChanges.notify('sources');
+  await read(compact);
+  assert.equal(view.mock.callCount(), 1);
+  await read(selected + '&refresh=true');
+  assert.equal(view.mock.callCount(), 2);
+  await read(selected);
+  const later = performance.now() + 11000;
+  const clock = t.mock.method(performance, 'now', () => later);
+  const previous = view.mock.callCount();
+  await read(selected);
+  clock.mock.restore();
+  assert.equal(view.mock.callCount(), previous + 1);
+  const before = view.mock.callCount();
+  const flow = service.flows.read(service.flows.selected(id));
+  await service.flows.store.save(flow, flow.revision);
+  assert.equal((await read(selected)).flow.revision, initial.flow.revision + 1);
+  assert.ok(view.mock.callCount() > before);
 });

@@ -157,6 +157,11 @@ children to include. Sequential and stacked groups keep their prescribed order.
 Drafts and selections survive the refresh. Save and Run still check the saved
 revision. Publish and Merge wait for full details. When you return to an unchanged issue within
 a minute, Factory can reopen its full inspector while checking for updates.
+Hosted Factory can reuse the selected issue's details for up to ten seconds.
+A changed Flow revision, a project change notification or a manual refresh
+forces a new read. Save and Run always use the current stored state.
+The `flow` entry in the response's `Server-Timing` header measures milliseconds
+from the start of the API read through encoding, before network transfer.
 
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
