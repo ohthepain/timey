@@ -3205,9 +3205,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const button = $('project-actions');
     const project = state.index.project;
     name.textContent =
-      typeof project === 'string'
+      state.index.projectName ||
+      (typeof project === 'string'
         ? project.split('/').filter(Boolean).at(-1) || project
-        : project?.name || 'Local workspace';
+        : project?.name || 'Local workspace');
     name.title = typeof project === 'string' ? project : project?.path || '';
     try {
       const status = await requestServerControl('server-status');

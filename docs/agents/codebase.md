@@ -158,7 +158,7 @@ calculation or event data. Tests in `TempoService.test.ts`, `wireMidiTransportTo
 including exact live/replay CSV parity and lifecycle cleanup.
 
 `scripts/factory-ui/project-settings.mjs` presents the trusted human-input policy
-from `guard.mjs` and provides explicit setup of a missing lifecycle file from the
+from `guard.mjs`, stores the display name in `.issues/factory-ui/project-name.json` and provides explicit setup of a missing lifecycle file from the
 pinned local-issues template. The Flow header's gear opens Settings with its own category sidebar.
 `project-settings-overview.mjs` projects lifecycle sources, connection references
 and supported storage options without exposing secrets. `project-settings-ui.js`

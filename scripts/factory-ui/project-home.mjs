@@ -1,4 +1,5 @@
-import { basename, join } from 'node:path';
+import { projectNames } from './project-settings.mjs';
+import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { ProjectAutomateMe } from './project-automate-me.mjs';
 import {
@@ -53,7 +54,7 @@ export class ProjectHome {
     }
     return {
       storeStatus: this.service.storeStatus,
-      project: { name: basename(this.service.root), path: this.service.root },
+      project: { name: projectNames(this.service.root).project, path: this.service.root },
       activeCount: this.activeCount,
       stats: projectHomeStats(this.service.root, this.now(), this.historySince, {
         workHistory: this.workHistory,

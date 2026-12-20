@@ -30,13 +30,38 @@ export function saveAutoRestartSetting(root, autoRestart, update = readUpdateSet
   return { autoRestart, update };
 }
 
+const projectNameFile = '.issues/factory-ui/project-name.json';
+
+export function projectNames(root) {
+  const file = join(root, projectNameFile);
+  const projectName = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).projectName : '';
+  const folderName = basename(root);
+  return { projectName, folderName, project: projectName || folderName };
+}
+
+export function bossProjectName(root) {
+  const { projectName, folderName } = projectNames(root);
+  return projectName || folderName.charAt(0).toUpperCase() + folderName.slice(1);
+}
+
+export function saveProjectName(root, name) {
+  requireThat(
+    typeof name === 'string' && name.length <= 100 && !/[\r\n]/.test(name),
+    'Enter a single-line project name of up to 100 characters.'
+  );
+  const file = join(root, projectNameFile);
+  mkdirSync(dirname(file), { recursive: true });
+  writeJson(file, { projectName: name.trim() });
+  return projectNames(root);
+}
+
 export function readProjectSettings(root) {
   const present = existsSync(join(root, lifecycleFile));
   const content = present
     ? readFileSync(join(root, lifecycleFile), 'utf8')
     : readFileSync(join(dirname(require.resolve('@timey/local-issues/package.json')), 'triage-labels.md'), 'utf8');
   return {
-    project: basename(root),
+    ...projectNames(root),
     humanInputPolicy: projectHumanInputPolicy(),
     lifecycle: { path: lifecycleFile, present, content, digest: digest(content) },
   };

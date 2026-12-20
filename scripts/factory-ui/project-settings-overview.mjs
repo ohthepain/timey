@@ -12,6 +12,7 @@ import {
   readProjectSettings,
   readUpdateSetting,
   saveAutoRestartSetting,
+  saveProjectName,
 } from './project-settings.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { githubAppEnvironment, githubAppEnvironmentKeys } from './project-env.mjs';
@@ -314,6 +315,7 @@ export function changeProjectSettings(service, input) {
     return sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root);
   service.ownServer();
   const actions = {
+    'save-project-name': () => saveProjectName(service.root, input.projectName),
     'save-auto-restart': () => ({
       ...saveAutoRestartSetting(service.root, input.autoRestart, service.hosted ? undefined : input.update),
       updateSupported: !service.hosted,

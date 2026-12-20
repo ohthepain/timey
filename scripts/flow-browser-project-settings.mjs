@@ -58,7 +58,23 @@ async function checkDirectPages({ page, screenshot, observations }) {
   const dialog = page.locator('#project-settings-view');
   await dialog.waitFor({ state: 'visible' });
   assert.ok((await dialog.boundingBox()).width >= 800, 'Desktop Settings has room for its sidebar and category page.');
+  const field = dialog.getByRole('textbox', { name: 'Project name', exact: true });
+  const fallback = await field.getAttribute('placeholder');
+  const name = 'my Factory & Co';
+  await field.fill(name);
+  await clickSave(dialog);
   await page.locator('[data-settings-close]').click();
+  const header = page.locator('#project-name');
+  await header.filter({ hasText: name }).waitFor();
+  await page.reload();
+  await header.filter({ hasText: name }).waitFor();
+  await page.locator('#project-settings').click();
+  assert.equal(await field.inputValue(), name);
+  await field.fill('');
+  await clickSave(dialog);
+  await page.locator('[data-settings-close]').click();
+  await header.filter({ hasText: fallback }).waitFor();
+  assert.equal(await header.textContent(), fallback);
   for (const name of [
     'issues',
     'lifecycle',

@@ -88,7 +88,7 @@ import { folderSettingsView, changeFolderSettings, folderSettingsDirectory } fro
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
 import { defaultIssueFolder, readIssueFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
 import { projectAssetStorage, projectAssetStorageStatus } from './project-asset-storage.mjs';
-import { initializeProjectLifecycle } from './project-settings.mjs';
+import { initializeProjectLifecycle, bossProjectName } from './project-settings.mjs';
 import { readProjectSettingsOverview, changeProjectSettings } from './project-settings-overview.mjs';
 import { readProjectPreferences, saveProjectPreferences } from './project-preferences.mjs';
 import { ProjectHome } from './project-home.mjs';
@@ -1731,6 +1731,7 @@ async function bossView(service) {
     bossMessages(store),
     bossRunQueue(store).read(),
   ]);
+  const projectName = bossProjectName(service.root);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
   const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
@@ -1740,7 +1741,7 @@ async function bossView(service) {
       targets.map((target) => bossTargetView(service.root, target, store.now())),
       runEntries
     ),
-    messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
+    messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, projectName) })),
     status: awake ? 'awake' : 'sleeping',
   };
 }
