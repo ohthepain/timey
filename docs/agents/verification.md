@@ -5,7 +5,9 @@ issue switching. The test holds selected responses for at least 900 ms to
 reproduce the observed staging delay. It times a switch through clicking a second block
 and seeing its inspector. It holds back live details while saving an
 edit and starting a disposable Work block. It checks that typing continues in the
-same field across refresh. It also checks Retry, drafts,
+same field across refresh. A grouped Work test switches from skill to text,
+keeps prompt edits and exclusions on refresh, rejects an empty scope and runs
+only the selected child. Other cases cover Retry, drafts,
 selection after refresh, external revision changes and rapid navigation.
 The delay isolates rendering from
 server speed. Run `node --test scripts/factory-refresh.check.mjs scripts/folder-view-snapshot.check.mjs`

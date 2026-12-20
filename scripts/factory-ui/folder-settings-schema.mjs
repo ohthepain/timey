@@ -24,7 +24,11 @@ function personalSkillsDirectory() {
   return join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'skills');
 }
 
-function dynamicChoices(project, kind) {
+function hasSkill(path, skills) {
+  return skills?.get(path)?.hasSkill ?? info(join(path, 'SKILL.md'))?.isFile();
+}
+
+function dynamicChoices(project, kind, skills) {
   if (kind === 'storage-profile') return storageProfileChoices(project);
   if (kind === 'skill')
     return [
@@ -35,7 +39,7 @@ function dynamicChoices(project, kind) {
     ].flatMap((directory) =>
       directoryChoices(
         directory,
-        (entry, path) => (entry.isDirectory() || entry.isSymbolicLink()) && info(join(path, 'SKILL.md'))?.isFile()
+        (entry, path) => (entry.isDirectory() || entry.isSymbolicLink()) && hasSkill(path, skills)
       )
     );
   if (kind === 'strategy')
@@ -62,7 +66,10 @@ function dynamicChoices(project, kind) {
   return [];
 }
 
-export function folderSettingsFields(project, { branchChoices = true, models = providerModelSnapshot(project) } = {}) {
+export function folderSettingsFields(
+  project,
+  { branchChoices = true, models = providerModelSnapshot(project), skills } = {}
+) {
   const modified = info(reference).mtimeMs;
   if (registry?.modified !== modified) {
     const text = readFileSync(reference, 'utf8');
@@ -78,7 +85,7 @@ export function folderSettingsFields(project, { branchChoices = true, models = p
     );
     const choices = [
       ...(key === 'model' ? (models.choices ?? field.choices ?? []) : field.choices || []),
-      ...(field.kind === 'branch' && !branchChoices ? [] : dynamicChoices(project, field.kind)),
+      ...(field.kind === 'branch' && !branchChoices ? [] : dynamicChoices(project, field.kind, skills)),
     ];
     return {
       key,

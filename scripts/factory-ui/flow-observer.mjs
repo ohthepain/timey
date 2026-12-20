@@ -50,21 +50,35 @@ async function observeDivergence(root, result) {
   }
 }
 
-async function observeChanges(root, result) {
+async function observeChanges(root, worktreeExists) {
+  if (worktreeExists === false) return { dirty: null };
   try {
-    result.dirty = Boolean(await flowGit(root, 'status', '--porcelain', '--untracked-files=normal'));
+    return { dirty: Boolean(await flowGit(root, 'status', '--porcelain', '--untracked-files=normal')) };
   } catch (error) {
-    result.error = [result.error, error.message].filter(Boolean).join('\n');
+    return { dirty: null, error: error.message };
   }
+}
+
+async function finishStatus(result, status) {
+  const { dirty, error } = await status;
+  result.dirty = dirty;
+  if (error) result.error = [result.error, error].filter(Boolean).join('\n');
 }
 
 export function createFlowObserver(service, options = {}) {
   const remote = new Map();
-  async function observe(flow, { refresh = false, backgroundRemote = false, pendingStatus } = {}) {
+  function beginCheckout(flow) {
     const workspace = flowWorkspace(service, flow);
     const checkout = workspace?.checkout;
     const worktreeExists = checkout ? existsSync(checkout) : null;
     const root = worktreeExists ? checkout : service.root;
+    const status = observeChanges(root, worktreeExists);
+    return { workspace, checkout, worktreeExists, root, finish: (result) => finishStatus(result, status) };
+  }
+
+  async function observe(flow, { refresh = false, backgroundRemote = false, pendingCheckout } = {}) {
+    const observation = pendingCheckout ?? beginCheckout(flow);
+    const { workspace, checkout, worktreeExists, root } = observation;
     const result = {
       observedAt: new Date().toISOString(),
       worktreeExists,
@@ -72,7 +86,6 @@ export function createFlowObserver(service, options = {}) {
       targetBranch: deliveryTarget(flow).branch,
       pr: null,
     };
-    const status = worktreeExists === false ? null : observeChanges(root, result);
     const queries = await Promise.allSettled([
       flowGit(root, 'branch', '--show-current'),
       flowGit(root, 'rev-parse', 'HEAD'),
@@ -101,8 +114,7 @@ export function createFlowObserver(service, options = {}) {
       await observeRemote(flow, number, workspace?.branch, { refresh, backgroundRemote });
       Object.assign(result, currentIssueObservation(flow.issueId, number, remote.get(flow.issueId)));
     }
-    if (pendingStatus) pendingStatus.push(status);
-    else await status;
+    if (!pendingCheckout) await observation.finish(result);
     return result;
   }
   function observeRemote(flow, number, branch, { refresh, backgroundRemote }) {
@@ -161,7 +173,7 @@ export function createFlowObserver(service, options = {}) {
       });
     return cache.promise;
   }
-  return { observe };
+  return { observe, beginCheckout };
 }
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };

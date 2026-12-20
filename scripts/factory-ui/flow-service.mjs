@@ -716,6 +716,14 @@ export function readInitialIssueView(service, id) {
   return { initial: true, issue: summary, flow: flowPreview(flow) };
 }
 
+function previewWorkChildren(issue, flow, issues) {
+  if (!issue.issue_group || sequentialMaster(issue) || stackedMaster(issue)) return;
+  return orderedMasterChildren(issue, flow).map((child) => {
+    const { id, title, issueNumber } = issues.find((entry) => entry.id === child.id) ?? child;
+    return { id, title, issueNumber };
+  });
+}
+
 function previewEditable(issue, flow) {
   return !issue.closed && issue.state !== 'needs-approval' && !flow.request && !flow.bossBatch && !mergedDelivery(flow);
 }
@@ -737,6 +745,12 @@ function flowPreview(flow, editable = false) {
       suggested,
       iterations,
       readOnly,
+      ...(editable &&
+        !readOnly &&
+        kind !== 'request' && {
+          prompt: block.prompt || undefined,
+          skill: block.skill,
+        }),
       attempts: attempt
         ? [
             {
@@ -975,6 +989,9 @@ class IssueFlows {
     resolveFolder
   ) {
     const flow = this.store.read(issue, flowTarget(this.service.root), catalog);
+    return this.prepareFlow(flow, issue, catalog, folderSettings, resolveFolder);
+  }
+  prepareFlow(flow, issue, catalog, folderSettings, resolveFolder) {
     if (mergedDelivery(flow)) return flow;
     const assignableFolders = folderSettings.filter((folder) => folder.id && !folder.duplicate);
     const fallback = assignableFolders.find(({ id }) => id === this.inboxFolder.id)?.name || this.inboxFolder.name;
@@ -1069,6 +1086,7 @@ class IssueFlows {
       this.service.issueChats?.active?.has(issue.id) ||
       Boolean(claim?.attemptId);
     const preview = flowPreview(flow, !masterId && !active && !activeBlock && previewEditable(issue, flow));
+    if (preview.editable) preview.workChildren = previewWorkChildren(issue, flow, issues);
     if (
       preview.editable &&
       preview.blocks.some((block) => ['blocked', 'failed', 'stopped'].includes(block.attempts[0]?.status))
@@ -1404,23 +1422,53 @@ class IssueFlows {
     });
   }
 
-  async view(id, { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false } = {}) {
-    const storage = await this.storageView(id, { refresh });
-    const { claims, ownership, issues, issue } = this.issueViewContext(id);
-    const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
+  prepareView(issue, requestOnly) {
+    const target = flowTarget(this.service.root);
+    const existing = issue && this.store.readExisting(issue, target);
+    const pendingCheckout = existing && this.observer.beginCheckout?.(existing);
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
     const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
     const resolveFolder = folderSnapshot.resolve;
-    const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
+    const readFlow = (entry) => {
+      const flow =
+        entry === issue ? (existing ?? newFlow(entry, target, catalog)) : this.store.read(entry, target, catalog);
+      return this.prepareFlow(flow, entry, catalog, assignableFolders, resolveFolder);
+    };
     const observedFlow = issue && readFlow(issue);
+    return {
+      catalog,
+      catalogErrors,
+      folderSnapshot,
+      folderSettings,
+      resolveFolder,
+      readFlow,
+      observedFlow,
+      pendingCheckout,
+    };
+  }
+
+  async view(id, { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false } = {}) {
+    const storage = await this.storageView(id, { refresh });
+    const { claims, ownership, issues, issue } = this.issueViewContext(id);
+    const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
+    const {
+      catalog,
+      catalogErrors,
+      folderSnapshot,
+      folderSettings,
+      resolveFolder,
+      readFlow,
+      observedFlow,
+      pendingCheckout,
+    } = this.prepareView(issue, requestOnly);
     const closureWasBusy = this.closureBusy(id);
-    const pendingStatus = [];
     const [{ records: annotations, incoming, warning: annotationsWarning }, environment, queues, settings] =
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
-        observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingStatus }),
+        observedFlow &&
+          this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingCheckout }),
         this.executionQueues(),
         this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly),
       ]);
@@ -1516,9 +1564,8 @@ class IssueFlows {
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
-    await Promise.all(pendingStatus);
     const { runId: _fixerRunId, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
-    return {
+    const result = {
       ...data,
       issue: {
         id: issue.id,
@@ -1608,6 +1655,8 @@ class IssueFlows {
       conversation: conversation.messages,
       conversationProgress: conversation.live,
     };
+    if (pendingCheckout) await pendingCheckout.finish(environment);
+    return result;
   }
   addLegacyOperation(flow, id, catalog) {
     const legacyRun = this.service.store?.runs?.findLast(

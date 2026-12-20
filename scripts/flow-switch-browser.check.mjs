@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -26,6 +27,7 @@ async function savedIssue(service, name, { count, blocked } = {}) {
     const work = flow.blocks.find((b) => b.kind === 'work');
     request.data.fields = { type: 'feature' };
     work.after = [request.id];
+    if (blocked) Object.assign(work, { prompt: 'Fixture custom prompt', skill: null, skillExplicit: true });
     if (blocked) work.attempts.push({ id: 'blocked-work', status: 'blocked', summary: 'Check failed.' });
     flow.blocks = [request, work];
   }
@@ -151,6 +153,11 @@ async function firstVisitAction(page, issue, action) {
     if (action === 'update') {
       assert.equal(await page.locator('#run-block:enabled[data-action="continue"]').innerText(), 'Retry');
       await page.locator('#block-form input[name="label"]').fill('Edited before refresh');
+      const prompt = await openPrompt(page);
+      assert.equal(await prompt.inputValue(), 'Fixture custom prompt');
+      await prompt.fill('New custom prompt');
+    } else if (issue.issueIds) {
+      await excludeChild(page, issue);
     }
     const button = page.locator(action === 'update' ? '#block-form [type=submit]' : '#run-block');
     await button.evaluate((element) => {
@@ -170,7 +177,9 @@ async function firstVisitAction(page, issue, action) {
     assert.equal(body.issueId, issue.id);
     assert.equal(body.revision, issue.revision);
     assert.equal(body.blockId, issue.blocks[1]);
-    if (action === 'update') assert.deepEqual(body.changes, { label: 'Edited before refresh' });
+    if (action === 'update')
+      assert.deepEqual(body.changes, { label: 'Edited before refresh', prompt: 'New custom prompt' });
+    if (issue.issueIds) assert.deepEqual(body.workIssueIds, [issue.issueIds[0]]);
     const data = await response.json();
     assert.equal(response.status(), 200, data.error);
     assert.ok(!data.error, data.error);
@@ -200,7 +209,7 @@ async function changeRevision(service, page, issue) {
   return { ...issue, label: flow.blocks[1].label };
 }
 
-test('Switching saved Flows opens a block inspector before live details arrive', { timeout: 40000 }, async (t) => {
+async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'flow-switch-'));
   git(root, 'init', '-q', '-b', 'dev');
   git(
@@ -218,8 +227,8 @@ test('Switching saved Flows opens a block inspector before live details arrive',
   const executions = [];
   service.flows = createIssueFlows(service, {
     executor: {
-      async run({ block }) {
-        executions.push(block.id);
+      async run({ block, attempt }) {
+        executions.push({ block: block.id, children: attempt.workIssueIds });
         return { summary: 'Fixture completed.', artifacts: {} };
       },
       close() {},
@@ -234,22 +243,33 @@ test('Switching saved Flows opens a block inspector before live details arrive',
     service.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const a = await savedIssue(service, 'alpha', { count: 2 });
-  const b = await savedIssue(service, 'beta', { count: 3 });
-  const edit = await savedIssue(service, 'edit', { blocked: true });
-  const run = await savedIssue(service, 'run');
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   browser = await chromium.launch({ channel: 'chrome' });
+  return { service, browser, server, executions };
+}
+
+async function issuePage({ browser, server }, a) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('http://127.0.0.1:' + server.address().port + '/?issue=' + a.id);
   await page.locator('#request-form').waitFor();
+  return { page, errors };
+}
+
+test('Switching saved Flows opens a block inspector before live details arrive', { timeout: 40000 }, async (t) => {
+  const app = await fixture(t);
+  const { service, executions } = app;
+  const a = await savedIssue(service, 'alpha', { count: 2 });
+  const b = await savedIssue(service, 'beta', { count: 3 });
+  const edit = await savedIssue(service, 'edit', { blocked: true });
+  const run = await savedIssue(service, 'run');
+  const { page, errors } = await issuePage(app, a);
   const samples = [await sample(page, b, true)];
   for (const issue of [a, b, a, b, a, b]) samples.push(await sample(page, issue));
-  t.diagnostic(JSON.stringify({ chrome: browser.version(), samples }));
+  t.diagnostic(JSON.stringify({ chrome: app.browser.version(), samples }));
   await sample(page, await changeRevision(service, page, a));
   await openFlow(page, b);
   const release = await holdSelection(page, a);
@@ -261,9 +281,102 @@ test('Switching saved Flows opens a block inspector before live details arrive',
   assert.equal(await otherBlock.getAttribute('aria-pressed'), 'true');
   const saveTiming = await firstVisitAction(page, edit, 'update');
   assert.equal(service.flows.read(service.flows.selected(edit.id)).blocks[1].label, 'Edited before refresh');
+  assert.equal(service.flows.read(service.flows.selected(edit.id)).blocks[1].prompt, 'New custom prompt');
   const runTiming = await firstVisitAction(page, run, 'start');
   t.diagnostic(JSON.stringify({ saveTiming, runTiming }));
   await service.flows.active.get(run.id)?.task;
-  assert.deepEqual(executions, [run.blocks[1]]);
+  assert.deepEqual(
+    executions.map((x) => x.block),
+    [run.blocks[1]]
+  );
   assert.deepEqual(errors, []);
 });
+
+async function openPrompt(page, skill) {
+  await page.locator('#block-form details.system-prompt summary').click();
+  const mode = page.locator('#block-form select[name=prompt-mode]');
+  if (skill) {
+    assert.equal(await mode.inputValue(), 'skill');
+    assert.equal(await page.locator('#block-form select[name=skill]').inputValue(), skill);
+    await mode.selectOption('text');
+  }
+  return page.locator('#block-form textarea[name=prompt]');
+}
+
+async function masterIssue(flows) {
+  const folder = 'Work scope';
+  await flows.action({ action: 'create-folder', name: folder });
+  const issueIds = [];
+  for (const description of ['Update documentation', 'Check browser rendering']) {
+    const { issue } = await flows.action({
+      action: 'capture',
+      description,
+      folder,
+      storageProfile: 'files',
+      requestId: randomUUID(),
+    });
+    issueIds.push(issue.id);
+  }
+  const preview = await flows.action({ action: 'folder-group-preview', folder, issueIds });
+  const { issue, flow } = await flows.action({
+    action: 'folder-group-create',
+    previewId: preview.id,
+    wording: preview.wording,
+    requestId: randomUUID(),
+  });
+  const work = flow.blocks.find((block) => block.kind === 'work');
+  return {
+    id: issue.id,
+    revision: flow.revision,
+    issueIds,
+    blocks: ['request', work.id],
+    skill: work.skill,
+    prompt: work.prompt,
+  };
+}
+
+async function excludeChild(page, issue) {
+  const children = page.locator('#inspector-body [data-work-child]');
+  assert.equal(await children.count(), 2);
+  const excluded = page.locator('[data-work-child="' + issue.issueIds[1] + '"]');
+  await excluded.uncheck();
+  assert.equal(await excluded.isChecked(), false);
+  return excluded;
+}
+
+test(
+  'A first visit keeps the prompt and selected sub-issues across refresh and starts only checked Work',
+  { timeout: 30000 },
+  async (t) => {
+    const app = await fixture(t);
+    const a = await savedIssue(app.service, 'home');
+    const master = await masterIssue(app.service.flows);
+    const { page, errors } = await issuePage(app, a);
+    const release = await holdSelection(page, master);
+    await page.locator('#graph [data-block="' + master.blocks[1] + '"]').click();
+    const excluded = await excludeChild(page, master);
+    const remaining = page.locator('[data-work-child="' + master.issueIds[0] + '"]');
+    await remaining.uncheck();
+    await page.locator('#run-block').click();
+    await page.getByText('Select at least one sub-issue to work on.', { exact: true }).waitFor();
+    assert.deepEqual(app.executions, []);
+    await remaining.check();
+    assert.ok(master.skill);
+    const field = await openPrompt(page, master.skill);
+    assert.equal(await field.inputValue(), master.prompt || '');
+    await field.fill('Prompt draft');
+    await release();
+    await page.locator('#graph[data-issue="' + master.id + '"]').waitFor();
+    assert.equal(await excluded.isChecked(), false);
+    assert.ok(await field.evaluate((input) => document.activeElement === input));
+    await page.keyboard.type(' continued');
+    assert.equal(await field.inputValue(), 'Prompt draft continued');
+    assert.deepEqual(errors, []);
+    await page.close();
+    const fresh = await issuePage(app, a);
+    await firstVisitAction(fresh.page, master, 'start');
+    await app.service.flows.active.get(master.id)?.task;
+    assert.deepEqual(app.executions, [{ block: master.blocks[1], children: [master.issueIds[0]] }]);
+    assert.deepEqual(fresh.errors, []);
+  }
+);
