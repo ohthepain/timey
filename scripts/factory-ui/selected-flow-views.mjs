@@ -80,6 +80,31 @@ async function selected(service, entries, id, before, load) {
 export function selectedFlowViews(service) {
   let entries = new Map();
   let project;
+  let listed;
+
+  function listedIssue(id, snapshot) {
+    const index = listed?.inputs.index;
+    return index?.snapshot === snapshot && index.ids.has(id);
+  }
+  function selectionInputs(id, snapshot) {
+    // An open list can outlive the current project settings. Its projection
+    // is safe only while the inspector is waiting for its live checkout.
+    return listedIssue(id, snapshot) && useListedInputs(id) ? listed.inputs : inputs();
+  }
+  function useListedInputs(id) {
+    return (
+      listed.key === selectionKey(null) &&
+      listed.until > performance.now() &&
+      service.flows.observer.needsCheckout?.(id)
+    );
+  }
+  async function readIndex(id, options) {
+    const displayInputs = inputs();
+    const result = await service.flows.view(id, { ...options, displayInputs });
+    if (project?.inputs === displayInputs) listed = { ...project, until: performance.now() + 60000 };
+    return result;
+  }
+
   function inputs() {
     const key = selectionKey(null);
     if (!project || project.key !== key || project.expires <= performance.now())
@@ -89,6 +114,7 @@ export function selectedFlowViews(service) {
 
   function invalidate(id) {
     if (!id) {
+      listed = undefined;
       project = undefined;
       service.flows?.observer?.invalidateDisplay?.();
     }
@@ -99,7 +125,7 @@ export function selectedFlowViews(service) {
   function read(id, options, response) {
     if (options.refresh) invalidate();
     const load = () => service.flows.view(id, options);
-    if (indexRead(id, options)) return service.flows.view(id, { ...options, displayInputs: inputs() });
+    if (indexRead(id, options)) return readIndex(id, options);
     if (!eligible(id, options)) return load();
     return readSelection(id, options, response);
   }
@@ -110,7 +136,7 @@ export function selectedFlowViews(service) {
       return service.flows.view(id, options);
     }
     const result = await selected(service, entries, id, before, () =>
-      service.flows.view(id, { ...options, displayInputs: inputs() })
+      service.flows.view(id, { ...options, displayInputs: selectionInputs(id, before.snapshot) })
     );
     // Installing recursive checkout watchers can block the first response on network storage.
     if (result.flow) {

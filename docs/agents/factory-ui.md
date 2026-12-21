@@ -158,7 +158,9 @@ Drafts and selections survive the refresh. Save and Run still check the saved
 revision. Publish and Merge wait for full details. When you return to an unchanged issue within
 a minute, Factory can reopen its full inspector while checking for updates.
 Hosted Factory shares project settings and block definitions between the issue
-list and the inspector for up to ten seconds. On first selection, the saved
+list and the inspector for up to ten seconds. While checking Git, the inspector
+can use the same operator’s unchanged issue list for up to one minute. It
+rechecks expired settings as soon as Git responds. On first selection, the saved
 Flow opens while **Checking Git…** appears. Editing and running Work are
 available during this check. Publish, Merge and starting branch changes wait
 for the Git result, as does the Close preview for grouped issues. Queue and

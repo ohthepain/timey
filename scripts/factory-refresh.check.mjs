@@ -247,7 +247,11 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
   await read('');
   const queues = t.mock.method(service.flows, 'executionQueues');
   const annotations = t.mock.method(service.flows, 'visibleAnnotations');
+  const branches = t.mock.method(service.flows, 'codeBranches');
+  const elapsed = performance.now() + 11000;
+  const idle = t.mock.method(performance, 'now', () => elapsed);
   const initial = await read(selected);
+  assert.equal(branches.mock.callCount(), 0);
   assert.equal(queues.mock.callCount(), 0);
   assert.equal(annotations.mock.callCount(), 0);
   assert.equal(initial.environment.checkoutPending, true);
@@ -262,6 +266,8 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
     await new Promise((resolve) => setTimeout(resolve, 30));
     complete = await read(compact);
   }
+  idle.mock.restore();
+  assert.equal(branches.mock.callCount(), 1);
   assert.ok(complete.environment.head);
   assert.ok(queues.mock.callCount() > 0 && annotations.mock.callCount() > 0);
   await read('view=sidebar');
@@ -279,7 +285,7 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
   await read(selected + '&refresh=true');
   assert.equal(view.mock.callCount(), 2);
   await read(selected);
-  const later = performance.now() + 11000;
+  const later = elapsed + 11000;
   const clock = t.mock.method(performance, 'now', () => later);
   const previous = view.mock.callCount();
   await read(selected);

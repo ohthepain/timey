@@ -109,7 +109,11 @@ function checkoutDisplays(service, observe) {
     schedule(flow, { key, value, expires: Infinity });
     return { ...value };
   }
-  return { display, invalidateDisplay };
+  function needsCheckout(id) {
+    const entry = entries.get(id);
+    return !entry || entry.expires <= performance.now() || entry.value.checkoutPending;
+  }
+  return { display, invalidateDisplay, needsCheckout };
 }
 
 export function createFlowObserver(service, options = {}) {
