@@ -43,8 +43,8 @@ function useFrameState(version: DesignVersion, report: ReportError, conversation
     function processFrame(event: MessageEvent) {
       if (event.data.type === 'design-preview-error') return report(version.id, String(event.data.diagnostic));
       if (event.data.type !== 'design-preview-state') return;
-      const { records, heading, bpm, effects, page } = event.data;
-      localStorage.setItem(key, JSON.stringify({ records, heading, bpm, effects, page }));
+      const { records, heading, bpm, effects, page, transport } = event.data;
+      localStorage.setItem(key, JSON.stringify({ records, heading, bpm, effects, page, transport }));
     }
     window.addEventListener('message', remember);
     return () => window.removeEventListener('message', remember);
@@ -162,12 +162,12 @@ export function DesignReview({
             act={act}
             revision={revision}
           />
-          <button onClick={() => void act('stop-all')}>Stop all prototypes</button>
           <p role="status">
             {latest.instructions} · {latest.status}
           </p>
         </>
       )}
+      <button onClick={() => void act('stop-all')}>Stop all prototypes</button>
       {open && (
         <Comparison
           conversation={conversation}

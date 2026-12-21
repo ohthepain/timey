@@ -96,3 +96,76 @@ test('component uses disposable state and simulated services across immutable ve
   assert.equal(await readFile(path.join(options.workspaceDir, 'index.html'), 'utf8'), first.html);
   await assert.rejects(buildDesignPreview(options), { code: 'EEXIST' });
 });
+
+test('visible captured transport buttons preserve and simulate playback and recording', async (t) => {
+  const projectRoot = process.cwd();
+  const parent = path.join(projectRoot, '.issues/evidence');
+  await mkdir(parent, { recursive: true });
+  const workspace = await mkdtemp(path.join(parent, 'captured-transport-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const builder = createRequire(require.resolve('vite/package.json'))('esbuild');
+  const bundle = await builder.build({
+    entryPoints: ['src/components/screenCapture.ts'],
+    globalName: 'screenFixture',
+    bundle: true,
+    write: false,
+    format: 'iife',
+    define: { 'import.meta.env.VITE_FACTORY_REVISION': JSON.stringify(revision) },
+  });
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://transport.example.test/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<div class="transport-controls"><button>Stop</button><button>Record</button><input style="margin-left:1rem" value="private"></div>',
+    })
+  );
+  await page.goto('https://transport.example.test/');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const capture = await page.evaluate(() => window.screenFixture.captureScreen());
+  assert.deepEqual(
+    capture.elements.filter((el) => el.role === 'button').map((el) => el.label),
+    ['Stop', 'Record']
+  );
+  assert.equal(JSON.stringify(capture).includes('private"'), false);
+  const result = await buildDesignPreview({
+    projectRoot,
+    workspaceDir: path.join(workspace, 'version'),
+    revision,
+    capture,
+  });
+  assert.equal(result.fidelity, 'Captured component state');
+  assert.deepEqual(result.simulated, ['playback', 'recording']);
+  await page.evaluate((html) => {
+    const frame = document.createElement('iframe');
+    frame.sandbox = 'allow-scripts';
+    frame.srcdoc = html;
+    document.body.append(frame);
+    window.addEventListener('message', (e) => {
+      if (e.data.type === 'design-preview-state') window.savedPreview = e.data;
+    });
+  }, result.html);
+  const frame = page.frameLocator('iframe');
+  const button = (name) => frame.getByRole('button', { name, exact: true });
+  await button('Stop').click();
+  await button('Record').click();
+  await page.waitForFunction(() => window.savedPreview?.transport === 'recording');
+  assert.equal(await page.getByRole('button', { name: 'Record', exact: true }).count(), 1);
+  await button('Play').waitFor();
+  await page.evaluate((html) => {
+    document.querySelector('iframe').srcdoc = html;
+  }, result.html);
+  await button('Record').waitFor();
+  await page.evaluate(() => {
+    document
+      .querySelector('iframe')
+      .contentWindow.postMessage({ type: 'design-preview-restore', state: window.savedPreview }, '*');
+  });
+  await button('Play').waitFor();
+  await button('Stop').click();
+  await button('Play').click();
+  await button('Record').waitFor();
+  await page.waitForFunction(() => window.savedPreview?.transport === 'playing');
+});

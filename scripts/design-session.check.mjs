@@ -147,3 +147,64 @@ test('queued prototypes keep their submitted screen across navigation and cancel
   assert.equal(app.view(original).selected.design.versions[0].source.page, '/first');
   assert.equal(app.view(other).selected.design.versions[0].status, 'suspended');
 });
+
+test('stop all suspends sibling conversations and retains provider replies arriving after the stop', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'design-stop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const arrived = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const builds = [];
+  const app = new ProjectDiscuss(
+    { root, ownServer() {} },
+    {
+      modelSettings: () => ({ defaults: { model: 'a', effort: 'high' }, models: [{ id: 'a' }], efforts: ['high'] }),
+      createProvider: () => ({
+        async turn() {
+          arrived.resolve();
+          return reply.promise;
+        },
+      }),
+      async buildDesignPreview({ design }) {
+        builds.push(design.title);
+        return { html: '<main>Ready</main>', diagnostics: [] };
+      },
+    }
+  );
+  const first = app.create({ requestId: 'original' }, {}).selected.id;
+  const second = app.create({ requestId: 'sibling' }, {}).selected.id;
+  const ownership = { kind: 'issue', issueId: 'unrelated' };
+  const foreign = app.create({ requestId: 'unrelated' }, { ownership }).selected.id;
+  const source = { page: '/', revision: 'current' };
+  const command = (id, fields, context) => app.action({ action: 'design', conversationId: id, ...fields }, context);
+  const create = { command: 'create', clientId: 'one', design: { title: 'Fixture' }, source };
+  await command(first, create);
+  await app.designs.queue;
+  await command(second, create);
+  await app.designs.queue;
+  const versions = (id) => app.read(id).design.versions;
+  assert.equal(versions(first)[0].status, 'suspended');
+  await command(first, { command: 'review', ids: [versions(first)[0].id] });
+  assert.equal(versions(second)[0].status, 'suspended');
+  await command(foreign, create, { ownership });
+  await app.designs.queue;
+  await app.action({ action: 'mode', conversationId: second, mode: 'Design' });
+  await app.action({ action: 'send', conversationId: second, text: 'Change the screen', clientId: 'pending', source });
+  await arrived.promise;
+  await command(first, { command: 'stop-all' });
+  reply.resolve({ text: 'Created version', design: { title: 'Late design' } });
+  const deadline = Date.now() + 5000;
+  while (app.read(second).activeMessageId && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  await app.designs.queue;
+  assert.deepEqual(
+    versions(first).map((v) => v.status),
+    ['suspended']
+  );
+  assert.deepEqual(
+    versions(second).map((v) => v.status),
+    ['suspended', 'suspended']
+  );
+  assert.equal(versions(second)[1].design.title, 'Late design');
+  assert.equal(versions(foreign)[0].status, 'running');
+  assert.deepEqual(builds, ['Fixture', 'Fixture', 'Fixture']);
+});

@@ -2,6 +2,7 @@ import { DesignSessions } from '../design-session.mjs';
 import { modelAgent } from './agent-models.mjs';
 import {
   currentOperatorConnection,
+  openAiOperator,
   legacyRemoteConnection,
   requireConnectionOwner,
   requireSavedOperatorConnection,
@@ -60,17 +61,50 @@ function conversationSummary({ id, title, status, updatedAt, design }) {
   return { id, title, status, updatedAt, ...(ready && { readyDesign: { id: ready.id, page: ready.source.page } }) };
 }
 
+function designAccess(session, operator) {
+  if ([session.noteContext, session.fixerAssignmentId].some(Boolean)) return false;
+  if (!operator || !session.executionConnection) return true;
+  return session.executionConnection.operatorId === operator.operatorId;
+}
 function forkOrigin(history, ids = []) {
   const [selected] = ids;
   if (selected && !history.versions.some((v) => v.id === selected)) throw Error('Choose a saved origin version.');
   return selected || null;
 }
+function designFork(session, input) {
+  const history = copy(session.design ?? { versions: [] });
+  const versionId = forkOrigin(history, input.ids);
+  const version = history.versions.find((entry) => entry.id === versionId);
+  const source = version?.source ?? input.source;
+  const origin = { conversationId: session.id, versionId, source };
+  return {
+    mode: 'Design',
+    title: 'Design from ' + session.title,
+    design: { ...history, origin },
+    messages: session.messages
+      .filter((entry) => entry.text)
+      .map(({ role, text, id, createdAt, identity, settings }) => ({
+        id,
+        role,
+        text,
+        createdAt,
+        identity,
+        settings,
+        status: 'historical',
+        imported: true,
+        attachments: [],
+        events: [],
+      })),
+  };
+}
 function designSubmission(session, input) {
   if (session.mode !== 'Design' || !input.source) return {};
   const { ids = [] } = input;
   const { versions = [] } = session.design ?? {};
-  const designContext = versions
-    .filter((v) => ids.includes(v.id))
+  const byId = new Map(versions.map((v) => [v.id, v]));
+  const designContext = ids
+    .map((id) => byId.get(id))
+    .filter(Boolean)
     .map(({ id, instructions, design }) => ({ id, instructions, design }));
   return { source: input.source, ids, designContext };
 }
@@ -392,7 +426,11 @@ export class ProjectDiscuss {
     this.options = options;
     this.nightPlanner = new NightRunPlanner(() => options.flows());
     this.directory = join(service.root, '.issues/factory-ui/project-discuss');
-    this.designs = new DesignSessions(this, options.buildDesignPreview);
+    this.designs = new DesignSessions(
+      this,
+      (id) => this.designConversations(this.read(id)),
+      options.buildDesignPreview
+    );
     this.active = new Map();
     this.providers = new Map();
     this.closed = false;
@@ -801,20 +839,20 @@ export class ProjectDiscuss {
   createDesign(id, input) {
     this.designs.create(id, input);
   }
+  designConversations(session) {
+    const operator = openAiOperator.getStore();
+    return this.records().filter(
+      (candidate) => discussionOwnerMatches(candidate, session.ownership) && designAccess(candidate, operator)
+    );
+  }
   designAction(session, input, context) {
     if (!['duplicate', 'branch'].includes(input.command)) {
       this.designs.action(session.id, input);
       return this.view(session.id, context.ownership);
     }
+    const initial = designFork(session, input);
     const fork = this.create({ requestId: checkedId(input.clientId), settings: session.settings }, context).selected;
-    if (!fork.design)
-      this.change(fork.id, (saved) => {
-        const history = copy(session.design || { versions: [] });
-        const selected = forkOrigin(history, input.ids);
-        saved.mode = 'Design';
-        saved.title = 'Design from ' + session.title;
-        saved.design = { ...history, origin: { conversationId: session.id, versionId: selected } };
-      });
+    if (!fork.design) this.change(fork.id, (saved) => Object.assign(saved, initial));
     return this.view(fork.id, context.ownership);
   }
   async openExtension(input, resultView) {

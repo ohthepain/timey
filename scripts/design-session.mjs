@@ -21,6 +21,7 @@ function reviewable(entry) {
 }
 
 function setReviewed(history, ids) {
+  history.reviewed = ids;
   for (const entry of history.versions.filter(reviewable)) {
     const selected = ids.includes(entry.id);
     Object.assign(
@@ -102,14 +103,14 @@ function newVersion(history, input) {
 }
 
 function suspensionTargets(history, command, ids) {
-  if (command === 'stop-all') return history.versions;
   if (!['discard', 'cancel'].includes(command)) throw Error('Unknown prototype command.');
   return ids.map((id) => version(history, id));
 }
 export class DesignSessions {
-  constructor(discuss, build = buildDesignPreview) {
+  constructor(discuss, conversations, build = buildDesignPreview) {
     this.discuss = discuss;
     this.build = build;
+    this.conversations = conversations;
     this.queue = Promise.resolve();
     this.pending = new Set();
   }
@@ -128,6 +129,10 @@ export class DesignSessions {
       if (!history.versions.some((item) => item.clientId === input.clientId)) entry = newVersion(history, input);
     });
     if (!entry) return;
+    if (this.discuss.read(id).design.stoppedRequests?.includes(input.clientId)) {
+      this.change(id, (history) => this.suspend(id, version(history, entry.id), 'cancel'));
+      return;
+    }
     this.pending.add(id + '/' + entry.id);
     this.queue = this.queue
       .then(() => this.generate(id, entry))
@@ -150,18 +155,24 @@ export class DesignSessions {
       this.update(id, entry, { status: 'generating', progress: attempt, diagnostics });
       try {
         const result = await this.buildVersion(id, entry, attempt, onProgress);
-        this.update(id, entry, {
-          ...result,
-          diagnostics: diagnostics.concat(result.diagnostics),
-          status: 'running',
-          progress: 'Ready',
-        });
+        this.finished(id, entry, result, diagnostics);
         return;
       } catch (error) {
         diagnostics.push(diagnostic(error.message));
       }
     }
     this.update(id, entry, { status: 'failed', progress: 'Repair failed', diagnostics });
+  }
+
+  finished(id, entry, result, diagnostics) {
+    if (!this.pending.has(id + '/' + entry.id)) return;
+    this.suspendInactive(id);
+    this.update(id, entry, {
+      ...result,
+      diagnostics: diagnostics.concat(result.diagnostics),
+      status: 'running',
+      progress: 'Ready',
+    });
   }
 
   async buildVersion(id, entry, attempt, onProgress) {
@@ -192,15 +203,46 @@ export class DesignSessions {
       this.create(id, { ...input, command: 'runtime-repair', clientId: failed.id + '-repair' });
   }
 
+  suspendInactive(id) {
+    const siblings = this.conversations(id);
+    for (const session of siblings) {
+      if (!session.design) continue;
+      this.change(session.id, (history) => setReviewed(history, history.reviewed || []));
+    }
+  }
+
+  stopAll(id) {
+    const sessions = this.conversations(id);
+    for (const session of sessions) {
+      const requests = [...session.queue.map((message) => message.id), session.activeMessageId].filter(Boolean);
+      if (!session.design && !requests.length) continue;
+      this.change(session.id, (history) => {
+        history.stoppedRequests = [...new Set([...(history.stoppedRequests || []), ...requests])];
+        history.reviewed = [];
+        history.versions.forEach((item) => this.suspend(session.id, item, 'cancel'));
+      });
+    }
+  }
+
   action(id, input) {
-    if (input.command === 'runtime-error') return this.runtimeError(id, input);
+    const commands = new Map([
+      ['stop-all', () => this.stopAll(id)],
+      ['review', () => this.review(id, input.ids)],
+      ['runtime-error', () => this.runtimeError(id, input)],
+    ]);
+    const command = commands.get(input.command);
+    if (command) return command();
     if (['retry', 'create', 'update'].includes(input.command)) return this.create(id, input);
     const ids = input.ids || [];
     this.change(id, (history) => {
-      if (input.command === 'review') return setReviewed(history, ids);
       const targets = suspensionTargets(history, input.command, ids);
       for (const item of targets) this.suspend(id, item, input.command);
     });
+  }
+
+  review(id, ids = []) {
+    this.change(id, (history) => setReviewed(history, ids));
+    this.suspendInactive(id);
   }
 
   suspend(id, item, command) {

@@ -6,8 +6,32 @@ import { fileURLToPath } from 'node:url';
 
 const factory = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(import.meta.url);
-const component = 'src/components/TempoInput.tsx';
-const tempoBlob = '170c339a942f86781f88f0b4df6733af7cd745cd';
+const tempo = {
+  name: 'TempoInput',
+  blob: '170c339a942f86781f88f0b4df6733af7cd745cd',
+  service: /^~\/lib\/TempoService$/,
+  source: ({ bpm }) =>
+    `const service={bpm:${bpm},setTempo(value){this.bpm=value;document.dispatchEvent(new CustomEvent('preview-tempo',{detail:value}))}}; export const TempoService={getInstance:()=>service};`,
+  render: () => 'root.render(React.createElement(TempoInput));',
+};
+const transport = {
+  name: 'TransportPrimaryButtons',
+  blob: '6b83817221d8c62464b7e306047504392ebea9ae',
+  service: /^~\/lib\/transportRecording$/,
+  source: () => "export function stopTransport(){document.dispatchEvent(new Event('preview-stop'));}",
+  render: ({ mode }) => `
+    function render(mode) {
+      root.render(React.createElement(TransportPrimaryButtons, {isRunning:mode!=='idle',isRecording:mode==='recording', devMode:false, onPlay:()=>change('playing'), onRecord:()=>change('recording')}));
+    }
+    function change(mode) {
+      render(mode);
+      document.dispatchEvent(new CustomEvent('preview-transport',{detail:mode}));
+    }
+    document.addEventListener('preview-stop',()=>change('idle'));
+    document.addEventListener('preview-restore-transport',event=>render(event.detail));
+    render(${JSON.stringify(mode)});
+  `,
+};
 const kinds = new Set(['write', 'delete', 'email', 'payment', 'navigate']);
 const escape = (value) =>
   String(value).replace(
@@ -16,38 +40,40 @@ const escape = (value) =>
   );
 const json = (value) => JSON.stringify(value).replaceAll('<', '\\u003c');
 
-async function bundleTempo(projectRoot, revision, workspaceDir, bpm) {
+async function bundleComponent(projectRoot, revision, workspaceDir, state) {
+  const adapter = state.adapter;
   if (!/^[a-f0-9]{7,64}$/.test(revision)) throw new Error('Project revision unavailable');
-  const ref = revision + ':' + component;
+  const ref = revision + ':src/components/' + adapter.name + '.tsx';
   const git = (...args) =>
     execFileSync('git', ['-C', projectRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   // Only audited component code may execute. It receives a memory-only service.
-  if (git('rev-parse', ref).trim() !== tempoBlob) throw new Error('No isolated adapter for this component revision');
+  if (git('rev-parse', ref).trim() !== adapter.blob) throw new Error('No isolated adapter for this component revision');
   const source = git('show', ref);
-  await writeFile(path.join(workspaceDir, 'TempoInput.tsx'), source);
+  await writeFile(path.join(workspaceDir, adapter.name + '.tsx'), source);
   const builder = createRequire(require.resolve('vite/package.json'))('esbuild');
   const result = await builder.build({
     stdin: {
-      contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {TempoInput} from 'preview:tempo'; createRoot(document.getElementById('component')).render(React.createElement(TempoInput));`,
+      contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {${adapter.name}} from 'preview:component'; const root=createRoot(document.getElementById('component')); ${adapter.render(state)}`,
       resolveDir: factory,
     },
     plugins: [
       {
         name: 'preview-component',
         setup(build) {
-          build.onResolve({ filter: /^preview:tempo$/ }, () => ({ path: 'tempo', namespace: 'preview' }));
+          build.onResolve({ filter: /^preview:component$/ }, () => ({ path: 'component', namespace: 'preview' }));
           build.onLoad({ filter: /.*/, namespace: 'preview' }, () => ({
             contents: source,
             loader: 'tsx',
             resolveDir: factory,
           }));
-          build.onResolve({ filter: /^~\/lib\/TempoService$/ }, () => ({ path: 'service', namespace: 'simulation' }));
+          build.onResolve({ filter: adapter.service }, () => ({ path: 'service', namespace: 'simulation' }));
           build.onLoad({ filter: /.*/, namespace: 'simulation' }, () => ({
-            contents: `const service={bpm:${bpm},setTempo(value){this.bpm=value;document.dispatchEvent(new CustomEvent('preview-tempo',{detail:value}))}}; export const TempoService={getInstance:()=>service};`,
+            contents: adapter.source(state),
           }));
         },
       },
     ],
+    jsx: 'automatic',
     bundle: true,
     write: false,
     minify: true,
@@ -70,12 +96,17 @@ function runWorkflow(state) {
         heading: heading.textContent,
         bpm: state.bpm,
         page: state.page,
+        transport: state.transport,
       },
       '*'
     );
   }
   document.addEventListener('preview-tempo', (event) => {
     state.bpm = event.detail;
+    save();
+  });
+  document.addEventListener('preview-transport', (event) => {
+    state.transport = event.detail;
     save();
   });
   function restoreTempo(bpm) {
@@ -98,6 +129,9 @@ function runWorkflow(state) {
     heading.textContent = saved.heading;
     if (saved.page) navigate(saved.page);
     restoreTempo(saved.bpm);
+    if (saved.transport)
+      document.dispatchEvent(new CustomEvent('preview-restore-transport', { detail: saved.transport }));
+    state.transport = saved.transport;
     draw();
   }
   function navigate(page) {
@@ -181,10 +215,33 @@ function documentFor({ design, image, records, actions, script, interactive }) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body><h1>${documentTitle(design)}</h1><div class="sections">${sectionsHtml(design.sections)}</div>${image ? '<img alt="Submitted screen" src="' + image + '">' : ''}<main id="component"></main><ul id="records"></ul><section id="actions">${buttons}</section><output role="status"></output><ol id="effects" aria-label="Simulated external actions"></ol>${interactive ? '<script>(' + runWorkflow.toString() + ')(' + json({ records, actions, effects: [], next: Date.now() }) + ');</script>' : ''}${scriptTag(script)}</body></html>`;
 }
 
+const transportModes = new Map([
+  ['Play Record', 'idle'],
+  ['Record Stop', 'playing'],
+  ['Play Stop', 'recording'],
+]);
+function transportControl({ role, component, label }) {
+  return (
+    role === 'button' &&
+    /^Transport(?:Controls|PrimaryButtons)?$/.test(component) &&
+    /^(?:Play|Stop|Record)$/.test(label)
+  );
+}
 function componentState({ elements = [], bpm } = {}) {
+  const labels = elements
+    .filter(transportControl)
+    .map((element) => element.label)
+    .sort()
+    .join(' ');
+  const mode = transportModes.get(labels);
+  if (mode) return { adapter: transport, applicable: true, captured: true, mode };
+  return tempoState(elements, bpm);
+}
+function tempoState(elements, bpm) {
   const hasTempo = elements.some((element) => /tempo/i.test(element.component + ' ' + element.label));
   const knownTempo = Number.isFinite(bpm);
   return {
+    adapter: tempo,
     applicable: hasTempo || elements.length === 0,
     captured: hasTempo && knownTempo,
     bpm: knownTempo ? bpm : 120,
@@ -194,8 +251,12 @@ async function isolatedComponent(options, state) {
   const { projectRoot, revision, workspaceDir, onProgress, diagnostics } = options;
   onProgress('Building isolated component');
   try {
-    const script = await bundleTempo(projectRoot, revision, workspaceDir, state.bpm);
-    return { script, fidelity: state.captured ? 'Captured component state' : 'Component with sample data' };
+    const script = await bundleComponent(projectRoot, revision, workspaceDir, state);
+    return {
+      script,
+      services: state.adapter === transport ? ['playback', 'recording'] : ['tempo'],
+      fidelity: state.captured ? 'Captured component state' : 'Component with sample data',
+    };
   } catch (error) {
     diagnostics.push(error.message.split('\n')[0]);
     onProgress('Repairing with an isolated approximation');
@@ -243,7 +304,11 @@ export async function buildDesignPreview({
   const diagnostics = repair ? ['Rebuilt without the component that reported a runtime error.'] : [];
   const image = safeImage(capture?.image);
   const actions = supportedActions(design.actions);
-  const { fidelity, script } = await choosePreview({
+  const {
+    fidelity,
+    script,
+    services = [],
+  } = await choosePreview({
     projectRoot,
     revision,
     workspaceDir,
@@ -256,7 +321,7 @@ export async function buildDesignPreview({
   });
   const interactive = fidelity !== 'Visual mockup';
   const html = documentFor({ design, image, records, actions, script, interactive });
-  const simulated = interactive ? [...new Set(actions.map((action) => action.kind))] : [];
+  const simulated = interactive ? [...new Set([...services, ...actions.map((action) => action.kind)])] : [];
   const missing = limitations(image, interactive);
   const result = { html, fidelity, simulated, missing, diagnostics };
   await writeFile(path.join(workspaceDir, 'index.html'), html);
