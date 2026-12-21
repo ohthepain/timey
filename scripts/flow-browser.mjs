@@ -248,6 +248,8 @@ const assets = [
   'hotkeys-ui.js',
   'investigation-followups-ui.js',
   'project-publish-ui.js',
+  'app-chat-connection.js',
+  'chat-bridge-ui.js',
   'project-home-ui.js',
   'closure-review-ui.js',
   'closure-review.css',

@@ -963,6 +963,16 @@ attachment snapshots and explicit Stop/Resume/Retry/Steer. It never enters the i
 scheduler. `project-discuss-provider.mjs` connects those conversations to native
 Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
+`app-chat-connection.js` connects an operator-selected Timey tab to a Project
+Chat. `chat-bridge-ui.js` forwards its conversation operations to the existing
+Project Discuss API. Timey mounts `TimeyProjectChat` in the app shell and keeps
+window placement on the device. `screenCapture.ts` builds the sanitized viewport image and component metadata.
+`ScreenComposer.tsx` holds previews and numbered references locally until submission. See [Connect Project Chat to
+Timey](../plans/project-discuss.md#connect-project-chat-to-timey) for setup.
+Connected Design turns return a declarative preview through Project Discuss.
+`scripts/design-session.mjs` retains version history and queues builds.
+`scripts/design-preview.mjs` renders the isolated component or a labelled fallback.
+`DesignReview.tsx` opens each result in a sandboxed frame.
 For hosted Project Chat with a remote API key, a failed resume can start a
 replacement Codex thread only when Codex reports the exact thread missing
 and a separate read confirms it is unavailable. Factory retains the original

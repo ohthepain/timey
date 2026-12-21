@@ -197,7 +197,13 @@ The bundled `ui-design` skill applies to UI-change requests and page feedback in
 Project Discuss. Enter `/ui-design` to invoke it explicitly. It uses the existing
 chat, the configured clarification setting, and the available skills.
 
-The first offer appears in the reply. A prototype starts after the person asks
+In the connected app's Design mode, an opinion request gets a critique and a
+request for ideas gets alternatives and an offer to prototype them. A direct
+change starts a version from the submitted page and revision. Select versions
+in Project Chat to compare, refine or combine them. The preview identifies its
+fidelity, simulated actions and missing interactions.
+
+For downloadable prototypes in ordinary Project Discuss, the first offer appears in the reply. A prototype starts after the person asks
 for one or accepts the offer. Use `discuss_prototype_files` to retain each
 prototype version’s PNG screenshots and runnable HTML or ZIP in the conversation.
 The links point to Factory’s retained copies. Editing the staging files leaves
@@ -326,3 +332,41 @@ additive project `user/chat/grilling.md` and personal Markdown extensions. The
 shared selector keeps No Grilling last and offers Add skill to open the project
 extension. Block selectors use their existing Markdown Skill lists and user
 extensions; the separate block-skills JSON configuration has been removed.
+
+## Connect Project Chat to Timey
+
+Set the Factory project’s App URL to the Timey instance you want to review.
+Build Timey with `VITE_FACTORY_ORIGIN` set to that Factory origin, including the
+port for a local Factory. Set `VITE_FACTORY_ENVIRONMENT` and
+`VITE_FACTORY_REVISION` to the deployment label and the revision that produced
+that build. These values are public build metadata.
+
+In an active Project Chat, choose **Open Timey with chat**. To use a tab you
+already have open, choose **Connect Project Chat** in Timey, select the chat in
+Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
+while working. Factory checks the configured app origin and authorizes the
+connection through its operator session. Timey can recover the saved draft
+when the operator reconnects.
+
+### Share the visible page
+
+When Project Chat connects, the composer shows a local preview. Choose **Select
+components** or press **Alt+S** to freeze that moment. Click a component or drag
+across several, then adjust the highlighted selection. Choose **Mask area** and
+drag over anything else you want to hide. Expand **Shared context** to inspect
+the page, revision, scroll position and component details.
+
+Choose **Add reference** to keep the selection in the composer. An empty
+selection keeps the whole screen. Escape returns to the app. References keep
+their numbers and captured page as you navigate. Click a numbered attachment
+to remove it.
+
+**Send** shares the saved references, or the current preview when there are no
+references. **Observe screen** submits an observation with an empty composer.
+Factory receives a PNG and a JSON description for each screen. The preview
+reconstructs visible layout and recognized labels. It omits unverified text,
+media, form values, URL parameters and dynamic path values. Mark app content
+with `data-factory-sensitive` to mask the entire region. The floating chat
+window is excluded. Turn off **Screen awareness** to discard screen references
+and send ordinary chat. In a detached chat following another tab, use that
+tab’s composer to capture its page.

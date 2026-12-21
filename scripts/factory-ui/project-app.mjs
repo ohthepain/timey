@@ -171,6 +171,7 @@ export function createProjectApp(service) {
         stop();
         return view();
       },
+      connect: () => ({ url: appUrl(view().settings.url).href }),
       start,
       detect: detect,
       save: () => save(input),

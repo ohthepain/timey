@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import MidiSelector from '~/components/DeviceSelector/MidiSelector';
 import MetronomeMidiSettings from '~/components/DeviceSelector/MetronomeMidiSettings';
 import { AppHeader } from '~/components/AppHeader';
+import { TimeyProjectChat } from '~/components/TimeyProjectChat';
 import { SettingsModal } from '~/components/SettingsModal';
 import { useRestoreLastUrl } from '~/hooks/useRestoreLastUrl';
 
@@ -91,6 +92,7 @@ function TimeyApp() {
           <MidiSelector />
         </SettingsModal>
       </div>
+      <TimeyProjectChat />
     </DesignContext.Provider>
   );
 }

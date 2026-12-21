@@ -8,9 +8,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import autoprefixer from 'autoprefixer';
-import tailwindcss from 'tailwindcss';
-import { createServer } from 'vite-plus';
+import { startTimeyApp } from './timey-browser-app-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { browserCoverage } from './verify-browser-coverage.mjs';
 
@@ -87,6 +85,7 @@ async function setupAccounts(output, cleanup) {
   process.env.DATABASE_URL = db + '?schema=domain';
   for (const task of ['auth:migrate', 'domain:migrate'])
     execFileSync('pnpm', ['run', task], { cwd: root, stdio: 'pipe' });
+  return db;
 }
 
 async function signup(request, origin, username) {
@@ -147,33 +146,11 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const discovery = JSON.parse(readFileSync(discoveryPath(project), 'utf8'));
     assert.equal(discovery.port, Number(new URL(matchingOrigin).port));
 
-    await setupAccounts(output, cleanup);
+    const db = await setupAccounts(output, cleanup);
     const reservation = reservePort();
     const port = await listen(reservation);
     await new Promise((resolve) => reservation.close(resolve));
-    Object.assign(process.env, {
-      BETTER_AUTH_SECRET: 'timey-factory-browser-check-secret-without-accounts',
-      BETTER_AUTH_URL: `http://127.0.0.1:${port}`,
-      SMTP_HOST: '127.0.0.1',
-      SMTP_PORT: '1',
-      SMTP_FROM: 'fixture@example.test',
-      SMTP_SECURE: 'false',
-    });
-    delete process.env.SMTP_USER;
-    delete process.env.SMTP_PASSWORD;
-    timey = await createServer({
-      root,
-      server: {
-        host: '127.0.0.1',
-        port,
-        strictPort: true,
-        fs: { allow: [root, realpathSync(join(root, 'node_modules'))] },
-      },
-      css: {
-        postcss: { plugins: [tailwindcss({ content: [join(root, 'src/**/*.{js,jsx,ts,tsx}')] }), autoprefixer()] },
-      },
-    });
-    await timey.listen();
+    timey = await startTimeyApp(root, { db, port });
     const timeyOrigin = new URL(timey.resolvedUrls.local[0]).origin;
     coverage?.addOrigin(timeyOrigin, 'vite');
     browser = await chromium.launch({ channel: process.env.TIMEY_BROWSER_CHANNEL || 'chromium' });
@@ -190,7 +167,9 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const landing = await page.goto(timeyOrigin);
     assert.equal(landing.status(), 200, 'Timey served its landing page');
     await observer.goto(timeyOrigin);
+    const adminDiscovery = nextDiscovery(page);
     await openMenu(page);
+    assert.deepEqual(await (await adminDiscovery).json(), { url: matchingOrigin + '/' });
     await openMenu(observer);
     await factory.waitFor();
     await observedFactory.waitFor();

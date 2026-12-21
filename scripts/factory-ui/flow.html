@@ -246,6 +246,7 @@
     <script src="/skill-select.js" defer></script>
     <script src="/chat-composer-dock.js" defer></script>
     <script src="/chat-context-ui.js" defer></script>
+    <script src="/chat-bridge-ui.js" defer></script>
     <script src="/project-discuss-ui.js" defer></script>
     <script src="/boss-chat-ui.js" defer></script>
     <script src="/project-reports-ui.js" defer></script>
@@ -262,6 +263,7 @@
     <link rel="stylesheet" href="/project-telemetry.css" data-issue-secondary-style />
     <script src="/closure-review-ui.js" defer></script>
     <script src="/project-publish-ui.js" defer></script>
+    <script src="/app-chat-connection.js" defer></script>
     <script src="/project-home-ui.js" defer></script>
     <script src="/investigation-issue-ui.js" defer></script>
     <script src="/investigation-flow-controls-ui.js" defer></script>
@@ -3130,6 +3132,13 @@
             <div>
               <div class="discuss-toolbar">
                 <label
+                  ><span class="visually-hidden">Conversation mode</span
+                  ><select id="discuss-mode" aria-label="Conversation mode" hidden>
+                    <option>Chat</option>
+                    <option>Design</option>
+                    <option>Review</option>
+                  </select></label
+                ><label
                   ><span class="visually-hidden">Clarification skill</span
                   ><select id="discuss-clarification" aria-label="Clarification skill"></select></label
                 ><label
