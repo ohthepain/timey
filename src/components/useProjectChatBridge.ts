@@ -120,7 +120,7 @@ export function useProjectChatBridge(page: string) {
 export type Attachment = { id?: string; name: string; mime: string; data?: string };
 export type ChatView = {
   id?: string;
-  design?: {
+  design?: import('./DesignHandoff').Handoff & {
     origin?: { conversationId: string; versionId: string | null };
     versions: import('./DesignReview').DesignVersion[];
   };
