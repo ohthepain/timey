@@ -37,7 +37,8 @@ export function useProjectChatSources(conversation: string, page: string, id: st
       window.removeEventListener('pagehide', leave);
     };
   }, [id, page, conversation]);
-  const selected = sources[chosen || id];
+  const selectedId = chosen || id;
+  const selected = sources[selectedId];
   const available = sourceAvailable(selected);
   useEffect(() => {
     if (!detached) {
@@ -56,6 +57,7 @@ export function useProjectChatSources(conversation: string, page: string, id: st
     label: sourceLabel(selected, available),
     pinLabel: pinLabel(pinned),
     available,
+    selectedId,
     toggle: () => setPinned((v) => !v),
   };
 }

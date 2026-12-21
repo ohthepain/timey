@@ -51,3 +51,10 @@
   outline: 2px solid #92cfff;
   outline-offset: 1px;
 }
+
+.timey-project-chat .chat-screen-tools {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

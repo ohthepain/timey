@@ -1,53 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { createRequire } from 'node:module';
-import { FactoryUI } from './factory-ui/service.mjs';
-import { git } from './factory-ui/common.mjs';
-import { startFactoryHttp } from './factory-http-fixture.mjs';
-import { startTimeyApp } from './timey-browser-app-fixture.mjs';
-
-const require = createRequire(import.meta.url);
-const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
+import { join } from 'node:path';
+import { connectedChatFixture, openFromFactory } from './connected-chat-browser-fixture.mjs';
 
 async function valueIs(locator, value) {
   await locator.page().bringToFront();
   const handle = await locator.elementHandle();
   await locator.page().waitForFunction(([input, text]) => input.value === text, [handle, value]);
-}
-
-function operatorFixture(project, reply) {
-  git(project, 'init', '-q', '-b', 'dev');
-  git(
-    project,
-    '-c',
-    'user.name=Fixture',
-    '-c',
-    'user.email=fixture@example.invalid',
-    'commit',
-    '--allow-empty',
-    '-qm',
-    'Fixture'
-  );
-  const service = new FactoryUI(project, {
-    projectDiscuss: {
-      skills: async () => [],
-      modelSettings: () => ({
-        defaults: { model: 'fixture', effort: 'high' },
-        models: [{ id: 'fixture', name: 'Fixture' }],
-        efforts: ['high'],
-      }),
-      createProvider: () => ({
-        async turn() {
-          await reply;
-          return { text: 'Fixture response' };
-        },
-        close() {},
-      }),
-    },
-  });
-  return service;
 }
 
 async function verifyWindow(page) {
@@ -136,12 +95,6 @@ async function verifySpeech(page, draft, factory) {
   assert.deepEqual(requests, ['Edited spoken draft ready']);
 }
 
-async function openFromFactory(factory) {
-  const opened = factory.waitForEvent('popup');
-  await factory.getByRole('button', { name: 'Open Timey with chat' }).click();
-  return opened;
-}
-
 async function verifySources(factory, first) {
   const second = await openFromFactory(factory);
   const secondPanel = second.getByLabel('Factory Project Chat');
@@ -223,65 +176,41 @@ async function reconnect(page) {
 }
 
 test('Timey and Factory share an authorized Project Chat across reload and disconnect', async (t) => {
-  const root = resolve('.');
-  const evidence = join(root, '.issues/evidence');
-  mkdirSync(evidence, { recursive: true });
-  const project = mkdtempSync(join(evidence, 'connected-project-chat-'));
-  const settings = join(project, '.issues/factory-ui');
-  mkdirSync(settings, { recursive: true });
-  const reply = Promise.withResolvers();
-  const service = operatorFixture(project, reply.promise);
-  t.after(() => service.close());
-  const { url } = await startFactoryHttp(t, service);
-  service.serverControl.play();
-  process.env.VITE_FACTORY_ORIGIN = url;
-  const app = await startTimeyApp(root);
-  t.after(() => app.close());
-  const appUrl = app.resolvedUrls.local[0];
-  writeFileSync(join(settings, 'project-app.json'), JSON.stringify({ url: appUrl }));
-  const browser = await chromium.launch({ channel: 'chrome' });
-  try {
-    const context = await browser.newContext({ permissions: ['midi-sysex'], viewport: { width: 1440, height: 900 } });
-    context.setDefaultTimeout(20000);
-    context.setDefaultNavigationTimeout(60000);
-    await context.addInitScript(fakeSpeech);
-    const plain = await context.newPage();
-    await plain.goto(appUrl);
-    await plain.getByRole('button', { name: 'Connect Project Chat' }).waitFor();
-    assert.equal(await plain.getByLabel('Project Chat message').count(), 0);
-    const factory = await context.newPage();
-    await factory.goto(url + '/?projectTab=discuss');
-    await factory.locator('#discuss-new').click();
-    const draft = factory.locator('#discuss-draft');
-    await draft.fill('From Factory');
-    const connected = await openFromFactory(factory);
-    const message = connected.getByLabel('Project Chat message');
-    await valueIs(message, 'From Factory');
-    await message.fill('Edited in Timey');
-    await valueIs(draft, 'Edited in Timey');
-    await verifyComposer(connected, factory);
-    await verifyWindow(connected);
-    await valueIs(message, 'Edited in Timey');
-    await connected.getByRole('button', { name: 'Expand', exact: true }).click();
-    await connected.getByRole('button', { name: 'Send', exact: true }).click();
-    await message.fill('Continue typing');
-    reply.resolve();
-    await connected.getByText('Fixture response', { exact: false }).waitFor();
-    assert.equal(await message.evaluate((input) => input === document.activeElement), true);
-    await valueIs(draft, 'Continue typing');
-    await verifySpeech(connected, draft, factory);
-    await verifyInterruptedDelivery(connected, factory);
-    await verifySources(factory, connected);
-    await message.fill('Continue typing');
-    await valueIs(draft, 'Continue typing');
-    await connected.screenshot({ path: join(project, 'connected-chat.png') });
-    await connected.getByRole('button', { name: 'Disconnect' }).click();
-    await connected.getByRole('button', { name: 'Connect Project Chat' }).waitFor();
-    assert.equal(await message.count(), 0);
-    await reconnect(connected);
-    console.log('Sanitized local browser evidence', join(project, 'connected-chat.png'));
-  } finally {
-    reply.resolve();
-    await browser.close();
-  }
+  const { project, reply, url, appUrl, context } = await connectedChatFixture(t);
+  await context.addInitScript(fakeSpeech);
+  const plain = await context.newPage();
+  await plain.goto(appUrl);
+  await plain.getByRole('button', { name: 'Connect Project Chat' }).waitFor();
+  assert.equal(await plain.getByLabel('Project Chat message').count(), 0);
+  const factory = await context.newPage();
+  await factory.goto(url + '/?projectTab=discuss');
+  await factory.locator('#discuss-new').click();
+  const draft = factory.locator('#discuss-draft');
+  await draft.fill('From Factory');
+  const connected = await openFromFactory(factory);
+  const message = connected.getByLabel('Project Chat message');
+  await valueIs(message, 'From Factory');
+  await message.fill('Edited in Timey');
+  await valueIs(draft, 'Edited in Timey');
+  await verifyComposer(connected, factory);
+  await verifyWindow(connected);
+  await valueIs(message, 'Edited in Timey');
+  await connected.getByRole('button', { name: 'Expand', exact: true }).click();
+  await connected.getByRole('button', { name: 'Send', exact: true }).click();
+  await message.fill('Continue typing');
+  reply.resolve();
+  await connected.getByText('Fixture response', { exact: false }).waitFor();
+  assert.equal(await message.evaluate((input) => input === document.activeElement), true);
+  await valueIs(draft, 'Continue typing');
+  await verifySpeech(connected, draft, factory);
+  await verifyInterruptedDelivery(connected, factory);
+  await verifySources(factory, connected);
+  await message.fill('Continue typing');
+  await valueIs(draft, 'Continue typing');
+  await connected.screenshot({ path: join(project, 'connected-chat.png') });
+  await connected.getByRole('button', { name: 'Disconnect' }).click();
+  await connected.getByRole('button', { name: 'Connect Project Chat' }).waitFor();
+  assert.equal(await message.count(), 0);
+  await reconnect(connected);
+  console.log('Sanitized local browser evidence', join(project, 'connected-chat.png'));
 });

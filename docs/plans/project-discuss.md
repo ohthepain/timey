@@ -341,3 +341,26 @@ Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
 while working. Factory checks the configured app origin and authorizes the
 connection through its operator session. Timey can recover the saved draft
 when the operator reconnects.
+
+### Share the visible page
+
+When Project Chat connects, the composer shows a local preview. Choose **Select
+components** or press **Alt+S** to freeze that moment. Click a component or drag
+across several, then adjust the highlighted selection. Choose **Mask area** and
+drag over anything else you want to hide. Expand **Shared context** to inspect
+the page, revision, scroll position and component details.
+
+Choose **Add reference** to keep the selection in the composer. An empty
+selection keeps the whole screen. Escape returns to the app. References keep
+their numbers and captured page as you navigate. Click a numbered attachment
+to remove it.
+
+**Send** shares the saved references, or the current preview when there are no
+references. **Observe screen** submits an observation with an empty composer.
+Factory receives a PNG and a JSON description for each screen. The preview
+reconstructs visible layout and recognized labels. It omits unverified text,
+media, form values, URL parameters and dynamic path values. Mark app content
+with `data-factory-sensitive` to mask the entire region. The floating chat
+window is excluded. Turn off **Screen awareness** to discard screen references
+and send ordinary chat. In a detached chat following another tab, use that
+tab’s composer to capture its page.
