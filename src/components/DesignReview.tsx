@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { DesignHandoff } from './DesignHandoff';
 import { createPortal } from 'react-dom';
 import type { ChatView, useProjectChatBridge } from './useProjectChatBridge';
 
@@ -8,6 +9,8 @@ export type DesignVersion = {
   status: string;
   source: { page: string; revision: string };
   parents: string[];
+  originalImage?: string;
+  components?: string[];
   html?: string;
   fidelity?: string;
   simulated?: string[];
@@ -105,6 +108,7 @@ export function DesignReview({
     try {
       const result = await request('design', {
         command,
+
         ids: targets,
         instructions,
         source: { page, revision },
@@ -162,11 +166,37 @@ export function DesignReview({
             act={act}
             revision={revision}
           />
+          <DeleteExperiment
+            version={selected[0]}
+            design={view.design}
+            remove={async (versionId) => {
+              try {
+                const result = await request('design', {
+                  command: 'delete-experiment',
+                  ids: [versionId],
+                  confirmVersionId: versionId,
+                });
+                localStorage.removeItem(previewKey(conversation, versionId));
+                select([]);
+                setView(result);
+              } catch (error) {
+                onError(String(error));
+              }
+            }}
+          />
           <p role="status">
             {latest.instructions} · {latest.status}
           </p>
         </>
       )}
+      <DesignHandoff
+        key={conversation}
+        view={view}
+        selected={selected[0]}
+        request={request}
+        setView={setView}
+        onError={onError}
+      />
       <button onClick={() => void act('stop-all')}>Stop all prototypes</button>
       {open && (
         <Comparison
@@ -178,6 +208,25 @@ export function DesignReview({
       )}
     </section>
   );
+}
+
+function DeleteExperiment({
+  version,
+  design,
+  remove,
+}: {
+  version?: DesignVersion;
+  design: ChatView['design'];
+  remove: (id: string) => Promise<void>;
+}) {
+  if (!version?.discarded || design?.approvals?.some((a) => a.versionId === version.id)) return null;
+  function confirmDeletion(version: DesignVersion) {
+    if (
+      window.confirm('Permanently delete the discarded experiment "' + version.instructions + '" (' + version.id + ')?')
+    )
+      void remove(version.id);
+  }
+  return <button onClick={() => confirmDeletion(version)}>Delete discarded experiment</button>;
 }
 
 function Comparison({

@@ -203,16 +203,16 @@ function buttonsHtml(actions, interactive) {
 }
 function previewStyle(design) {
   const accent = accentFor(design.accent);
-  const padding = design.buttonSize === 'large' ? '1rem 1.5rem' : '.6rem';
+  const padding = { large: '1rem 1.5rem', compact: '.15rem .35rem' }[design.buttonSize] || '.6rem';
   const columns = design.layout === 'columns' ? 'repeat(auto-fit,minmax(12rem,1fr))' : '1fr';
-  return `body{font:16px system-ui;margin:1rem}img{max-width:100%}.sections{display:grid;gap:1rem;grid-template-columns:${columns}}article{border-inline-start:3px solid ${accent};padding-inline:1rem}button{border:0;border-radius:.4rem;padding:${padding};color:white;background:${accent};margin:.25rem;transition:transform .2s}button:active{transform:scale(.96)}@media(prefers-reduced-motion:reduce){button{transition:none}}`;
+  return `body[data-layout=row] :is(#component,#actions,.sections){display:flex;align-items:center;flex-wrap:nowrap;gap:.15rem}body[data-icons=symbols] #component button.text-green-700::before{content:"▶ " / ""}body[data-icons=symbols] #component button.text-red-700::before{content:"● " / ""}body{font:16px system-ui;margin:1rem}img{max-width:100%}.sections{display:grid;gap:1rem;grid-template-columns:${columns}}article{border-inline-start:3px solid ${accent};padding-inline:1rem}button{border:0;border-radius:.4rem;padding:${padding};color:white;background:${accent};margin:.25rem;transition:transform .2s}button:active{transform:scale(.96)}@media(prefers-reduced-motion:reduce){button{transition:none}}`;
 }
 function documentFor({ design, image, records, actions, script, interactive }) {
   const buttons = buttonsHtml(actions, interactive);
   const style = previewStyle(design);
   const policy =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body><h1>${documentTitle(design)}</h1><div class="sections">${sectionsHtml(design.sections)}</div>${image ? '<img alt="Submitted screen" src="' + image + '">' : ''}<main id="component"></main><ul id="records"></ul><section id="actions">${buttons}</section><output role="status"></output><ol id="effects" aria-label="Simulated external actions"></ol>${interactive ? '<script>(' + runWorkflow.toString() + ')(' + json({ records, actions, effects: [], next: Date.now() }) + ');</script>' : ''}${scriptTag(script)}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body data-layout="${escape(design.layout)}" data-icons="${escape(design.icons)}"><h1>${documentTitle(design)}</h1><div class="sections">${sectionsHtml(design.sections)}</div>${image ? '<details><summary>Original screen</summary><img alt="Submitted screen" src="' + image + '"></details>' : ''}<main id="component"></main><ul id="records"></ul><section id="actions">${buttons}</section><output role="status"></output><ol id="effects" aria-label="Simulated external actions"></ol>${interactive ? '<script>(' + runWorkflow.toString() + ')(' + json({ records, actions, effects: [], next: Date.now() }) + ');</script>' : ''}${scriptTag(script)}</body></html>`;
 }
 
 const transportModes = new Map([

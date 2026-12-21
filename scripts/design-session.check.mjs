@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -207,4 +207,54 @@ test('stop all suspends sibling conversations and retains provider replies arriv
   assert.equal(versions(second)[1].design.title, 'Late design');
   assert.equal(versions(foreign)[0].status, 'running');
   assert.deepEqual(builds, ['Fixture', 'Fixture', 'Fixture']);
+});
+
+test('explicit deletion removes only the discarded experiment after its build exits', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'design-delete-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entered = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  const app = new ProjectDiscuss(
+    { root, ownServer() {} },
+    {
+      modelSettings: () => ({ defaults: { model: 'a', effort: 'high' }, models: [{ id: 'a' }], efforts: ['high'] }),
+      async buildDesignPreview() {
+        entered.resolve();
+        await finish.promise;
+        return { html: '<main>Test</main>', diagnostics: [] };
+      },
+    }
+  );
+  const conversationId = app.create({ requestId: 'delete-test' }, {}).selected.id;
+  const act = (fields) => app.action({ action: 'design', conversationId, ...fields });
+  const request = { command: 'create', clientId: 'experiment', source: { page: '/practice', revision: 'abc1234' } };
+  await act(request);
+  await entered.promise;
+  const entries = () => app.read(conversationId).design.versions;
+  const first = entries()[0];
+  await act({ command: 'discard', ids: [first.id] });
+  const remove = { command: 'delete-experiment', ids: [first.id], confirmVersionId: first.id };
+  await assert.rejects(act(remove), /build to finish/);
+  finish.resolve();
+  await app.designs.queue;
+  await act({ ...request, clientId: 'child', ids: [first.id] });
+  await app.designs.queue;
+  const sibling = entries()[1];
+  const folder = (id) => join(app.directory, conversationId, 'versions', id);
+  await assert.rejects(act({ ...remove, confirmVersionId: sibling.id }), /Confirm deletion/);
+  await act(remove);
+  await assert.rejects(access(folder(first.id)), { code: 'ENOENT' });
+  await access(folder(sibling.id));
+  await act(request);
+  assert.deepEqual(
+    entries().map((v) => v.id),
+    [sibling.id]
+  );
+  assert.deepEqual(entries()[0].parents, [first.id]);
+  app.change(conversationId, (s) => {
+    s.design.approvals = [{ versionId: sibling.id }];
+  });
+  await act({ command: 'discard', ids: [sibling.id] });
+  await assert.rejects(act({ ...remove, ids: [sibling.id], confirmVersionId: sibling.id }), /Approved versions/);
+  await access(folder(sibling.id));
 });

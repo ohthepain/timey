@@ -1,4 +1,6 @@
+import { publicDesignVersion } from './design-approval.mjs';
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildDesignPreview } from './design-preview.mjs';
@@ -31,10 +33,18 @@ function setReviewed(history, ids) {
   }
 }
 
+function hasSelection(capture) {
+  return Boolean(capture?.members?.length);
+}
+
+function refinementCapture(previous, input) {
+  return [input.capture, previous].find(hasSelection) ?? input.capture ?? previous;
+}
+
 function versionContent(previous = {}, input) {
   return {
     instructions: input.instructions || previous.instructions,
-    capture: input.capture ?? previous.capture,
+    capture: refinementCapture(previous.capture, input),
     design: input.design ?? previous.design,
   };
 }
@@ -106,6 +116,13 @@ function suspensionTargets(history, command, ids) {
   if (!['discard', 'cancel'].includes(command)) throw Error('Unknown prototype command.');
   return ids.map((id) => version(history, id));
 }
+function confirmedDiscard({ versions, approvals = [] }, { ids = [], confirmVersionId }) {
+  const entry = version({ versions }, ids[0]);
+  if (![confirmVersionId === entry.id, entry.discarded].every(Boolean))
+    throw Error('Confirm deletion of this discarded experiment.');
+  if (approvals.some((a) => a.versionId === entry.id)) throw Error('Approved versions must be retained.');
+  return entry;
+}
 export class DesignSessions {
   constructor(discuss, conversations, build = buildDesignPreview) {
     this.discuss = discuss;
@@ -117,25 +134,38 @@ export class DesignSessions {
 
   change(id, fn) {
     return this.discuss.change(id, (session) => {
-      session.design ||= { versions: [] };
+      session.design ||= { versions: [], creator: session.creator };
       fn(session.design);
     });
   }
 
-  create(id, input) {
+  allocate(id, input) {
     if (!input.clientId) throw Error('A prototype request ID is required.');
     let entry;
     this.change(id, (history) => {
+      if (history.deletedExperiments?.some((item) => item.clientId === input.clientId)) return;
       if (!history.versions.some((item) => item.clientId === input.clientId)) entry = newVersion(history, input);
     });
+    return entry;
+  }
+
+  create(id, input) {
+    const entry = this.allocate(id, input);
     if (!entry) return;
-    if (this.discuss.read(id).design.stoppedRequests?.includes(input.clientId)) {
+    if (this.discuss.read(id).design.stoppedRequests?.includes(input.submissionId || input.clientId)) {
       this.change(id, (history) => this.suspend(id, version(history, entry.id), 'cancel'));
       return;
     }
     this.pending.add(id + '/' + entry.id);
     this.queue = this.queue
-      .then(() => this.generate(id, entry))
+      .then(async () => {
+        this.generating = id + '/' + entry.id;
+        try {
+          await this.generate(id, entry);
+        } finally {
+          this.generating = undefined;
+        }
+      })
       .finally(() => this.pending.delete(id + '/' + entry.id))
       .catch(() => {});
   }
@@ -224,8 +254,21 @@ export class DesignSessions {
     }
   }
 
+  deleteExperiment(id, input) {
+    this.change(id, (history) => {
+      const entry = confirmedDiscard(history, input);
+      if (this.generating === id + '/' + entry.id)
+        throw Error('Wait for this build to finish before deleting the experiment.');
+      rmSync(join(this.discuss.directory, id, 'versions', entry.id), { recursive: true, force: true });
+      (history.deletedExperiments ||= []).push({ id: entry.id, clientId: entry.clientId, parents: entry.parents });
+      history.versions = history.versions.filter((v) => v.id !== entry.id);
+      history.reviewed = history.reviewed?.filter((versionId) => versionId !== entry.id);
+    });
+  }
+
   action(id, input) {
     const commands = new Map([
+      ['delete-experiment', () => this.deleteExperiment(id, input)],
       ['stop-all', () => this.stopAll(id)],
       ['review', () => this.review(id, input.ids)],
       ['runtime-error', () => this.runtimeError(id, input)],
@@ -255,6 +298,23 @@ export class DesignSessions {
     if (!history) return;
     return {
       ...history,
+      approvals: (history.approvals || []).map(({ version, impact, ...record }) => record),
+      previousProposals: (history.previousProposals || [])
+        .filter((p) => p.status === 'completed')
+        .map(({ id, approvalId, status, items }) => ({
+          id,
+          approvalId,
+          status,
+          items: items
+            .filter((i) => i.selected)
+            .map(({ id, issueId, dependencyIssues, title, status }) => ({
+              id,
+              issueId,
+              dependencyIssues,
+              title,
+              status,
+            })),
+        })),
       versions: history.versions.map(({ capture, design, ...entry }) => {
         if (['generating', 'queued'].includes(entry.status) && !this.pending.has(id + '/' + entry.id))
           return {
@@ -265,7 +325,7 @@ export class DesignSessions {
               'Factory restarted before generation completed. Retry to create a new version.',
             ],
           };
-        return entry;
+        return { ...entry, ...publicDesignVersion({ capture }) };
       }),
     };
   }
