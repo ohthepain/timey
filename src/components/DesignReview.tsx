@@ -1,3 +1,5 @@
+import { PrototypeTools, SpeakReply, type ToolActions } from './PrototypeTools';
+import type { Attachment } from './useProjectChatBridge';
 import { useEffect, useRef, useState } from 'react';
 import { DesignHandoff } from './DesignHandoff';
 import { createPortal } from 'react-dom';
@@ -23,6 +25,7 @@ export type DesignVersion = {
 };
 
 type ReviewProps = {
+  saveDraft: (text: string, attachments?: Attachment[]) => void;
   conversation: string;
   view: ChatView;
   capture: () => import('./screenCapture').ScreenCapture | null;
@@ -60,10 +63,12 @@ function useFrameState(version: DesignVersion, report: ReportError, conversation
   return { frame, restore };
 }
 function Preview({
+  tools,
   version,
   report,
   conversation,
 }: {
+  tools: ToolActions;
   version: DesignVersion;
   report: ReportError;
   conversation: string;
@@ -73,6 +78,7 @@ function Preview({
     <article>
       <header>{version.instructions}</header>
       <small>{[version.source.page, version.fidelity, version.status].filter(Boolean).join(' · ')}</small>
+      {version.html && <PrototypeTools id={version.id} frame={frame} {...tools} />}
       {version.html && (
         <iframe
           ref={frame}
@@ -89,6 +95,7 @@ function Preview({
   );
 }
 export function DesignReview({
+  saveDraft,
   view,
   conversation,
   capture,
@@ -104,10 +111,11 @@ export function DesignReview({
   const [open, setOpen] = useState(false);
   const versions = savedVersions(view.design);
   const selected = ids.flatMap((id) => versions.filter((v) => v.id === id));
-  async function act(command: string, targets = ids) {
+  async function act(command: string, targets = ids, edits?: Parameters<ToolActions['commit']>[1]) {
     try {
       const result = await request('design', {
         command,
+        edits,
 
         ids: targets,
         instructions,
@@ -115,8 +123,12 @@ export function DesignReview({
         capture: command === 'update' ? capture() : undefined,
         clientId: crypto.randomUUID(),
       });
-      if (['branch', 'duplicate'].includes(command)) forkPreviewState(result, conversation);
+      forkPreviewState(command, result, conversation);
       setView(result);
+      if (command === 'edit') {
+        setOpen(false);
+        select([result.design!.versions.at(-1)!.id]);
+      }
     } catch (error) {
       onError(String(error));
     }
@@ -138,6 +150,15 @@ export function DesignReview({
 
   return (
     <section aria-label="Design versions">
+      <SpeakReply messages={view.messages} />
+      {versions
+        .filter((v) => ['queued', 'generating'].includes(v.status))
+        .map((v) => (
+          <div key={v.id}>
+            {v.instructions} · {v.progress}
+            <button onClick={() => void act('cancel', [v.id])}>Stop {v.instructions}</button>
+          </div>
+        ))}
       <Origin design={view.design} request={request} onError={onError} />
       {!selected.length && <button onClick={() => void act('duplicate', [])}>Duplicate design</button>}
       {latest && (
@@ -200,6 +221,16 @@ export function DesignReview({
       <button onClick={() => void act('stop-all')}>Stop all prototypes</button>
       {open && (
         <Comparison
+          tools={{
+            commit: (id, edits) => void act('edit', [id], edits),
+            append: (words, file) => {
+              saveDraft(
+                [instructions, words].filter(Boolean).join('\n'),
+                file ? [...view.draft.attachments, file] : undefined
+              );
+              showComparison(false);
+            },
+          }}
           conversation={conversation}
           report={report}
           versions={selected}
@@ -230,6 +261,7 @@ function DeleteExperiment({
 }
 
 function Comparison({
+  tools,
   conversation,
   versions,
   close,
@@ -237,6 +269,7 @@ function Comparison({
 }: {
   conversation: string;
   report: ReportError;
+  tools: ToolActions;
   versions: DesignVersion[];
   close: () => void;
 }) {
@@ -250,7 +283,7 @@ function Comparison({
       <button onClick={close}>Return to app</button>
       <div>
         {versions.map((v) => (
-          <Preview conversation={conversation} report={report} key={v.id} version={v} />
+          <Preview tools={tools} conversation={conversation} report={report} key={v.id} version={v} />
         ))}
       </div>
     </aside>,
@@ -366,7 +399,8 @@ function savedVersions(design: ChatView['design']) {
 function previewKey(conversation: string, id: string) {
   return 'timey.preview.state.' + conversation + '.' + id;
 }
-function forkPreviewState(result: ChatView, previous: string) {
+function forkPreviewState(command: string, result: ChatView, previous: string) {
+  if (!['branch', 'duplicate'].includes(command)) return;
   if (!result.design?.origin) return;
   const next = result.id!;
   savedVersions(result.design).forEach((version) => copyState(previous, next, version.id));

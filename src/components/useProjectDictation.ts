@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 interface Recognition {
+  interimResults?: boolean;
+  continuous?: boolean;
   start(): void;
   stop(): void;
   abort(): void;
@@ -11,7 +13,11 @@ type SpeechWindow = Window & {
   SpeechRecognition?: new () => Recognition;
   webkitSpeechRecognition?: new () => Recognition;
 };
-export function useProjectDictation(shortcut: string, onText: (words: string, send: boolean) => void) {
+export function useProjectDictation(
+  shortcut: string,
+  onText: (words: string, send: boolean) => void,
+  onInterim?: (text: string) => void
+) {
   const api = (window as SpeechWindow).SpeechRecognition || (window as SpeechWindow).webkitSpeechRecognition;
   const recognition = useRef<Recognition | null>(null);
   const callback = useRef(onText);
@@ -21,16 +27,22 @@ export function useProjectDictation(shortcut: string, onText: (words: string, se
     if (!api || recognition.current) return;
     const session = new api();
     recognition.current = session;
+    if (onInterim) {
+      session.interimResults = true;
+      session.continuous = true;
+    }
     let text = '';
     session.onresult = (event) => {
       text = Array.from(event.results, (r) => r[0]?.transcript || '')
         .join(' ')
         .trim();
+      onInterim?.(text);
     };
     session.onend = () => {
       if (recognition.current !== session) return;
       const go = /(?:^|\s)go[.!?]?$/i;
-      callback.current(text.replace(go, '').trim(), go.test(text));
+      if (onInterim) callback.current(text, false);
+      else callback.current(text.replace(go, '').trim(), go.test(text));
       recognition.current = null;
       setRecording(false);
     };
@@ -55,7 +67,7 @@ export function useProjectDictation(shortcut: string, onText: (words: string, se
     };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
-    window.addEventListener('blur', stop);
+    if (shortcut) window.addEventListener('blur', stop);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);

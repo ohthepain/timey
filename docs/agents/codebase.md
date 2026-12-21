@@ -1479,3 +1479,13 @@ finish. Existing model and quota policy checks can still interrupt affected work
 for enabled providers. Flow also checks each block, aborts
 cancellable work, and lets protected Git/publication operations retain an outcome
 before pausing the route. Quota recovery restores eligibility, never autoplay.
+
+### Design tools
+
+`scripts/design-integration.mjs` bundles the connected composer for other web apps.
+`PrototypeTools.tsx` controls edits and opt-in interaction capture through the
+sandbox bridge in `scripts/preview-tools.mjs`. `scripts/design-library.mjs` derives
+gallery entries and stores project guidelines. `scripts/design-shares.mjs` serves
+the isolated reviewer page. `scripts/design-delivery.mjs` compares the issue's
+retained version and the worker's delivery. `DeliveryReview.tsx` checks report IDs
+against completed handoffs. See [Design tools](design.md#edit-and-record-prototypes).

@@ -1,3 +1,6 @@
+import { DesignLibrary } from './DesignLibrary';
+import { DesignSharing } from './DesignSharing';
+import { DeliveryReview } from './DeliveryReview';
 import { DesignReview } from './DesignReview';
 import chatStyles from './project-chat.css?inline';
 import { useEffect, useRef, useState } from 'react';
@@ -121,7 +124,7 @@ function useChatDraft(request: Request, conversation: string) {
         text: value,
         attachments: [...draft.attachments, ...captures],
         ids,
-        source: { page, revision },
+        source: { page, revision, environment },
         clientId: crypto.randomUUID(),
       };
       localStorage.setItem(pending, JSON.stringify(payload));
@@ -283,6 +286,10 @@ function Composer({
     else save(value);
   });
   const notifications = useReadyNotifications(current, conversation);
+  const delivery = () =>
+    view.mode === 'Review' && (
+      <DeliveryReview design={view.design} draft={(note) => save([text, note].filter(Boolean).join('\n'))} />
+    );
   if (collapsed)
     return (
       <>
@@ -326,20 +333,37 @@ function Composer({
         </button>
         <Microphone mic={mic} />
       </div>
+      {delivery()}
       {view.mode === 'Design' && (
-        <DesignReview
-          conversation={conversation}
-          capture={screen.designCapture}
-          page={page}
-          view={view}
-          revision={revision}
-          request={request}
-          setView={setView}
-          instructions={text}
-          onError={setError}
-          ids={ids}
-          select={select}
-        />
+        <>
+          <DesignLibrary
+            view={view}
+            request={request}
+            setView={setView}
+            onError={setError}
+            open={(id, version) => {
+              const next = version ? [version] : [];
+              if (id === conversation) return select(next);
+              localStorage.setItem('timey.design.review.' + id, JSON.stringify(next));
+              void switchConversation(id);
+            }}
+          />
+          <DesignSharing view={view} ids={ids} request={request} setView={setView} onError={setError} />
+          <DesignReview
+            saveDraft={save}
+            conversation={conversation}
+            capture={screen.designCapture}
+            page={page}
+            view={view}
+            revision={revision}
+            request={request}
+            setView={setView}
+            instructions={text}
+            onError={setError}
+            ids={ids}
+            select={select}
+          />
+        </>
       )}
       <ScreenActions
         screen={screen}
@@ -436,11 +460,15 @@ function useDetachedWindow(conversation: string) {
   };
   return { popup, popOut };
 }
-export function TimeyProjectChat() {
-  return factoryOrigin ? <ConfiguredChat /> : null;
+export function TimeyProjectChat({ page }: { page?: string }) {
+  if (!factoryOrigin) return null;
+  return page ? <ConfiguredChat page={page} /> : <RouterChat />;
 }
-function ConfiguredChat() {
+function RouterChat() {
   const page = useRouterState({ select: (state) => screenPath(state.location.pathname) });
+  return <ConfiguredChat page={page} />;
+}
+function ConfiguredChat({ page }: { page: string }) {
   const bridge = useProjectChatBridge(page);
   const detached = useDetachedWindow(bridge.conversation);
   if (!bridge.conversation)

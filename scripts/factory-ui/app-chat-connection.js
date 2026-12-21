@@ -6,14 +6,16 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
   const button = controls.querySelector('button');
   const status = controls.querySelector('span');
   const setup = document.createElement('details');
-  setup.innerHTML = '<summary>Configure Timey integration</summary><p></p>';
+  setup.innerHTML = '<summary>Configure web app integration</summary><p></p>';
   setup.querySelector('p').textContent =
-    'In Factory Settings → App, set the App URL to this Timey installation. In the Timey build environment set VITE_FACTORY_ORIGIN=' +
+    'In Factory Settings → App, set the App URL to the trusted operator app. For Timey set VITE_FACTORY_ORIGIN=' +
     location.origin +
-    ', then rebuild or restart Timey and connect again.';
+    ', then rebuild. For another web app, load the script generated with node scripts/design-integration.mjs ' +
+    location.origin +
+    ' APP_ORIGIN staging REVISION factory-chat.js. Use production for production builds.';
   setup.hidden = true;
   controls.append(setup);
-  button.textContent = existing ? 'Connect existing Timey tab' : 'Open Timey with chat';
+  button.textContent = existing ? 'Connect existing Timey tab' : 'Open app with chat';
   document.getElementById('project-discuss').prepend(controls);
 
   function send(peer, message) {
@@ -58,7 +60,7 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
     peers.set(tab, peer);
     if (!existing) tab.location = url;
     send(peer, { type: 'factory-probe' });
-    status.textContent = 'Checking the Timey integration…';
+    status.textContent = 'Checking the app integration…';
   }
 
   window.setInterval(() => {
@@ -69,8 +71,7 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
         if (Date.now() - peer.since > 6000) {
           peer.ready = false;
           setup.hidden = false;
-          status.textContent =
-            'Timey integration unavailable. Check the App URL and configure VITE_FACTORY_ORIGIN in Timey.';
+          status.textContent = 'App integration unavailable. Check the App URL and integration setup.';
         }
       }
     }
@@ -96,7 +97,7 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
       setup.hidden = true;
       peer.since = Date.now();
       connected(peer);
-      status.textContent = 'Connected to ' + peer.origin;
+      status.textContent = 'Connected to ' + peer.origin + (peer.environment ? ' · ' + peer.environment : '');
     } catch (error) {
       remove(peer);
       status.textContent = error.message;
@@ -127,7 +128,13 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
   }
 
   const handlers = new Map([
-    ['timey-ready', renew],
+    [
+      'timey-ready',
+      (peer, data) => {
+        peer.environment = data.source?.environment;
+        return renew(peer);
+      },
+    ],
     ['timey-disconnect', remove],
     ['timey-chat-request', (peer, data) => peer.ready && relay(peer, data)],
   ]);

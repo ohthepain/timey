@@ -198,6 +198,8 @@ test('dictated Practice alternatives combine into a pinned, reviewed idle issue'
   await app.screenshot({ path: join(f.project, 'approved-handoff.png') });
   const issue = reports(f.project)[0];
   assert.match(issue, /state: backlog/);
+  assert.match(issue, /context · Primary transport on Practice/);
+  assert.match(issue, /Unaffected: Sequence and device settings/);
   assert.ok(issue.includes('Approved version: ' + chosen));
   await button('Retry').click();
   await versions.locator('option').nth(4).waitFor({ state: 'attached' });
