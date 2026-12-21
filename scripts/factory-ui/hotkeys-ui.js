@@ -62,6 +62,6 @@
     field.setSelectionRange(selectionStart + 2, selectionEnd + 2);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  window.FactoryHotkeys = { matches, apply, refresh, label };
+  window.FactoryHotkeys = { matches, apply, refresh, label, binding: (action) => bindings[action] };
   void loadInitialBindings().catch(() => {});
 })();

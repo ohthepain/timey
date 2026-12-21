@@ -582,6 +582,7 @@ export class ProjectDiscuss {
       id: checkedId(input.clientId || randomUUID()),
       role: 'user',
       identity: { name: 'You', icon: 'chat_notes.png' },
+      mode: session.mode,
       text: text(input.text ?? '', Boolean(input.attachments?.length)),
       settings: this.settings(input.settings, session.settings),
       attachments: this.attachments(session.id, input.attachments || []),
@@ -736,6 +737,20 @@ export class ProjectDiscuss {
       this.service.serverControl?.allow('/api/project-discuss-action', input);
   }
 
+  deleteNote(session, id, input) {
+    requireThat(
+      session.messages.some((message) => message.localNoteId === input.noteId),
+      'Choose the original note offered in this conversation.'
+    );
+    const notes = new LocalNotes(this.service.root);
+    const current = notes.view();
+    if (current.notes.some((note) => note.id === input.noteId))
+      notes.action({ action: 'delete', id: input.noteId, basis: current.basis });
+    this.change(id, (saved) => {
+      for (const message of saved.messages) if (message.localNoteId === input.noteId) message.localNoteDeleted = true;
+    });
+  }
+
   saveDraft(id, input) {
     const { text: draftText, attachments, skills } = input ?? {};
     this.change(id, (session) => {
@@ -765,19 +780,8 @@ export class ProjectDiscuss {
     const session = this.readOpenOwned(id, ownership);
     requireConnectionOwner(session.executionConnection);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
-    if (operation === 'delete-note') {
-      requireThat(
-        session.messages.some((message) => message.localNoteId === input.noteId),
-        'Choose the original note offered in this conversation.'
-      );
-      const notes = new LocalNotes(this.service.root);
-      const current = notes.view();
-      if (current.notes.some((note) => note.id === input.noteId))
-        notes.action({ action: 'delete', id: input.noteId, basis: current.basis });
-      this.change(id, (saved) => {
-        for (const message of saved.messages) if (message.localNoteId === input.noteId) message.localNoteDeleted = true;
-      });
-    } else if (operation === 'close') {
+    if (operation === 'delete-note') this.deleteNote(session, id, input);
+    else if (operation === 'close') {
       requireThat(id !== projectDiscussionId, 'Project Discussion is pinned.');
       this.closeConversation(session);
       return resultView(input.returnTo ? checkedId(input.returnTo) : undefined);
@@ -785,7 +789,12 @@ export class ProjectDiscuss {
       this.change(id, (s) => {
         s.settings = this.settings(input.settings, s.settings);
       });
-    else if (operation === 'draft') this.saveDraft(id, input.draft);
+    else if (operation === 'mode') {
+      requireThat(['Chat', 'Design', 'Review'].includes(input.mode), 'Choose a conversation mode.');
+      this.change(id, (saved) => {
+        saved.mode = input.mode;
+      });
+    } else if (operation === 'draft') this.saveDraft(id, input.draft);
     else if (operation === 'send') await this.send(session, input, context);
     else if (operation === 'edit-queued') {
       const previous = session.queue.find((m) => m.id === input.messageId);

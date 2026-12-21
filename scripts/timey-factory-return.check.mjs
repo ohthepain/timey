@@ -6,9 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import autoprefixer from 'autoprefixer';
-import tailwindcss from 'tailwindcss';
-import { createServer } from 'vite-plus';
+import { startTimeyApp } from './timey-browser-app-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { browserCoverage } from './verify-browser-coverage.mjs';
 
@@ -97,30 +95,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const discovery = JSON.parse(readFileSync(discoveryPath(project), 'utf8'));
     assert.equal(discovery.port, Number(new URL(matchingOrigin).port));
 
-    Object.assign(process.env, {
-      DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:1/fixture',
-      AUTH_DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:1/fixture',
-      BETTER_AUTH_SECRET: 'timey-factory-browser-check-secret-without-accounts',
-      BETTER_AUTH_URL: 'http://127.0.0.1',
-      SMTP_HOST: '127.0.0.1',
-      SMTP_PORT: '1',
-      SMTP_FROM: 'fixture@example.test',
-      SMTP_SECURE: 'false',
-    });
-    delete process.env.SMTP_USER;
-    delete process.env.SMTP_PASSWORD;
-    timey = await createServer({
-      root,
-      server: {
-        host: '127.0.0.1',
-        port: 0,
-        fs: { allow: [root, realpathSync(join(root, 'node_modules'))] },
-      },
-      css: {
-        postcss: { plugins: [tailwindcss({ content: [join(root, 'src/**/*.{js,jsx,ts,tsx}')] }), autoprefixer()] },
-      },
-    });
-    await timey.listen();
+    timey = await startTimeyApp(root);
     const timeyOrigin = new URL(timey.resolvedUrls.local[0]).origin;
     coverage?.addOrigin(timeyOrigin, 'vite');
     browser = await chromium.launch({ channel: process.env.TIMEY_BROWSER_CHANNEL || 'chromium' });

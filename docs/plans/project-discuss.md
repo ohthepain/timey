@@ -326,3 +326,18 @@ additive project `user/chat/grilling.md` and personal Markdown extensions. The
 shared selector keeps No Grilling last and offers Add skill to open the project
 extension. Block selectors use their existing Markdown Skill lists and user
 extensions; the separate block-skills JSON configuration has been removed.
+
+## Connect Project Chat to Timey
+
+Set the Factory project’s App URL to the Timey instance you want to review.
+Build Timey with `VITE_FACTORY_ORIGIN` set to that Factory origin, including the
+port for a local Factory. Set `VITE_FACTORY_ENVIRONMENT` and
+`VITE_FACTORY_REVISION` to the deployment label and the revision that produced
+that build. These values are public build metadata.
+
+In an active Project Chat, choose **Open Timey with chat**. To use a tab you
+already have open, choose **Connect Project Chat** in Timey, select the chat in
+Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
+while working. Factory checks the configured app origin and authorizes the
+connection through its operator session. Timey can recover the saved draft
+when the operator reconnects.

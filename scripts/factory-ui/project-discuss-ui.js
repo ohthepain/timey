@@ -84,6 +84,10 @@
     const elements = new Map([...root.querySelectorAll('[id]')].map((node) => [node.id, node]));
     const byId = (id) => elements.get(idPrefix + id);
     root.querySelector('.discuss-conversations').hidden = fixedConversation;
+    const projectChat = rootId === 'project-discuss';
+    const mode = byId('discuss-mode');
+    mode.hidden = !projectChat;
+    mode.addEventListener('change', () => void action('mode', { mode: mode.value }));
     const draft = byId('discuss-draft');
     const form = byId('discuss-form');
     const connectionLabel = document.createElement('small');
@@ -183,9 +187,10 @@
         return null;
       }
     }
+    let draftDirty = false;
     function remember() {
       if (!selectedId || form.hidden) return;
-      const value = { text: draft.value, attachments, skills: skillComposer.skills() };
+      const value = { text: draft.value, attachments, skills: skillComposer.skills(), dirty: draftDirty };
       localDrafts.set(localKey(selectedId), value);
       try {
         localStorage.setItem(localKey(selectedId), JSON.stringify(value));
@@ -199,9 +204,12 @@
     function hasDraft(id, basis) {
       return !form.hidden && id === selectedId && basis === JSON.stringify({ text: draft.value, attachments });
     }
+    function shouldSaveDraft() {
+      return canSaveForm() && (!projectChat || draftDirty);
+    }
     async function saveDraft() {
       const id = selectedId;
-      if (!id || !canSaveForm()) return;
+      if (!id || !shouldSaveDraft()) return;
       const snapshot = { text: draft.value, attachments: [...attachments] };
       const skills = skillComposer.skills();
       const basis = JSON.stringify(snapshot);
@@ -218,6 +226,7 @@
         })();
         const result = await draftSave;
         if (hasDraft(id, basis)) {
+          draftDirty = false;
           attachments = result.selected?.draft?.attachments || attachments;
           remember();
           renderAttachments();
@@ -227,6 +236,7 @@
       }
     }
     function changedDraft() {
+      draftDirty = true;
       draftRevision++;
       remember();
       renderSuggestion();
@@ -268,6 +278,11 @@
     function notifySession(current) {
       options.onSession?.(current, log);
     }
+    function pendingLocalDraft() {
+      const local = readLocal(selectedId);
+      draftDirty = Boolean(local && local.dirty !== false);
+      return !projectChat || draftDirty ? local : null;
+    }
     function restoreConversationDraft(current) {
       const {
         text,
@@ -278,7 +293,7 @@
         attachments: [],
         skills: current?.settings?.skills ?? [],
         ...current?.draft,
-        ...readLocal(selectedId),
+        ...pendingLocalDraft(),
       };
       draft.value = text;
       attachments = [...files];
@@ -315,16 +330,28 @@
     function isCurrentRead(token, requested) {
       return visible && token === loading && requested === selectedId;
     }
+    function canReceiveDraft(token) {
+      return projectChat && ![draftDirty, editId, submission].some(Boolean) && token.revision === draftRevision;
+    }
+    function changedServerDraft(next, previous) {
+      return JSON.stringify(next?.draft) !== JSON.stringify(previous?.draft);
+    }
+    function receiveRemoteDraft(token, result, restore) {
+      if (canReceiveDraft(token) && !restore && changedServerDraft(result.selected, session())) {
+        restoreConversationDraft(result.selected);
+      }
+    }
     async function readConversation(token, requested, restore) {
       const query = requested ? '?conversation=' + encodeURIComponent(requested) : '';
       const result = await request('/api/project-discuss' + query);
       if (!isCurrentRead(token, requested)) return;
+      receiveRemoteDraft(token, result, restore);
       applyRefresh(result, restore || !available);
       error('');
     }
     async function refresh(restore = false) {
       if (!canRefresh(restore)) return;
-      const token = (loading = {});
+      const token = (loading = { revision: draftRevision });
       const requested = selectedId;
       try {
         await readConversation(token, requested, restore);
@@ -657,8 +684,13 @@
       connectionLabel.textContent = label ? (active ? 'Running on ' : 'Continue on ') + label : '';
       connectionLabel.hidden = !label;
     }
+    function updateMode(current) {
+      mode.value = current.mode || 'Chat';
+      mode.disabled = !current.id || !canAct();
+    }
     function updateControls() {
       const current = session() || {};
+      updateMode(current);
       const active = running(current.status);
       root.toggleAttribute('data-discuss-actions-locked', Boolean(actionsLocked()));
       syncResponseLine('.chat-live', showLiveResponse(active), liveResponseMarkup);
