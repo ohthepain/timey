@@ -2938,6 +2938,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<strong>Requires Factory version</strong> <code>${escape(requiredVersion)}</code>${status}`;
   }
 
+  function restartRequirement(required) {
+    return required ? '<p>Requires Factory restart after merge</p>' : '';
+  }
+
   function annotationRow(annotation, attachment) {
     const { id, author, type, label, createdAt, relatedIssueId, targetIssueId, cleared } = annotation;
     const title = type === 'label' ? window.issueGroupUI.badgeLabels[label] : annotationTitles[type];
@@ -2952,13 +2956,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       type === 'contains-sub-issue'
         ? ''
         : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">${action}</button>`;
-    return `<li data-annotation-id="${escape(id)}">${heading} <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linkedId ? `<p>${linkLabel} ${issueLink(annotationIssue(linkedId))}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : clearButton}${attachment ? `<ul aria-label="Factory version requirement">${annotationRow(attachment)}</ul>` : ''}</li>`;
+    return `<li data-annotation-id="${escape(id)}">${heading}${restartRequirement(annotation.requireRestart)} <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linkedId ? `<p>${linkLabel} ${issueLink(annotationIssue(linkedId))}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : clearButton}${attachment ? `<ul aria-label="Factory version requirement">${annotationRow(attachment)}</ul>` : ''}</li>`;
   }
 
-  function incomingReferenceRow({ id, issueId, title, issueNumber, type, note, requirement }) {
+  function incomingReferenceRow({ id, issueId, title, issueNumber, type, note, requirement, requireRestart }) {
     const source = issueLink({ id: issueId, title, issueNumber });
     const heading = type === 'dependency' ? 'Dependent' : annotationTitles[type];
-    return `<li data-incoming-reference="${escape(id)}"><strong>${escape(heading)}</strong> from ${source}${note ? `<p>${escape(note)}</p>` : ''}${requirement ? `<div>${requirementMarkup(requirement)}</div>` : ''}</li>`;
+    return `<li data-incoming-reference="${escape(id)}"><strong>${escape(heading)}</strong> from ${source}${restartRequirement(requireRestart)}${note ? `<p>${escape(note)}</p>` : ''}${requirement ? `<div>${requirementMarkup(requirement)}</div>` : ''}</li>`;
   }
 
   function syncAnnotationForm() {
@@ -2972,7 +2976,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       'factory-version': 'Version tag or commit',
     };
     $('issue-annotation-text-label').textContent = textLabels[kind] || 'Note (optional)';
-    $('issue-annotation-related-label').textContent = targetsIssue ? 'Target issue ID' : 'Related issue ID (optional)';
+    $('issue-annotation-related-label').textContent = targetsIssue
+      ? 'Target issue number or ID'
+      : 'Related issue ID (optional)';
+    $('issue-annotation-restart-field').hidden = kind !== 'dependency';
+    form.elements.requireRestart.disabled = kind !== 'dependency';
     $('issue-annotation-related-field').hidden = version;
     $('issue-annotation-dependency-field').hidden = !version;
     form.elements.content.required = kind === 'comment' || version;
@@ -3052,6 +3060,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       if (state.issueId === issueId && isAdd) {
         $('issue-annotation-form').elements.content.value = '';
         $('issue-annotation-form').elements.relatedIssueId.value = '';
+        $('issue-annotation-form').elements.requireRestart.checked = false;
       }
       await load(true);
     } catch (error) {
@@ -6323,7 +6332,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('issue-annotation-form').addEventListener('change', syncAnnotationForm);
   $('issue-annotation-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    const { kind, content, relatedIssueId, dependencyId } = Object.fromEntries(new FormData(event.currentTarget));
+    const { kind, content, relatedIssueId, dependencyId, requireRestart } = Object.fromEntries(
+      new FormData(event.currentTarget)
+    );
     if (kind === 'factory-version') {
       void saveAnnotation({ action: 'add', type: kind, requiredVersion: content.trim(), dependencyId });
       return;
@@ -6333,6 +6344,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         action: 'add',
         type: kind,
         targetIssueId: relatedIssueId.trim(),
+        ...(requireRestart && { requireRestart: true }),
         ...(content.trim() && { note: content }),
       });
       return;

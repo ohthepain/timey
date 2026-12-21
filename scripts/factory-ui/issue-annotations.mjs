@@ -42,6 +42,7 @@ export const annotationToolSchema = z
     text: message.optional(),
     relatedIssueId: identity.optional(),
     targetIssueId: identity.optional(),
+    requireRestart: z.boolean().optional(),
     annotationId: identity.optional(),
     dependencyId: identity.optional(),
     requiredVersion: version.optional(),
@@ -63,6 +64,7 @@ const annotationInput = z.union([
       type: z.enum(retainingTypes),
       annotationId: identity,
       targetIssueId: identity,
+      requireRestart: z.boolean().optional(),
       note: message.optional(),
     })
     .strict(),
@@ -80,7 +82,7 @@ const annotationInput = z.union([
 export const annotationTool = {
   name: 'issue_annotation',
   description:
-    'Add labels or comments with an optional relatedIssueId. Add reference, dependency, or review-hold with targetIssueId and an optional note. A review note can identify an attempt or evidence. Add factory-version with dependencyId and requiredVersion. Use a stable annotationId for retaining annotations or a version requirement. Reuse annotationId when retrying an add. To clear, pass action clear and annotationId.',
+    'Add labels or comments with an optional relatedIssueId. Add reference, dependency, or review-hold with targetIssueId and an optional note. A review note can identify an attempt or evidence. Set requireRestart on a dependency to wait for its delivery revision on the running Factory. Add factory-version with dependencyId and requiredVersion. Use a stable annotationId for retaining annotations or a version requirement. Reuse annotationId when retrying an add. To clear, pass action clear and annotationId.',
   inputSchema: z.toJSONSchema(annotationToolSchema, { target: 'draft-7' }),
 };
 
@@ -105,6 +107,10 @@ async function annotationBatch(reader, ids) {
     const incoming = namespaces.get(incomingPrefix(id)).map(({ value }) => value);
     return { records: expandMemberships(records), incoming: withCatalogMembership(incoming, catalogs[index]) };
   });
+}
+
+function restartFlag(required) {
+  return required ? { requireRestart: true } : {};
 }
 
 function sameAdd(saved, value) {
@@ -258,6 +264,7 @@ class IssueAnnotations {
     const { action, issueId, annotationId, ...content } = annotationInput.parse(input);
     const actor = actorSchema.parse(authenticatedActor);
     const target = content.targetIssueId;
+    requireThat(!content.requireRestart || content.type === 'dependency', 'Only dependencies can require a restart.');
     requireThat(target !== issueId, 'Choose another issue as the reference target.');
     const { project, coordination } = await this.mutationStore(target);
     const expected = await this.issueCondition(issueId, project);
@@ -290,8 +297,11 @@ class IssueAnnotations {
     const key = incomingKey(value);
     if (!key) return;
     expected.push(...(await this.issueCondition(value.targetIssueId, project)), { key, revision: null });
-    const { id, issueId, type, note } = value;
-    writes.push({ key, value: { id, issueId, type, ...(note && { note }) } });
+    const { id, issueId, type, note, requireRestart } = value;
+    writes.push({
+      key,
+      value: { id, issueId, type, ...restartFlag(requireRestart), ...(note && { note }) },
+    });
   }
 
   async checkDuplicateReference(coordination, value, error) {

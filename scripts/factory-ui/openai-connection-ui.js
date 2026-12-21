@@ -254,14 +254,43 @@ window.factoryConnectionLabel = (connection) =>
       const { url } = await connection('plan-start', 'remote');
       if (ticket !== generation) return popup.close();
       popup.location.replace(url);
-      renderReceipt();
+      renderReceipt(new URL(url).searchParams);
     } catch (error) {
       popup.close();
       if (ticket === generation) planPending = false;
       throw error;
     }
   }
-  function renderReceipt() {
+  function matchesSignIn(query, state) {
+    return [
+      !query.has('error'),
+      query.get('code'),
+      state,
+      query.get('state') === state,
+      [null, 'https://auth.openai.com'].includes(query.get('iss')),
+    ].every(Boolean);
+  }
+  function signInReceipt(value, authorization) {
+    if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
+    const invalid = Error('Paste the complete callback address from this sign-in or the helper confirmation.');
+    const redirect = authorization.get('redirect_uri');
+    if (![redirect, value.startsWith(redirect + '?'), !value.includes('#'), value.length <= 16384].every(Boolean))
+      throw invalid;
+    const query = new URL(value).searchParams;
+    if (!matchesSignIn(query, authorization.get('state'))) throw invalid;
+    return encodeConfirmation(query, invalid);
+  }
+  function encodeConfirmation(query, invalid) {
+    const fields = ['state', 'code', 'client_id'];
+    if ([...fields, 'iss'].some((key) => query.getAll(key).length > 1)) throw invalid;
+    const receipt = Object.fromEntries(fields.filter((key) => query.has(key)).map((key) => [key, query.get(key)]));
+    const bytes = new TextEncoder().encode(JSON.stringify(receipt));
+    return btoa(String.fromCharCode(...bytes))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '');
+  }
+  function renderReceipt(authorization) {
     save.hidden = true;
     message.textContent = '';
     const input = element('input', '');
@@ -271,15 +300,17 @@ window.factoryConnectionLabel = (connection) =>
     options.replaceChildren(
       element('p', 'Approve plan usage in the new tab. Choose Copy confirmation and paste it here. Keep it private.'),
       input,
-      element('p', 'If the browser can’t reach 127.0.0.1:14555, run this in your checkout on this computer.'),
-      helperCommand(),
-      element('p', 'Wait for “Ready”, then reload the failed tab. If five minutes have passed, start sign-in again.')
+      element(
+        'p',
+        'If the browser can’t reach 127.0.0.1:14555, copy the entire address from the failed tab and paste it above instead. Only paste it here.'
+      ),
+      element('p', 'If five minutes have passed, start sign-in again.')
     );
     actionButton(options, 'Finish sign-in', async () => {
       const receipt = input.value.trim();
       input.value = '';
       if (!receipt) throw Error('Paste the one-time sign-in receipt.');
-      await finishPlan(receipt);
+      await finishPlan(signInReceipt(receipt, authorization));
     });
   }
   async function finishPlan(receipt) {

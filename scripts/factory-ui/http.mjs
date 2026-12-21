@@ -1915,7 +1915,16 @@ const standaloneMutations = new Map([
     async (service, value) => {
       await ensureProjectStores(service, { display: true });
       const issueId = resolveIssueNumber(service, value.issueId);
-      return issueAnnotations(service).mutate({ ...value, issueId }, { kind: 'user', id: userInfo().username });
+      const input = { ...value, issueId };
+      if (typeof value.targetIssueId === 'string') {
+        const target = value.targetIssueId.trim().replace(/^#(?=\d+$)/, '');
+        input.targetIssueId = resolveIssueNumber(service, target);
+        requireThat(
+          !/^\d+$/.test(input.targetIssueId),
+          'Unknown issue number. Enter an existing issue number or full ID.'
+        );
+      }
+      return issueAnnotations(service).mutate(input, { kind: 'user', id: userInfo().username });
     },
   ],
 ]);

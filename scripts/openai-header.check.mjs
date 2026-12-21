@@ -112,6 +112,9 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const html = source('flow.html');
   const calls = [];
+  const callback = 'http://127.0.0.1:14555/auth/callback';
+  const authorization = new URL('https://auth.openai.com/api/accounts/authorize');
+  authorization.search = new URLSearchParams({ state: 'expected', redirect_uri: callback });
   let available = false;
   let method = 'apiKey';
   const profile = () => ({
@@ -148,11 +151,14 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await page.route('https://factory.example/api/openai-connection', async (route) => {
     const input = route.request().postDataJSON();
     calls.push(input.action);
-    if (input.action === 'plan-start')
-      return route.fulfill({ json: { url: 'https://auth.openai.com/api/accounts/authorize' } });
+    if (input.action === 'plan-start') return route.fulfill({ json: { url: authorization.href } });
     if (input.action === 'plan-finish') {
       if (input.receipt === 'expired') return route.fulfill({ status: 400, json: { error: 'Receipt expired.' } });
-      assert.equal(input.receipt, 'fixture-receipt');
+      assert.deepEqual(JSON.parse(Buffer.from(input.receipt, 'base64url').toString()), {
+        state: 'expected',
+        code: 'ac.1.fixture',
+        client_id: 'oaiapp_fixture',
+      });
       available = true;
       return route.fulfill({ json: { connected: true, firstUse: true } });
     }
@@ -173,13 +179,28 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await panel.getByText(/Wait for .*Ready/).waitFor({ timeout: 5000 });
   await click('Continue with ChatGPT');
   await panel.getByText(/127\.0\.0\.1:14555/).waitFor({ timeout: 5000 });
-  await panel.getByText('node scripts/factory-chatgpt.mjs').waitFor({ timeout: 5000 });
+  await panel.getByText(/copy the entire address/).waitFor({ timeout: 5000 });
   await panel.getByLabel('One-time sign-in receipt').fill('expired', { timeout: 5000 });
   await click('Finish sign-in');
   await panel.getByText('Receipt expired.').waitFor({ timeout: 5000 });
   assert.equal(await panel.getByLabel('One-time sign-in receipt').count(), 0);
   await click('Continue with ChatGPT');
-  await panel.getByLabel('One-time sign-in receipt').fill('fixture-receipt', { timeout: 5000 });
+  const field = panel.getByLabel('One-time sign-in receipt');
+  const returned =
+    callback +
+    '?code=ac.1.fixture&scope=ignored&state=expected&iss=https%3A%2F%2Fauth.openai.com&client_id=oaiapp_fixture';
+  for (const invalid of [
+    returned.replace('expected', 'other'),
+    returned + '&code=other',
+    returned.replace('14555', '1455'),
+    returned.replace('auth.openai.com', 'example.org'),
+  ]) {
+    await field.fill(invalid);
+    await click('Finish sign-in');
+    assert.equal(calls.filter((action) => action === 'plan-finish').length, 1);
+    assert.equal(await field.inputValue(), '');
+  }
+  await field.fill(returned);
   await click('Finish sign-in');
   await click('Got it');
   await panel.getByText(/Signed in · p/).waitFor({ timeout: 5000 });

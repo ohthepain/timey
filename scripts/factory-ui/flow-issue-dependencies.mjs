@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { factoryVersionStatus } from './runtime.mjs';
 import { issueDependencies } from './data.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { groupChildScopes, groupChildren } from './issue-group.mjs';
@@ -57,8 +58,12 @@ class FlowIssueDependencies {
     const records = await issueAnnotations(this.flows.service).list(issue.id);
     return new Map([
       ...this.reportReferences(issue),
-      ...records.filter(activeDependency).map(({ targetIssueId }) => typed(targetIssueId)),
       ...Array.from(this.proposed.get(issue.id) ?? [], typed),
+      ...records
+        .filter(activeDependency)
+        .map(({ targetIssueId, requireRestart }) =>
+          requireRestart ? [targetIssueId, 'restart'] : typed(targetIssueId)
+        ),
     ]);
   }
 
@@ -82,24 +87,40 @@ class FlowIssueDependencies {
     return null;
   }
 
-  delivered(issue, kind, flow, targetRevision) {
-    if (kind === 'report') return reportDelivered(this.flows, issue);
+  async deliveryBlocker(issue, kind, flow, targetRevision) {
+    const pending = `Blocked by ${issue.title} (${issue.id}).`;
+    if (kind === 'report') return (await reportDelivered(this.flows, issue)) ? null : pending;
+    return this.typedBlocker(issue, kind, flow, targetRevision, pending);
+  }
+
+  typedBlocker(issue, kind, flow, targetRevision, pending) {
     const contribution = issueContribution(this.flows, issue);
-    return Boolean(contribution && contributionDelivered(this.flows.service.root, flow, contribution, targetRevision));
+    const { root, runtimeIdentity } = this.flows.service;
+    if (!contributionDelivered(root, flow, contribution, targetRevision)) return pending;
+    return kind === 'restart' ? this.restartBlocker(runtimeIdentity, contribution, issue) : null;
+  }
+
+  restartBlocker(runtimeIdentity, contribution, issue) {
+    const revision = contribution.deliveryRevision ?? contribution.revision;
+    if (factoryVersionStatus(runtimeIdentity, revision).status === 'available') return null;
+    this.waitForRestart?.(revision);
+    return `Restart Factory on a revision containing ${revision} from ${issue.title} (${issue.id}).`;
   }
 
   async blocker(issue, flow, { internal = new Set(), targetRevision } = {}) {
     const cycle = await this.cycle(issue);
     if (cycle) return 'Dependency cycle: ' + cycle.join(' → ') + '.';
-    const external = [...(await this.references(issue))].filter(([id]) => !internal.has(id));
+    const external = [...(await this.references(issue))].filter(
+      ([id, kind]) => kind === 'restart' || !internal.has(id)
+    );
     return this.externalBlocker(external, flow, targetRevision);
   }
 
   async externalBlocker(external, flow, targetRevision) {
     for (const [id, kind] of external) {
       const source = this.flows.selected(id);
-      if (!(await this.delivered(source, kind, flow, targetRevision)))
-        return `Blocked by ${source.title} (${source.id}).`;
+      const reason = await this.deliveryBlocker(source, kind, flow, targetRevision);
+      if (reason) return reason;
     }
     return null;
   }
@@ -125,10 +146,11 @@ export async function bossBatchPrerequisites(flows, ids) {
   return prerequisites;
 }
 
-export async function issueDependencyBlocker(flows, issue, flow) {
+export async function issueDependencyBlocker(flows, issue, flow, waitForRestart) {
   const children = groupChildren(issue);
   const internal = new Set(children.map(({ id }) => id));
   const graph = flowIssueDependencies(flows);
+  graph.waitForRestart = waitForRestart;
   const scope = stackedMaster(issue) ? [issue] : [issue, ...children.map(({ id }) => flows.selected(id))];
   for (const entry of scope) {
     const blocked = await graph.blocker(entry, flow, { internal });

@@ -2608,12 +2608,21 @@ class IssueFlows {
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
   }
   restartPlaybacks() {
-    return [...this.autoplay].filter(([, state]) => state.userPaused || ['playing', 'waiting'].includes(state.mode));
+    const routes = [...this.autoplay].filter(
+      ([, state]) => state.userPaused || ['playing', 'waiting'].includes(state.mode)
+    );
+    return routes.concat(this.overnight.restartPlaybacks());
   }
   async resumeRestartPlaybacks(playbacks) {
     await ensureProjectStores(this.service);
     const queue = this.runCapacity.queue();
     for (const [issueId, playback] of playbacks) {
+      if (playback.nightRestart) {
+        void this.overnight
+          .resumeRestart(playback)
+          .catch((error) => console.warn('Night Run restart: ' + redactValue(error.message)));
+        continue;
+      }
       if (this.autoplay.get(issueId)?.userPaused) continue;
       if (!playback.userPaused && (await queue?.find(issueId))) continue;
       this.autoplay.set(issueId, playback);

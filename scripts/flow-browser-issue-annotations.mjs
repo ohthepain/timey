@@ -64,11 +64,18 @@ async function mutation(page, click) {
   return result.annotation || result;
 }
 
+async function chooseAnnotation(form, kind) {
+  await form.locator('select[name="kind"]').selectOption(kind);
+  const restart = form.getByRole('checkbox', { name: 'Require Factory restart after merge' });
+  if (kind === 'dependency') await restart.check();
+  else assert.equal(await restart.isVisible(), false);
+}
+
 async function addAnnotation(page, kind, message, relatedIssueId, dependencyId) {
   const panel = page.locator('#issue-annotations');
   if (!(await panel.isVisible())) await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   const form = panel.locator('form');
-  await form.locator('select[name="kind"]').selectOption(kind);
+  await chooseAnnotation(form, kind);
   await form.locator('textarea').fill(message);
   if (relatedIssueId) await form.locator('input[name="relatedIssueId"]').fill(relatedIssueId);
   if (dependencyId) await form.locator('select[name="dependencyId"]').selectOption(dependencyId);
@@ -337,6 +344,8 @@ async function sourceDependencies(page, output, version) {
   const requirement = await addAnnotation(page, 'factory-version', version, undefined, dependency.id);
   const panel = page.locator('#issue-annotations');
   const sourceDetail = await panel.locator('#active-issue-annotations').innerText();
+  assert.equal(dependency.requireRestart, true);
+  assert.match(sourceDetail, /Requires Factory restart after merge/);
   assert.match(sourceDetail, /Depends on[\s\S]*Prerequisite[\s\S]*Requires Factory version[\s\S]*9\.8\.7/);
   assert.match(sourceDetail, /Retains for review[\s\S]*Attempt 4 · verified snapshot pending/);
   await page.locator('#issue-heading').locator(badge('has-prerequisite')).waitFor();

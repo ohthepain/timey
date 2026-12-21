@@ -279,7 +279,9 @@ preserves holds. Permanent Delete names the holders that must be cleared.
 
 **Depends on**:
 A retaining annotation from a dependent issue to a prerequisite. Both issue
-pages show the relationship.
+pages show the relationship. **Require Factory restart after merge** also
+requires the running Factory to include the prerequisite’s delivery commit
+before Work can start.
 
 **Retains for review**:
 A retaining annotation that keeps an issue available for review. Its note
@@ -476,6 +478,27 @@ A retained conversation about the project as a whole, available through Discuss.
 Its scope can span the project's code, issue controls, and working processes.
 Issue handling remains independent of the project conversation.
 _Avoid_: Coordinator conversation, issue conversation
+
+**Screen reference**:
+A view of the app attached to a design comment. It can identify the whole
+visible screen, one element, or an area containing several components.
+
+**Interaction recording**:
+A sequence of app actions and visible changes that a person chooses to
+capture and attach to a design comment.
+
+**Live app prototype**:
+An isolated version of a proposed design that a person can try in the running
+app and compare with the original.
+
+**Design**:
+A proposed change to an app, with its conversation, screen references,
+prototype alternatives, decisions and linked issues.
+
+**Approved design**:
+The exact prototype version a person chose, together with its intended
+behavior, rationale and known limitations. An issue keeps its chosen version
+until someone explicitly changes the reference.
 
 **Clarification skill**:
 The person's selected grilling skill for resolving ambiguity in a project

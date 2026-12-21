@@ -144,6 +144,13 @@ function failedWithoutBlocker(attempt) {
   return [status, terminalStatus].includes('failed') && !blocked.some(Boolean);
 }
 
+function pauseForDependency(row, blocker) {
+  const next = row.restartRevision
+    ? 'Waiting for a verified Factory restart.'
+    : 'Review the issue dependencies before continuing.';
+  return end(row, 'paused', blocker, next);
+}
+
 function runKey(run) {
   return run.project ? run.id : run.folder;
 }
@@ -158,6 +165,7 @@ export class FlowOvernight {
     this.applyingPlans = new Set();
     this.running = new Map();
     this.owners = new Map();
+    this.restartWaits = new Map();
     this.closed = false;
   }
 
@@ -530,7 +538,15 @@ export class FlowOvernight {
   requestStop(run) {
     run.status = 'stopping';
     run.stopRequestedAt = new Date().toISOString();
+    if (this.restartWaits.delete(run.id)) {
+      this.running.delete(runKey(run));
+      return this.finish(run);
+    }
     this.save(run);
+    this.stopActiveRow(run);
+  }
+
+  stopActiveRow(run) {
     const row = run.issues.find(({ status }) => status === 'running');
     if (!row || !this.owns(row.id, run.id)) return;
     const active = this.flows.active.get(row.id);
@@ -549,16 +565,56 @@ export class FlowOvernight {
     }
   }
 
-  async run(run, basis) {
+  restartPlaybacks() {
+    return [...this.restartWaits].map(([id, wait]) => [wait.issueId, { mode: 'playing', nightRestart: id, ...wait }]);
+  }
+
+  canRestore(run, token) {
+    if (!run || this.running.has(runKey(run))) return false;
+    return [run.restartToken === token, !run.stopRequestedAt, !run.hiddenAt].every(Boolean);
+  }
+
+  async resumeRestart({ nightRestart, basis, issueId, token }) {
+    const run = this.savedReports()[nightRestart];
+    if (!this.canRestore(run, token)) return;
+    const start = run.issues.findIndex((row) => row.id === issueId);
+    if (start < 0) return;
+    delete run.restartToken;
+    delete run.finishedAt;
+    run.status = 'running';
+    for (const row of run.issues.slice(start)) end(row, 'queued', '', '');
+    this.running.set(runKey(run), run);
+    this.save(run);
+    return this.run(run, new Map(basis), start);
+  }
+
+  waitForReplacement(run, row, basis) {
+    if (!row.restartRevision || !this.canAdvance(run)) return false;
+    const token = randomUUID();
+    run.restartToken = token;
+    this.save(run);
+    this.restartWaits.set(run.id, { issueId: row.id, basis: [...basis], token });
+    return true;
+  }
+
+  async run(run, basis, start = 0) {
     try {
-      for (const row of run.issues) {
-        if (!this.canAdvance(run)) break;
-        await this.runIssue(run, row, basis.get(row.id));
-        this.queueDetachedChildren(run, row, basis);
-      }
+      await this.runRows(run, basis, start);
+      if (this.restartWaits.has(run.id)) return;
       if (!this.closed) this.finish(run);
     } finally {
-      this.running.delete(runKey(run));
+      if (!this.restartWaits.has(run.id)) this.running.delete(runKey(run));
+    }
+  }
+
+  async runRows(run, basis, start) {
+    for (let index = start; index < run.issues.length; index++) {
+      const row = run.issues[index];
+      if (!this.canAdvance(run)) break;
+      delete row.restartRevision;
+      await this.runIssue(run, row, basis.get(row.id));
+      if (this.waitForReplacement(run, row, basis)) return;
+      this.queueDetachedChildren(run, row, basis);
     }
   }
 
@@ -604,7 +660,7 @@ export class FlowOvernight {
       const entry = this.unchangedEntry(run, row, basis);
       if (recordDeliveredRoute(row, entry.flow)) return;
       const blocker = await this.issueBlocker(row, entry);
-      if (blocker) return end(row, 'paused', blocker, 'Review the issue dependencies before continuing.');
+      if (blocker) return pauseForDependency(row, blocker);
       await this.flows.githubClaims.acquire(entry.issue, run.id, 'night');
       this.owners.set(row.id, run);
       row.status = 'running';
@@ -626,7 +682,12 @@ export class FlowOvernight {
   async issueBlocker(row, { issue, flow }) {
     const protocol =
       row.detachedFrom && stackedProtocolBlocker({ factoryRequirement: factoryProtocolRequirement(issue.content) });
-    return protocol || issueDependencyBlocker(this.flows, issue, flow);
+    return (
+      protocol ||
+      issueDependencyBlocker(this.flows, issue, flow, (revision) => {
+        row.restartRevision = revision;
+      })
+    );
   }
 
   async release(run, row) {

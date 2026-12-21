@@ -393,8 +393,21 @@ Select **Stacked Master** when creating a bug or feature Master. The checkbox
 starts clear. Add the Master to a Work All Night plan, or run its Work block
 directly. Work All Night uses the saved group membership.
 
-Add a **Depends on** annotation to the dependent issue and select the issue that
-supplies the contribution. Refer to the child directly even when it belongs to a
+Add a **Depends on** annotation to the dependent issue and enter the issue
+number (with or without #) or full ID of the prerequisite. To use new Factory
+functionality, check **Require Factory restart after merge**. Keep these issues
+in separate deliveries. Work waits for the contribution on the destination
+and a clean Factory startup revision containing the delivery commit. An unknown
+revision or a restart on older code leaves Work blocked.
+
+In Night Run, put the prerequisite first. When the dependency needs a restart,
+the run waits at that issue. A verified **Restart server** or **Auto-restart**
+resumes the saved order and rechecks eligibility. Stop the run to cancel the
+wait. Other runs can continue. Enable Auto-restart for Boss merges and update
+the installed checkout as described in [Factory UI](factory-ui.md). The checkbox
+does not change installation settings or grant merge approval.
+
+Refer to the child directly even when it belongs to a
 Master. Factory also reads full issue IDs under `## Blocked by` in existing reports.
 A dependency cycle blocks its affected work before dispatch. Work for independent children starts in separate checkouts. Factory
 starts a dependent child at a stack commit containing its prerequisite's merged

@@ -1,8 +1,11 @@
+import { FlowOvernight } from './factory-ui/flow-overnight.mjs';
+import { digest } from './factory-ui/common.mjs';
+import { flowIssueDependencies } from './factory-ui/flow-issue-dependencies.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { userInfo } from 'node:os';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stringify } from 'yaml';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { startFactoryHttp } from './factory-http-fixture.mjs';
@@ -186,3 +189,104 @@ test('a scoped caller can annotate and clear other authors without changing any 
   assert.deepEqual(await stores.coordination.list('claims/'), initialClaims);
   assert.deepEqual(await stores.readIssue(issueId), before);
 });
+
+test('numbered dependencies wait for the delivering Factory revision across restarts', async (t) => {
+  const { root, service, git } = captureFixture(t);
+  const prerequisite = '20261024-prerequisite';
+  writeFileSync(
+    storedIssuePath(root, prerequisite, 'open'),
+    `---\nid: ${prerequisite}\ntitle: Prerequisite\nstate: backlog\n---\nDelivery\n`
+  );
+  const stores = await ensureProjectStores(service, { fresh: true });
+  const number = (await stores.readIssue(prerequisite)).number;
+  const { url, cookie } = await startFactoryHttp(t, service);
+  const addDependency = async (targetIssueId, options = {}) => {
+    const response = await fetch(url + '/api/issue-annotation', {
+      method: 'POST',
+      headers: { cookie, origin: url, 'content-type': 'application/json', 'x-factory-action': 'manual' },
+      body: JSON.stringify({
+        action: 'add',
+        issueId,
+        type: 'dependency',
+        annotationId: options.requireRestart ? 'restart-check' : 'ordinary',
+        targetIssueId,
+        ...options,
+      }),
+    });
+    const saved = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(saved));
+    assert.equal(saved.targetIssueId, prerequisite);
+    return saved;
+  };
+  const plain = await addDependency(String(number));
+  await issueAnnotations(service).mutate(
+    { action: 'clear', issueId, annotationId: plain.id },
+    { kind: 'user', id: 'test' }
+  );
+  const saved = await addDependency(String(number), { requireRestart: true });
+  assert.deepEqual(await addDependency('#' + number, { requireRestart: true }), saved);
+  assert.equal(saved.requireRestart, true);
+  const before = git('rev-parse', 'HEAD');
+  writeFileSync(join(root, 'source.js'), 'export const value = 2;\n');
+  git('commit', '-qam', 'Deliver prerequisite');
+  const revision = git('rev-parse', 'HEAD');
+  const flows = { service, selected: (id) => ({ id, content: '' }), read: () => ({ merged: { revision } }) };
+  const graph = flowIssueDependencies(flows);
+  const blocked = () => graph.blocker(flows.selected(issueId), {}, { targetRevision: revision });
+  service.runtimeIdentity = { checkout: root, sourceChanged: false, revision: before };
+  assert.match(await blocked(), /restart/i);
+  service.runtimeIdentity = { ...service.runtimeIdentity };
+  assert.match(await blocked(), /restart/i);
+  await checkNightRestart(flows, revision, git('branch', '--show-current'));
+  service.runtimeIdentity.revision = revision;
+  assert.equal(await blocked(), null);
+});
+
+async function checkNightRestart(flows, revision, branch) {
+  const issue = flows.selected(issueId);
+  const flow = { blocks: [], revision: 1, target: { branch } };
+  const basis = new Map([[issueId, digest(JSON.stringify([issue.content, flow.revision]))]]);
+  const started = [];
+  const fixture = () => {
+    const night = new FlowOvernight({
+      ...flows,
+      store: flows.service.store,
+      githubClaims: { acquire: async () => started.push(issueId) },
+      runCapacity: { releaseHandoff: async () => {} },
+    });
+    night.roster = () => [{ issue, flow }];
+    night.saveTiming = () => {};
+    night.observeInterrupted = () => {};
+    night.queueDetachedChildren = () => {};
+    night.runRoute = async (_, row) => {
+      row.status = 'ready';
+    };
+    return night;
+  };
+  const run = {
+    id: 'test-night',
+    project: true,
+    status: 'running',
+    issues: [
+      { id: 'delivered', status: 'merged' },
+      { id: issueId, timing: {}, status: 'queued' },
+    ],
+  };
+  const first = fixture();
+  first.running.set(run.id, run);
+  await first.run(run, basis, 1);
+  assert.equal(run.issues[1].restartRevision, revision);
+  assert.deepEqual(started, []);
+  const [[, playback]] = first.restartPlaybacks();
+  const stale = fixture();
+  await stale.resumeRestart(playback);
+  assert.deepEqual(started, []);
+  const [[, replacement]] = stale.restartPlaybacks();
+  assert.equal(stale.savedReports()[run.id].issues[1].status, 'paused');
+  flows.service.runtimeIdentity.revision = revision;
+  const updated = fixture();
+  await updated.resumeRestart(replacement);
+  await updated.resumeRestart(replacement);
+  assert.deepEqual(started, [issueId]);
+  assert.equal(updated.savedReports()[run.id].issues[0].status, 'merged');
+}

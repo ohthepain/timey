@@ -64,7 +64,10 @@ function mergedMasterContribution(flow, id, stacked) {
 
 function masterContribution(flows, issue) {
   const master = activeMaster(flows, issue);
-  return master && mergedMasterContribution(flows.read(master), issue.id, master.issue_group.stacked);
+  if (!master) return null;
+  const flow = flows.read(master);
+  const contribution = mergedMasterContribution(flow, issue.id, master.issue_group.stacked);
+  return contribution && { ...contribution, deliveryRevision: mergedDelivery(flow).revision };
 }
 
 export function issueContribution(flows, issue) {
@@ -115,7 +118,9 @@ function sameContribution(root, target, base, revision) {
   return git(root, 'merge-tree', '--write-tree', comparison, revision) === targetTree;
 }
 
-export function contributionDelivered(root, flow, { revision, base }, knownTarget) {
+export function contributionDelivered(root, flow, contribution, knownTarget) {
+  if (!contribution) return false;
+  const { revision, base } = contribution;
   try {
     return destinationContains(root, knownTarget ?? currentDestination(root, flow), revision, base);
   } catch {
