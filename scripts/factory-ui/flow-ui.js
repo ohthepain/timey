@@ -6895,6 +6895,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return;
     }
     const { closurePreview, flow } = state.view;
+    if (!closurePreview && state.view.environment?.checkoutPending) {
+      toast('Checking Git before loading Close options.');
+      return;
+    }
     if (!closurePreview) {
       showError('Refresh the issue to load its Close options, then try again.');
       return;

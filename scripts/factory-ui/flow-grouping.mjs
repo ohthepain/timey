@@ -11,7 +11,7 @@ import { closedIssueState } from './data.mjs';
 import { deliveryTarget, invalidateBlocks, requestBlock, requestData } from './flow-block-data.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { activeGroupRequest, childRequestSection, requireDetachableSource } from './flow-group-scope.mjs';
-import { flowWorkspace } from './flow-observer.mjs';
+import { flowTarget, flowWorkspace } from './flow-observer.mjs';
 import { runOwnedOperation } from './stores/owned-operation.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
@@ -939,12 +939,16 @@ export class FlowGrouping {
     return !issue.closed && !issueHasActiveWork(this.service, issue.id) && !this.flows.overnight?.owns(issue.id);
   }
 
-  masterView(issue, masterId) {
-    const master = this.flows.issues(masterId)[0];
+  masterRevision(master) {
+    return this.flows.store.readExisting(master, flowTarget(this.service.root))?.revision ?? 0;
+  }
+
+  masterView(issue, masterId, issues) {
+    const master = issues.find((entry) => entry.id === masterId) ?? this.flows.issues(masterId)[0];
     if (!master) return { id: masterId, title: masterId, canDetach: false };
     return {
       ...issueLink(master),
-      revision: this.flows.read(master).revision,
+      revision: this.masterRevision(master),
       canDetach: !issue.closed && this.canDetach(master),
     };
   }
@@ -963,7 +967,7 @@ export class FlowGrouping {
     if (!masterId && !formerMasters.length && !children.length && !issue.issue_group) return undefined;
     const canDetach = this.canDetach(issue);
     return {
-      ...(masterId && { master: this.masterView(issue, masterId) }),
+      ...(masterId && { master: this.masterView(issue, masterId, issues) }),
       formerMasters: formerMasters.map(issueLink),
       ...this.groupSettings(issue, flow, canDetach),
       children: this.childRows(issue, flow, issues, children, canDetach),
@@ -971,6 +975,7 @@ export class FlowGrouping {
   }
 
   childRows(issue, flow, issues, children, canDetach) {
+    if (!children.length) return [];
     const proofRows = groupProofRows(flow, undefined, {}, this.service.root);
     const requirements = this.liveRequirements(issue, flow);
     return children.map((child) =>
@@ -1012,8 +1017,13 @@ export class FlowGrouping {
   liveRequirements(issue, flow) {
     const closed = flow.closing?.groupProof;
     if (closed) return closed.children.flatMap(({ requirements = [] }) => requirements);
-    const { candidate } = liveProofSummary(issue, flow, this.liveProofWorkspace(flow));
-    return groupLiveProofSummary(issue, flow, candidate ?? {}, this.service.root);
+    return groupLiveProofSummary(issue, flow, this.liveCandidate(issue, flow), this.service.root);
+  }
+
+  liveCandidate(issue, flow) {
+    const { authorizations = [], requirements } = liveProofSummary(issue, flow, null);
+    if (!authorizations.length || !requirements.length) return {};
+    return liveProofSummary(issue, flow, this.liveProofWorkspace(flow)).candidate ?? {};
   }
 
   liveProofWorkspace(flow) {

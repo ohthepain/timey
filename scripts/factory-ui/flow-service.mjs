@@ -1413,7 +1413,7 @@ class IssueFlows {
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
     const issues = this.issues(undefined, snapshot);
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
-    return { claims, ownership: claims.get(id), issues, issue };
+    return { claims, ownership: claims.get(id), issues, issue, snapshot };
   }
 
   visibleHeaderBatches(queues, visibleIssues, issues) {
@@ -1475,12 +1475,30 @@ class IssueFlows {
     if (displayInputs && this.observer.display) return this.observer.display(flow);
     return this.observer.observe(flow, options);
   }
+  async viewCoordination(context, visibleIssues, displayInputs, environment) {
+    const { issue, snapshot } = context;
+    const index = displayInputs?.index;
+    // The first paint can use the sidebar's coordination data. Reconcile it
+    // with the live stores as soon as the checkout observation arrives.
+    if (environment?.checkoutPending && index?.snapshot === snapshot && index?.ids.has(issue.id)) {
+      return { annotations: index.annotations, queues: { ...index.queues } };
+    }
+    const [annotations, queues] = await Promise.all([
+      this.visibleAnnotations(visibleIssues, issue),
+      this.executionQueues(),
+    ]);
+    if (displayInputs && !issue && !annotations.warning) {
+      displayInputs.index = { annotations, queues, snapshot, ids: new Set(visibleIssues.map((row) => row.id)) };
+    }
+    return { annotations, queues };
+  }
   async view(
     id,
     { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false, displayInputs } = {}
   ) {
     const storage = await this.storageView(id, { refresh });
-    const { claims, ownership, issues, issue } = this.issueViewContext(id);
+    const context = this.issueViewContext(id);
+    const { claims, ownership, issues, issue } = context;
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
     const {
       catalog,
@@ -1493,14 +1511,21 @@ class IssueFlows {
       pendingCheckout,
     } = this.prepareView(issue, requestOnly, displayInputs);
     const closureWasBusy = this.closureBusy(id);
-    const [{ records: annotations, incoming, warning: annotationsWarning }, environment, queues, settings] =
-      await Promise.all([
-        this.visibleAnnotations(visibleIssues, issue),
-        observedFlow &&
-          this.observeView(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingCheckout }, displayInputs),
-        this.executionQueues(),
-        this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
-      ]);
+    const observation =
+      observedFlow &&
+      this.observeView(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingCheckout }, displayInputs);
+    const [
+      {
+        annotations: { records: annotations, incoming, warning: annotationsWarning },
+        queues,
+      },
+      environment,
+      settings,
+    ] = await Promise.all([
+      this.viewCoordination(context, visibleIssues, displayInputs, observation),
+      observation,
+      this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
+    ]);
     const queued = bossQueuedIssues(queues);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
@@ -1664,7 +1689,8 @@ class IssueFlows {
         proofWorkspace?.checkout,
         requestOnly,
         resolved,
-        bossBatch
+        bossBatch,
+        environment.checkoutPending
       ),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
@@ -2133,7 +2159,8 @@ class IssueFlows {
     );
     return { ...view.closurePreview, groupProof, flowRevision: view.flow.revision };
   }
-  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
+  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch, checkoutPending) {
+    if (checkoutPending && issue.issue_group) return;
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);

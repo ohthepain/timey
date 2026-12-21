@@ -245,14 +245,17 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
   };
   const selected = 'view=selected&issue=' + id;
   await read('');
+  const queues = t.mock.method(service.flows, 'executionQueues');
+  const annotations = t.mock.method(service.flows, 'visibleAnnotations');
   const initial = await read(selected);
+  assert.equal(queues.mock.callCount(), 0);
+  assert.equal(annotations.mock.callCount(), 0);
   assert.equal(initial.environment.checkoutPending, true);
   assert.equal(initial.environment.dirty, null);
   assert.equal(initial.startingPointEditable, false);
   assert.equal(initial.destination.locked, true);
   assert.ok(initial.flow.blocks.length);
   const compact = selected + '&catalogRevision=' + initial.catalogRevision;
-  await read('view=sidebar');
   const deadline = Date.now() + 5000;
   let complete = await read(compact);
   while (complete.environment.checkoutPending && Date.now() < deadline) {
@@ -260,6 +263,8 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
     complete = await read(compact);
   }
   assert.ok(complete.environment.head);
+  assert.ok(queues.mock.callCount() > 0 && annotations.mock.callCount() > 0);
+  await read('view=sidebar');
   assert.equal(complete.flow.revision, initial.flow.revision);
   const view = t.mock.method(service.flows, 'view');
   assert.equal((await read(compact)).catalog, undefined);

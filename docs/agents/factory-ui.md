@@ -161,7 +161,9 @@ Hosted Factory shares project settings and block definitions between the issue
 list and the inspector for up to ten seconds. On first selection, the saved
 Flow opens while **Checking Git…** appears. Editing and running Work are
 available during this check. Publish, Merge and starting branch changes wait
-for the Git result. The inspector updates automatically when it arrives.
+for the Git result, as does the Close preview for grouped issues. Queue and
+annotation details initially come from the issue list and refresh with Git.
+The inspector updates automatically when the results arrive.
 Hosted Factory can reuse the selected issue's details for up to ten seconds.
 A changed Flow revision, a project change notification or a manual refresh
 forces a new read. Save and Run always use the current stored state.
