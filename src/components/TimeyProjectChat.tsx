@@ -4,6 +4,8 @@ import { useProjectChatSources } from './useProjectChatSources';
 import { useProjectDictation } from './useProjectDictation';
 import { createPortal } from 'react-dom';
 import { useRouterState } from '@tanstack/react-router';
+import { screenPath } from './screenCapture';
+import { useScreenComposer } from './ScreenComposer';
 import { ProjectChatWindow } from './ProjectChatWindow';
 import {
   environment,
@@ -13,6 +15,7 @@ import {
   type ChatView,
 } from './useProjectChatBridge';
 
+type ScreenComposer = ReturnType<typeof useScreenComposer>;
 type Request = ReturnType<typeof useProjectChatBridge>['request'];
 const revision = import.meta.env.VITE_FACTORY_REVISION || 'unknown revision';
 const emptyView: ChatView = {
@@ -79,18 +82,21 @@ function useChatDraft(request: Request, conversation: string) {
       }
     });
   }
-  async function send(value: string) {
-    if (busy || ![value.trim(), view?.draft.attachments.length].some(Boolean)) return;
+  async function send(value: string, screen: ScreenComposer) {
+    const draft = resolvedView(view).draft;
+    if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
     setBusy(true);
     generation.current++;
     try {
+      const captures = screen.attachments();
       await sequence.current;
       const next = await request('send', {
         text: value,
-        attachments: view?.draft.attachments,
+        attachments: [...draft.attachments, ...captures],
         clientId: crypto.randomUUID(),
       });
       setView(next);
+      screen.clear();
       setText(next.draft.text);
       dirty.current = false;
       sessionStorage.removeItem(key);
@@ -153,6 +159,9 @@ function History({
     </div>
   );
 }
+function hasMessage(value: string, draft: ChatView['draft']) {
+  return Boolean(value.trim() || draft.attachments.length);
+}
 function resolvedView(current: ChatView | null) {
   return current ?? emptyView;
 }
@@ -161,10 +170,12 @@ function Composer({
   conversation,
   expanded,
   collapsed = false,
+  screen,
   shortcut,
   page,
 }: {
   collapsed?: boolean;
+  screen: ScreenComposer;
   shortcut: string;
   page: string;
   request: Request;
@@ -183,15 +194,18 @@ function Composer({
     switchConversation,
   } = useChatDraft(request, conversation);
   const view = resolvedView(current);
+  const submit = (value: string) => send(value, screen);
+  const sendDisabled = [!current, busy, !screen.canSend].some(Boolean);
   const mic = useProjectDictation(shortcut, (words, go) => {
     if (!words) return;
     const value = [text.trim(), words].filter(Boolean).join(' ');
-    if (go) void send(value);
+    if (go) void submit(value);
     else save(value);
   });
   if (collapsed)
     return (
       <>
+        <div hidden>{screen.controls}</div>
         <Microphone mic={mic} />
         <span role="status" title={view.status} aria-label={view.status}>
           ●
@@ -228,6 +242,12 @@ function Composer({
         </button>
         <Microphone mic={mic} />
       </div>
+      <ScreenActions
+        screen={screen}
+        busy={busy}
+        observeDisabled={[sendDisabled, !!text.trim()].some(Boolean)}
+        submit={submit}
+      />
       <textarea
         aria-label="Project Chat message"
         disabled={busy}
@@ -239,26 +259,51 @@ function Composer({
           <span key={file.id || file.name}>{file.name} </span>
         ))}
       </div>
-      <input
-        type="file"
-        aria-label="Attach file"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (!file) return;
-          const reader = new FileReader();
-          reader.onload = () =>
-            save(text, [
-              ...view.draft.attachments,
-              { name: file.name, mime: file.type, data: String(reader.result).split(',')[1] },
-            ]);
-          reader.readAsDataURL(file);
-        }}
-      />
-      <button className="chat-send" disabled={!current || busy} onClick={() => void send(text)}>
+      <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
+      <button className="chat-send" disabled={sendDisabled} onClick={() => void submit(text)}>
         Send
       </button>
       <p role="status">{error}</p>
     </section>
+  );
+}
+
+function ScreenActions({
+  screen,
+  busy,
+  observeDisabled,
+  submit,
+}: {
+  screen: ScreenComposer;
+  busy: boolean;
+  observeDisabled: boolean;
+  submit: (value: string) => Promise<void>;
+}) {
+  return (
+    <fieldset className="chat-screen-tools" disabled={busy}>
+      {screen.controls}
+      {screen.aware && (
+        <button type="button" disabled={observeDisabled} onClick={() => void submit('Observe this screen.')}>
+          Observe screen
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
+function FileInput({ attach }: { attach: (file: Attachment) => void }) {
+  return (
+    <input
+      type="file"
+      aria-label="Attach file"
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => attach({ name: file.name, mime: file.type, data: String(reader.result).split(',')[1] });
+        reader.readAsDataURL(file);
+      }}
+    />
   );
 }
 
@@ -296,11 +341,10 @@ export function TimeyProjectChat() {
   return factoryOrigin ? <ConfiguredChat /> : null;
 }
 function ConfiguredChat() {
-  const page = useRouterState({ select: (state) => state.location.pathname });
-  const { conversation, request, disconnect, shortcut, tabId } = useProjectChatBridge(page);
-  const { popup, popOut } = useDetachedWindow(conversation);
-  const source = useProjectChatSources(conversation, page, tabId.current, !!popup);
-  if (!conversation)
+  const page = useRouterState({ select: (state) => screenPath(state.location.pathname) });
+  const bridge = useProjectChatBridge(page);
+  const detached = useDetachedWindow(bridge.conversation);
+  if (!bridge.conversation)
     return (
       <button
         type="button"
@@ -314,6 +358,24 @@ function ConfiguredChat() {
         Connect Project Chat
       </button>
     );
+  const scope = JSON.stringify([bridge.tabId.current, bridge.conversation]);
+  return <ConnectedChat key={scope} scope={scope} bridge={bridge} page={page} detached={detached} />;
+}
+function ConnectedChat({
+  scope,
+  bridge,
+  page,
+  detached,
+}: {
+  scope: string;
+  bridge: ReturnType<typeof useProjectChatBridge>;
+  page: string;
+  detached: ReturnType<typeof useDetachedWindow>;
+}) {
+  const { conversation, request, disconnect, shortcut, tabId } = bridge;
+  const { popup, popOut } = detached;
+  const source = useProjectChatSources(conversation, page, tabId.current, !!popup);
+  const screen = useScreenComposer(!popup || source.selectedId === tabId.current, scope);
   if (popup)
     return createPortal(
       <>
@@ -326,6 +388,7 @@ function ConfiguredChat() {
           <Composer
             key={conversation}
             page={source.page}
+            screen={screen}
             shortcut={shortcut}
             request={request}
             conversation={conversation}
@@ -338,10 +401,18 @@ function ConfiguredChat() {
   return (
     <>
       <style>{chatStyles}</style>
-      <ProjectChatWindow label={page + ' · ' + environment + ' · ' + revision} disconnect={disconnect} popOut={popOut}>
+      <ProjectChatWindow
+        label={page + ' · ' + environment + ' · ' + revision}
+        disconnect={() => {
+          screen.clear();
+          disconnect();
+        }}
+        popOut={popOut}
+      >
         {(expanded, collapsed) => (
           <Composer
             page={page}
+            screen={screen}
             shortcut={shortcut}
             key={conversation}
             request={request}
