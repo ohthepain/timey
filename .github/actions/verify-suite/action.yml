@@ -42,7 +42,7 @@ runs:
       shell: bash
       run: |
         started=$(node -p 'Date.now()')
-        pnpm exec playwright-cli install-browser chromium --with-deps
+        pnpm exec playwright-cli install-browser chromium
         printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
     - name: Resolve comparison base
       id: base

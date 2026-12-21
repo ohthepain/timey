@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
 import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
@@ -9,6 +10,20 @@ const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner
 
 export function implicitRunRequest({ kind, state, owner }) {
   return kind === 'factory' && state === 'queued' && !owner;
+}
+
+function sameSubmission(entry, intent, runnerId) {
+  return [
+    entry.runnerId === runnerId,
+    entry.state === 'queued',
+    !entry.owner,
+    ['action', 'route'].includes(intent.kind),
+    entry.kind === intent.kind,
+    entry.blockId === intent.blockId,
+    entry.revision === intent.revision,
+    isDeepStrictEqual(entry.input, intent.input),
+    isDeepStrictEqual(entry.executionConnection, intent.executionConnection),
+  ].every(Boolean);
 }
 
 export function bossRunQueue(store) {
@@ -34,11 +49,12 @@ export function bossRunQueue(store) {
       const current = await snapshot();
       const effect = await change(current.value);
       if (!effect) return;
-      if (await save(current, effect.expected, effect.writes)) return effect.result;
+      if (await save(current, effect)) return effect.result;
     }
   }
 
-  async function save({ revision, value }, expected = [], writes = []) {
+  async function save({ revision, value }, { unchanged, expected = [], writes = [] } = {}) {
+    if (unchanged) return true;
     try {
       await store.commit('boss-run/' + randomUUID(), [{ key, revision }, ...expected], [{ key, value }, ...writes]);
       return true;
@@ -66,11 +82,9 @@ export function bossRunQueue(store) {
       state.entries = state.entries.filter(
         (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
       );
-      assertStoreState(
-        !state.entries.some(({ issueId }) => issueId === intent.issueId),
-        'BOSS_RUN_REQUESTED',
-        'This issue already has a Boss Run request.'
-      );
+      const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
+      if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
+      assertStoreState(!existing, 'BOSS_RUN_REQUESTED', 'This issue already has a Boss Run request.');
       const requestedAt = store.now();
       const ticket = {
         ...intent,
@@ -106,6 +120,7 @@ export function bossRunQueue(store) {
       entry.reservation = randomUUID();
     }
     delete entry.reason;
+    delete entry.dependencies;
   }
 
   async function claimFor(issueId) {
@@ -113,27 +128,42 @@ export function bossRunQueue(store) {
     return (await store.get(claimKey)) ?? { key: claimKey, revision: null, value: null };
   }
 
-  function grant(ticket, session) {
+  function grant(ticket, session, wait) {
     return update(async (state) => {
       const entry = state.entries.find((row) => row.id === ticket.id && canGrant(row, session));
       if (!entry) return;
+      if (wait) return observeDependencyWait(entry, wait);
       if (!hasCapacity(state)) return observeDispatchWait(entry);
-      const { key: claimKey, value, revision } = await claimFor(entry.issueId);
-      if (!matchesClaim(value, entry.owner)) return;
-      const { expected, writes } = await grantReply(entry);
-      reserve(entry, session);
-      return {
-        result: entry,
-        expected: [{ key: claimKey, revision }, ...expected],
-        writes,
-      };
+      return reserveWithClaim(entry, session);
     });
+  }
+
+  async function reserveWithClaim(entry, session) {
+    const { key: claimKey, value, revision } = await claimFor(entry.issueId);
+    if (!matchesClaim(value, entry.owner)) return;
+    const { expected, writes } = await grantReply(entry);
+    reserve(entry, session);
+    return {
+      result: entry,
+      expected: [{ key: claimKey, revision }, ...expected],
+      writes,
+    };
+  }
+
+  function observeDependencyWait(entry, wait) {
+    if (entry.reason === wait.reason && isDeepStrictEqual(entry.dependencies, wait.dependencies)) return;
+    delete entry.waitStartedAt;
+    Object.assign(entry, wait);
+    return { result: 'waiting' };
   }
 
   function observeDispatchWait(entry) {
     if (entry.waitStartedAt) return;
+    const changed = Boolean(entry.dependencies);
+    delete entry.dependencies;
+    entry.reason = 'Waiting for Run capacity.';
     entry.waitStartedAt = store.now();
-    return { result: undefined };
+    return { result: changed ? 'waiting' : undefined };
   }
 
   async function grantReply(entry) {
@@ -202,11 +232,12 @@ export function bossRunQueue(store) {
     });
   }
 
-  function requeue(ticket) {
+  function requeue(ticket, wait) {
     return update((state) => {
       const entry = state.entries.find(({ id, reservation }) => id === ticket.id && reservation === ticket.reservation);
       if (!entry || entry.owner) return;
       preserveReservation(entry, true);
+      if (wait) Object.assign(entry, wait);
       return { result: true };
     });
   }

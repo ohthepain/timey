@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Verify installs Chromium without refreshing unrelated apt feeds",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Verify installs Chromium without refreshing unrelated apt feeds$",
+    "scripts/verify-ci-timing.check.mjs"
+  ],
+  "expectedTests": ["Verify installs Chromium without refreshing unrelated apt feeds"],
+  "source": {
+    "runId": "50857352328",
+    "jobId": "156970560088",
+    "checkout": "551a88858748d1fe324fb1ba10e7bf16c887ee33",
+    "tree": "5d6e809ac2ba97f86ccd2fd8823ce9a7ad635788"
+  }
+}

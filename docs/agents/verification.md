@@ -346,6 +346,9 @@ The early PR check also replays the Git snapshot ref-directory failure. It check
 that a metadata read succeeds when another snapshot's cleanup prunes the ref
 directory during creation.
 
+Verify installs the pinned Chromium build using the hosted runner's system libraries.
+The Chromium install repair check replays the setup step with a simulated apt feed outage.
+
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.

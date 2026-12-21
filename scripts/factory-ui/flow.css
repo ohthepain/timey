@@ -3208,3 +3208,17 @@ li[data-github-issue-row] {
 .attached-issue-summary p {
   white-space: pre-wrap;
 }
+
+[data-run-wait] {
+  overflow-wrap: anywhere;
+}
+[data-prerequisite] {
+  color: inherit;
+  text-decoration: underline;
+}
+:where(#issue-list) [data-run-wait] {
+  display: block;
+  padding: 0 10px 8px 32px;
+  color: var(--muted);
+  font-size: 12px;
+}
