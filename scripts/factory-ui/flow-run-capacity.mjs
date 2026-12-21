@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { issueDependencyWait } from './flow-issue-dependencies.mjs';
+import { isWorkBlock } from './flow-store.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { assertStoreState } from './stores/coordination.mjs';
 import { redactValue } from './activity.mjs';
@@ -98,8 +100,28 @@ export class FlowRunCapacity {
     if (error.code !== 'FACTORY_ADMISSION_PAUSED') throw error;
   }
 
-  grant(queue, ticket) {
-    if (!this.paused()) return queue.grant(ticket, this.session);
+  async grant(queue, ticket) {
+    const wait = await this.dependencyWait(ticket);
+    if ([this.closed, this.paused() && !wait].some(Boolean)) return;
+    const result = await queue.grant(ticket, this.session, wait);
+    if (result === 'waiting') this.notify();
+    else return result;
+  }
+
+  async dependencyWait(ticket) {
+    const { dependencies = [] } = ticket;
+    if (!['route', 'action'].includes(ticket.kind)) return;
+    try {
+      const issue = this.flows.selected(ticket.issueId);
+      const flow = this.flows.read(issue);
+      if (!checksDependencies(ticket, flow)) return;
+      return await issueDependencyWait(this.flows, issue, flow, { refresh: true });
+    } catch (error) {
+      return {
+        reason: 'Cannot check prerequisites. ' + redactValue(error.message),
+        dependencies,
+      };
+    }
   }
 
   async run(slot, work) {
@@ -109,6 +131,10 @@ export class FlowRunCapacity {
       this.requireAdmission();
       return await work();
     } catch (error) {
+      if (error.dependencyWait) {
+        await this.requeue(slot, error.dependencyWait);
+        return { accepted: true, queued: true, issueId: slot.issueId, blockId: slot.blockId };
+      }
       if (error.code === 'FACTORY_ADMISSION_PAUSED') {
         await this.requeue(slot);
       }
@@ -127,9 +153,9 @@ export class FlowRunCapacity {
     this.flows.service.serverControl?.allowNewBlock?.();
   }
 
-  async requeue(slot) {
+  async requeue(slot, wait) {
     const queue = this.queue();
-    await queue.requeue(slot);
+    await queue.requeue(slot, wait);
     this.slots.delete(slot.issueId);
     this.notify();
   }
@@ -225,6 +251,11 @@ export class FlowRunCapacity {
   }
 }
 
+function checksDependencies(ticket, flow) {
+  const block = flow.blocks.find(({ id }) => id === ticket.blockId);
+  return ticket.kind === 'route' || (block && isWorkBlock(block));
+}
+
 function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }, runner) {
   return [
     state === 'queued',
@@ -251,10 +282,13 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
 
 async function dispatchTicket(queue, capacity, ticket) {
   if ([capacity.closed, capacity.paused()].some(Boolean)) return;
-  const slot = await queue.grant(ticket, capacity.session);
-  if (!slot) return;
-  capacity.runInBackground(slot, async () => {
+  try {
     await capacity.flows.service.projectStores.refresh({ issueIds: [ticket.issueId] });
-    return capacity.flows.resumeRunRequest(ticket);
-  });
+  } catch (error) {
+    console.warn('Could not refresh queued issue ' + ticket.issueId + ': ' + redactValue(error.message));
+    return;
+  }
+  const slot = await capacity.grant(queue, ticket);
+  if (!slot) return;
+  capacity.runInBackground(slot, () => capacity.flows.resumeRunRequest(slot));
 }

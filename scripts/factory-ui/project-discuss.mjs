@@ -1,3 +1,5 @@
+import { readStoreConfig } from './stores/config.mjs';
+import { designApprovalAction } from '../design-approval.mjs';
 import { DesignSessions } from '../design-session.mjs';
 import { modelAgent } from './agent-models.mjs';
 import {
@@ -61,6 +63,20 @@ function conversationSummary({ id, title, status, updatedAt, design }) {
   return { id, title, status, updatedAt, ...(ready && { readyDesign: { id: ready.id, page: ready.source.page } }) };
 }
 
+function designActor() {
+  return openAiOperator.getStore()?.operatorId;
+}
+function otherDesignOperator(session, operator) {
+  const owner = session.executionConnection?.operatorId;
+  return [
+    session.design,
+    !session.ownership,
+    !session.noteContext,
+    owner,
+    operator,
+    owner !== operator?.operatorId,
+  ].every(Boolean);
+}
 function designAccess(session, operator) {
   if ([session.noteContext, session.fixerAssignmentId].some(Boolean)) return false;
   if (!operator || !session.executionConnection) return true;
@@ -73,6 +89,9 @@ function forkOrigin(history, ids = []) {
 }
 function designFork(session, input) {
   const history = copy(session.design ?? { versions: [] });
+  delete history.proposal;
+  delete history.previousProposals;
+  history.creator = designActor();
   const versionId = forkOrigin(history, input.ids);
   const version = history.versions.find((entry) => entry.id === versionId);
   const source = version?.source ?? input.source;
@@ -551,6 +570,7 @@ export class ProjectDiscuss {
   publicSession(session) {
     const result = { ...copy(session), ...this.presentation(session) };
     result.design = this.designs.public(session.id, result.design);
+    delete result.executionConnection;
     delete result.threadId;
     delete result.contextPath;
     delete result.startup;
@@ -564,6 +584,7 @@ export class ProjectDiscuss {
           'Another Codex session held the conversation lock. Retry to check whether it has been released.';
       exposeChatProgress(message);
       message.attachments = (message.attachments || []).map((file) => this.publicAttachment(session.id, file));
+      delete message.executionConnection;
       delete message.stream;
       return message;
     };
@@ -708,6 +729,7 @@ export class ProjectDiscuss {
     return {
       id: randomUUID(),
       requestId,
+      creator: designActor(),
       ...(ownership ? { ownership } : {}),
       title: context.title || conversationTitle(ownership),
       createdAt: stamp(),
@@ -839,13 +861,34 @@ export class ProjectDiscuss {
   createDesign(id, input) {
     this.designs.create(id, input);
   }
+  authorizeDesignAction(session, operation) {
+    const operator = openAiOperator.getStore();
+    const connection = session.executionConnection;
+    if (!otherDesignOperator(session, operator)) return requireConnectionOwner(connection);
+    requireThat(
+      connection.projectId === readStoreConfig(this.service.root).projectId,
+      'This design belongs to another project.'
+    );
+    if (['design', 'draft', 'close'].includes(operation)) return;
+    if (operation !== 'send') return requireConnectionOwner(connection);
+    requireThat(
+      ![session.activeMessageId, session.queue.length, session.approvals.length, this.active.has(session.id)].some(
+        Boolean
+      ),
+      'Wait for the current operator turn to finish.'
+    );
+  }
   designConversations(session) {
     const operator = openAiOperator.getStore();
     return this.records().filter(
       (candidate) => discussionOwnerMatches(candidate, session.ownership) && designAccess(candidate, operator)
     );
   }
-  designAction(session, input, context) {
+  async designAction(session, input, context) {
+    if (['approve', 'prepare', 'save-proposal', 'cancel-proposal', 'confirm-proposal'].includes(input.command)) {
+      await designApprovalAction(this, session, input, designActor());
+      return this.view(session.id, context.ownership);
+    }
     if (!['duplicate', 'branch'].includes(input.command)) {
       this.designs.action(session.id, input);
       return this.view(session.id, context.ownership);
@@ -872,7 +915,7 @@ export class ProjectDiscuss {
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
     const session = this.readOpenOwned(id, ownership);
-    requireConnectionOwner(session.executionConnection);
+    this.authorizeDesignAction(session, operation);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
     if (operation === 'design') return this.designAction(session, input, context);
     if (operation === 'delete-note') this.deleteNote(session, id, input);
@@ -1015,7 +1058,28 @@ export class ProjectDiscuss {
       saved.draft = { text: '', attachments: [] };
     });
   }
+  switchDesignOperator(saved) {
+    const operator = openAiOperator.getStore();
+    if (otherDesignOperator(saved, operator)) {
+      this.authorizeDesignAction(saved, 'send');
+      for (const field of [
+        'executionConnection',
+        'threadId',
+        'turnId',
+        'startup',
+        'contextPath',
+        'contextUsage',
+        'threadLock',
+        'toolReceipts',
+      ])
+        delete saved[field];
+      this.providers.get(saved.id)?.close();
+      this.providers.delete(saved.id);
+      saved.design.continuedBy = operator.operatorId;
+    }
+  }
   bindMessageConnection(saved, message) {
+    this.switchDesignOperator(saved);
     if (modelAgent(message.settings.model) === 'codex') {
       message.executionConnection = saved.executionConnection
         ? requireSavedOperatorConnection(this.service, saved.executionConnection)
@@ -1131,15 +1195,20 @@ export class ProjectDiscuss {
   applyDesignReply(id, message, result) {
     if (result.discard && message.ids.length) {
       this.designs.action(id, { command: 'discard', ids: message.ids });
-    } else if (result.design) {
-      this.createDesign(id, {
-        instructions: message.text,
-        clientId: message.id,
-        capture: submittedScreen(message.attachments),
-        design: result.design,
-        source: message.source,
-        ids: message.ids,
-      });
+    } else {
+      const alternatives = Array.isArray(result.designs) ? result.designs : [result.design];
+      alternatives.filter(Boolean).forEach((design, index) =>
+        this.createDesign(id, {
+          instructions:
+            alternatives.length > 1 ? message.text + ' · ' + (design.title || String(index + 1)) : message.text,
+          clientId: index ? message.id + '/' + index : message.id,
+          submissionId: message.id,
+          capture: submittedScreen(message.attachments),
+          design,
+          source: message.source,
+          ids: message.ids,
+        })
+      );
     }
   }
   async run(id, controller) {

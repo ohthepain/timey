@@ -476,6 +476,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   const executionStatuses = {
     implemented: { label: 'Implemented', icon: 'check' },
     delivered: { label: 'Delivered', icon: 'ribbon' },
+    'waiting-dependency': { label: 'Queued', icon: 'hourglass' },
     'waiting-run': { label: 'Waiting for Run slot', icon: 'hourglass' },
     'waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
     'implemented-waiting-merge': { label: 'Implemented · waiting for Merge slot.', icon: 'hourglass' },
@@ -1663,6 +1664,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
   }
 
+  function runWaitMarkup(issueId, wait, prefix = 'Queued · ') {
+    const links = (wait.dependencies ?? []).map(
+      ({ id, title }) =>
+        `<a data-prerequisite="${escape(id)}" href="?issue=${encodeURIComponent(id)}">${escape(title || id)}</a>`
+    );
+    return `<span data-run-wait="${escape(issueId)}">${prefix}${escape(wait.reason)} ${links.join(', ')}</span>`;
+  }
+
+  function sidebarRunWait(issue, row) {
+    if (!issue?.runWait) return row;
+    return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
+  }
+
   function queueIssueTile(issue) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
@@ -1676,7 +1690,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
       <span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
-      </a>${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
+      </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
@@ -1930,7 +1944,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const content = locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
-      return shortcuts ? sidebarIssueShortcuts(content, { issue: issue.id }) : content;
+      return sidebarRunWait(issue, shortcuts ? sidebarIssueShortcuts(content, { issue: issue.id }) : content);
     };
     const rows = (items, collectionId, shortcuts = false) =>
       issueGroups(items, state.attentionFirst)
@@ -2037,7 +2051,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
               master && !master.subIssueOrder
                 ? `<div class="sidebar-folder-row">${progressLock(workflow, master)}${row}</div>`
                 : row;
-            return sidebarIssueShortcuts(content, destination);
+            return sidebarRunWait(workflow, sidebarIssueShortcuts(content, destination));
           })
           .join('')
       : '';
@@ -4785,6 +4799,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderPlaybackStatus(blocks, playback, playing) {
     const run = state.view?.runRequest;
     $('stop-queued-run').hidden = run?.state !== 'queued' || Boolean(state.view?.issue?.ownership);
+    if (run?.state === 'queued' && !playback?.userPaused) {
+      view.render($('playback-status'), runWaitMarkup(state.issueId, run));
+      return;
+    }
     const retry = blockerRetryProgress();
     const status = playback?.userPaused
       ? 'Paused'

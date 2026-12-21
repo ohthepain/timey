@@ -212,7 +212,16 @@ an Inbox row or focus it with the keyboard to read its status.
 
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
 request. Find unstarted issues in the left sidebar and select **Start** to
-request a Run slot. Each tile shows the current status to the left of the issue
+request a Run slot. Start and Work keep a single queued request when a
+prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to
+inspect each prerequisite. Start it separately if needed. Factory skips the
+waiting request without taking a slot, then checks again during queue dispatch
+and before Work. Delivery can release the wait before human acceptance. A
+required Factory version must also be available on the serving runner. Once
+only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
+Stop the issue to withdraw its request.
+
+Each tile shows the current status to the left of the issue
 title. Tiles open with the newest issue numbers first. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline

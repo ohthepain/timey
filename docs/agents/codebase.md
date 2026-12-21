@@ -973,6 +973,10 @@ Connected Design turns return a declarative preview through Project Discuss.
 `scripts/design-session.mjs` retains version history and queues builds.
 `scripts/design-preview.mjs` renders the isolated component or a labelled fallback.
 `DesignReview.tsx` opens each result in a sandboxed frame.
+`DesignHandoff.tsx` presents scope review, the editable issue breakdown and receipts.
+`scripts/design-approval.mjs` pins the chosen version and records the reviewed proposal.
+`scripts/design-handoff.mjs` retains the evidence, submits the reviewed items and reads
+the approved version back from an issue report. See [Approve and hand off a connected design](design.md#approve-and-hand-off-a-connected-design).
 For hosted Project Chat with a remote API key, a failed resume can start a
 replacement Codex thread only when Codex reports the exact thread missing
 and a separate read confirms it is unavailable. Factory retains the original

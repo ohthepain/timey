@@ -23,3 +23,24 @@ Start failures retain the created issue and link to its status and Continue cont
 They must not prompt users to create a duplicate. Existing strategy, review,
 publication, merge and acceptance boundaries remain authoritative. This direction
 is a starting point for future work, not a mandate to restyle unrelated screens.
+
+## Approve and hand off a connected design
+
+In Timey's Design mode, open the chosen version and review its affected screens.
+Record the intended scope, unaffected cases and rationale. Approval pins the runnable
+version and captures its proposed appearance. The original screen must already be
+attached to that version. Approval needs Chrome on the Factory runner.
+
+Choose **Create issues** to prepare the breakdown. Review each item's acceptance
+criteria and dependencies, and select any existing issue to update. Save edits
+before confirming. Cancellation leaves the issue queue untouched. Confirmation
+retains the approval in the configured artifact store and creates the selected
+issues idle. If storage or a write fails, reopen the same proposal and choose
+**Resume handoff** to reconcile the saved request identifiers.
+
+An authorized worker in the project checkout can retrieve the evidence named in
+an issue with `node scripts/design-handoff.mjs <issue-report.md> <approved-version-id>`.
+The command writes the verified JSON to standard output. It contains the original
+capture, proposed screenshot, runnable HTML, prototype instructions and recorded
+limitations. Cross-machine retrieval requires the configured artifact store to be
+reachable from the worker.

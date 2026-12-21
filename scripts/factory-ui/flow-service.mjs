@@ -273,7 +273,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
-import { bossBatchPrerequisites, issueDependencyBlocker } from './flow-issue-dependencies.mjs';
+import { bossBatchPrerequisites, issueDependencyWait } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -1256,13 +1256,15 @@ class IssueFlows {
     if (issue.closed || issue.state === 'needs-approval') return;
     const delivered = this.issueDelivered(issue, flow, contribution);
     if (delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
+    const run = queues.runRequests.get(issue.id);
+    if (run?.state === 'queued') row.runWait = { reason: run.reason, dependencies: run.dependencies };
     row.executionStatus = issueExecutionStatus({
       issue,
       row,
       flow,
       delivered,
       contribution,
-      run: queues.runRequests.get(issue.id),
+      run,
       merge: queues.mergeTargets.get(deliveryTarget(flow).branch),
     });
   }
@@ -1639,7 +1641,12 @@ class IssueFlows {
       ),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
-      runRequest: runRequest && { state: runRequest.state, blockId: runRequest.blockId, reason: runRequest.reason },
+      runRequest: runRequest && {
+        state: runRequest.state,
+        blockId: runRequest.blockId,
+        reason: runRequest.reason,
+        dependencies: runRequest.dependencies,
+      },
       canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {
         branch: deliveryTarget(flow).branch,
@@ -2697,6 +2704,7 @@ class IssueFlows {
     }
   }
   async handleAutoplayFailure(issueId, blockedBlock, admitted, error) {
+    if (error.dependencyWait) throw error;
     if (error.code === 'FACTORY_ADMISSION_PAUSED') {
       if (admitted) throw error;
       if (error.manualPause) this.pauseAutoplay(issueId, error.message);
@@ -2951,7 +2959,10 @@ class IssueFlows {
     try {
       return await operation();
     } catch (error) {
-      if (!['STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code))
+      if (
+        !error.dependencyWait &&
+        !['BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code)
+      )
         await this.rememberBlockingFailure(input, error);
       throw error;
     }
@@ -4657,6 +4668,14 @@ class IssueFlows {
     flow.resolvedBranch = settings.values.branch;
   }
 
+  async requireWorkDependencies(issue, flow) {
+    const wait = await issueDependencyWait(this, this.selected(issue.id), flow, { refresh: true });
+    if (wait) {
+      const slot = this.runCapacity.slots.get(issue.id);
+      if (['route', 'action'].includes(slot?.kind)) throw Object.assign(Error(wait.reason), { dependencyWait: wait });
+      throw Error(wait.reason);
+    }
+  }
   async checkAttemptModel(issue, flow, block) {
     if (!this.executionProfile(issue, block, undefined, flow))
       await assertBlockModelAvailable(this.service, issue, flow, block);
@@ -4722,10 +4741,6 @@ class IssueFlows {
         projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
       'Choose an installed user skill or a skill allowed by this block’s Markdown.'
     );
-    if (isWorkBlock(block) && !stacked) {
-      const blocked = await issueDependencyBlocker(this, issue, flow);
-      requireThat(!blocked, blocked);
-    }
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await this.checkAttemptModel(issue, flow, block);
     if (builtInStackWork)
@@ -4746,6 +4761,7 @@ class IssueFlows {
     if (input.closureId) attempt.closureId = input.closureId;
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
+    if (isWorkBlock(block) && !stacked) await this.requireWorkDependencies(issue, flow);
     block.suggested = false;
     const controller = new AbortController();
     const admitted = await this.admitAttempt(
@@ -6265,7 +6281,7 @@ function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, 
   const integrated = contribution?.status === 'Integrated' || Boolean(mergedDelivery(flow)?.batch);
   const implemented = integrated || completedWork(issue, flow);
   if (waitingForMerge(flow, merge)) return implemented ? 'implemented-waiting-merge' : 'waiting-merge';
-  if (run?.state === 'queued') return 'waiting-run';
+  if (run?.state === 'queued') return run.dependencies ? 'waiting-dependency' : 'waiting-run';
   if (contribution?.status === 'Deferred') return;
   if (implemented && (integrated || idleAfterWork(row))) return 'implemented';
 }

@@ -90,3 +90,20 @@
   border: 0;
   background: white;
 }
+
+.design-ready-notices {
+  position: fixed;
+  z-index: 10001;
+  top: 12px;
+  pointer-events: none;
+  right: 12px;
+  max-width: min(360px, 85vw);
+  max-height: 28vh;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+.design-ready-notices button {
+  pointer-events: auto;
+}

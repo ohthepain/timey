@@ -8,6 +8,26 @@ import { parse } from 'yaml';
 const workflow = parse(readFileSync('.github/workflows/test.yml', 'utf8'));
 const action = parse(readFileSync('.github/actions/verify-suite/action.yml', 'utf8'));
 
+void test('Verify installs Chromium without refreshing unrelated apt feeds', (t) => {
+  const step = action.runs.steps.find(({ id }) => id === 'install-browser');
+  const output = join(fixtureDirectory(t), 'output');
+  const prelude = `pnpm() {
+    echo "$*"
+    if [[ "$*" == *--with-deps* ]]; then
+      echo "Simulated apt feed 403 (exit 100)" >&2
+      return 1
+    fi
+  }
+`;
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-ec', prelude + step.run], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'exec playwright-cli install-browser chromium');
+  assert.match(readFileSync(output, 'utf8'), /^duration-ms=\d+\n$/);
+});
+
 void test('Times only Verify commands and combines Early checks with the repair step', (t) => {
   const directory = fixtureDirectory(t);
   const suiteSteps = action.runs.steps;

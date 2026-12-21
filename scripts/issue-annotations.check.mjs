@@ -230,7 +230,8 @@ test('numbered dependencies wait for the delivering Factory revision across rest
   writeFileSync(join(root, 'source.js'), 'export const value = 2;\n');
   git('commit', '-qam', 'Deliver prerequisite');
   const revision = git('rev-parse', 'HEAD');
-  const flows = { service, selected: (id) => ({ id, content: '' }), read: () => ({ merged: { revision } }) };
+  const selected = (id) => ({ id, title: id, content: '' });
+  const flows = { service, selected, issues: (id) => [selected(id)], read: () => ({ merged: { revision } }) };
   const graph = flowIssueDependencies(flows);
   const blocked = () => graph.blocker(flows.selected(issueId), {}, { targetRevision: revision });
   service.runtimeIdentity = { checkout: root, sourceChanged: false, revision: before };

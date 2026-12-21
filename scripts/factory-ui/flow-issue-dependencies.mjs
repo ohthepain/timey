@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { lastBlockingError } from './block-errors.mjs';
 import { factoryVersionStatus } from './runtime.mjs';
 import { issueDependencies } from './data.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
@@ -30,11 +31,33 @@ function acceptedAsFixed(issue) {
   return issue.closed && ['fixed', 'fixed-by'].includes(issue.closure?.reason);
 }
 
+const link = ({ id, title }) => ({ id, title });
+
+function blockerMessage(wait) {
+  if (!wait) return null;
+  const names = wait.dependencies.map(({ title, id }) => title + ' (' + id + ')');
+  return names.length ? 'Blocked by ' + names.join(', ') + '. ' + wait.reason : wait.reason;
+}
+
+function versionWait(identity, version) {
+  if (!version) return null;
+  const { status } = factoryVersionStatus(identity, version);
+  if (status === 'available') return null;
+  return status === 'restart-or-deploy'
+    ? 'Factory restart or deployment required for ' + version + '.'
+    : 'Factory version ' + version + ' availability unknown.';
+}
+
+function dependencySummary(reasons, dependencies) {
+  return reasons.size ? { reason: [...reasons].join(' '), dependencies } : null;
+}
+
 class FlowIssueDependencies {
   constructor(flows, proposed) {
     this.flows = flows;
     this.proposed = proposed;
     this.referencesByIssue = new Map();
+    this.versions = new Map();
   }
 
   references(issue) {
@@ -51,20 +74,35 @@ class FlowIssueDependencies {
     this.reportIds ??= ['open', 'closed', 'archive'].flatMap((location) =>
       listStoredIssues(this.flows.service.root, location).map((path) => basename(path, '.md'))
     );
-    return issueDependencies(content, this.reportIds).map((id) => [id, 'report']);
+    const mentioned = content.match(/\b\d{8}(?:T\d{9})?-[\w-]+\b/g) ?? [];
+    return issueDependencies(content, [...this.reportIds, ...mentioned]).map((id) => [id, 'report']);
   }
 
   async readReferences(issue) {
     const records = await issueAnnotations(this.flows.service).list(issue.id);
+    const dependencies = records.filter(activeDependency);
+    const versions = new Map(
+      records
+        .filter(({ type, cleared }) => type === 'factory-version' && !cleared)
+        .map(({ dependencyId, requiredVersion }) => [dependencyId, requiredVersion])
+    );
+    this.versions.set(
+      issue.id,
+      new Map(dependencies.map(({ id, targetIssueId }) => [targetIssueId, versions.get(id)]))
+    );
     return new Map([
       ...this.reportReferences(issue),
       ...Array.from(this.proposed.get(issue.id) ?? [], typed),
-      ...records
-        .filter(activeDependency)
-        .map(({ targetIssueId, requireRestart }) =>
-          requireRestart ? [targetIssueId, 'restart'] : typed(targetIssueId)
-        ),
+      ...dependencies.map(({ targetIssueId, requireRestart }) =>
+        requireRestart ? [targetIssueId, 'restart'] : typed(targetIssueId)
+      ),
     ]);
+  }
+
+  async refreshPrerequisites(scope) {
+    const refs = await Promise.all(scope.map((issue) => this.references(issue)));
+    const issueIds = [...new Set(refs.flatMap((entries) => [...entries.keys()]))];
+    if (issueIds.length) await this.flows.service.projectStores?.refresh({ issueIds });
   }
 
   cycle(issue) {
@@ -81,22 +119,23 @@ class FlowIssueDependencies {
 
   async visitPrerequisites(issue, path, visited) {
     for (const id of (await this.references(issue)).keys()) {
-      const cycle = await this.visit(this.flows.selected(id), path, visited);
+      const [source] = this.flows.issues(id);
+      if (!source) continue;
+      const cycle = await this.visit(source, path, visited);
       if (cycle) return cycle;
     }
     return null;
   }
 
-  async deliveryBlocker(issue, kind, flow, targetRevision) {
-    const pending = `Blocked by ${issue.title} (${issue.id}).`;
-    if (kind === 'report') return (await reportDelivered(this.flows, issue)) ? null : pending;
-    return this.typedBlocker(issue, kind, flow, targetRevision, pending);
+  async deliveryWait(issue, kind, flow, targetRevision) {
+    if (kind === 'report') return (await reportDelivered(this.flows, issue)) ? null : this.pendingReason(issue);
+    return this.typedBlocker(issue, kind, flow, targetRevision);
   }
 
-  typedBlocker(issue, kind, flow, targetRevision, pending) {
+  typedBlocker(issue, kind, flow, targetRevision) {
     const contribution = issueContribution(this.flows, issue);
     const { root, runtimeIdentity } = this.flows.service;
-    if (!contributionDelivered(root, flow, contribution, targetRevision)) return pending;
+    if (!contributionDelivered(root, flow, contribution, targetRevision)) return this.pendingReason(issue);
     return kind === 'restart' ? this.restartBlocker(runtimeIdentity, contribution, issue) : null;
   }
 
@@ -107,22 +146,52 @@ class FlowIssueDependencies {
     return `Restart Factory on a revision containing ${revision} from ${issue.title} (${issue.id}).`;
   }
 
-  async blocker(issue, flow, { internal = new Set(), targetRevision } = {}) {
+  async blocker(issue, flow, options) {
+    return blockerMessage(await this.wait(issue, flow, options));
+  }
+
+  async wait(issue, flow, { internal = new Set(), targetRevision } = {}) {
     const cycle = await this.cycle(issue);
-    if (cycle) return 'Dependency cycle: ' + cycle.join(' → ') + '.';
+    if (cycle)
+      return {
+        reason: 'Dependency cycle: ' + cycle.join(' → ') + '.',
+        dependencies: [...new Set(cycle)].filter((id) => id !== issue.id).map((id) => link(this.flows.selected(id))),
+      };
     const external = [...(await this.references(issue))].filter(
       ([id, kind]) => kind === 'restart' || !internal.has(id)
     );
-    return this.externalBlocker(external, flow, targetRevision);
+    return this.externalWait(external, flow, targetRevision, this.versions.get(issue.id));
   }
 
-  async externalBlocker(external, flow, targetRevision) {
+  async externalWait(external, flow, targetRevision, versions) {
+    const dependencies = [];
+    const reasons = new Set();
     for (const [id, kind] of external) {
-      const source = this.flows.selected(id);
-      const reason = await this.deliveryBlocker(source, kind, flow, targetRevision);
-      if (reason) return reason;
+      const [source] = this.flows.issues(id);
+      if (!source) {
+        reasons.add('Missing prerequisite: ' + id + '.');
+        continue;
+      }
+      const reason = await this.waitReason(source, kind, flow, targetRevision, versions.get(id));
+      if (reason) {
+        dependencies.push(link(source));
+        reasons.add(reason);
+      }
     }
-    return null;
+    return dependencySummary(reasons, dependencies);
+  }
+
+  async waitReason(source, kind, flow, targetRevision, version) {
+    return (
+      (await this.deliveryWait(source, kind, flow, targetRevision)) ??
+      versionWait(this.flows.service.runtimeIdentity, version)
+    );
+  }
+
+  pendingReason(source) {
+    if (lastBlockingError(this.flows.read(source))) return 'Prerequisite failed.';
+    if (source.state === 'needs-approval') return 'Waiting for prerequisite approval.';
+    return 'Waiting for delivery.';
   }
 }
 
@@ -147,14 +216,28 @@ export async function bossBatchPrerequisites(flows, ids) {
 }
 
 export async function issueDependencyBlocker(flows, issue, flow, waitForRestart) {
+  return blockerMessage(await issueDependencyWait(flows, issue, flow, { waitForRestart }));
+}
+
+export async function issueDependencyWait(flows, issue, flow, { refresh = false, waitForRestart } = {}) {
   const children = groupChildren(issue);
   const internal = new Set(children.map(({ id }) => id));
   const graph = flowIssueDependencies(flows);
   graph.waitForRestart = waitForRestart;
   const scope = stackedMaster(issue) ? [issue] : [issue, ...children.map(({ id }) => flows.selected(id))];
-  for (const entry of scope) {
-    const blocked = await graph.blocker(entry, flow, { internal });
-    if (blocked) return blocked;
+  if (refresh) await graph.refreshPrerequisites(scope);
+  const waits = [];
+  for (const entry of scope) waits.push(await graph.wait(entry, flow, { internal }));
+  return combineWaits(waits);
+}
+
+function combineWaits(waits) {
+  const reasons = new Set();
+  const links = new Map();
+  for (const wait of waits) {
+    if (!wait) continue;
+    reasons.add(wait.reason);
+    for (const link of wait.dependencies) links.set(link.id, link);
   }
-  return null;
+  return dependencySummary(reasons, [...links.values()]);
 }
