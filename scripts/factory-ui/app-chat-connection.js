@@ -112,11 +112,14 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
     }
   }
 
+  function switchesConversation(operation, id, conversationId) {
+    return ['select', 'create'].includes(operation) || (operation === 'design' && id !== conversationId);
+  }
   async function relay(peer, { id, operation, payload, conversationId }) {
     try {
       if (conversationId !== peer.conversationId) throw Error('The selected conversation changed.');
       const value = await window.timeyChatBridge(request, post, conversationId, operation, payload);
-      if (['select', 'create'].includes(operation)) await select(value.id);
+      if (switchesConversation(operation, value.id, conversationId)) await select(value.id);
       send(peer, { type: 'factory-chat-response', id, value });
     } catch (error) {
       send(peer, { type: 'factory-chat-response', id, error: error.message });

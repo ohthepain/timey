@@ -1,3 +1,4 @@
+import { DesignSessions } from '../design-session.mjs';
 import { modelAgent } from './agent-models.mjs';
 import {
   currentOperatorConnection,
@@ -53,6 +54,38 @@ const assistantSenders = new Map([
 ]);
 
 const isAddressedToBoss = ({ text }) => addressedToBoss.test(text?.trim() ?? '');
+
+function conversationSummary({ id, title, status, updatedAt, design }) {
+  const ready = design?.versions.findLast((v) => v.html && !v.discarded && v.status !== 'failed');
+  return { id, title, status, updatedAt, ...(ready && { readyDesign: { id: ready.id, page: ready.source.page } }) };
+}
+
+function forkOrigin(history, ids = []) {
+  const [selected] = ids;
+  if (selected && !history.versions.some((v) => v.id === selected)) throw Error('Choose a saved origin version.');
+  return selected || null;
+}
+function designSubmission(session, input) {
+  if (session.mode !== 'Design' || !input.source) return {};
+  const { ids = [] } = input;
+  const { versions = [] } = session.design ?? {};
+  const designContext = versions
+    .filter((v) => ids.includes(v.id))
+    .map(({ id, instructions, design }) => ({ id, instructions, design }));
+  return { source: input.source, ids, designContext };
+}
+
+function submittedScreen(files) {
+  const reference = files.findLast((file) => /^screen-\d+\.json$/.test(file.name));
+  if (!reference) return null;
+  try {
+    const capture = JSON.parse(readFileSync(reference.path, 'utf8'));
+    const image = files.find((file) => file.name === reference.name.replace(/\.json$/, '.png'));
+    return { ...capture, image: image && 'data:image/png;base64,' + readFileSync(image.path).toString('base64') };
+  } catch {
+    return null;
+  }
+}
 
 function assistantIdentity({ skills = [], clarificationSkill } = {}) {
   const skill = [...skills, clarificationSkill].find((name) => assistantSenders.has(name));
@@ -359,6 +392,7 @@ export class ProjectDiscuss {
     this.options = options;
     this.nightPlanner = new NightRunPlanner(() => options.flows());
     this.directory = join(service.root, '.issues/factory-ui/project-discuss');
+    this.designs = new DesignSessions(this, options.buildDesignPreview);
     this.active = new Map();
     this.providers = new Map();
     this.closed = false;
@@ -478,6 +512,7 @@ export class ProjectDiscuss {
   }
   publicSession(session) {
     const result = { ...copy(session), ...this.presentation(session) };
+    result.design = this.designs.public(session.id, result.design);
     delete result.threadId;
     delete result.contextPath;
     delete result.startup;
@@ -549,7 +584,7 @@ export class ProjectDiscuss {
     const selected =
       requested && !requested.closedAt ? requested : sessions.find((session) => !session.fixerAssignmentId);
     return {
-      conversations: sessions.map(({ id, title, status, updatedAt }) => ({ id, title, status, updatedAt })),
+      conversations: sessions.map(conversationSummary),
       selected: selected ? this.publicSession(selected) : null,
       ...this.choices(),
       clarificationSkills: readClarificationSkills(this.service.root),
@@ -583,6 +618,7 @@ export class ProjectDiscuss {
       role: 'user',
       identity: { name: 'You', icon: 'chat_notes.png' },
       mode: session.mode,
+      ...designSubmission(session, input),
       text: text(input.text ?? '', Boolean(input.attachments?.length)),
       settings: this.settings(input.settings, session.settings),
       attachments: this.attachments(session.id, input.attachments || []),
@@ -762,6 +798,31 @@ export class ProjectDiscuss {
     });
   }
 
+  createDesign(id, input) {
+    this.designs.create(id, input);
+  }
+  designAction(session, input, context) {
+    if (!['duplicate', 'branch'].includes(input.command)) {
+      this.designs.action(session.id, input);
+      return this.view(session.id, context.ownership);
+    }
+    const fork = this.create({ requestId: checkedId(input.clientId), settings: session.settings }, context).selected;
+    if (!fork.design)
+      this.change(fork.id, (saved) => {
+        const history = copy(session.design || { versions: [] });
+        const selected = forkOrigin(history, input.ids);
+        saved.mode = 'Design';
+        saved.title = 'Design from ' + session.title;
+        saved.design = { ...history, origin: { conversationId: session.id, versionId: selected } };
+      });
+    return this.view(fork.id, context.ownership);
+  }
+  async openExtension(input, resultView) {
+    const path = ensureSkillExtension(join(this.service.root, 'user/chat/grilling.md'));
+    if (this.options.openFile) await this.options.openFile(path);
+    else await promisify(execFile)('/usr/bin/open', [path]);
+    return resultView(input.conversationId || undefined);
+  }
   async action(input, context = {}) {
     const ownership = context.ownership;
     const resultView = (id) => this.coordinationView(this.view(id, ownership));
@@ -769,17 +830,13 @@ export class ProjectDiscuss {
     const nightResult = this.nightAction(input, context);
     if (nightResult) return nightResult;
     const operation = input.action;
-    if (operation === 'open-skill-extension') {
-      const path = ensureSkillExtension(join(this.service.root, 'user/chat/grilling.md'));
-      if (this.options.openFile) await this.options.openFile(path);
-      else await promisify(execFile)('/usr/bin/open', [path]);
-      return resultView(input.conversationId || undefined);
-    }
+    if (operation === 'open-skill-extension') return this.openExtension(input, resultView);
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
     const session = this.readOpenOwned(id, ownership);
     requireConnectionOwner(session.executionConnection);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
+    if (operation === 'design') return this.designAction(session, input, context);
     if (operation === 'delete-note') this.deleteNote(session, id, input);
     else if (operation === 'close') {
       requireThat(id !== projectDiscussionId, 'Project Discussion is pinned.');
@@ -1033,6 +1090,20 @@ export class ProjectDiscuss {
       });
     });
   }
+  applyDesignReply(id, message, result) {
+    if (result.discard && message.ids.length) {
+      this.designs.action(id, { command: 'discard', ids: message.ids });
+    } else if (result.design) {
+      this.createDesign(id, {
+        instructions: message.text,
+        clientId: message.id,
+        capture: submittedScreen(message.attachments),
+        design: result.design,
+        source: message.source,
+        ids: message.ids,
+      });
+    }
+  }
   async run(id, controller) {
     let message, responseId;
     this.change(id, (s) => {
@@ -1078,6 +1149,7 @@ export class ProjectDiscuss {
               s.approvals = s.approvals.filter((a) => a.requestId !== String(event.params.requestId));
           }),
       });
+      if (!controller.signal.aborted && message.source) this.applyDesignReply(id, message, result);
       this.change(id, (s) => {
         const response = s.messages.find((m) => m.id === responseId);
         response.text = stripChatProgress(result.text);

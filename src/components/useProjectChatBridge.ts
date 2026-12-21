@@ -119,7 +119,12 @@ export function useProjectChatBridge(page: string) {
 }
 export type Attachment = { id?: string; name: string; mime: string; data?: string };
 export type ChatView = {
-  conversations?: { id: string; title: string }[];
+  id?: string;
+  design?: {
+    origin?: { conversationId: string; versionId: string | null };
+    versions: import('./DesignReview').DesignVersion[];
+  };
+  conversations?: { id: string; title: string; readyDesign?: { id: string; page: string } }[];
   mode: string;
   draft: { text: string; attachments: Attachment[] };
   messages: { id: string; text: string; role: string }[];

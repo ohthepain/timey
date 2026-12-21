@@ -58,3 +58,35 @@
   padding: 0;
   border: 0;
 }
+
+.design-comparison {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 2147483646;
+  width: 50vw;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 8px;
+}
+.design-comparison.count-2 {
+  width: 100vw;
+}
+.design-comparison > div {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 8px;
+}
+.design-comparison article {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+.design-comparison iframe {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: white;
+}

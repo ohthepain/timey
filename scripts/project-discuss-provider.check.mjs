@@ -640,3 +640,21 @@ test('Project Chat keeps the original thread when a second lookup cannot confirm
     assert.ok(!f.calls.some(({ method }) => ['thread/start', 'provider/turn'].includes(method)));
   }
 });
+
+test('connected design uses read-only generation and returns only the requested design', async (t) => {
+  let fields = { recommendations: [] };
+  const f = fixture(t, async () => 'Reply\n```timey-recommendations\n' + JSON.stringify(fields) + '\n```');
+  const message = { ...f.message, mode: 'Design', source: { page: '/', revision: 'test' } };
+  const run = (text) => f.provider.turn(f.session, { ...message, text }, f.context);
+  assert.equal((await run('Critique this layout')).design, undefined);
+  fields.prototypePrompt = 'Try two layouts';
+  const suggestions = await run('Suggest layouts');
+  assert.equal(suggestions.design, undefined);
+  assert.ok(suggestions.recommendations.some((item) => item.label === 'Prototype'));
+  fields = { recommendations: [], design: { title: 'Make the transport compact', mode: 'functional' } };
+  assert.deepEqual((await run('Make the transport compact')).design, fields.design);
+  const start = f.calls.find((entry) => entry.method === 'thread/start');
+  assert.equal(start.params.sandbox, 'read-only');
+  assert.equal(start.params.approvalPolicy, 'never');
+  assert.deepEqual(start.params.dynamicTools, []);
+});

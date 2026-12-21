@@ -298,10 +298,13 @@ function Awareness({
 }
 const referenceKey = 'timey.screenReferences.v1';
 type SavedReferences = { scope: string; next: number; references: Reference[] };
+function savedReferenceText(scope: string) {
+  return localStorage.getItem(referenceKey + scope) ?? sessionStorage.getItem(referenceKey);
+}
 function restoreReferences(scope: string): SavedReferences {
   const empty = { scope, next: 1, references: [] };
   try {
-    const stored = sessionStorage.getItem(referenceKey);
+    const stored = savedReferenceText(scope);
     if (!stored) return empty;
     const saved = JSON.parse(stored) as SavedReferences;
     if (saved.scope === scope) return saved;
@@ -328,7 +331,8 @@ function useReferences(scope: string) {
     setSaved(value);
     try {
       sessionStorage.removeItem(referenceKey);
-      if (value.next > 1) sessionStorage.setItem(referenceKey, JSON.stringify(value));
+      if (value.next > 1) localStorage.setItem(referenceKey + scope, JSON.stringify(value));
+      else localStorage.removeItem(referenceKey + scope);
       setWarning('');
     } catch {
       setWarning('Browser storage is unavailable. Screen references will last only until this page reloads.');
@@ -391,5 +395,10 @@ export function useScreenComposer(available: boolean, scope: string) {
       )}
     </div>
   );
-  return { controls, attachments, clear, aware: enabled, canSend: !editing };
+  function designCapture() {
+    if (!enabled) return null;
+    const reference = references.at(-1);
+    return reference?.capture ?? preview;
+  }
+  return { controls, attachments, designCapture, clear, aware: enabled, canSend: !editing };
 }

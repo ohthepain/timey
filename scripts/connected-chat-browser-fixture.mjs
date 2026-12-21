@@ -9,7 +9,7 @@ import { startTimeyApp } from './timey-browser-app-fixture.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 
-function operatorFixture(project, reply) {
+function operatorFixture(project, reply, respond) {
   git(project, 'init', '-q', '-b', 'dev');
   git(
     project,
@@ -31,9 +31,9 @@ function operatorFixture(project, reply) {
         efforts: ['high'],
       }),
       createProvider: () => ({
-        async turn() {
+        async turn(session, message) {
           await reply;
-          return { text: 'Fixture response' };
+          return respond(message, session);
         },
         close() {},
       }),
@@ -48,7 +48,7 @@ export async function openFromFactory(factory) {
   return opened;
 }
 
-export async function connectedChatFixture(t) {
+export async function connectedChatFixture(t, respond = () => ({ text: 'Fixture response' })) {
   const root = resolve('.');
   const evidence = join(root, '.issues/evidence');
   mkdirSync(evidence, { recursive: true });
@@ -61,7 +61,7 @@ export async function connectedChatFixture(t) {
     reply.resolve();
     await browser?.close();
   });
-  const service = operatorFixture(project, reply.promise);
+  const service = operatorFixture(project, reply.promise, respond);
   t.after(() => service.close());
   const { url } = await startFactoryHttp(t, service);
   service.serverControl.play();
