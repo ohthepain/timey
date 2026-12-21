@@ -15,7 +15,7 @@ export function SettingsModal({
   title,
   children,
   overlayClassName = 'fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-50',
-  panelClassName = 'bg-white rounded shadow-lg p-6 min-w-[320px] relative',
+  panelClassName = 'bg-white rounded shadow-lg p-6 relative',
 }: SettingsModalProps) {
   const titleId = useId();
 
@@ -35,7 +35,7 @@ export function SettingsModal({
       aria-labelledby={title ? titleId : undefined}
       role="dialog"
     >
-      <div className={panelClassName} onClick={(e) => e.stopPropagation()}>
+      <div className={`settings-panel controls ${panelClassName}`} onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           className="absolute top-2 right-2 text-gray-500 hover:text-gray-700 text-xl"

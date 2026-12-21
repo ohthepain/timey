@@ -209,6 +209,9 @@ window.factoryConnectionLabel = (connection) =>
     link.rel = 'noreferrer';
     return link;
   }
+  function helperCommand() {
+    return element('code', 'node scripts/factory-chatgpt.mjs');
+  }
   function renderPlan(section, credential) {
     section.append(element('p', loginDescription(credential)));
     if (credential.available) {
@@ -219,11 +222,12 @@ window.factoryConnectionLabel = (connection) =>
     section.append(
       element(
         'p',
-        'Use your ChatGPT Plus or Pro plan for eligible requests on this private server. On the computer running this browser, start the sign-in helper in your checkout.'
+        'Use your ChatGPT Plus or Pro plan for eligible requests on this private server. On this computer, open a terminal in your checkout and run this command before each sign-in.'
       ),
-      element('code', 'node scripts/factory-chatgpt.mjs')
+      helperCommand(),
+      element('p', 'Wait for “Ready” and leave the terminal open. Continue within five minutes.')
     );
-    actionButton(section, 'Continue with ChatGPT', startPlan).dataset.openaiLogin = '';
+    actionButton(section, 'Continue with ChatGPT', startPlan);
   }
   async function disconnectPlan() {
     const ticket = generation;
@@ -265,11 +269,11 @@ window.factoryConnectionLabel = (connection) =>
     input.autocomplete = 'off';
     input.setAttribute('aria-label', 'One-time sign-in receipt');
     options.replaceChildren(
-      element(
-        'p',
-        'Approve plan usage in the new tab. Paste only the one-time receipt from your own local sign-in helper.'
-      ),
-      input
+      element('p', 'Approve plan usage in the new tab. Choose Copy confirmation and paste it here. Keep it private.'),
+      input,
+      element('p', 'If the browser can’t reach 127.0.0.1:14555, run this in your checkout on this computer.'),
+      helperCommand(),
+      element('p', 'Wait for “Ready”, then reload the failed tab. If five minutes have passed, start sign-in again.')
     );
     actionButton(options, 'Finish sign-in', async () => {
       const receipt = input.value.trim();

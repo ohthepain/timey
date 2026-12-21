@@ -38,7 +38,7 @@ function ModulePage() {
   }
 
   return (
-    <div className="p-8">
+    <div>
       <ModuleViewer module={module} beatProgress={beatProgress} onCreated={() => setRevision((value) => value + 1)} />
     </div>
   );

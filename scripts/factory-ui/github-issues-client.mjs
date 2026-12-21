@@ -20,8 +20,41 @@ const duplicateTargetResponse = z.object({
   errors: z.array(z.unknown()).max(0).optional(),
 });
 
+function issuesToken(root) {
+  return factoryCredential(root, 'FACTORY_GITHUB_ISSUES_TOKEN');
+}
+
+export async function checkGitHubIssues(root, repository) {
+  const token = issuesToken(root);
+  if (!token) return { ok: false, message: 'FACTORY_GITHUB_ISSUES_TOKEN is not configured for this project.' };
+  const configured = 'FACTORY_GITHUB_ISSUES_TOKEN is configured.';
+  if (!repository || !validRepository(repository))
+    return { ok: false, message: configured + ' Save a valid GitHub repository before checking access.' };
+  return probeIssues(repository, token, configured);
+}
+
+async function probeIssues(repository, token, configured) {
+  try {
+    const url = new URL(`/repos/${repository}/issues?state=all&per_page=1`, apiOrigin);
+    const { value } = await send(githubFetch.bind(null, repository), token, url, 'GET');
+    requireThat(Array.isArray(value), incomplete);
+    value.forEach(issueFields);
+    return { ok: true, message: `${configured} Factory can read issues from ${repository}.` };
+  } catch (error) {
+    const status = issueReadFailure(error);
+    return {
+      ok: false,
+      message: `${configured} Could not read issues from ${repository}${status}. Check the repository and token permissions.`,
+    };
+  }
+}
+
+function issueReadFailure(error) {
+  return Number.isInteger(error?.githubStatus) ? ` (HTTP ${error.githubStatus})` : ' (connection or response error)';
+}
+
 function githubToken(root) {
-  const token = factoryCredential(root, 'FACTORY_GITHUB_ISSUES_TOKEN');
+  const token = issuesToken(root);
   requireThat(token, 'Configure FACTORY_GITHUB_ISSUES_TOKEN for this project.');
   return token;
 }

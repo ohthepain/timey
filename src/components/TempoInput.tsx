@@ -47,6 +47,7 @@ export function TempoInput() {
         value={tempo}
         onChange={handleChange}
         className="w-12 h-12 text-center text-2xl border rounded appearance-none"
+        aria-label="Tempo in BPM"
         inputMode="numeric"
         pattern="[0-9]*"
       />

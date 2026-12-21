@@ -53,6 +53,26 @@ function preferences() {
   return { revision: 'one', hotkeys: { defaults: {}, values: { newNote: 'Alt+N' } } };
 }
 
+test('GitHub Issues check shows its own progress and result beside the button', async (t) => {
+  const { document } = await settings(
+    t,
+    async (_path, options) => {
+      if (!options) return { git: { references: [], repository: 'example/project' } };
+      assert.deepEqual(JSON.parse(options.body), { action: 'test-github-issues' });
+      return { message: 'Read access confirmed' };
+    },
+    { page: 'github' }
+  );
+  const button = document.querySelector('[data-settings-action="test-github-issues"]');
+  button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(button.nextElementSibling.textContent, 'Checking access…');
+  await tick();
+  assert.equal(button.disabled, false);
+  assert.equal(button.nextElementSibling.textContent, 'Read access confirmed');
+  assert.equal(document.querySelector('[data-connection-result]').textContent, '');
+});
+
 test('Git checkout and GitHub delivery have separate settings pages', async (t) => {
   const git = {
     provider: 'github',

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { createServer as reservePort } from 'node:net';
+import { listen, postgresFixture } from './factory-postgres-fixture.mjs';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, join } from 'node:path';
@@ -76,6 +78,53 @@ function nextDiscovery(page) {
   return page.waitForResponse((response) => new URL(response.url()).pathname === '/api/factory-status');
 }
 
+async function setupAccounts(output, cleanup) {
+  const bin = execFileSync('pg_config', ['--bindir'], { encoding: 'utf8' }).trim();
+  process.env.PATH = bin + ':' + process.env.PATH;
+  const db = await postgresFixture(cleanup, output);
+  execFileSync('psql', [db, '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE SCHEMA auth; CREATE SCHEMA domain;']);
+  process.env.AUTH_DATABASE_URL = db;
+  process.env.DATABASE_URL = db + '?schema=domain';
+  for (const task of ['auth:migrate', 'domain:migrate'])
+    execFileSync('pnpm', ['run', task], { cwd: root, stdio: 'pipe' });
+}
+
+async function signup(request, origin, username) {
+  const response = await request.post(origin + '/api/auth/sign-up/email', {
+    headers: { Origin: origin },
+    data: {
+      username,
+      name: username,
+      email: username + '@example.test',
+      password: 'local-browser-fixture-1234',
+    },
+  });
+  assert.equal(response.status(), 200);
+  return (await response.json()).user.id;
+}
+
+async function openMenu(page) {
+  await page.locator('[data-account-menu]').click();
+  await page.getByRole('link', { name: 'Account', exact: true }).waitFor();
+}
+
+async function verifyOrdinary(browser, origin) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const status = origin + '/api/factory-status';
+  assert.deepEqual(await (await context.request.get(status)).json(), { url: null });
+  await signup(context.request, origin, 'ordinary');
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Practice settings' }).click();
+  await page.getByRole('button', { name: 'Admin', exact: true }).click();
+  await page.keyboard.press('Escape');
+  const response = nextDiscovery(page);
+  await openMenu(page);
+  assert.deepEqual(await (await response).json(), { url: null });
+  assert.equal(await page.getByRole('link', { name: 'Factory', exact: true }).count(), 0);
+  await context.close();
+}
+
 test('Timey opens the matching local Factory and hides the link when it is unavailable', async () => {
   const candidate = { revision: git(root, 'rev-parse', 'HEAD'), tree: git(root, 'write-tree') };
   assert.equal(git(root, 'diff', '--name-only').trim(), '', 'The browser check requires a snapshot of the tested tree');
@@ -88,6 +137,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
   const unrelatedProject = projectFixture(output, 'unrelated-project');
   const previousDirectory = process.cwd();
   process.chdir(project);
+  const cleanup = [];
   let timey, browser, unrelated;
   const matching = startFactory(project);
   const coverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
@@ -97,11 +147,13 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const discovery = JSON.parse(readFileSync(discoveryPath(project), 'utf8'));
     assert.equal(discovery.port, Number(new URL(matchingOrigin).port));
 
+    await setupAccounts(output, cleanup);
+    const reservation = reservePort();
+    const port = await listen(reservation);
+    await new Promise((resolve) => reservation.close(resolve));
     Object.assign(process.env, {
-      DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:1/fixture',
-      AUTH_DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:1/fixture',
       BETTER_AUTH_SECRET: 'timey-factory-browser-check-secret-without-accounts',
-      BETTER_AUTH_URL: 'http://127.0.0.1',
+      BETTER_AUTH_URL: `http://127.0.0.1:${port}`,
       SMTP_HOST: '127.0.0.1',
       SMTP_PORT: '1',
       SMTP_FROM: 'fixture@example.test',
@@ -113,7 +165,8 @@ test('Timey opens the matching local Factory and hides the link when it is unava
       root,
       server: {
         host: '127.0.0.1',
-        port: 0,
+        port,
+        strictPort: true,
         fs: { allow: [root, realpathSync(join(root, 'node_modules'))] },
       },
       css: {
@@ -126,6 +179,10 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     browser = await chromium.launch({ channel: process.env.TIMEY_BROWSER_CHANNEL || 'chromium' });
     coverage?.watch(browser);
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['midi-sysex'] });
+    assert.equal(process.env.BETTER_AUTH_URL, timeyOrigin);
+    process.env.TIMEY_FACTORY_ADMIN_IDS = await signup(context.request, timeyOrigin, 'linkadmin');
+    await timey.restart();
+    await verifyOrdinary(browser, timeyOrigin);
     const page = await context.newPage();
     const observer = await context.newPage();
     const factory = page.getByRole('link', { name: 'Factory', exact: true });
@@ -133,6 +190,8 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const landing = await page.goto(timeyOrigin);
     assert.equal(landing.status(), 200, 'Timey served its landing page');
     await observer.goto(timeyOrigin);
+    await openMenu(page);
+    await openMenu(observer);
     await factory.waitFor();
     await observedFactory.waitFor();
     const href = await factory.getAttribute('href');
@@ -160,10 +219,10 @@ test('Timey opens the matching local Factory and hides the link when it is unava
       discoveryPath(project),
       JSON.stringify({ ...discovery, port: Number(new URL(unrelatedOrigin).port) })
     );
-    const discoveryAfterReload = observer
-      .waitForEvent('framenavigated', (frame) => frame === observer.mainFrame())
-      .then(() => nextDiscovery(observer));
-    const [status] = await Promise.all([discoveryAfterReload, observer.reload()]);
+    await observer.reload();
+    const discoveryAfterReload = nextDiscovery(observer);
+    await openMenu(observer);
+    const status = await discoveryAfterReload;
     assert.equal(status.status(), 200);
     assert.deepEqual(await status.json(), { url: null });
     await nextDiscovery(observer);
@@ -196,5 +255,6 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     await coverage?.save();
     await Promise.all([browser?.close(), timey?.close(), matching.close(), unrelated?.close()]);
     process.chdir(previousDirectory);
+    for (const close of cleanup) await close();
   }
 });

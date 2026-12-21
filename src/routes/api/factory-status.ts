@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFileRoute } from '@tanstack/react-router';
+import { getAuth } from '~/server/auth';
 import { z } from 'zod';
 
 const discovery = z.object({
@@ -26,14 +27,34 @@ async function reachableFactoryUrl(): Promise<string | null> {
   }
 }
 
+async function factoryDestination(request: Request) {
+  const configured = process.env.TIMEY_FACTORY_ADMIN_IDS;
+  if (!configured) return null;
+  const auth = await getAuth();
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return null;
+  if (!configured.split(',').some((id) => id.trim() === session.user.id)) return null;
+  return factoryOrigin(new URL(request.url).hostname);
+}
+
+function factoryOrigin(hostname: string) {
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) return reachableFactoryUrl();
+  return hostedFactoryOrigin();
+}
+
+function hostedFactoryOrigin() {
+  const result = z.url({ protocol: /^https$/ }).safeParse(process.env.FACTORY_PUBLIC_ORIGIN);
+  if (!result.success) return null;
+  const url = new URL(result.data);
+  return url.href === url.origin + '/' ? url.href : null;
+}
+
 export const Route = createFileRoute('/api/factory-status')({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const { hostname } = new URL(request.url);
-        const local = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
         return Response.json(
-          { url: local ? await reachableFactoryUrl() : null },
+          { url: await factoryDestination(request) },
           {
             headers: { 'Cache-Control': 'no-store' },
           }

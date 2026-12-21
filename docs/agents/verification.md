@@ -347,7 +347,7 @@ that a metadata read succeeds when another snapshot's cleanup prunes the ref
 directory during creation.
 
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
-It opens the matching Factory at a dynamically assigned port, shuts that server
+It uses disposable PostgreSQL accounts to check that only a designated signed-in account sees the Factory link. It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.
 The job retains `timey-factory-return.json` with the tested commit, tree, and browser
 observations. The aggregate check verifies the artifact hash and its commit and tree.

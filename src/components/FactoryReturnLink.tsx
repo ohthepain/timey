@@ -4,13 +4,13 @@ import { z } from 'zod';
 const factoryStatus = z.object({
   url: z
     .string()
-    .regex(/^http:\/\/127\.0\.0\.1:\d+\/$/)
+    .regex(/^(?:https:\/\/[^/?#@]+|http:\/\/127\.0\.0\.1:\d+)\/$/)
     .nullable(),
 });
 
 async function readFactoryUrl(signal: AbortSignal): Promise<string | null> {
   try {
-    const response = await fetch('/api/factory-status', { signal });
+    const response = await fetch('/api/factory-status', { signal, cache: 'no-store' });
     return response.ok ? factoryStatus.parse(await response.json()).url : null;
   } catch {
     return null;
@@ -21,7 +21,6 @@ export function FactoryReturnLink() {
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
 
@@ -41,7 +40,7 @@ export function FactoryReturnLink() {
 
   return (
     url && (
-      <a className="text-gray-700 px-2 py-1 rounded hover:bg-gray-200 border-gray-600 border-2 text-sm" href={url}>
+      <a className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" href={url}>
         Factory
       </a>
     )

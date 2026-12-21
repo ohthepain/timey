@@ -6,6 +6,12 @@ Discuss, and Admin tabs belong to Factory. Factory UI is application code in thi
 repository. Read the code for current signatures and configuration; this map
 explains responsibilities and the useful starting points.
 
+The shared `SiteHeader` controls the practice site, including the homepage `TimingDemo`.
+The root route remembers the selected meter design in `timey.meterDesign` and
+the independent light or dark mode in `timey.meterMode`. The demo
+uses example offsets or local taps relative to a visual pulse. Precision displays the same timing offsets on a linear scale that Studio, Analogue, Industrial and Steampunk display on dials. Sequence also offers an unsaved local eighth-note groove while the stored beat is loading or unavailable. The demo and `PracticeFeedback` share `MeterFace`. The selected exercise or sequence listens for measured hits from the beat recorder and adapts its scale to the last eight feedback events. `useRestoreLastUrl`
+restores the saved destination at mount and records subsequent navigation.
+
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
 keeps notes excluded from Git, and serializes writes with stale-edit protection.

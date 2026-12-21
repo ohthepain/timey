@@ -21,7 +21,7 @@ export function TransportControls(props: TransportControlsProps) {
   const performanceCount = beatId ? getPerformancesForBeatId(beatId).length : 0;
 
   return (
-    <div className="flex">
+    <div className="transport-row">
       <TransportPrimaryButtons
         isRunning={props.isRunning}
         isRecording={props.isRecording}

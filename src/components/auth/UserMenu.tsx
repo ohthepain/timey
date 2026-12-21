@@ -1,3 +1,4 @@
+import { FactoryReturnLink } from '../FactoryReturnLink';
 import { useState } from 'react';
 import { signOut, useSession } from '~/server/auth-runtime/client';
 
@@ -5,8 +6,9 @@ const menuStyle = {
   app: {
     wrapper: 'relative',
     button: 'text-gray-700 hover:text-gray-900 focus:text-gray-900',
-    name: 'hidden md:block',
+    name: 'hidden md:block truncate',
     panel: 'absolute right-0 z-50 w-48',
+    factoryLink: <FactoryReturnLink />,
     accountLink: {},
     afterSignOut: () => window.location.assign('/'),
   },
@@ -15,6 +17,7 @@ const menuStyle = {
     button: 'ml-auto text-gray-200 hover:text-white focus:text-white',
     name: 'truncate text-sm',
     panel: 'w-full',
+    factoryLink: null,
     accountLink: { target: '_blank', rel: 'noopener noreferrer' },
     afterSignOut: undefined,
   },
@@ -40,7 +43,7 @@ export function UserMenu({ embedded = false }: { embedded?: boolean }) {
   }
 
   const style = menuStyle[embedded ? 'embedded' : 'app'];
-  return <SignedInUserMenu user={user} style={style} isOpen={isOpen} setIsOpen={setIsOpen} />;
+  return <SignedInUserMenu key={session.session.id} user={user} style={style} isOpen={isOpen} setIsOpen={setIsOpen} />;
 }
 
 function SignedInUserMenu({
@@ -98,6 +101,7 @@ function SignedInUserMenu({
           >
             Account
           </a>
+          {style.factoryLink}
           <button
             data-account-sign-out
             onClick={() => void handleLogout()}

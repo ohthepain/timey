@@ -1,4 +1,5 @@
 import { bossRunQueue } from './boss-run-queue.mjs';
+import { checkGitHubIssues } from './github-issues-client.mjs';
 import { githubFetch } from './github-http.mjs';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
@@ -310,9 +311,13 @@ async function openSource(path) {
 }
 
 export function changeProjectSettings(service, input) {
-  if (input.action === 'test-git') return testGitConnection(service.root);
-  if (input.action === 'test-storage')
-    return sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root);
+  const checks = {
+    'test-github-issues': () => checkGitHubIssues(service.root, connectionView(service.root).repository),
+    'test-git': () => testGitConnection(service.root),
+    'test-storage': () =>
+      sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root),
+  };
+  if (Object.hasOwn(checks, input.action)) return checks[input.action]();
   service.ownServer();
   const actions = {
     'save-project-name': () => saveProjectName(service.root, input.projectName),

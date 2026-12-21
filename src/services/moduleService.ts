@@ -15,24 +15,9 @@ export const getAllModulesServerFn = createServerFn({ method: 'GET' }).handler(a
 export const getModuleByIdServerFn = createServerFn({ method: 'GET' })
   .validator((data: unknown) => z.object({ id: z.string() }).parse(data))
   .handler(async (ctx) => {
-    const data = await getModuleById(ctx.data.id);
-    if (!data) return null;
-    const module = new Module(data);
-    return {
-      ...module.toJSON(),
-      method: data.method,
-    };
+    const module = await moduleRepository.getModuleById(ctx.data.id);
+    return module?.toJSON() ?? null;
   });
-
-const getModuleById = async (id: string) => {
-  const data = await moduleRepository.getModuleById(id);
-  if (!data) return null;
-  const module = new Module(data);
-  return {
-    ...module.toJSON(),
-    method: data.method,
-  };
-};
 
 export const createModuleServerFn = createServerFn({ method: 'POST' })
   .validator(createModuleInput)

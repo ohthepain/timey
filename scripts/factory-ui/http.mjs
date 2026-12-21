@@ -599,7 +599,7 @@ const localActions = new Map([
       'remove-connection',
     ],
   ],
-  ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity', 'save-auto-restart']],
+  ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
 ]);

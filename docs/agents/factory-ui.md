@@ -443,8 +443,9 @@ HTML and authenticated queue probes. The in-page restart refuses changed install
 source; the external restart command below can install an already verified checkout.
 Use `--port NUMBER` only when a fixed local port is needed.
 
-When Timey runs locally from the selected project checkout, its header shows a
-**Factory** link to that workspace. A hosted Factory uses `FACTORY_PUBLIC_ORIGIN`
+Timey shows **Factory** in the account dropdown for signed-in users designated
+by [the server-side link setting](../../AUTH_SETUP.md#factory-link-in-timey).
+Local Timey links to the selected project checkout. A hosted Factory uses `FACTORY_PUBLIC_ORIGIN`
 and an operator allowlist; deployment controls stay on the loopback address.
 The [deployment guide](../deployment.md#hosted-factory) is the staging setup.
 The live Factory launcher records its bound
@@ -1299,6 +1300,11 @@ outside Settings.
 | Shared queue PR publication             | `FACTORY_GITHUB_QUEUE_PR_TOKEN`                                                                      |
 | Postgres storage                        | `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, `FACTORY_STORAGE_POSTGRES_PASSWORD` |
 | Provider API key                        | `FACTORY_OPENAI_API_KEY`, `FACTORY_ANTHROPIC_API_KEY`, or `FACTORY_GEMINI_API_KEY`                   |
+
+In **Settings → GitHub**, choose **Check GitHub Issues access** to check
+`FACTORY_GITHUB_ISSUES_TOKEN` independently of the GitHub App. Factory requests
+one page of at most one issue from the saved repository. An empty list confirms
+read access. The check does not sync folders or test write permissions.
 
 For providers using native account authentication, run the provider's sign-in
 command in a terminal, then check the connection in Settings. Factory supplies

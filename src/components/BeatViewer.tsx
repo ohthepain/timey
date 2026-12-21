@@ -28,15 +28,17 @@ export function BeatViewer({ beat, module, beatProgress, onSaved }: BeatViewerPr
 
   const editing = useBeatEditing(beat, onSaved);
   return (
-    <div>
+    <div className="beat-panel" data-selected={currentBeat === beat}>
       {practiceError && <p role="alert">{practiceError}</p>}
       <div className="flex flex-col justify-between items-center">
-        <BeatHeading beat={beat} editing={editing} />
-        <PracticeFeedback active={currentBeat === beat} />
-        <div onClick={selectBeat}>
-          <div className="flex flex-row items-center mx-4">
+        <BeatHeading selectBeat={selectBeat} beat={beat} editing={editing} />
+        {currentBeat === beat && <PracticeFeedback />}
+        <div className="score-row" onClick={selectBeat}>
+          <div className="score-layout">
             <Ladder values={[140, 120, 100, 90]} currentValue={bestTempo(beatProgress)} onSelectValue={passTempo} />
-            <ScoreView beat={beat} />
+            <div className="notation">
+              <ScoreView beat={beat} />
+            </div>
           </div>
         </div>
       </div>
@@ -91,16 +93,30 @@ function useBeatEditing(beat: Beat, onSaved: () => void) {
   return { isEditing, setIsEditing, handleDeleteBeat, handleEditBeat, router };
 }
 
-function BeatHeading({ beat, editing }: { beat: Beat; editing: ReturnType<typeof useBeatEditing> }) {
+function BeatHeading({
+  beat,
+  editing,
+  selectBeat,
+}: {
+  selectBeat: () => void;
+  beat: Beat;
+  editing: ReturnType<typeof useBeatEditing>;
+}) {
   const { currentBeat } = useNavigationStore();
   const userId = useNavigationStore((state) => state.practiceUserId);
   const { handleDeleteBeat } = editing;
   return (
     <div className="flex flex-row w-full">
       <div className="flex-col items-center w-full">
-        <div className="flex flex-row items-center ">
-          <div className="font-semibold text-3xl mx-4 ">{beat.name}</div>
-          {currentBeat === beat && <Transport />}
+        <div className="beat-heading">
+          <div className="beat-name">{beat.name}</div>
+          {currentBeat === beat ? (
+            <Transport />
+          ) : (
+            <button onClick={selectBeat} className="btn-create">
+              Practise
+            </button>
+          )}
           <CopyBeat beat={beat} />
           <BeatEditControl beat={beat} editing={editing} />
           {userId && userId === beat.authorId && (

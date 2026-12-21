@@ -19,7 +19,7 @@ export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) =
   const sortedBeats = module.beats ? [...module.beats].sort((a, b) => a.index - b.index) : [];
 
   return (
-    <div className="module-page flex flex-col items-start">
+    <div className="module-page">
       <div className="flex-1">
         <div className="module-header mb-4 text-center">
           {module.method && (
@@ -29,7 +29,7 @@ export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) =
               </Link>
             </h2>
           )}
-          <h1 className="text-3xl font-bold m-4">{module.title}</h1>
+          <h1 className="page-title">{module.title}</h1>
         </div>
         <div className="mt-4">
           {sortedBeats.length > 0 ? (
@@ -49,7 +49,7 @@ export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) =
           )}
         </div>
       </div>
-      <div className="bg-gray-400 w-full h-1 m-8" />
+      <hr className="my-8" />
       <BeatCreation module={module} onCreated={onCreated} />
     </div>
   );
