@@ -167,9 +167,13 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   const panel = page.getByRole('dialog');
   const click = (name) => panel.getByRole('button', { name, exact: true }).click({ timeout: 5000 });
   const settings = page.getByRole('button', { name: /OpenAI settings/ });
-  await settings.click();
+  await page.evaluate(() => window.openFactoryConnection(true));
+  assert.ok(!calls.includes('plan-start'));
   await panel.getByText('node scripts/factory-chatgpt.mjs').waitFor({ timeout: 5000 });
+  await panel.getByText(/Wait for .*Ready/).waitFor({ timeout: 5000 });
   await click('Continue with ChatGPT');
+  await panel.getByText(/127\.0\.0\.1:14555/).waitFor({ timeout: 5000 });
+  await panel.getByText('node scripts/factory-chatgpt.mjs').waitFor({ timeout: 5000 });
   await panel.getByLabel('One-time sign-in receipt').fill('expired', { timeout: 5000 });
   await click('Finish sign-in');
   await panel.getByText('Receipt expired.').waitFor({ timeout: 5000 });

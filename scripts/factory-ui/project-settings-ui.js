@@ -406,7 +406,13 @@
         <form data-settings-form>
         <label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label>
         <label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label>
-        ${saveButton}</form>`;
+        ${saveButton}</form>
+        <section aria-label="GitHub Issues">
+        <h3>GitHub Issues</h3>
+        <p>Check whether <code>FACTORY_GITHUB_ISSUES_TOKEN</code> can read issues from ${git.repository ? esc(git.repository) : 'the saved repository'}.</p>
+        <button class="small-button" type="button" data-settings-action="test-github-issues">Check GitHub Issues access</button>
+        <p data-connection-result role="status"></p>
+        </section>`;
     }
     function renderGit() {
       const git = data.git;
@@ -1705,17 +1711,19 @@
       void providerAction({ dataset: { providerId: id, providerAction: 'refresh' } });
     });
     async function runAction(button) {
+      const output = button.parentElement.querySelector(':scope > [data-connection-result]');
+      if (output) output.textContent = 'Checking access…';
       button.disabled = true;
       showError();
       try {
         const result = await post('/api/project-settings', {
           action: button.dataset.settingsAction,
         });
-        const output = content.querySelector('[data-connection-result]');
         if (output)
           output.textContent = result.message + (result.permissions ? ' ' + JSON.stringify(result.permissions) : '');
       } catch (failure) {
-        showError(failure.message);
+        if (output) output.textContent = failure.message;
+        else showError(failure.message);
       } finally {
         button.disabled = false;
       }

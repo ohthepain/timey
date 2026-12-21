@@ -6,7 +6,7 @@ import { useNavigationStore } from '~/state/NavigationStore';
 import { usePersistedStore } from '~/state/PersistedStore';
 import { TransportControls } from '~/components/TransportControls';
 
-export const Transport = () => {
+export const Transport = ({ localOnly = false }: { localOnly?: boolean }) => {
   const practiceUserId = useNavigationStore((state) => state.practiceUserId);
   const [failure, setFailure] = useState('');
   const { devMode } = usePersistedStore();
@@ -25,18 +25,15 @@ export const Transport = () => {
     tempoService.getTransportState
   );
 
-  const loginHref =
-    '/auth/login?returnTo=' + encodeURIComponent(typeof window === 'undefined' ? '/' : window.location.pathname);
-
   return (
     <div className="transport-controls flex gap-1 p-4 items-center">
       <div className="flex flex-col w-full">
         {failure && <p role="alert">{failure}</p>}
-        {!practiceUserId && <a href={loginHref}>Sign in to save recordings</a>}
+        {!localOnly && <RecordingAccess userId={practiceUserId} />}
         <TransportControls
           isRunning={isRunning}
           isRecording={isRecording}
-          practiceUserId={practiceUserId}
+          practiceUserId={localOnly ? null : practiceUserId}
           devMode={devMode}
           onFailure={setFailure}
           onClearFailure={() => setFailure('')}
@@ -47,3 +44,11 @@ export const Transport = () => {
     </div>
   );
 };
+
+function RecordingAccess({ userId }: { userId: string | null }) {
+  if (userId) return null;
+  const loginHref =
+    '/auth/login?returnTo=' + encodeURIComponent(typeof window === 'undefined' ? '/' : window.location.pathname);
+
+  return <a href={loginHref}>Sign in to save recordings</a>;
+}

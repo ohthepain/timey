@@ -119,6 +119,37 @@ test('Local storage connection test checks existing read/write access without ch
   assert.equal(result.authenticated, null);
 });
 
+test('GitHub Issues checks the project token and reads only one page from the saved repository', async (t) => {
+  const service = fixture(t);
+  const check = () => changeProjectSettings(service, { action: 'test-github-issues', repository: 'other/repo' });
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const calls = [];
+  let response = Response.json([], { headers: { link: '<https://api.github.com/next>; rel="next"' } });
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, options.method, options.headers.Authorization]);
+    return response;
+  };
+  assert.match((await check()).message, /FACTORY_GITHUB_ISSUES_TOKEN is not configured/);
+  assert.equal(calls.length, 0);
+  writeFileSync(join(service.root, '.env'), 'FACTORY_GITHUB_ISSUES_TOKEN=fixture-secret');
+  const result = await check();
+  assert.equal(result.ok, true);
+  assert.match(result.message, /can read issues from example\/project/);
+  assert.deepEqual(calls, [
+    ['https://api.github.com/repos/example/project/issues?state=all&per_page=1', 'GET', 'Bearer fixture-secret'],
+  ]);
+  response = Response.json({ message: 'fixture-secret' }, { status: 403 });
+  const denied = await check();
+  assert.equal(denied.ok, false);
+  assert.match(denied.message, /is configured.*HTTP 403/);
+  assert.doesNotMatch(JSON.stringify([denied, result]), /fixture-secret/);
+  response = Response.json([{}]);
+  assert.equal((await check()).ok, false);
+});
+
 test('Git connection tests report permissions without requiring ownership or leaking tokens', async (t) => {
   const service = fixture(t, true);
   service.ownServer = () => {

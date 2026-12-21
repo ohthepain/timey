@@ -1,6 +1,6 @@
 import React from 'react';
 import { useRouterState } from '@tanstack/react-router';
-import { PracticeSession } from './PracticeSession';
+
 import { useSession } from '~/server/auth-runtime/client';
 
 interface LoginButtonProps {
@@ -9,12 +9,7 @@ interface LoginButtonProps {
 
 export function LoginButton(props: LoginButtonProps) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  return (
-    <>
-      <PracticeSession />
-      <HeaderSignInButton {...props} returnTo={pathname} />
-    </>
-  );
+  return <HeaderSignInButton {...props} returnTo={pathname} />;
 }
 
 export function HeaderSignInButton({

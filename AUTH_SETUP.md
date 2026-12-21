@@ -81,6 +81,12 @@ review the SQL, and check it in with `pnpm run domain:migrate`. History is store
 in `domain_migrations.__drizzle_migrations`. Keep auth history continuous. Do not
 copy the old disposable experiment's history or dependency-probe table into this foundation.
 
+## Factory link in Timey
+
+Set `TIMEY_FACTORY_ADMIN_IDS` on the Timey server to a comma-separated list of stable Better Auth user IDs. Use the ID from `auth.user` after confirming the account. Remove an ID to revoke the link and restart the server after changing its environment. An empty list hides the link for everyone.
+
+The signed-in account menu checks `/api/factory-status` while open. Local development requires a running Factory matching this checkout’s discovery file. Hosted Timey uses the configured HTTPS `FACTORY_PUBLIC_ORIGIN`. The link grants no Factory permissions or content editing rights. The practice Admin toggle has no effect on this check.
+
 ## Timey account in Factory
 
 Run Timey on `127.0.0.1` with `BETTER_AUTH_URL` set to that origin. Set

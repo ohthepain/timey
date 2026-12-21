@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { TempoService } from '~/lib/TempoService';
 import { BeatRecorder } from '~/lib/BeatRecorder';
 import { BeatNoteFeedback } from '~/lib/PerformanceFeedback';
-import { Speedometer } from './Speedometer';
+import { MeterFace } from './MeterFace';
 import { Ladder } from './Ladder';
 
 function feedbackGrade() {
@@ -11,44 +12,39 @@ function feedbackGrade() {
   return Number.isFinite(grade) ? grade : 1;
 }
 
-export function PracticeFeedback({ active }: { active: boolean }) {
-  const [difference, setDifference] = useState(0);
-  const [grade, setGrade] = useState(1);
-  const [errorMargin, setErrorMargin] = useState(2);
+export function PracticeFeedback() {
+  const [hit, setHit] = useState<{ offset: number | null; grade: number }>({ offset: null, grade: 0 });
   useEffect(() => {
     const recorder = BeatRecorder.getInstance();
     const receive = (feedback: BeatNoteFeedback) => {
-      setDifference(feedback.timingDifferenceMs || 0);
-      const nextGrade = feedbackGrade();
-      setGrade(nextGrade);
-      setErrorMargin(Math.pow(2, nextGrade + 1));
+      if (feedback.timingDifferenceMs != null) setHit({ offset: feedback.timingDifferenceMs, grade: feedbackGrade() });
     };
+    const tempo = TempoService.getInstance();
+    const unsubscribe = tempo.subscribeTransportState(() => {
+      if (tempo.isRecording) setHit({ offset: null, grade: 0 });
+    });
     recorder.on('beatNoteFeedback', receive);
     return () => {
+      unsubscribe();
       recorder.off('beatNoteFeedback', receive);
     };
   }, []);
-  if (!active) return null;
-  const boxStyle = 'text-amber-800 px-2 py-1 w-16 text-sm text-center';
+  const limit = 2 ** (hit.grade + 1);
   return (
-    <div className="w-full shadow-sm bg-white flex">
-      <div className="flex-1">
-        <Speedometer
-          min={-errorMargin}
-          max={errorMargin}
-          value={difference}
-          instantValue={difference}
-          bgColor="bg-white"
-        />
-        <div className="flex flex-row items-center justify-between w-full">
-          <div className={boxStyle}>{-errorMargin}</div>
-          <div className={boxStyle}>0</div>
-          <div className={boxStyle}>{errorMargin}</div>
-        </div>
+    <section className="instrument live-meter" aria-label="Live timing meter">
+      <div className="meter-bar">
+        <h2>Timing meter</h2>
+        <span className="mode">
+          <i />
+          Live
+        </span>
       </div>
-      <div className="flex-shrink-0">
-        <Ladder values={[1, 2, 3, 4, 5]} currentValue={grade} />
+      <MeterFace value={hit.offset} limit={limit} placeholder="Waiting for a hit" />
+      <div className="grade-row">
+        <span>Grade</span>
+        <Ladder values={Array.from({ length: Math.max(5, hit.grade) }, (_, i) => i + 1)} currentValue={hit.grade} />
+        <span>±{limit} ms</span>
       </div>
-    </div>
+    </section>
   );
 }

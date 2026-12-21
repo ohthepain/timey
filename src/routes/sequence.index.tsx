@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { BeatSource } from '~/types/BarSource';
+import { ParseBeatSource, ParseBeatString } from '~/lib/ParseBeat';
+import { useState, useEffect } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { ScoreView } from '~/components/ScoreView';
 import { Transport } from '~/components/Transport';
 import { Beat } from '~/types/Beat';
 import { getBeatByNameServerFn } from '~/services/beatService';
-import MidiSelector from '~/components/DeviceSelector/MidiSelector';
+import { PracticeFeedback } from '~/components/PracticeFeedback';
+import { beatPlayer } from '~/lib/BeatPlayer';
+import { BeatRecorder } from '~/lib/BeatRecorder';
+import { useLoadedResource } from '~/hooks/useLoadedResource';
 import MetronomeMidiSettings from '~/components/DeviceSelector/MetronomeMidiSettings';
 
 export const Route = createFileRoute('/sequence/')({
@@ -12,31 +17,66 @@ export const Route = createFileRoute('/sequence/')({
 });
 
 function SequenceIndexComponent() {
-  const [beat, setBeat] = useState<Beat | undefined>(undefined);
-
+  const {
+    data: saved,
+    loading,
+    error,
+  } = useLoadedResource(async () => {
+    const raw = await getBeatByNameServerFn({ data: { name: 'Basic Beat2' } });
+    return raw ? new Beat(raw) : null;
+  }, null);
+  const [local, setLocal] = useState<Beat | null>(null);
+  const beat = local ?? saved;
   useEffect(() => {
-    (async () => {
-      const beat: Beat | null = await getBeatByNameServerFn({ data: { name: 'Basic Beat2' } });
-      if (beat) setBeat(beat);
-    })();
-  }, []);
-
-  if (!beat) {
-    return <div>Loading...</div>;
-  }
-
+    if (!beat) return;
+    beatPlayer.setBeat(beat);
+    BeatRecorder.getInstance().setBeat(beat);
+  }, [beat]);
   return (
-    <div>
-      <div className="flex flex-row justify-between items-center">
-        <div className="mx-8 my-2 p-2">
-          <MetronomeMidiSettings />
-        </div>
+    <main className="sequence-page">
+      <h1 className="page-title">Sequence</h1>
+      <div className="panel sequence-panel">
+        {beat ? (
+          <>
+            <div className="sequence-controls">
+              <div className="beat-heading">
+                <h2 className="beat-name">{beat.name}</h2>
+                <Transport localOnly={!!local} />
+              </div>
+              {local && <p>Local practice · Recordings won’t be saved.</p>}
+            </div>
+            <PracticeFeedback />
+            <div id="scoreview" className="notation mt-6">
+              <ScoreView beat={beat} />
+            </div>
+          </>
+        ) : (
+          <SequenceStart loading={loading} error={error} start={() => setLocal(localBeat())} />
+        )}
       </div>
-      <Transport />
-      <div id="scoreview" className="h-full w-full border-2 border-purple-700">
-        <ScoreView beat={beat} />
-      </div>
-      <div className="bg-green-200 w-full h-2"></div>
-    </div>
+      <details className="panel">
+        <summary>Metronome settings</summary>
+        <MetronomeMidiSettings />
+      </details>
+    </main>
   );
+}
+
+function SequenceStart({ loading, error, start }: { loading: boolean; error: string | null; start: () => void }) {
+  const unavailable = error ? 'Unable to load your sequence.' : 'Basic Beat2 is unavailable.';
+  return (
+    <>
+      <p>{loading ? 'Loading sequence…' : unavailable}</p>
+      <button className="btn-create local-start" onClick={start}>
+        Practise a local beat
+      </button>
+    </>
+  );
+}
+function localBeat() {
+  const source = new BeatSource([
+    { kick: 'k,,,,k,,,', hihat: 'h,h,h,h,h,h,h,h', snare: ',,s,,,,s,', accent: 'a,,a,,a,,a,' },
+  ]);
+  const { beatNotes } = ParseBeatString(ParseBeatSource(source));
+  return new Beat({ name: 'Eighth-note groove', beatNotes });
 }

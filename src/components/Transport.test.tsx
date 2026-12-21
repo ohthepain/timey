@@ -2,6 +2,9 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { PracticeFeedback } from './PracticeFeedback';
+import { DesignContext, designs } from './design';
+import { midiService } from '~/lib/MidiService';
 import { Transport } from './Transport';
 import { TempoService } from '~/lib/TempoService';
 import { BeatRecorder } from '~/lib/BeatRecorder';
@@ -60,6 +63,44 @@ describe('Transport controls with shared state', () => {
     EventRecorderService.shutdown();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('retains live recorder timing when the player changes design', () => {
+    const view = render(
+      <DesignContext.Provider value="Studio">
+        <PracticeFeedback />
+      </DesignContext.Provider>
+    );
+    expect(screen.getByText('Waiting for a hit')).toBeInTheDocument();
+    act(() => {
+      tempo.bpm = 120;
+      tempo.record();
+      tempo.simulateInterval(12);
+      midiService.emitMidiNote(36, 100);
+      midiService.emitMidiNote(42, 100);
+    });
+    for (const design of designs) {
+      view.rerender(
+        <DesignContext.Provider value={design}>
+          <PracticeFeedback />
+        </DesignContext.Provider>
+      );
+      expect(view.container.querySelector(design === 'Precision' ? '.linear-meter' : '.dial')).toBeInTheDocument();
+      expect(view.container.querySelector('.reading')).toHaveTextContent('12 ms late');
+      expect(screen.getByText('±16 ms')).toBeInTheDocument();
+      expect(view.container.querySelector('[aria-current=true]')).toHaveTextContent('3');
+    }
+    act(() => {
+      tempo.simulateInterval(230);
+      midiService.emitMidiNote(42, 100);
+    });
+    expect(view.container.querySelector('.reading')).toHaveTextContent('8 ms early');
+    expect(tempo.isRecording).toBe(true);
+    act(() => {
+      tempo.stop();
+      tempo.record();
+    });
+    expect(screen.getByText('Waiting for a hit')).toBeInTheDocument();
   });
 
   it('keeps controls synchronized with out-of-band starts, switches and stops', () => {

@@ -266,5 +266,5 @@ export const ScoreView = ({ beat }: ScoreViewProps) => {
     return <div>Beat has no notes</div>;
   }
 
-  return <div className="h-full w-full" ref={containerRef} />;
+  return <div className="h-full w-full" data-bars={numBars} ref={containerRef} />;
 };

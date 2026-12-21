@@ -243,6 +243,14 @@ try:
       await page.getByRole('button',{name:'Record',exact:true}).waitFor();
       await page.getByRole('button',{name:'Record',exact:true}).click();
       await page.getByRole('button',{name:'Stop',exact:true}).waitFor();
+      const live=page.getByRole('region',{name:'Live timing meter'});
+      await live.locator('.dial').waitFor();
+      await page.getByLabel('Site design').selectOption('Precision');
+      await page.getByRole('button',{name:'Light mode'}).click();
+      await live.locator('.linear-meter').waitFor();
+      await page.getByLabel('Site design').selectOption('Analogue');
+      await page.getByRole('button',{name:'Dark mode'}).click();
+      await live.locator('.dial').waitFor();
       await page.getByRole('button',{name:'Stop',exact:true}).click();
       await page.locator('.transport-controls').getByRole('button',{name:'Save',exact:true}).click();
       await page.getByRole('button',{name:'Delete 1 recordings',exact:true}).waitFor();
