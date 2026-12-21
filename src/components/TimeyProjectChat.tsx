@@ -1,3 +1,4 @@
+import chatStyles from './project-chat.css?inline';
 import { useEffect, useRef, useState } from 'react';
 import { useProjectChatSources } from './useProjectChatSources';
 import { useProjectDictation } from './useProjectDictation';
@@ -127,7 +128,7 @@ function History({
   switchConversation: (id?: string) => Promise<void>;
 }) {
   return (
-    <div aria-label="Conversation history">
+    <div className="timey-chat-history" aria-label="Conversation history">
       <select
         aria-label="Conversation"
         value={conversation}
@@ -217,12 +218,16 @@ function Composer({
       {expanded && (
         <History view={view} conversation={conversation} busy={busy} switchConversation={switchConversation} />
       )}
-      <button
-        onClick={() => save(text + (text ? '\n' : '') + `[${page} · ${environment} · ${revision} · unknown component]`)}
-      >
-        Reference page
-      </button>
-      <Microphone mic={mic} />
+      <div className="chat-tools">
+        <button
+          onClick={() =>
+            save(text + (text ? '\n' : '') + `[${page} · ${environment} · ${revision} · unknown component]`)
+          }
+        >
+          Reference page
+        </button>
+        <Microphone mic={mic} />
+      </div>
       <textarea
         aria-label="Project Chat message"
         disabled={busy}
@@ -249,7 +254,7 @@ function Composer({
           reader.readAsDataURL(file);
         }}
       />
-      <button disabled={!current || busy} onClick={() => void send(text)}>
+      <button className="chat-send" disabled={!current || busy} onClick={() => void send(text)}>
         Send
       </button>
       <p role="status">{error}</p>
@@ -281,6 +286,7 @@ function useDetachedWindow(conversation: string) {
     const win = window.open('', '_blank', 'popup,width=450,height=620');
     if (win) {
       win.document.title = 'Project Chat';
+      win.document.body.className = 'timey-project-chat';
       setPopup(win);
     }
   };
@@ -311,6 +317,7 @@ function ConfiguredChat() {
   if (popup)
     return createPortal(
       <>
+        <style>{chatStyles}</style>
         <header>
           {source.label} · {environment} · {revision}
         </header>
@@ -329,19 +336,22 @@ function ConfiguredChat() {
       popup.document.body
     );
   return (
-    <ProjectChatWindow label={page + ' · ' + environment + ' · ' + revision} disconnect={disconnect} popOut={popOut}>
-      {(expanded, collapsed) => (
-        <Composer
-          page={page}
-          shortcut={shortcut}
-          key={conversation}
-          request={request}
-          conversation={conversation}
-          collapsed={collapsed}
-          expanded={expanded}
-        />
-      )}
-    </ProjectChatWindow>
+    <>
+      <style>{chatStyles}</style>
+      <ProjectChatWindow label={page + ' · ' + environment + ' · ' + revision} disconnect={disconnect} popOut={popOut}>
+        {(expanded, collapsed) => (
+          <Composer
+            page={page}
+            shortcut={shortcut}
+            key={conversation}
+            request={request}
+            conversation={conversation}
+            collapsed={collapsed}
+            expanded={expanded}
+          />
+        )}
+      </ProjectChatWindow>
+    </>
   );
 }
 

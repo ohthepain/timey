@@ -99,6 +99,7 @@ export function ProjectChatWindow({
   }
   return (
     <aside
+      className="timey-project-chat"
       hidden={hidden}
       aria-label="Factory Project Chat"
       style={{

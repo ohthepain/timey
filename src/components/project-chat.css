@@ -1,0 +1,53 @@
+.timey-project-chat {
+  color-scheme: dark;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+  color: #eef3f7;
+  background: #17212b;
+}
+.timey-project-chat button,
+.timey-project-chat select,
+.timey-project-chat textarea {
+  font: inherit;
+  border: 1px solid #526372;
+  border-radius: 5px;
+  color: #eef3f7;
+  background: #253441;
+  padding: 2px 7px;
+}
+.timey-project-chat button,
+.timey-project-chat select {
+  cursor: pointer;
+}
+.timey-project-chat button:disabled {
+  opacity: 0.55;
+}
+.timey-project-chat textarea {
+  background: #101a23;
+  min-height: 3em;
+}
+.timey-project-chat header {
+  border-bottom: 1px solid #394b5a;
+}
+.timey-chat-history p {
+  margin: 6px 0;
+}
+.timey-chat-history strong {
+  margin-right: 0.35em;
+}
+.timey-project-chat .chat-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.timey-project-chat .chat-send {
+  background: #cae7ff;
+  color: #112739;
+  font-weight: 600;
+}
+.timey-project-chat :focus-visible {
+  outline: 2px solid #92cfff;
+  outline-offset: 1px;
+}
