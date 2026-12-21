@@ -889,6 +889,11 @@ class IssueFlows {
     this.reportHeaders = new FileReadCache(issueReportMetadata, 32 * 1024 * 1024, {
       measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
     });
+    this.displayReports = new FileReadCache(
+      (content, path) => ({ content, value: issueReportMetadata(content, path) }),
+      4 * 1024 * 1024,
+      { measure: ({ content, value }) => Buffer.byteLength(content) + Buffer.byteLength(JSON.stringify(value)) }
+    );
     this.githubSync = new GitHubWorkflowSync(this);
     this.githubClaims = new GitHubRunClaims(service);
     this.groups = new FlowGrouping(this);
@@ -930,7 +935,7 @@ class IssueFlows {
   issues(
     selectedId,
     snapshot = this.service.projectStores && readSnapshot(this.service.root),
-    { includeArchive = Boolean(selectedId) } = {}
+    { includeArchive = Boolean(selectedId), display = false } = {}
   ) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
@@ -947,7 +952,9 @@ class IssueFlows {
         : listStoredIssues(this.service.root, location);
       for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
-        const { content, value: metadata } = this.reportHeaders.readWithContent(path);
+        const { content, value: metadata } = display
+          ? this.displayReports.read(path)
+          : this.reportHeaders.readWithContent(path);
         issues.push({
           ...metadata,
           id: basename(path, '.md'),
@@ -1162,7 +1169,7 @@ class IssueFlows {
           evidence.pending = null;
           evidence.checkedAt = Date.now();
           if (before !== JSON.stringify([evidence.manifest, evidence.warning]))
-            this.service.flowChanges?.notify('flow', id);
+            this.service.flowChanges?.notify('flow', id, id);
         });
     }
     return {
@@ -1337,6 +1344,7 @@ class IssueFlows {
     else if (!['closed', 'needs-approval'].includes(selectedRow.status) && !this.active.has(id)) {
       if (mergedDelivery(savedFlow)) selectedRow.status = 'merged';
       else if (
+        !environment.checkoutPending &&
         selectedRow.status === 'ready-to-merge' &&
         !flow.blocks.some((block) => flowVerificationHead(block) === environment.head)
       )
@@ -1376,9 +1384,10 @@ class IssueFlows {
     }
   }
 
-  async workspaceSettings(snapshot, requestOnly, sidebarOnly) {
+  async workspaceSettings(snapshot, requestOnly, sidebarOnly, displayInputs = {}) {
     if (sidebarOnly) return {};
     if (requestOnly) return { branches: [], folderSettings: [] };
+    if (displayInputs.workspace) return displayInputs.workspace;
     const settings = {
       folderSettings: snapshot.folders.map((folder) => this.folderSettingsView(folder, snapshot)),
     };
@@ -1388,7 +1397,8 @@ class IssueFlows {
       settings.defaultFolderError = error.message;
     }
     try {
-      return { ...settings, branches: await this.codeBranches() };
+      displayInputs.workspace = { ...settings, branches: await this.codeBranches() };
+      return displayInputs.workspace;
     } catch (error) {
       return { ...settings, branches: [], branchCatalogError: error.message };
     }
@@ -1406,13 +1416,13 @@ class IssueFlows {
     };
   }
 
-  issueViewContext(id) {
+  issueViewContext(id, display) {
     const snapshot = this.service.projectStores && readSnapshot(this.service.root);
     if (this.pendingFolderRestore && snapshot) this.folderMigrationErrors = this.restoreMissingFolderSettings();
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
-    const issues = this.issues(undefined, snapshot);
+    const issues = this.issues(undefined, snapshot, { display });
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
-    return { claims, ownership: claims.get(id), issues, issue };
+    return { claims, ownership: claims.get(id), issues, issue, snapshot };
   }
 
   visibleHeaderBatches(queues, visibleIssues, issues) {
@@ -1425,12 +1435,30 @@ class IssueFlows {
     });
   }
 
-  prepareView(issue, requestOnly) {
+  viewSources(inputs) {
+    if (inputs?.folderSnapshot) return inputs;
+    const catalog = this.catalog.read();
+    const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
+    if (!inputs) return { catalog, folderSnapshot };
+    const fields = folderSnapshot.issueFields();
+    inputs.folderSnapshot = { ...folderSnapshot, issueFields: () => structuredClone(fields) };
+    inputs.catalog = catalog;
+    try {
+      inputs.definitions = readFlowDefinitions(this.service.root, catalog.entries);
+    } catch {
+      // The index needs no definitions. Retry on selection so directory errors surface there.
+    }
+    return inputs;
+  }
+
+  prepareView(issue, requestOnly, displayInputs) {
     const target = flowTarget(this.service.root);
     const existing = issue && this.store.readExisting(issue, target);
-    const pendingCheckout = existing && this.observer.beginCheckout?.(existing);
-    const { entries: catalog, errors: catalogErrors } = this.catalog.read();
-    const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
+    const pendingCheckout = existing && !displayInputs && this.observer.beginCheckout?.(existing);
+    const {
+      catalog: { entries: catalog, errors: catalogErrors },
+      folderSnapshot,
+    } = this.viewSources(displayInputs);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
     const resolveFolder = folderSnapshot.resolve;
@@ -1452,9 +1480,34 @@ class IssueFlows {
     };
   }
 
-  async view(id, { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false } = {}) {
+  observeView(flow, options, displayInputs) {
+    if (displayInputs && this.observer.display) return this.observer.display(flow);
+    return this.observer.observe(flow, options);
+  }
+  async viewCoordination(context, visibleIssues, displayInputs, environment) {
+    const { issue, snapshot } = context;
+    const index = displayInputs?.index;
+    // The first paint can use the sidebar's coordination data. Reconcile it
+    // with the live stores as soon as the checkout observation arrives.
+    if (environment?.checkoutPending && index?.snapshot === snapshot && index?.ids.has(issue.id)) {
+      return { annotations: index.annotations, queues: { ...index.queues } };
+    }
+    const [annotations, queues] = await Promise.all([
+      this.visibleAnnotations(visibleIssues, issue),
+      this.executionQueues(),
+    ]);
+    if (displayInputs && !issue && !annotations.warning) {
+      displayInputs.index = { annotations, queues, snapshot, ids: new Set(visibleIssues.map((row) => row.id)) };
+    }
+    return { annotations, queues };
+  }
+  async view(
+    id,
+    { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false, displayInputs } = {}
+  ) {
     const storage = await this.storageView(id, { refresh });
-    const { claims, ownership, issues, issue } = this.issueViewContext(id);
+    const context = this.issueViewContext(id, Boolean(displayInputs));
+    const { claims, ownership, issues, issue } = context;
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
     const {
       catalog,
@@ -1465,16 +1518,23 @@ class IssueFlows {
       readFlow,
       observedFlow,
       pendingCheckout,
-    } = this.prepareView(issue, requestOnly);
+    } = this.prepareView(issue, requestOnly, displayInputs);
     const closureWasBusy = this.closureBusy(id);
-    const [{ records: annotations, incoming, warning: annotationsWarning }, environment, queues, settings] =
-      await Promise.all([
-        this.visibleAnnotations(visibleIssues, issue),
-        observedFlow &&
-          this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingCheckout }),
-        this.executionQueues(),
-        this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly),
-      ]);
+    const observation =
+      observedFlow &&
+      this.observeView(observedFlow, { refresh, backgroundRemote: selectedOnly, pendingCheckout }, displayInputs);
+    const [
+      {
+        annotations: { records: annotations, incoming, warning: annotationsWarning },
+        queues,
+      },
+      environment,
+      settings,
+    ] = await Promise.all([
+      this.viewCoordination(context, visibleIssues, displayInputs, observation),
+      observation,
+      this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
+    ]);
     const queued = bossQueuedIssues(queues);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
@@ -1535,7 +1595,7 @@ class IssueFlows {
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
-    const flowDefinitions = requestOnly ? null : this.flowDefinitionOptions(flow, catalog);
+    const flowDefinitions = requestOnly ? null : this.flowDefinitionOptions(flow, catalog, displayInputs);
     this.addLegacyOperation(flow, id, catalog);
     this.suggestTargetUpdate(flow, environment, catalog);
     const issuesWithSelected = issues.some((entry) => entry.id === id) ? issues : [...issues, issue];
@@ -1563,6 +1623,7 @@ class IssueFlows {
       queues,
       requestOnly,
       observedFlow,
+      displayInputs,
     });
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
@@ -1637,7 +1698,8 @@ class IssueFlows {
         proofWorkspace?.checkout,
         requestOnly,
         resolved,
-        bossBatch
+        bossBatch,
+        environment.checkoutPending
       ),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
@@ -1651,13 +1713,18 @@ class IssueFlows {
       destination: {
         branch: deliveryTarget(flow).branch,
         follows: !flow.destination?.branch,
-        locked: Boolean(flow.destination?.pr || flowWorkspace(this.service, flow)?.pr || environment.pr),
+        locked: Boolean(
+          environment.checkoutPending || flow.destination?.pr || flowWorkspace(this.service, flow)?.pr || environment.pr
+        ),
         pr: displayedPullRequest(flow, environment.pr),
         contributionPRs: contributionPullRequests(this.service.root, membershipFlow),
         proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
-      startingPointEditable: !settings.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
+      startingPointEditable:
+        !environment.checkoutPending &&
+        !settings.branchCatalogError &&
+        this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
       artifacts: this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest }),
@@ -1718,8 +1785,19 @@ class IssueFlows {
     }
     return grouping;
   }
-  observeIssueProgress({ issue, flow, issues, selectedRow, readFlow, queues, requestOnly, observedFlow }) {
+  observeIssueProgress({
+    issue,
+    flow,
+    issues,
+    selectedRow,
+    readFlow,
+    queues,
+    requestOnly,
+    observedFlow,
+    displayInputs,
+  }) {
     const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    if (displayInputs) return masterRun;
     this.service.flowChanges?.checkout(
       issue.id,
       flowWorkspace(this.service, observedFlow)?.checkout,
@@ -1781,6 +1859,7 @@ class IssueFlows {
     if (!mergedDelivery(flow) && !flow.bossContribution) suggestTargetUpdate(flow, environment, catalog);
   }
   async viewDelivery(issue, flow, environment, catalog, ownership) {
+    if (environment.checkoutPending) return { flow, ownership };
     const recovered = await recoverDisconnectedMerge(this, flow, ownership, environment).catch(() => null);
     if (recovered) return { flow: recovered, ownership: null };
     const saved = await this.observedDelivery(issue, flow, environment, catalog, {
@@ -2094,7 +2173,8 @@ class IssueFlows {
     );
     return { ...view.closurePreview, groupProof, flowRevision: view.flow.revision };
   }
-  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
+  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch, checkoutPending) {
+    if (checkoutPending && issue.issue_group) return;
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
@@ -3741,8 +3821,9 @@ class IssueFlows {
     });
     return this.view(issue.id);
   }
-  flowDefinitionOptions(flow, catalog) {
-    const { entries, errors, sources, occupiedIds } = readFlowDefinitions(this.service.root, catalog);
+  flowDefinitionOptions(flow, catalog, displayInputs = {}) {
+    displayInputs.definitions ??= readFlowDefinitions(this.service.root, catalog);
+    const { entries, errors, sources, occupiedIds } = displayInputs.definitions;
     const current = entries.find((entry) => entry.id === flow.definition.id);
     const type = flow.bossBatch ? bossBatchIssueType : (requestData(flow).fields?.type ?? flow.routeType);
     return {

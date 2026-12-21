@@ -145,3 +145,32 @@ test(
     assert.equal(observed.environment.remotePending, false);
   }
 );
+
+test('a display reports unknown Git state until the checkout is observed and a refresh always rechecks', async (t) => {
+  const { root, service } = captureFixture(t);
+  const id = '20261025-existing';
+  const flows = createIssueFlows(service);
+  const flow = flows.read(flows.selected(id));
+  const observer = createFlowObserver(service);
+  const ready = Promise.withResolvers();
+  let notifications = 0;
+  service.flowChanges = {
+    notify(topic, issue) {
+      notifications++;
+      ready.resolve([topic, issue]);
+    },
+  };
+  const pending = observer.display(flow);
+  assert.equal(pending.checkoutPending, true);
+  assert.equal(pending.dirty, null);
+  assert.deepEqual(observer.display(flow), pending);
+  assert.deepEqual(await ready.promise, ['flow', id]);
+  const observed = observer.display(flow);
+  assert.ok(observed.head);
+  assert.equal(observed.dirty, false);
+  assert.equal(notifications, 1);
+  writeFileSync(join(root, 'source.js'), 'changed');
+  assert.equal((await observer.observe(flow, { refresh: true })).dirty, true);
+  assert.equal(observer.display(flow).checkoutPending, true);
+  observer.invalidateDisplay(id);
+});

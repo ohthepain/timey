@@ -278,3 +278,37 @@ test('Flow ignores temporary store refs but refreshes when a branch changes', (t
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test(
+  'background checkout watch closes the setup gap and limits file notifications to the selected issue',
+  { timeout: 10000 },
+  async (t) => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'flow-watch-'));
+    const checkout = join(root, 'checkout');
+    fs.mkdirSync(join(checkout, 'src'), { recursive: true });
+    const file = join(checkout, 'src', 'index.js');
+    fs.writeFileSync(file, 'before');
+    let changed = Promise.withResolvers();
+    const timer = setTimeout(() => changed.reject(Error('Missing checkout change')), 5000);
+    t.after(() => clearTimeout(timer));
+    const changes = createFlowChanges(root, undefined, undefined, {
+      backgroundCheckout: true,
+      invalidateCheckout: (id) => changed.resolve(id),
+    });
+    t.after(() => {
+      changes.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const other = [];
+    const stream = (lines) => Object.assign(new EventEmitter(), { writeHead() {}, write: (line) => lines.push(line) });
+    changes.subscribe(stream([]), 'one');
+    changes.subscribe(stream(other), 'two');
+    changes.checkout('one', checkout);
+    assert.equal(await changed.promise, 'one');
+    changed = Promise.withResolvers();
+    fs.writeFileSync(file, 'after');
+    assert.equal(await changed.promise, 'one');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.doesNotMatch(other.join(''), /event: flow/);
+  }
+);

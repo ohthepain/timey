@@ -14,6 +14,7 @@ import { queueReportPaths, sharedIssueQueueEnabled } from './shared-issue-config
 import { queueIssueNumbers } from './issue-numbers.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { readIssueFolders } from './issue-folders.mjs';
+import { FileReadCache } from './file-read-cache.mjs';
 
 const names = {
   'ready-for-grilling': 'Clarify',
@@ -25,12 +26,18 @@ const names = {
   'ready-to-close': 'Final review',
   closed: 'Closed',
 };
+const stages = new FileReadCache(
+  (content) =>
+    content
+      .split('\n')
+      .map((line) => line.split('|').map((x) => x.replaceAll('`', '').trim()))
+      .filter((c) => names[c[1]] || c[1] === 'custom')
+      .map((c) => ({ role: c[1], state: c[2], next: c[3], exit: c[4], name: names[c[1]] || c[2] })),
+  1024 * 1024
+);
+
 function lifecycle(root) {
-  return readFileSync(join(root, '.issues/triage-labels.md'), 'utf8')
-    .split('\n')
-    .map((line) => line.split('|').map((x) => x.replaceAll('`', '').trim()))
-    .filter((c) => names[c[1]] || c[1] === 'custom')
-    .map((c) => ({ role: c[1], state: c[2], next: c[3], exit: c[4], name: names[c[1]] || c[2] }));
+  return stages.read(join(root, '.issues/triage-labels.md'));
 }
 export function closedIssueState(root) {
   return existsSync(join(root, '.issues/triage-labels.md'))

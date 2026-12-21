@@ -65,7 +65,59 @@ async function finishStatus(result, status) {
   if (error) result.error = [result.error, error].filter(Boolean).join('\n');
 }
 
+function recordQueryErrors(result, queries) {
+  const failures = queries.filter((entry) => entry.status === 'rejected');
+  if (failures.length)
+    result.error = [result.error, ...failures.map((entry) => entry.reason.message)].filter(Boolean).join('\n');
+}
+
+function checkoutDisplays(service, observe) {
+  const entries = new Map();
+
+  function invalidateDisplay(id) {
+    if (id) entries.delete(id);
+    else entries.clear();
+  }
+
+  async function collect(flow, entry) {
+    const id = flow.issueId;
+    if (entries.get(id) !== entry) return;
+    try {
+      entry.value = await observe(flow, { backgroundRemote: true });
+    } catch (error) {
+      entry.value = { ...entry.value, checkoutPending: false, error: error.message };
+    }
+    if (entries.get(id) !== entry) return;
+    entry.expires = performance.now() + 10000;
+    service.flowChanges?.notify('flow', id, id);
+  }
+
+  function schedule(flow, entry) {
+    entries.delete(flow.issueId);
+    if (entries.size >= 8) entries.delete(entries.keys().next().value);
+    entries.set(flow.issueId, entry);
+    setImmediate(collect, structuredClone(flow), entry);
+  }
+
+  function display(flow) {
+    const id = flow.issueId;
+    const target = deliveryTarget(flow);
+    const key = JSON.stringify([flow.revision, flowWorkspace(service, flow), target, flow.startingPoint]);
+    const prior = entries.get(id);
+    if (prior?.key === key && prior.expires > performance.now()) return structuredClone(prior.value);
+    const value = { checkoutPending: true, dirty: null, worktreeExists: null, targetBranch: target.branch, pr: null };
+    schedule(flow, { key, value, expires: Infinity });
+    return { ...value };
+  }
+  function needsCheckout(id) {
+    const entry = entries.get(id);
+    return !entry || entry.expires <= performance.now() || entry.value.checkoutPending;
+  }
+  return { display, invalidateDisplay, needsCheckout };
+}
+
 export function createFlowObserver(service, options = {}) {
+  const displays = checkoutDisplays(service, observe);
   const remote = new Map();
   function beginCheckout(flow) {
     const workspace = flowWorkspace(service, flow);
@@ -77,6 +129,7 @@ export function createFlowObserver(service, options = {}) {
   }
 
   async function observe(flow, { refresh = false, backgroundRemote = false, pendingCheckout } = {}) {
+    if (refresh) displays.invalidateDisplay(flow.issueId);
     const observation = pendingCheckout ?? beginCheckout(flow);
     const { workspace, checkout, worktreeExists, root } = observation;
     const result = {
@@ -101,9 +154,7 @@ export function createFlowObserver(service, options = {}) {
       localTargetRevision: targetState?.localRevision,
     });
     observePendingMerge(checkout, result);
-    const failures = queries.filter((entry) => entry.status === 'rejected');
-    if (failures.length)
-      result.error = [result.error, ...failures.map((entry) => entry.reason.message)].filter(Boolean).join('\n');
+    recordQueryErrors(result, queries);
     await Promise.all([observeStartingBranch(root, flow, result).catch(() => {}), observeDivergence(root, result)]);
     const record = legacyLifecycle(service, flow);
     const number = flowPullRequestNumber(flow, workspace) ?? record?.work?.pr;
@@ -169,11 +220,12 @@ export function createFlowObserver(service, options = {}) {
         } catch {
           cache.value.remoteError ||= 'Factory could not save the GitHub observation.';
         }
+        displays.invalidateDisplay(flow.issueId);
         service.flowChanges?.notify('flow', flow.issueId);
       });
     return cache.promise;
   }
-  return { observe, beginCheckout };
+  return { observe, beginCheckout, ...displays };
 }
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };
