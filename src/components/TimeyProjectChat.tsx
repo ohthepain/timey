@@ -211,6 +211,34 @@ function hasMessage(value: string, draft: ChatView['draft']) {
 function resolvedView(current: ChatView | null) {
   return current ?? emptyView;
 }
+function readyForReview(v: import('./DesignReview').DesignVersion) {
+  return Boolean(v.html) && !v.discarded && v.status !== 'failed';
+}
+function useReadyNotifications(view: ChatView | null, conversation: string) {
+  const [notices, setNotices] = useState<{ id: string; instructions: string }[]>([]);
+  const key = 'timey.design.notified.' + conversation;
+  const versions = view?.design?.versions;
+  useEffect(() => {
+    if (!versions) return;
+    const seen = new Set<string>(JSON.parse(sessionStorage.getItem(key) || '[]'));
+    const ready = versions.filter(readyForReview).filter((v) => !seen.has(v.id));
+    if (!ready.length) return;
+    sessionStorage.setItem(key, JSON.stringify([...seen, ...ready.map((v) => v.id)]));
+    setNotices((previous) => [...previous, ...ready.map(({ id, instructions }) => ({ id, instructions }))]);
+  }, [versions, key]);
+  if (!notices.length) return null;
+  return createPortal(
+    <aside data-factory-ui="" className="timey-project-chat design-ready-notices" aria-label="Prototype notifications">
+      <div role="status">
+        {notices.map((notice) => (
+          <p key={notice.id}>Prototype ready · {notice.instructions}</p>
+        ))}
+      </div>
+      <button onClick={() => setNotices([])}>Dismiss notifications</button>
+    </aside>,
+    document.body
+  );
+}
 function Composer({
   request,
   conversation,
@@ -254,9 +282,11 @@ function Composer({
     if (go) void submit(value);
     else save(value);
   });
+  const notifications = useReadyNotifications(current, conversation);
   if (collapsed)
     return (
       <>
+        {notifications}
         <div hidden>{screen.controls}</div>
         <Microphone mic={mic} />
         <span role="status" title={view.status} aria-label={view.status}>
@@ -266,6 +296,7 @@ function Composer({
     );
   return (
     <section style={{ display: 'flex', flexDirection: 'column', padding: 8, gap: 6, width: '100%', overflow: 'auto' }}>
+      {notifications}
       <label>
         Mode{' '}
         <select

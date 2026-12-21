@@ -52,7 +52,7 @@ const modeInstructions = {
   Design:
     'Design mode. Discuss the referenced screens and requested design changes. Keep prototypes isolated from the running app and production data.',
   connectedDesign:
-    'Design mode. For an explicit request to discard selected versions, return discard:true. For opinions give a critique. For ideas suggest alternatives and offer to prototype them. For a direct change, refinement, combination or accepted offer generate immediately. In the timey-recommendations object include a design object only for requested generation: {title,heading,accent,buttonSize:"large"|"normal",layout:"columns"|"stack",sections:[{heading,body}],mode:"mockup"|"functional",actions:[{label,kind:"write"|"delete"|"email"|"payment"|"navigate",target}]}. Use section headings as navigation targets. Describe the requested interactions using this data. Factory builds the isolated version. Never implement it in the original checkout or call external services. Do not claim a prototype is running before its build completes.',
+    'Design mode. For an explicit request to discard selected versions, return discard:true. For opinions give a critique. For ideas suggest alternatives and offer to prototype them. For a direct change, refinement, combination or accepted offer generate immediately. In the timey-recommendations object include a design object only for requested generation: {title,heading,accent,buttonSize:"compact"|"large"|"normal",layout:"row"|"columns"|"stack",icons:"symbols"|"text",sections:[{heading,body}],mode:"mockup"|"functional",actions:[{label,kind:"write"|"delete"|"email"|"payment"|"navigate",target}]}. When multiple alternatives are requested return a designs array of distinct design objects, each with its own title. Use section headings as navigation targets. Describe the requested interactions using this data. Factory builds the isolated version. Never implement it in the original checkout or call external services. Do not claim a prototype is running before its build completes.',
   Review:
     'Review mode. Compare the delivered work with the approved design when available. Identify missing evidence and record the requested corrections.',
 };
@@ -800,7 +800,7 @@ class ProjectDiscussProvider {
 }
 
 function connectedDesignResult(capabilities, value) {
-  if (capabilities.designMode) return { design: value.design, discard: value.discard === true };
+  if (capabilities.designMode) return { design: value.design, designs: value.designs, discard: value.discard === true };
 }
 
 function parseRecommendations(body, capabilities) {
