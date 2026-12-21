@@ -61,6 +61,8 @@
 :where(#factory-queue-strip) > li {
   display: flex;
   flex: none;
+  flex-direction: column;
+  max-width: 22rem;
 }
 [data-queue-issue] {
   display: flex;
@@ -247,4 +249,7 @@
 }
 :where(#release-details) pre {
   white-space: pre-wrap;
+}
+:where(#factory-queue-strip) [data-run-wait] {
+  padding: 3px 8px 0;
 }

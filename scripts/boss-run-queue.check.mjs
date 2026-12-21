@@ -18,6 +18,7 @@ import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/run
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
 
 async function fixture(t, run) {
@@ -47,13 +48,15 @@ async function fixture(t, run) {
   });
   const state = await changeProjectSettings(service, { action: 'save-run-capacity', limit: 1 });
   assert.equal(state.runCapacity.limit, 1);
-  const seed = async (id, status = 'backlog', bossContribution, { branch = 'dev', merge = false } = {}) => {
-    const report = `---\nid: ${id}\ntitle: ${id}\nstate: ${status}\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nExercise Run capacity.\n`;
+  const seed = async (id, status = 'backlog', bossContribution, { branch = 'dev', merge = false, requires } = {}) => {
+    const report =
+      `---\nid: ${id}\ntitle: ${id}\nstate: ${status}\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nExercise Run capacity.\n` +
+      (requires ? '\n## Blocked by\n\n' + requires : '');
     const issue = { id, title: id, content: report, request_type: 'feature' };
     const flow = newFlow(issue, { remote: 'origin', branch, base: null });
     const request = requestBlock(flow);
     request.data.fields = { type: 'feature', goal: 'Exercise Run capacity' };
-    flow.blocks = [request, makeBlock(bossContribution ? 'work' : 'understand', [request.id])];
+    flow.blocks = [request, makeBlock(bossContribution || requires ? 'work' : 'understand', [request.id])];
     if (merge) flow.blocks.push(makeBlock('merge', [flow.blocks.at(-1).id]));
     if (bossContribution) flow.bossContribution = bossContribution;
     flow.executionSettings = { values: { branch }, sources: {}, basis: 'fixture' };
@@ -759,4 +762,177 @@ test('a late restart pause preserves a Night Run reservation for the next dispat
     flow.blocks.at(-1).attempts.map(({ status, nightRunId }) => [status, nightRunId]),
     [['completed', run.id]]
   );
+});
+
+async function deliver(flows, id) {
+  const flow = flows.read(flows.selected(id));
+  flow.merged = { pr: 42, revision: 'fixture-delivery', mergedAt: new Date().toISOString() };
+  await flows.store.save(flow, flow.revision);
+}
+
+async function finished(flows, queue, id) {
+  await until(
+    () => queue.find(id),
+    (entry) => !entry
+  );
+  await flows.active.get(id)?.task;
+}
+
+async function submitWork(flows, input, action) {
+  const { revision } = flows.read(flows.selected(input.issueId));
+  return start(flows, { ...input, revision, action });
+}
+
+for (const limit of [1, null])
+  for (const action of ['start', 'play']) {
+    test(
+      'Dependent ' + action + ' survives restart and dispatches once with Run limit ' + (limit ?? 'unlimited'),
+      async (t) => {
+        const seen = [];
+        const hold = Promise.withResolvers();
+        const { queue, stores, seed, open } = await fixture(t, async ({ issue }) => {
+          seen.push(issue.id);
+          if (issue.id === 'unrelated') await hold.promise;
+          return { summary: 'Finished.' };
+        });
+        await queue.configure(limit);
+        const a = await seed('20261221-prerequisite');
+        const b = await seed('20261221-dependent', 'backlog', null, { requires: a.issueId });
+        const c = await seed('unrelated');
+        await stores.refresh();
+        let flows = open();
+        await submitWork(flows, b, action);
+        const ticket = await waitForState(queue, b.issueId, 'queued');
+        assert.deepEqual(ticket.dependencies, [{ id: a.issueId, title: a.issueId }]);
+        assert.equal(flows.active.size, 0);
+        assert.equal(flows.runCapacity.slots.size, 0);
+        assert.deepEqual(seen, []);
+        flows.close();
+        flows = open();
+        await submitWork(flows, b, action);
+        assert.deepEqual((await queue.read()).entries, [ticket]);
+        await start(flows, c);
+        await until(
+          () => seen,
+          (arr) => arr.includes(c.issueId)
+        );
+        await start(flows, a);
+        if (limit) assert.equal((await queue.find(a.issueId)).reason, 'Waiting for Run capacity.');
+        hold.resolve();
+        await finished(flows, queue, c.issueId);
+        await pumpRunCapacity(flows.runCapacity);
+        await finished(flows, queue, a.issueId);
+        assert.deepEqual(seen, [c.issueId, a.issueId]);
+        assert.equal((await queue.find(b.issueId)).id, ticket.id);
+        await deliver(flows, a.issueId);
+        await Promise.all([pumpRunCapacity(flows.runCapacity), pumpRunCapacity(flows.runCapacity)]);
+        await finished(flows, queue, b.issueId);
+        await pumpRunCapacity(flows.runCapacity);
+        assert.deepEqual(seen, [c.issueId, a.issueId, b.issueId]);
+        assert.equal(flows.selected(a.issueId).closed, false);
+      }
+    );
+  }
+
+test('Pause, Stop and cancellation withdraw waiting requests before delivery', async (t) => {
+  const seen = [];
+  const { queue, stores, seed, open } = await fixture(t, ({ issue }) => seen.push(issue.id));
+  const a = await seed('20261221-upstream');
+  const requests = [];
+  for (const action of ['pause', 'stop', 'cancel'])
+    requests.push(await seed(action, 'backlog', null, { requires: a.issueId }));
+  await stores.refresh();
+  const flows = open();
+  for (const input of requests) {
+    await submitWork(flows, input, 'play');
+    const ticket = await waitForState(queue, input.issueId, 'queued');
+    if (input.issueId === 'cancel') assert.ok(await queue.cancel(input.issueId, ticket.id));
+    else await start(flows, { ...input, action: input.issueId });
+  }
+  await deliver(flows, a.issueId);
+  await pumpRunCapacity(flows.runCapacity);
+  assert.deepEqual((await queue.read()).entries, []);
+  assert.deepEqual(seen, []);
+});
+
+test('Work returns its reservation when a new dependency arrives during dispatch', async (t) => {
+  const seen = [];
+  const { service, queue, stores, seed, open } = await fixture(t, ({ issue }) => {
+    seen.push(issue.id);
+    return { summary: 'Done' };
+  });
+  const a = await seed('20261221-first');
+  const b = await seed('20261221-second', 'backlog', null, { requires: a.issueId });
+  const c = await seed('20261221-third', 'backlog', null, { requires: b.issueId });
+  await stores.refresh();
+  const flows = open();
+  await submitWork(flows, c, 'play');
+  await submitWork(flows, b, 'start');
+  const ticket = await waitForState(queue, b.issueId, 'queued');
+  await deliver(flows, a.issueId);
+  const annotate = (action) =>
+    issueAnnotations(service).mutate(
+      {
+        action,
+        issueId: b.issueId,
+        annotationId: 'late',
+        ...(action === 'add' && { type: 'dependency', targetIssueId: c.issueId }),
+      },
+      { kind: 'user', id: 'fixture' }
+    );
+  const resume = flows.resumeRunRequest.bind(flows);
+  t.mock.method(
+    flows,
+    'resumeRunRequest',
+    async (slot) => {
+      await annotate('add');
+      return resume(slot);
+    },
+    { times: 1 }
+  );
+  await pumpRunCapacity(flows.runCapacity);
+  const waiting = await waitForState(queue, b.issueId, 'queued');
+  assert.equal(waiting.id, ticket.id);
+  assert.match(waiting.reason, /cycle/);
+  await pumpRunCapacity(flows.runCapacity);
+  assert.deepEqual(seen, []);
+  await annotate('clear');
+  await pumpRunCapacity(flows.runCapacity);
+  await finished(flows, queue, b.issueId);
+  await deliver(flows, b.issueId);
+  await pumpRunCapacity(flows.runCapacity);
+  await finished(flows, queue, c.issueId);
+  assert.deepEqual(seen, [b.issueId, c.issueId]);
+});
+
+test('Missing, failed and unapproved prerequisites stay queued without repeated grants or starving independent work', async (t) => {
+  const seen = [];
+  const { queue, stores, seed, open } = await fixture(t, ({ issue }) => {
+    seen.push(issue.id);
+    return { summary: 'Done' };
+  });
+  const failed = await seed('20261221-failed');
+  const pending = await seed('20261221-pending', 'needs-approval');
+  const b = await seed('20261221-waiter', 'backlog', null, {
+    requires: [failed.issueId, pending.issueId, '20261221-missing'].join('\n'),
+  });
+  const other = await seed('independent');
+  await stores.refresh();
+  const flows = open();
+  const flow = flows.read(flows.selected(failed.issueId));
+  flow.blocks.at(-1).attempts.push({ id: 'failed', status: 'failed', summary: 'Build failed.' });
+  await flows.store.save(flow, flow.revision);
+  await submitWork(flows, b, 'play');
+  const before = await queue.snapshot();
+  const [ticket] = before.value.entries;
+  assert.match(ticket.reason, /failed/);
+  assert.match(ticket.reason, /approval/);
+  assert.match(ticket.reason, /Missing prerequisite/);
+  await pumpRunCapacity(flows.runCapacity);
+  await pumpRunCapacity(flows.runCapacity);
+  assert.deepEqual(await queue.snapshot(), before);
+  await start(flows, other);
+  await finished(flows, queue, other.issueId);
+  assert.deepEqual(seen, [other.issueId]);
+  assert.equal((await queue.find(b.issueId)).state, 'queued');
 });
