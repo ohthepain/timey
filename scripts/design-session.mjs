@@ -1,3 +1,4 @@
+import { previewTools } from './preview-tools.mjs';
 import { publicDesignVersion } from './design-approval.mjs';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
@@ -46,6 +47,7 @@ function versionContent(previous = {}, input) {
     instructions: input.instructions || previous.instructions,
     capture: refinementCapture(previous.capture, input),
     design: input.design ?? previous.design,
+    edits: input.edits ?? previous.edits,
   };
 }
 
@@ -124,12 +126,20 @@ function confirmedDiscard({ versions, approvals = [] }, { ids = [], confirmVersi
   return entry;
 }
 export class DesignSessions {
-  constructor(discuss, conversations, build = buildDesignPreview) {
+  constructor(
+    discuss,
+    conversations,
+    build = buildDesignPreview,
+    concurrency = process.env.TIMEY_DESIGN_CONCURRENCY ?? 2
+  ) {
     this.discuss = discuss;
     this.build = build;
     this.conversations = conversations;
+    this.concurrency = Number(concurrency);
+    if (!Number.isSafeInteger(this.concurrency) || this.concurrency < 1) throw Error('Invalid design concurrency.');
+    this.generating = new Set();
     this.queue = Promise.resolve();
-    this.pending = new Set();
+    this.pending = new Map();
   }
 
   change(id, fn) {
@@ -156,18 +166,39 @@ export class DesignSessions {
       this.change(id, (history) => this.suspend(id, version(history, entry.id), 'cancel'));
       return;
     }
-    this.pending.add(id + '/' + entry.id);
-    this.queue = this.queue
-      .then(async () => {
-        this.generating = id + '/' + entry.id;
-        try {
-          await this.generate(id, entry);
-        } finally {
-          this.generating = undefined;
-        }
-      })
-      .finally(() => this.pending.delete(id + '/' + entry.id))
-      .catch(() => {});
+    this.pending.set(id + '/' + entry.id, new AbortController());
+    this.enqueue(id, entry, input.submissionId);
+  }
+
+  enqueue(id, entry, submissionId) {
+    const key = id + '/' + (submissionId || entry.id);
+    if (this.batch?.key === key) {
+      this.batch.entries.push(entry);
+      return;
+    }
+    const batch = { key, entries: [entry] };
+    this.batch = batch;
+    this.queue = this.queue.then(() => {
+      if (this.batch === batch) this.batch = null;
+      const count = Math.min(batch.entries.length, this.concurrency);
+      return Promise.all(Array.from({ length: count }, () => this.runBatch(id, batch.entries)));
+    });
+  }
+
+  async runBatch(id, entries) {
+    while (entries.length) {
+      const entry = entries.shift();
+      const key = id + '/' + entry.id;
+      this.generating.add(key);
+      try {
+        await this.generate(id, entry);
+      } catch (error) {
+        console.error('Prototype build failed', diagnostic(error.message));
+      } finally {
+        this.generating.delete(key);
+        this.pending.delete(key);
+      }
+    }
   }
 
   update(id, entry, fields) {
@@ -207,13 +238,17 @@ export class DesignSessions {
 
   async buildVersion(id, entry, attempt, onProgress) {
     const folder = join(this.discuss.directory, id, 'versions', entry.id);
+    const { signal } = this.pending.get(id + '/' + entry.id);
     await mkdir(folder, { recursive: true });
+    signal.throwIfAborted();
     return this.build({
+      signal,
       projectRoot: this.discuss.service.root,
       workspaceDir: join(folder, attempt),
       revision: entry.source.revision,
       capture: entry.capture,
       design: entry.design,
+      edits: entry.edits,
       repair: entry.runtimeRepair,
       onProgress,
       records: entry.capture?.records || [],
@@ -257,7 +292,7 @@ export class DesignSessions {
   deleteExperiment(id, input) {
     this.change(id, (history) => {
       const entry = confirmedDiscard(history, input);
-      if (this.generating === id + '/' + entry.id)
+      if (this.generating.has(id + '/' + entry.id))
         throw Error('Wait for this build to finish before deleting the experiment.');
       rmSync(join(this.discuss.directory, id, 'versions', entry.id), { recursive: true, force: true });
       (history.deletedExperiments ||= []).push({ id: entry.id, clientId: entry.clientId, parents: entry.parents });
@@ -268,6 +303,19 @@ export class DesignSessions {
 
   action(id, input) {
     const commands = new Map([
+      [
+        'edit',
+        () => {
+          const original = version(this.discuss.read(id).design, input.ids[0]);
+          if (!reviewable(original)) throw Error('Open a ready version to edit.');
+          this.create(id, {
+            clientId: input.clientId,
+            ids: [original.id],
+            edits: input.edits,
+            instructions: 'Edited · ' + original.instructions,
+          });
+        },
+      ],
       ['delete-experiment', () => this.deleteExperiment(id, input)],
       ['stop-all', () => this.stopAll(id)],
       ['review', () => this.review(id, input.ids)],
@@ -289,6 +337,7 @@ export class DesignSessions {
   }
 
   suspend(id, item, command) {
+    this.pending.get(id + '/' + item.id)?.abort();
     this.pending.delete(id + '/' + item.id);
     if (item.status !== 'failed') Object.assign(item, { status: 'suspended', progress: 'Suspended' });
     if (command === 'discard') item.discarded = true;
@@ -325,7 +374,10 @@ export class DesignSessions {
               'Factory restarted before generation completed. Retry to create a new version.',
             ],
           };
-        return { ...entry, ...publicDesignVersion({ capture }) };
+        const html = entry.edits
+          ? entry.html
+          : entry.html?.replace('</body>', () => '<script>(' + previewTools.toString() + ')({});</script></body>');
+        return { ...entry, html, ...publicDesignVersion({ capture }) };
       }),
     };
   }

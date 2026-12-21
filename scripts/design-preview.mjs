@@ -1,3 +1,4 @@
+import { previewTools } from './preview-tools.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -207,12 +208,12 @@ function previewStyle(design) {
   const columns = design.layout === 'columns' ? 'repeat(auto-fit,minmax(12rem,1fr))' : '1fr';
   return `body[data-layout=row] :is(#component,#actions,.sections){display:flex;align-items:center;flex-wrap:nowrap;gap:.15rem}body[data-icons=symbols] #component button.text-green-700::before{content:"▶ " / ""}body[data-icons=symbols] #component button.text-red-700::before{content:"● " / ""}body{font:16px system-ui;margin:1rem}img{max-width:100%}.sections{display:grid;gap:1rem;grid-template-columns:${columns}}article{border-inline-start:3px solid ${accent};padding-inline:1rem}button{border:0;border-radius:.4rem;padding:${padding};color:white;background:${accent};margin:.25rem;transition:transform .2s}button:active{transform:scale(.96)}@media(prefers-reduced-motion:reduce){button{transition:none}}`;
 }
-function documentFor({ design, image, records, actions, script, interactive }) {
+function documentFor({ design, edits, image, records, actions, script, interactive }) {
   const buttons = buttonsHtml(actions, interactive);
   const style = previewStyle(design);
   const policy =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body data-layout="${escape(design.layout)}" data-icons="${escape(design.icons)}"><h1>${documentTitle(design)}</h1><div class="sections">${sectionsHtml(design.sections)}</div>${image ? '<details><summary>Original screen</summary><img alt="Submitted screen" src="' + image + '"></details>' : ''}<main id="component"></main><ul id="records"></ul><section id="actions">${buttons}</section><output role="status"></output><ol id="effects" aria-label="Simulated external actions"></ol>${interactive ? '<script>(' + runWorkflow.toString() + ')(' + json({ records, actions, effects: [], next: Date.now() }) + ');</script>' : ''}${scriptTag(script)}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${style}</style></head><body data-layout="${escape(design.layout)}" data-icons="${escape(design.icons)}"><h1>${documentTitle(design)}</h1><div class="sections">${sectionsHtml(design.sections)}</div>${image ? '<details><summary>Original screen</summary><img alt="Submitted screen" src="' + image + '"></details>' : ''}<main id="component"></main><ul id="records"></ul><section id="actions">${buttons}</section><output role="status"></output><ol id="effects" aria-label="Simulated external actions"></ol>${interactive ? '<script>(' + runWorkflow.toString() + ')(' + json({ records, actions, effects: [], next: Date.now() }) + ');</script>' : ''}${scriptTag(script)}${edits ? scriptTag('(' + previewTools.toString() + ')(' + json(edits) + ');') : ''}</body></html>`;
 }
 
 const transportModes = new Map([
@@ -295,12 +296,15 @@ export async function buildDesignPreview({
   revision,
   capture,
   design = {},
+  edits,
   records = [],
+  signal,
   repair = false,
   onProgress = () => {},
 }) {
   // Caller allocates a new version directory. Exclusive creation keeps history immutable.
   await mkdir(workspaceDir);
+  signal?.throwIfAborted();
   const diagnostics = repair ? ['Rebuilt without the component that reported a runtime error.'] : [];
   const image = safeImage(capture?.image);
   const actions = supportedActions(design.actions);
@@ -319,15 +323,16 @@ export async function buildDesignPreview({
     repair,
     diagnostics,
   });
+  signal?.throwIfAborted();
   const interactive = fidelity !== 'Visual mockup';
-  const html = documentFor({ design, image, records, actions, script, interactive });
+  const html = documentFor({ design, edits, image, records, actions, script, interactive });
   const simulated = interactive ? [...new Set([...services, ...actions.map((action) => action.kind)])] : [];
   const missing = limitations(image, interactive);
   const result = { html, fidelity, simulated, missing, diagnostics };
   await writeFile(path.join(workspaceDir, 'index.html'), html);
   await writeFile(
     path.join(workspaceDir, 'preview.json'),
-    JSON.stringify({ revision, design, capture, records, fidelity, simulated, missing, diagnostics })
+    JSON.stringify({ revision, design, edits, capture, records, fidelity, simulated, missing, diagnostics })
   );
   return result;
 }

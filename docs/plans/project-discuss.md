@@ -341,7 +341,7 @@ port for a local Factory. Set `VITE_FACTORY_ENVIRONMENT` and
 `VITE_FACTORY_REVISION` to the deployment label and the revision that produced
 that build. These values are public build metadata.
 
-In an active Project Chat, choose **Open Timey with chat**. To use a tab you
+In an active Project Chat, choose **Open app with chat**. To use a tab you
 already have open, choose **Connect Project Chat** in Timey, select the chat in
 Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
 while working. Factory checks the configured app origin and authorizes the
@@ -370,3 +370,23 @@ with `data-factory-sensitive` to mask the entire region. The floating chat
 window is excluded. Turn off **Screen awareness** to discard screen references
 and send ordinary chat. In a detached chat following another tab, use that
 tab’s composer to capture its page.
+
+## Connect another web app
+
+Set the project's App URL to a trusted deployment. From the Factory checkout,
+build a script for that exact pair of origins and the deployed revision.
+
+```sh
+node scripts/design-integration.mjs https://factory.example.org https://staging.example.org staging REVISION factory-chat.js
+```
+
+Load the generated script with a deferred script tag in the app. Build a separate
+copy with the production origin, `production` and the production revision for a
+production deployment. Select **Open app with chat** from a Factory conversation.
+The script waits for a probe from the configured Factory opener. Factory displays
+the connected origin and environment or offers setup instructions if detection fails.
+Keep the opener relationship intact. Browsers that isolate the two windows cannot connect.
+
+Only connect apps trusted with operator chat content. Reviewers use the separate
+[review site](../agents/design-sharing.md). A preview runs in an opaque sandbox
+with simulated services. Unrecognized components use the generated approximation.

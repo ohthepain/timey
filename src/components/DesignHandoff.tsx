@@ -50,6 +50,7 @@ function ImpactReview({ versions, version, run }: { versions: DesignVersion[]; v
       <p>
         {version.instructions} · {version.source.page} · {version.components?.join(', ')}
       </p>
+      {!scope && <p>Which instances should change? Choose a scope before extending this change.</p>}
       <label>
         Change scope
         <select value={scope} onChange={(e) => setScope(e.target.value)}>
@@ -124,7 +125,8 @@ function ImpactScreens({
             }}
           >
             <summary>
-              View affected screen · {v.source.page} · {v.instructions}
+              View affected screen · {v.components?.filter((name) => version.components?.includes(name)).join(', ')} ·{' '}
+              {v.source.page} · {v.instructions}
             </summary>
             <img style={{ maxWidth: '100%' }} src={v.originalImage} alt={'Captured screen ' + v.source.page} />
           </details>

@@ -107,3 +107,37 @@
 .design-ready-notices button {
   pointer-events: auto;
 }
+
+.timey-project-chat .design-library {
+  padding: 8px;
+  border: 1px solid #526372;
+  border-radius: 8px;
+}
+.design-library summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.design-library label,
+.design-library article {
+  display: grid;
+  gap: 4px;
+  margin-block: 8px;
+}
+.design-library .design-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.design-library p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.design-library button,
+.design-library select {
+  min-height: 40px;
+}
+.design-library textarea {
+  width: 100%;
+  box-sizing: border-box;
+}

@@ -44,7 +44,7 @@ function operatorFixture(project, reply, respond) {
 
 export async function openFromFactory(factory) {
   const opened = factory.waitForEvent('popup');
-  await factory.getByRole('button', { name: 'Open Timey with chat' }).click();
+  await factory.getByRole('button', { name: 'Open app with chat' }).click();
   return opened;
 }
 
@@ -94,5 +94,5 @@ export async function connectedChatFixture(t, respond = () => ({ text: 'Fixture 
     return openBrowser();
   }
   await openBrowser();
-  return { project, reply, url, appUrl, context, restartBrowser };
+  return { project, service, reply, url, appUrl, context, restartBrowser };
 }
