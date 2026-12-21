@@ -1596,6 +1596,6 @@ Restart Factory after changing the account map. Select the user icon beside Sett
 
 ## Project releases
 
-Open **Publish** at the right of the second header row. Choose origin branches and preview the release to inspect included issues, pull requests, unattributed changes, version and approval requirements. Changing a selection clears the preview. **Confirm Publish** starts delivery. **Promote** selects a verified candidate and has its own preview and confirmation.
+Open **Publish** at the right of the second header row. In **Compare branches**, choose origin branches and preview the release to inspect included issues, pull requests, unattributed changes, version and approval requirements. Selecting **Compare branches** again keeps the preview. Changing a branch or version clears it. **Confirm Publish** above the preview submits the reviewed release and opens **Release History** on success. If confirmation fails, the error appears next to the action and the preview stays open. **Promote** selects a verified candidate and has its own preview and confirmation.
 
 **Release History** shows delivery progress, verification, deployments and related releases. Follow an issue link to its Factory page or select a version on an issue page to open its release record.

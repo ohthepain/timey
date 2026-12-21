@@ -4,6 +4,32 @@ import { mkdirSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { git } from './factory-ui/common.mjs';
 import { removeBrowserIssue, importBrowserIssue } from './flow-browser-fixture.mjs';
 
+async function checkConfirmation(page, panel, issue) {
+  const endpoint = '**/api/releases/confirm';
+  const confirm = panel.getByRole('button', { name: 'Confirm Publish' });
+  const message = 'The release comparison changed. Review a new preview.';
+  let attempts = 0;
+  const handler = async (route) => {
+    attempts++;
+    await route.fulfill({ status: 409, json: { error: message } });
+  };
+  await page.route(endpoint, handler);
+  try {
+    await panel.locator('[data-release-view="publish"]').click();
+    assert.equal(await issue.count(), 1, 'Selecting Publish again must preserve the reviewed preview');
+    assert.equal(attempts, 0);
+    assert.equal(await panel.getByLabel('Source branch').inputValue(), 'release-source');
+    assert.equal(await panel.getByLabel('Destination branch').inputValue(), 'release-stage');
+    await confirm.click();
+    await panel.getByText(message, { exact: true }).waitFor();
+    assert.equal(attempts, 1);
+    assert.ok(await issue.isVisible());
+    assert.ok(await confirm.isEnabled());
+  } finally {
+    await page.unroute(endpoint, handler);
+  }
+}
+
 export async function projectPublishBrowserCheck({ page, project, screenshot }) {
   const id = '20261218T000000000-0000000000000001';
   const title = 'Release a browser fixture';
@@ -50,6 +76,7 @@ ${title}
     assert.equal(await issue.getAttribute('href'), new URL('/?issue=' + id, page.url()).href);
     await panel.getByRole('button', { name: 'Confirm Publish' }).waitFor();
     await screenshot('release-preview');
+    await checkConfirmation(page, panel, issue);
     await panel.getByLabel('Version change').selectOption('major');
     assert.equal(await panel.getByRole('button', { name: 'Confirm Publish' }).count(), 0);
     const candidate = {
@@ -78,7 +105,11 @@ ${title}
     ]) {
       writeFileSync(join(directory, record.id + '.json'), JSON.stringify(record));
     }
-    await panel.getByRole('button', { name: 'Release History' }).click();
+    await panel.getByRole('button', { name: 'Preview release' }).click();
+    const endpoint = '**/api/releases/confirm';
+    await page.route(endpoint, (route) => route.fulfill({ json: candidate }), { times: 1 });
+    await panel.getByRole('button', { name: 'Confirm Publish' }).click();
+    await panel.getByRole('button', { name: 'Release History', pressed: true }).waitFor();
     const release = panel.locator('#release-prod');
     await release.getByRole('link', { name: candidate.version, exact: true }).click();
     await panel.locator('#release-stage').getByRole('link', { name: title }).click();

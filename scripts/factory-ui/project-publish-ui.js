@@ -144,7 +144,6 @@
     let timer;
     let data = { branches: [], records: [] };
     let issueId;
-    let token;
 
     function sourceFields(branches) {
       if (view === 'publish') {
@@ -239,12 +238,11 @@
       }
     }
 
-    function changeView(next) {
+    function changeView(next, message = '') {
       view = next;
-      token = undefined;
       form.replaceChildren();
       details.replaceChildren();
-      status.textContent = '';
+      status.textContent = message;
       for (const button of panel.querySelectorAll('[data-release-view]')) {
         button.setAttribute('aria-pressed', String(button.dataset.releaseView === view));
       }
@@ -255,9 +253,10 @@
       button.disabled = true;
       clearTimeout(timer);
       const revision = ++generation;
+      status.textContent = path === 'confirm' ? 'Confirming release…' : 'Retrying delivery…';
       try {
-        await post('releases/' + path, payload);
-        if (revision === generation) changeView('history');
+        const record = await post('releases/' + path, payload);
+        if (revision === generation) changeView('history', record.version + ' saved. Loading release history…');
       } catch (error) {
         showError(revision, error);
         button.disabled = false;
@@ -265,11 +264,11 @@
     }
 
     panel.querySelector('nav').onclick = (event) => {
-      if (event.target.dataset.releaseView) changeView(event.target.dataset.releaseView);
+      const next = event.target.dataset.releaseView;
+      if (next && next !== view) changeView(next);
     };
     form.onchange = () => {
       generation++;
-      token = undefined;
       details.replaceChildren();
       status.textContent = '';
     };
@@ -281,10 +280,10 @@
         const payload = Object.fromEntries(new FormData(form));
         const preview = await post('releases/preview', { ...payload, mode: view });
         if (generation !== revision) return;
-        token = preview.token;
         const confirm = node('button', view === 'publish' ? 'Confirm Publish' : 'Confirm Promote');
-        confirm.onclick = () => action(confirm, 'confirm', { token });
-        details.append(releaseCard(preview), confirm);
+        confirm.type = 'button';
+        confirm.onclick = () => action(confirm, 'confirm', { token: preview.token });
+        details.append(confirm, releaseCard(preview));
       } catch (error) {
         showError(revision, error);
       }
