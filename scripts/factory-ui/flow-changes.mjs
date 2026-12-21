@@ -1,4 +1,5 @@
 import { globSync, readFileSync, statSync, watch } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import { join, resolve } from 'node:path';
 import { systemFlowDirectory } from './ui-source.mjs';
 
@@ -62,7 +63,56 @@ function changedCheckout(selection, issue, path, relatedIssue) {
   return selection.issue === issue && (selection.checkout !== path || selection.relatedIssue !== relatedIssue);
 }
 
-export function createFlowChanges(root, onSourceFileChange, invalidate) {
+function watchCheckout(path, changed, failed) {
+  const worker = new Worker(new URL('./checkout-watcher.mjs', import.meta.url), { workerData: path, execArgv: [] });
+  worker.on('message', changed);
+  worker.once('error', failed);
+  worker.once('exit', failed);
+  worker.unref();
+  return {
+    close() {
+      worker.off('message', changed);
+      worker.off('exit', failed);
+      void worker.terminate();
+    },
+  };
+}
+
+function watchDirectory(path, { recursive, background }, changed, failed) {
+  if (background) return watchCheckout(path, changed, failed);
+  const watcher = watch(path, { recursive, persistent: false }, (_event, file) => changed(file));
+  watcher.on('error', failed);
+  return watcher;
+}
+
+function startWatcher(watchers, path, target) {
+  const identity = directoryIdentity(path);
+  if (!identity) return;
+  const entry = { identity, handlers: target.handlers };
+  function changed(file) {
+    if (/\.(?:tmp|lock)$/.test(file)) return;
+    for (const handler of entry.handlers) handler(file);
+  }
+  function failed() {
+    if (watchers.get(path) !== entry) return;
+    watchers.delete(path);
+    entry.watcher.close();
+  }
+  try {
+    entry.watcher = watchDirectory(path, target, changed, failed);
+    watchers.set(path, entry);
+  } catch {
+    // A directory can disappear between stat and watch. The next sync retries.
+  }
+}
+
+function checkoutFile(name) {
+  if (!name) return true;
+  if (transient.test(name)) return false;
+  return !name.startsWith('.issues/') || name.startsWith('.issues/conversations/');
+}
+
+export function createFlowChanges(root, onSourceFileChange, invalidate, options = {}) {
   const streams = new Map();
   const watchers = new Map();
   const pending = new Set();
@@ -121,8 +171,8 @@ export function createFlowChanges(root, onSourceFileChange, invalidate) {
 
   function sync() {
     const wanted = new Map();
-    function add(path, recursive, changed) {
-      if (!wanted.has(path)) wanted.set(path, { recursive, handlers: [] });
+    function add(path, recursive, changed, background = false) {
+      if (!wanted.has(path)) wanted.set(path, { recursive, background, handlers: [] });
       wanted.get(path).handlers.push(changed);
     }
     function git(checkout, issue) {
@@ -177,13 +227,16 @@ export function createFlowChanges(root, onSourceFileChange, invalidate) {
       git(root);
       for (const { issue, checkout } of streams.values()) {
         if (!checkout || checkout === root) continue;
-        add(checkout, true, (name) => {
-          if (
-            !name ||
-            (!transient.test(name) && (!name.startsWith('.issues/') || name.startsWith('.issues/conversations/')))
-          )
-            notify('flow', issue);
-        });
+        add(
+          checkout,
+          true,
+          (name) => {
+            if (!checkoutFile(name)) return;
+            options.invalidateCheckout?.(issue);
+            notify('flow', issue, issue);
+          },
+          options.backgroundCheckout
+        );
         git(checkout, issue);
       }
     }
@@ -192,27 +245,14 @@ export function createFlowChanges(root, onSourceFileChange, invalidate) {
       entry.watcher.close();
       watchers.delete(path);
     }
-    for (const [path, { recursive, handlers }] of wanted) {
+    for (const [path, target] of wanted) {
+      const { handlers } = target;
       const existing = watchers.get(path);
       if (existing) {
         existing.handlers = handlers;
         continue;
       }
-      const identity = directoryIdentity(path);
-      if (!identity) continue;
-      try {
-        const watcher = watch(path, { recursive, persistent: false }, (_event, file) => {
-          if (file && /\.(?:tmp|lock)$/.test(file)) return;
-          for (const handler of watchers.get(path)?.handlers || []) handler(file);
-        });
-        watcher.on('error', () => {
-          watcher.close();
-          if (watchers.get(path)?.watcher === watcher) watchers.delete(path);
-        });
-        watchers.set(path, { watcher, handlers, identity });
-      } catch {
-        // A directory can disappear between stat and watch. The next sync retries.
-      }
+      startWatcher(watchers, path, target);
     }
   }
 

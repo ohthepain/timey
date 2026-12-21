@@ -851,7 +851,10 @@ export function createFactoryServer(service, options = {}) {
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
   if ((service.hosted || hosted) && service.reviewMode !== 'preview')
     service.selectedViews = selectedFlowViews(service);
-  service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange, service.selectedViews?.invalidate);
+  service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange, service.selectedViews?.invalidate, {
+    backgroundCheckout: Boolean(service.selectedViews) && process.platform === 'linux',
+    invalidateCheckout: (id) => service.flows?.observer?.invalidateDisplay?.(id),
+  });
   service.developerSession = developerSessions(options.developerAccounts);
   const deviceRoute = codexDeviceRoutes(service, hosted, body);
   const mcp = remoteMcpRoute(

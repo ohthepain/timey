@@ -163,7 +163,9 @@ Flow opens while **Checking Git…** appears. Editing and running Work are
 available during this check. Publish, Merge and starting branch changes wait
 for the Git result, as does the Close preview for grouped issues. Queue and
 annotation details initially come from the issue list and refresh with Git.
-The inspector updates automatically when the results arrive.
+The inspector updates automatically when the results arrive. On hosted Linux
+servers, a background thread starts watching the selected checkout so that
+scanning its directories does not block the next issue switch.
 Hosted Factory can reuse the selected issue's details for up to ten seconds.
 A changed Flow revision, a project change notification or a manual refresh
 forces a new read. Save and Run always use the current stored state.

@@ -889,6 +889,11 @@ class IssueFlows {
     this.reportHeaders = new FileReadCache(issueReportMetadata, 32 * 1024 * 1024, {
       measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
     });
+    this.displayReports = new FileReadCache(
+      (content, path) => ({ content, value: issueReportMetadata(content, path) }),
+      4 * 1024 * 1024,
+      { measure: ({ content, value }) => Buffer.byteLength(content) + Buffer.byteLength(JSON.stringify(value)) }
+    );
     this.githubSync = new GitHubWorkflowSync(this);
     this.githubClaims = new GitHubRunClaims(service);
     this.groups = new FlowGrouping(this);
@@ -930,7 +935,7 @@ class IssueFlows {
   issues(
     selectedId,
     snapshot = this.service.projectStores && readSnapshot(this.service.root),
-    { includeArchive = Boolean(selectedId) } = {}
+    { includeArchive = Boolean(selectedId), display = false } = {}
   ) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
@@ -947,7 +952,9 @@ class IssueFlows {
         : listStoredIssues(this.service.root, location);
       for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
-        const { content, value: metadata } = this.reportHeaders.readWithContent(path);
+        const { content, value: metadata } = display
+          ? this.displayReports.read(path)
+          : this.reportHeaders.readWithContent(path);
         issues.push({
           ...metadata,
           id: basename(path, '.md'),
@@ -1407,11 +1414,11 @@ class IssueFlows {
     };
   }
 
-  issueViewContext(id) {
+  issueViewContext(id, display) {
     const snapshot = this.service.projectStores && readSnapshot(this.service.root);
     if (this.pendingFolderRestore && snapshot) this.folderMigrationErrors = this.restoreMissingFolderSettings();
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
-    const issues = this.issues(undefined, snapshot);
+    const issues = this.issues(undefined, snapshot, { display });
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
     return { claims, ownership: claims.get(id), issues, issue, snapshot };
   }
@@ -1497,7 +1504,7 @@ class IssueFlows {
     { requestOnly = false, selectedOnly = false, sidebarOnly = false, refresh = false, displayInputs } = {}
   ) {
     const storage = await this.storageView(id, { refresh });
-    const context = this.issueViewContext(id);
+    const context = this.issueViewContext(id, Boolean(displayInputs));
     const { claims, ownership, issues, issue } = context;
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
     const {
