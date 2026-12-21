@@ -197,7 +197,13 @@ The bundled `ui-design` skill applies to UI-change requests and page feedback in
 Project Discuss. Enter `/ui-design` to invoke it explicitly. It uses the existing
 chat, the configured clarification setting, and the available skills.
 
-The first offer appears in the reply. A prototype starts after the person asks
+In the connected app's Design mode, an opinion request gets a critique and a
+request for ideas gets alternatives and an offer to prototype them. A direct
+change starts a version from the submitted page and revision. Select versions
+in Project Chat to compare, refine or combine them. The preview identifies its
+fidelity, simulated actions and missing interactions.
+
+For downloadable prototypes in ordinary Project Discuss, the first offer appears in the reply. A prototype starts after the person asks
 for one or accepts the offer. Use `discuss_prototype_files` to retain each
 prototype version’s PNG screenshots and runnable HTML or ZIP in the conversation.
 The links point to Factory’s retained copies. Editing the staging files leaves

@@ -21,6 +21,7 @@ export async function startTimeyApp(root) {
     root,
     server: {
       host: '127.0.0.1',
+      watch: { ignored: ['**/.issues/**'] },
       port: 0,
       fs: { allow: [root, realpathSync(join(root, 'node_modules'))] },
     },

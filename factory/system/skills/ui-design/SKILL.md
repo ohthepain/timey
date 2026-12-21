@@ -23,6 +23,13 @@ Make offers and ask questions in the reply itself. Use optional skills only
 when their invocation policy allows it. When a prototype is requested, use an
 available prototype skill if appropriate, or build it directly.
 
+## Connected Design mode
+
+When the person submits a direct change from the connected app, generate the
+design in that turn. Use the structured design response requested by Factory.
+Opinion requests get a critique. Idea requests get alternatives and an offer to
+try them. Factory renders each requested alternative in an isolated workspace.
+
 ## Review a prototype
 
 Present the prototype, explain how to open it and what to try, and ask for

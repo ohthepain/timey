@@ -1,3 +1,4 @@
+import { DesignReview } from './DesignReview';
 import chatStyles from './project-chat.css?inline';
 import { useEffect, useRef, useState } from 'react';
 import { useProjectChatSources } from './useProjectChatSources';
@@ -34,13 +35,31 @@ function Microphone({ mic }: { mic: ReturnType<typeof useProjectDictation> }) {
     </button>
   );
 }
+function hasSubmission(current: ChatView, clientId: string) {
+  return [...current.messages, ...current.queue].some(({ id }) => id === clientId);
+}
+function acknowledgeSubmission(next: ChatView, key: string) {
+  const saved = localStorage.getItem(key);
+  if (saved && hasSubmission(next, JSON.parse(saved).clientId)) localStorage.removeItem(key);
+}
+async function reconcileSubmission(request: Request, key: string) {
+  const saved = localStorage.getItem(key);
+  if (!saved) return;
+  const payload = JSON.parse(saved);
+  const current = await request('view');
+  const known = hasSubmission(current, payload.clientId);
+  const next = known ? current : await request('send', payload);
+  localStorage.removeItem(key);
+  return next;
+}
+
 function useChatDraft(request: Request, conversation: string) {
   const key = 'timey.projectChat.draft.' + conversation;
   const [view, setView] = useState<ChatView | null>(null);
-  const [text, setText] = useState(() => sessionStorage.getItem(key) || '');
+  const [text, setText] = useState(() => localStorage.getItem(key) || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const dirty = useRef(sessionStorage.getItem(key) !== null);
+  const dirty = useRef(localStorage.getItem(key) !== null);
   const sequence = useRef(Promise.resolve());
   const generation = useRef(0);
   useEffect(() => {
@@ -49,6 +68,7 @@ function useChatDraft(request: Request, conversation: string) {
       try {
         const next = await request('view');
         if (version !== generation.current) return;
+        acknowledgeSubmission(next, key + '.submission');
         setView(next);
         if (!dirty.current) setText(next.draft.text);
       } catch (reason) {
@@ -66,7 +86,7 @@ function useChatDraft(request: Request, conversation: string) {
     generation.current++;
     setText(value);
     dirty.current = true;
-    sessionStorage.setItem(key, value);
+    localStorage.setItem(key, value);
     const version = generation.current;
     sequence.current = sequence.current.then(async () => {
       if (staleText(version, generation.current, attachments)) return;
@@ -75,14 +95,14 @@ function useChatDraft(request: Request, conversation: string) {
         if (version === generation.current) {
           setView(next);
           dirty.current = false;
-          sessionStorage.removeItem(key);
+          localStorage.removeItem(key);
         }
       } catch (reason) {
         setError(String(reason));
       }
     });
   }
-  async function send(value: string, screen: ScreenComposer) {
+  async function send(value: string, screen: ScreenComposer, ids: string[], page: string) {
     const draft = resolvedView(view).draft;
     if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
     setBusy(true);
@@ -90,16 +110,28 @@ function useChatDraft(request: Request, conversation: string) {
     try {
       const captures = screen.attachments();
       await sequence.current;
-      const next = await request('send', {
+      const pending = key + '.submission';
+      const previous = await reconcileSubmission(request, pending);
+      if (previous) {
+        setView(previous);
+        setError('Previous submission reconciled. Review the conversation before sending another request.');
+        return;
+      }
+      const payload = {
         text: value,
         attachments: [...draft.attachments, ...captures],
+        ids,
+        source: { page, revision },
         clientId: crypto.randomUUID(),
-      });
+      };
+      localStorage.setItem(pending, JSON.stringify(payload));
+      const next = await request('send', payload);
+      localStorage.removeItem(pending);
       setView(next);
       screen.clear();
       setText(next.draft.text);
       dirty.current = false;
-      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
       setError('');
     } catch (reason) {
       setError(String(reason));
@@ -150,6 +182,20 @@ function History({
       <button disabled={busy} onClick={() => void switchConversation()}>
         New chat
       </button>
+      {view.conversations
+        ?.filter((item) => item.id !== conversation && item.readyDesign)
+        .map((item) => (
+          <button
+            key={item.id}
+            disabled={busy}
+            onClick={() => {
+              localStorage.setItem('timey.design.review.' + item.id, JSON.stringify([item.readyDesign!.id]));
+              void switchConversation(item.id);
+            }}
+          >
+            Open prototype from {item.title} · {item.readyDesign?.page}
+          </button>
+        ))}
       {[...view.messages, ...view.queue].map((message) => (
         <p key={message.id}>
           <strong>{message.role}</strong> {message.text}
@@ -194,7 +240,13 @@ function Composer({
     switchConversation,
   } = useChatDraft(request, conversation);
   const view = resolvedView(current);
-  const submit = (value: string) => send(value, screen);
+  const selectionKey = 'timey.design.review.' + conversation;
+  const [ids, setIds] = useState<string[]>(() => JSON.parse(localStorage.getItem(selectionKey) ?? '[]'));
+  function select(next: string[]) {
+    setIds(next);
+    localStorage.setItem(selectionKey, JSON.stringify(next));
+  }
+  const submit = (value: string) => send(value, screen, ids, page);
   const sendDisabled = [!current, busy, !screen.canSend].some(Boolean);
   const mic = useProjectDictation(shortcut, (words, go) => {
     if (!words) return;
@@ -217,6 +269,7 @@ function Composer({
       <label>
         Mode{' '}
         <select
+          aria-label="Mode"
           value={view.mode}
           onChange={(event) => {
             void request('mode', { mode: event.target.value })
@@ -242,6 +295,21 @@ function Composer({
         </button>
         <Microphone mic={mic} />
       </div>
+      {view.mode === 'Design' && (
+        <DesignReview
+          conversation={conversation}
+          capture={screen.designCapture}
+          page={page}
+          view={view}
+          revision={revision}
+          request={request}
+          setView={setView}
+          instructions={text}
+          onError={setError}
+          ids={ids}
+          select={select}
+        />
+      )}
       <ScreenActions
         screen={screen}
         busy={busy}
@@ -358,7 +426,7 @@ function ConfiguredChat() {
         Connect Project Chat
       </button>
     );
-  const scope = JSON.stringify([bridge.tabId.current, bridge.conversation]);
+  const scope = JSON.stringify([factoryOrigin, bridge.conversation]);
   return <ConnectedChat key={scope} scope={scope} bridge={bridge} page={page} detached={detached} />;
 }
 function ConnectedChat({

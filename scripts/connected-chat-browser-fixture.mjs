@@ -9,7 +9,7 @@ import { startTimeyApp } from './timey-browser-app-fixture.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 
-function operatorFixture(project, reply) {
+function operatorFixture(project, reply, respond) {
   git(project, 'init', '-q', '-b', 'dev');
   git(
     project,
@@ -31,9 +31,9 @@ function operatorFixture(project, reply) {
         efforts: ['high'],
       }),
       createProvider: () => ({
-        async turn() {
+        async turn(session, message) {
           await reply;
-          return { text: 'Fixture response' };
+          return respond(message, session);
         },
         close() {},
       }),
@@ -48,7 +48,7 @@ export async function openFromFactory(factory) {
   return opened;
 }
 
-export async function connectedChatFixture(t) {
+export async function connectedChatFixture(t, respond = () => ({ text: 'Fixture response' }), persistent = false) {
   const root = resolve('.');
   const evidence = join(root, '.issues/evidence');
   mkdirSync(evidence, { recursive: true });
@@ -56,12 +56,14 @@ export async function connectedChatFixture(t) {
   const settings = join(project, '.issues/factory-ui');
   mkdirSync(settings, { recursive: true });
   const reply = Promise.withResolvers();
+  let context;
   let browser;
   t.after(async () => {
     reply.resolve();
+    await context?.close();
     await browser?.close();
   });
-  const service = operatorFixture(project, reply.promise);
+  const service = operatorFixture(project, reply.promise, respond);
   t.after(() => service.close());
   const { url } = await startFactoryHttp(t, service);
   service.serverControl.play();
@@ -71,10 +73,26 @@ export async function connectedChatFixture(t) {
   t.after(() => app.close());
   const appUrl = app.resolvedUrls.local[0];
   writeFileSync(join(settings, 'project-app.json'), JSON.stringify({ url: appUrl }));
-  browser = await chromium.launch({ channel: 'chrome' });
-  const context = await browser.newContext({ permissions: ['midi-sysex'], viewport: { width: 1440, height: 900 } });
-  context.setDefaultTimeout(20000);
-  context.setDefaultNavigationTimeout(60000);
-  context.on('page', (page) => page.on('pageerror', (error) => console.error('Browser page error', error.message)));
-  return { project, reply, url, appUrl, context };
+  const options = { permissions: ['midi-sysex'], viewport: { width: 1440, height: 900 } };
+  async function openBrowser() {
+    if (persistent)
+      context = await chromium.launchPersistentContext(join(project, 'chrome-profile'), {
+        channel: 'chrome',
+        ...options,
+      });
+    else {
+      browser = await chromium.launch({ channel: 'chrome' });
+      context = await browser.newContext(options);
+    }
+    context.setDefaultTimeout(20000);
+    context.setDefaultNavigationTimeout(60000);
+    context.on('page', (page) => page.on('pageerror', (error) => console.error('Browser page error', error.message)));
+    return context;
+  }
+  async function restartBrowser() {
+    await context.close();
+    return openBrowser();
+  }
+  await openBrowser();
+  return { project, reply, url, appUrl, context, restartBrowser };
 }
