@@ -44,3 +44,43 @@ The command writes the verified JSON to standard output. It contains the origina
 capture, proposed screenshot, runnable HTML, prototype instructions and recorded
 limitations. Cross-machine retrieval requires the configured artifact store to be
 reachable from the worker.
+
+## Edit and record prototypes
+
+In **Design**, select a version and open its comparison. Choose **Edit elements**.
+Click a heading, paragraph, list item, button or control and drag it or edit the
+position, width, height, padding and margin in pixels. Edit the text of a leaf
+element. Choose **Save new version** to retain the changes alongside the original.
+Edits follow element positions in the prototype. Check them again after a structural change.
+
+Choose **Dictate and point** in a browser with speech recognition. Click after the
+word appears in the transcript. Finish dictation and check each number and target
+before adding the references to your draft. Use **Speak latest reply** and
+**Interrupt reply** to control playback.
+
+Only **Record interaction** starts a recording. Stop it, set the first and last
+steps and enter any text to mask. Replay the edited steps before attaching
+`interaction.json`. Replay reconstructs text, colors and bounds for up to 80
+visible controls and text elements per step. The clip holds up to 200 steps.
+Ordinary interaction still saves the latest prototype state for reopening.
+
+For multiple alternatives in one turn, set `TIMEY_DESIGN_CONCURRENCY` on the
+Factory runner to a positive integer. The default is two simultaneous builds
+per project session manager. Open a ready version while others run or stop
+individual unfinished versions. Work already inside a build tool can finish
+before cancellation takes effect. Factory discards its late result.
+
+## Browse and share
+
+Open **Designs** in Design mode. Filter by status and open a thumbnail to
+select the conversation and latest ready version. Miniatures show the heading,
+colors and actions. **Archive design** keeps history and issue receipts available.
+Use **Restore design** to return it to its previous category.
+
+In **Project guidelines**, edit examples, type, spacing, colors and component
+choices. Save to include them in later design prompts for this project. Repeated
+choices appear as suggestions. Only explicit approval adds a default. A specific
+request can override it.
+
+See [Share a design for review](design-sharing.md) for restricted demonstration
+links and [Compare a delivery](design-delivery.md) for the issue-pinned Review workflow.

@@ -1,3 +1,5 @@
+import { DesignShares } from '../design-shares.mjs';
+import { DesignLibrary, galleryEntry } from '../design-library.mjs';
 import { readStoreConfig } from './stores/config.mjs';
 import { designApprovalAction } from '../design-approval.mjs';
 import { DesignSessions } from '../design-session.mjs';
@@ -60,7 +62,14 @@ const isAddressedToBoss = ({ text }) => addressedToBoss.test(text?.trim() ?? '')
 
 function conversationSummary({ id, title, status, updatedAt, design }) {
   const ready = design?.versions.findLast((v) => v.html && !v.discarded && v.status !== 'failed');
-  return { id, title, status, updatedAt, ...(ready && { readyDesign: { id: ready.id, page: ready.source.page } }) };
+  return {
+    id,
+    title,
+    status,
+    updatedAt,
+    gallery: galleryEntry(design),
+    ...(ready && { readyDesign: { id: ready.id, page: ready.source.page } }),
+  };
 }
 
 function designActor() {
@@ -116,7 +125,7 @@ function designFork(session, input) {
       })),
   };
 }
-function designSubmission(session, input) {
+function designSubmission(session, input, library) {
   if (session.mode !== 'Design' || !input.source) return {};
   const { ids = [] } = input;
   const { versions = [] } = session.design ?? {};
@@ -125,7 +134,7 @@ function designSubmission(session, input) {
     .map((id) => byId.get(id))
     .filter(Boolean)
     .map(({ id, instructions, design }) => ({ id, instructions, design }));
-  return { source: input.source, ids, designContext };
+  return { source: input.source, ids, designContext, guidelines: library.read(), actor: designActor() };
 }
 
 function submittedScreen(files) {
@@ -445,10 +454,13 @@ export class ProjectDiscuss {
     this.options = options;
     this.nightPlanner = new NightRunPlanner(() => options.flows());
     this.directory = join(service.root, '.issues/factory-ui/project-discuss');
+    this.library = new DesignLibrary(this.directory);
+    this.shares = new DesignShares();
     this.designs = new DesignSessions(
       this,
       (id) => this.designConversations(this.read(id)),
-      options.buildDesignPreview
+      options.buildDesignPreview,
+      options.designConcurrency
     );
     this.active = new Map();
     this.providers = new Map();
@@ -567,9 +579,15 @@ export class ProjectDiscuss {
     const files = this.attachments(session.id, prototypeAttachmentInputs(this.service.root, paths));
     return { files: files.map((file) => this.publicAttachment(session.id, file)) };
   }
+  designView(session) {
+    const design = this.designs.public(session.id, session.design);
+    if (design) design.shares = this.shares.list(session.id);
+    const guidelines = session.mode === 'Design' ? this.library.view(session.design) : undefined;
+    return { design, guidelines };
+  }
   publicSession(session) {
     const result = { ...copy(session), ...this.presentation(session) };
-    result.design = this.designs.public(session.id, result.design);
+    Object.assign(result, this.designView(result));
     delete result.executionConnection;
     delete result.threadId;
     delete result.contextPath;
@@ -677,7 +695,7 @@ export class ProjectDiscuss {
       role: 'user',
       identity: { name: 'You', icon: 'chat_notes.png' },
       mode: session.mode,
-      ...designSubmission(session, input),
+      ...designSubmission(session, input, this.library),
       text: text(input.text ?? '', Boolean(input.attachments?.length)),
       settings: this.settings(input.settings, session.settings),
       attachments: this.attachments(session.id, input.attachments || []),
@@ -885,8 +903,27 @@ export class ProjectDiscuss {
     );
   }
   async designAction(session, input, context) {
-    if (['approve', 'prepare', 'save-proposal', 'cancel-proposal', 'confirm-proposal'].includes(input.command)) {
-      await designApprovalAction(this, session, input, designActor());
+    const commands = new Map([
+      [
+        'archive',
+        () =>
+          this.designs.change(session.id, (history) => {
+            history.archived = input.archived === true;
+            history.archivedBy = designActor();
+          }),
+      ],
+      ...['approve', 'prepare', 'save-proposal', 'cancel-proposal', 'confirm-proposal'].map((command) => [
+        command,
+        () => designApprovalAction(this, session, input, designActor()),
+      ]),
+      ...['share', 'revoke'].map((command) => [command, () => this.shares.action(session, input, designActor())]),
+      ...['save-guidelines', 'approve-preference'].map((command) => [
+        command,
+        () => this.library.save(session.design, input, designActor()),
+      ]),
+    ]);
+    if (commands.has(input.command)) {
+      await commands.get(input.command)();
       return this.view(session.id, context.ownership);
     }
     if (!['duplicate', 'branch'].includes(input.command)) {
@@ -1197,6 +1234,7 @@ export class ProjectDiscuss {
       this.designs.action(id, { command: 'discard', ids: message.ids });
     } else {
       const alternatives = Array.isArray(result.designs) ? result.designs : [result.design];
+      const { guidelines = {} } = message;
       alternatives.filter(Boolean).forEach((design, index) =>
         this.createDesign(id, {
           instructions:
@@ -1204,8 +1242,8 @@ export class ProjectDiscuss {
           clientId: index ? message.id + '/' + index : message.id,
           submissionId: message.id,
           capture: submittedScreen(message.attachments),
-          design,
-          source: message.source,
+          design: { ...guidelines.defaults, ...design },
+          source: { ...message.source, actor: message.actor },
           ids: message.ids,
         })
       );
@@ -1285,6 +1323,7 @@ export class ProjectDiscuss {
     }
   }
   close() {
+    this.shares.close();
     this.closed = true;
     for (const { controller } of this.active.values()) controller.abort();
     for (const provider of this.providers.values()) provider.close();

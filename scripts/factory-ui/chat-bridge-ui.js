@@ -57,8 +57,9 @@
     return {
       id: selected.id,
       title: selected.title,
-      conversations: conversations.map(({ id, title, readyDesign }) => ({ id, title, readyDesign })),
+      conversations: conversations.map(({ id, title, readyDesign, gallery }) => ({ id, title, readyDesign, gallery })),
       ...(selected.design ? { design: selected.design } : {}),
+      guidelines: selected.guidelines,
       mode: selected.mode || 'Chat',
       status: selected.status,
       draft: { text: selected.draft.text, attachments: files(selected.draft.attachments) },

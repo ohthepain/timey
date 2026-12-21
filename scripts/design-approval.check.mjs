@@ -48,6 +48,34 @@ test('impact review checks the selected members and distinct pages', async () =>
   await assert.rejects(act({ ...selection, impactIds: ['approved', 'another'] }), /shared component/);
   await assert.rejects(act({ ...selection, impactIds: ['approved', 'approved'] }), /different app pages/);
 });
+test('ambiguous scope needs clarification and each approval pins the reviewed impact', async () => {
+  const { session, act } = fixture();
+  const first = session.design.versions[0];
+  session.design.versions.push({ ...first, id: 'other', source: { page: '/library' } });
+  const request = {
+    command: 'approve',
+    ids: [first.id],
+    scopeDescription: 'Transport',
+    rationale: 'Consistency',
+    unaffected: 'Settings',
+  };
+  await assert.rejects(act(request), /Choose the scope/);
+  for (const [scope, impactIds] of [
+    ['instance', []],
+    ['context', [first.id]],
+    ['app', [first.id, 'other']],
+  ]) {
+    await act({ ...request, scope, impactIds });
+    const record = session.design.approvals.at(-1);
+    assert.equal(record.scope, scope);
+    assert.equal(record.actor, 'operator');
+    assert.equal(record.unaffected, 'Settings');
+    assert.deepEqual(
+      record.impact.map((item) => item.versionId),
+      impactIds
+    );
+  }
+});
 test('review keeps item request IDs stable, rejects stale revisions and cancels before any writes', async () => {
   const { session, act } = fixture();
   await act({ command: 'prepare', approvalId: 'approval' });
@@ -127,9 +155,20 @@ test('operators share design history and start a fresh provider connection when 
     saved.executionConnection.projectId = 'different-project';
   });
   await assert.rejects(action({ action: 'close' }), /another project/);
+  await assert.rejects(
+    action({ action: 'design', command: 'share', ids: ['approved'], minutes: 30 }),
+    /another project/
+  );
+  await assert.rejects(
+    action({ action: 'design', command: 'save-guidelines', revision: 0, notes: { color: 'Indigo' } }),
+    /another project/
+  );
+  assert.equal(discuss.library.read().revision, 0);
   discuss.change(id, (saved) => {
     saved.executionConnection.projectId = projectId;
   });
+  await action({ action: 'design', command: 'save-guidelines', revision: 0, notes: { color: 'Indigo' } });
+  assert.equal(discuss.library.read().actor, 'bob');
   await action({ action: 'send', clientId: 'continue', text: 'Continue the shared design' });
   await discuss.active.get(id)?.task;
   assert.equal(calls.length, 1);

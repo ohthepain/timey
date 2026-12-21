@@ -124,7 +124,13 @@ export type ChatView = {
     origin?: { conversationId: string; versionId: string | null };
     versions: import('./DesignReview').DesignVersion[];
   };
-  conversations?: { id: string; title: string; readyDesign?: { id: string; page: string } }[];
+  guidelines?: import('./DesignLibrary').Guidelines;
+  conversations?: {
+    gallery?: import('./DesignLibrary').GalleryEntry;
+    id: string;
+    title: string;
+    readyDesign?: { id: string; page: string };
+  }[];
   mode: string;
   draft: { text: string; attachments: Attachment[] };
   messages: { id: string; text: string; role: string }[];

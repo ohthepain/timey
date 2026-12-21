@@ -45,6 +45,9 @@ function wording(item, approval, evidence, dependencies) {
     'Scope: ' + [approval.scope, approval.scopeDescription].filter(Boolean).join(' · '),
     'Unaffected: ' + approval.unaffected,
     'Acceptance criteria\n' + item.criteria,
+    'Inspect the pinned prototype for reusable code. Replace simulations with production services and test the result. ' +
+      'Run the approved states and interactions at the agreed viewport sizes with scripts/design-delivery.mjs. ' +
+      'Record reuse decisions, replacements and test results. Attempt corrections and retain the comparison for human review. See docs/agents/design-delivery.md.',
     'Approved design evidence\n```json\n' + JSON.stringify(evidence) + '\n```',
   ];
   if (dependencies.length) sections.push('## Blocked by\n\n' + dependencies.map((id) => '- ' + id).join('\n'));
@@ -195,7 +198,7 @@ export function submitDesignHandoff(discuss, id, proposalId) {
   return active.get(key);
 }
 
-async function readApprovedDesign(root, report, versionId) {
+export async function readApprovedDesign(root, report, versionId) {
   const config = readStoreConfig(root);
   for (const match of report.matchAll(/^Approved design evidence\s+```json\n([\s\S]*?)\n```/gm)) {
     const ref = JSON.parse(match[1]);
