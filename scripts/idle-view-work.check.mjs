@@ -10,6 +10,7 @@ import { FlowStore, newFlow } from './factory-ui/flow-store.mjs';
 import { projectIssueRecords, projectHomeStats } from './factory-ui/project-home-stats.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
+import { closedIssueState } from './factory-ui/data.mjs';
 import { FileReadCache } from './factory-ui/file-read-cache.mjs';
 
 function reads(t, path) {
@@ -312,4 +313,36 @@ test('artifact display never caches a generation changed after its verified byte
   assert.equal(changed, true);
   assert.deepEqual(f.flows.artifacts(f.flow, { fresh: false }), []);
   assert.deepEqual(f.flows.artifacts(f.flow), []);
+});
+
+test('Flow groups share the current triage labels and observe a changed closed state', (t) => {
+  const { root } = reportFixture(t);
+  const labels = join(root, '.issues/triage-labels.md');
+  fs.writeFileSync(labels, '| closed | done | | |');
+  const count = reads(t, labels);
+  assert.equal(closedIssueState(root), 'done');
+  assert.equal(closedIssueState(root), 'done');
+  assert.equal(count(), 1);
+  fs.writeFileSync(labels, '| closed | resolved | | |');
+  assert.equal(closedIssueState(root), 'resolved');
+  fs.unlinkSync(labels);
+  assert.equal(closedIssueState(root), 'closed');
+});
+
+test('hosted Flow reads a report body once and sees a replacement on the next selection', (t) => {
+  const { root, flows } = artifactsFixture(t);
+  const path = join(root, '.issues', '20261123-display.md');
+  fs.mkdirSync(join(root, '.issues'), { recursive: true });
+  const report = (title) => '---\nid: 20261123-display\ntitle: ' + title + '\nstate: backlog\n---\n' + title;
+  fs.writeFileSync(path, report('Alpha'));
+  const count = reads(t, path);
+  const read = () => flows.issues(undefined, undefined, { display: true }).find((row) => row.id === '20261123-display');
+  assert.equal(read().title, 'Alpha');
+  assert.equal(read().content, report('Alpha'));
+  assert.equal(count(), 1);
+  fs.writeFileSync(path + '.new', report('Bravo'));
+  fs.renameSync(path + '.new', path);
+  assert.equal(read().title, 'Bravo');
+  assert.equal(read().content, report('Bravo'));
+  assert.equal(count(), 2);
 });

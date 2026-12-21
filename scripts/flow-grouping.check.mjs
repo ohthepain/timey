@@ -974,3 +974,16 @@ test('The live proof attachment action persists and bulk restores hashed observa
   const restored = restarted.read(restarted.selected(issueId));
   assert.deepEqual(groupLiveProof(issue, restored, candidate, root).evidence, attached.record.evidence);
 });
+
+test('selecting a child gets its master revision without rebuilding the master settings', async (t) => {
+  const flows = fixture(t).newFlows();
+  const { create, issueIds } = await group(flows);
+  const master = await flows.action(create);
+  const read = t.mock.method(flows, 'read');
+  const issues = t.mock.method(flows, 'issues');
+  const child = await flows.view(issueIds[0], { selectedOnly: true });
+  assert.equal(child.grouping.master.id, master.issue.id);
+  assert.equal(child.grouping.master.revision, master.flow.revision);
+  assert.ok(!read.mock.calls.some(({ arguments: [issue] }) => issue.id === master.issue.id));
+  assert.ok(!issues.mock.calls.some(({ arguments: [id] }) => id === master.issue.id));
+});

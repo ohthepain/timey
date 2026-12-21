@@ -20,6 +20,7 @@ import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart }
 import { createFixerRuntime } from './fixer-runtime.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
+import { selectedFlowViews } from './selected-flow-views.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { userInfo } from 'node:os';
@@ -844,10 +845,16 @@ export function createFactoryServer(service, options = {}) {
   );
   service.releases = projectReleases(service, options.releases);
   service.serverControl = serverControl(service, options.restart);
-  service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange);
+
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  if ((service.hosted || hosted) && service.reviewMode !== 'preview')
+    service.selectedViews = selectedFlowViews(service);
+  service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange, service.selectedViews?.invalidate, {
+    backgroundCheckout: Boolean(service.selectedViews) && process.platform === 'linux',
+    invalidateCheckout: (id) => service.flows?.observer?.invalidateDisplay?.(id),
+  });
   service.developerSession = developerSessions(options.developerAccounts);
   const deviceRoute = codexDeviceRoutes(service, hosted, body);
   const mcp = remoteMcpRoute(
@@ -1137,6 +1144,7 @@ function scopedReadIds(service, url) {
 }
 
 async function read(service, request, response, owner) {
+  const started = performance.now();
   const url = new URL(request.url, 'http://127.0.0.1');
   if (service.reviewMode !== 'preview' && storeReadNeeded(url.pathname, url.searchParams))
     await ensureProjectStores(service, {
@@ -1268,12 +1276,17 @@ async function read(service, request, response, owner) {
     },
     '/api/flow': async () => {
       const sidebarOnly = !selectedIssue && url.searchParams.get('view') === 'sidebar';
-      const result = await flows(service).view(issue(selectedIssue), {
+      const workflow = flows(service);
+      const id = issue(selectedIssue);
+      const options = {
         sidebarOnly,
         requestOnly: url.searchParams.get('view') === 'request',
         selectedOnly: url.searchParams.get('view') === 'selected',
         refresh: url.searchParams.get('refresh') === 'true',
-      });
+      };
+      const result = service.selectedViews
+        ? await service.selectedViews.read(id, options, response)
+        : await workflow.view(id, options);
       if (sidebarOnly) return result;
       const catalogRevision = digest(JSON.stringify(result.catalog));
       if (url.searchParams.get('catalogRevision') === catalogRevision) delete result.catalog;
@@ -1349,7 +1362,7 @@ async function read(service, request, response, owner) {
   if (Object.hasOwn(routes, url.pathname)) {
     const result = await routes[url.pathname]();
     const visible = visibleResult(result, service.pendingIssueDeletions, url.pathname);
-    if (url.pathname === '/api/flow') return sendFlow(request, response, visible);
+    if (url.pathname === '/api/flow') return sendFlow(request, response, visible, started);
     return response.end(JSON.stringify(visible));
   }
   response.statusCode = 404;
@@ -1366,17 +1379,20 @@ function visibleResult(result, pending, path) {
   return { ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) };
 }
 
-async function sendFlow(request, response, result) {
+async function sendFlow(request, response, result, started) {
   const json = JSON.stringify(result);
   response.setHeader('Vary', 'Accept-Encoding');
   const accepts = (request.headers['accept-encoding'] || '').split(',').some((value) => {
     const match = /^gzip(?:\s*;\s*q=([\d.]+))?$/i.exec(value.trim());
     return match && Number(match[1] ?? 1) > 0;
   });
-  if (!accepts || json.length < 4096) return response.end(json);
-  const compressed = await promisify(gzip)(json, { level: 1 });
-  response.setHeader('Content-Encoding', 'gzip');
-  response.end(compressed);
+  let body = json;
+  if (accepts && json.length >= 4096) {
+    body = await promisify(gzip)(json, { level: 1 });
+    response.setHeader('Content-Encoding', 'gzip');
+  }
+  response.setHeader('Server-Timing', `flow;dur=${(performance.now() - started).toFixed(1)}`);
+  response.end(body);
 }
 
 function storageResponse(service, location) {
@@ -1935,6 +1951,15 @@ async function postedAction(service, request, onStorageProgress) {
   if (request.url.startsWith('/api/deployment-')) return deploymentAction(service, request.url);
   requireThat(!service.deploymentDraining, 'The factory UI is restarting. Refresh when it is ready.');
   const value = await body(request);
+  const views = request.url === '/api/github-issues' && value.action === 'view-all' ? null : service.selectedViews;
+  views?.invalidate();
+  try {
+    return await applyPostedAction(service, request, value, onStorageProgress);
+  } finally {
+    views?.invalidate();
+  }
+}
+function applyPostedAction(service, request, value, onStorageProgress) {
   if (request.url === '/api/openai-connection') {
     requireLiveMutation(service, request.url);
     return openAiAction(service, value);
