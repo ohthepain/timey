@@ -1015,10 +1015,7 @@ async function respond(service, request, response, token, port, accountOrigin, a
     );
   }
   if (request.method === 'GET') return readResource(service, request, response, token);
-  if (request.method === 'POST') {
-    service.selectedViews?.invalidate();
-    return respondToAction(service, request, response, url.pathname).finally(() => service.selectedViews?.invalidate());
-  }
+  if (request.method === 'POST') return respondToAction(service, request, response, url.pathname);
   response.statusCode = 405;
   response.end(JSON.stringify({ error: 'Unsupported method' }));
 }
@@ -1285,7 +1282,7 @@ async function read(service, request, response, owner) {
         refresh: url.searchParams.get('refresh') === 'true',
       };
       const result = service.selectedViews
-        ? await service.selectedViews.read(id, options)
+        ? await service.selectedViews.read(id, options, response)
         : await workflow.view(id, options);
       if (sidebarOnly) return result;
       const catalogRevision = digest(JSON.stringify(result.catalog));
@@ -1940,6 +1937,15 @@ async function postedAction(service, request, onStorageProgress) {
   if (request.url.startsWith('/api/deployment-')) return deploymentAction(service, request.url);
   requireThat(!service.deploymentDraining, 'The factory UI is restarting. Refresh when it is ready.');
   const value = await body(request);
+  const views = request.url === '/api/github-issues' && value.action === 'view-all' ? null : service.selectedViews;
+  views?.invalidate();
+  try {
+    return await applyPostedAction(service, request, value, onStorageProgress);
+  } finally {
+    views?.invalidate();
+  }
+}
+function applyPostedAction(service, request, value, onStorageProgress) {
   if (request.url === '/api/openai-connection') {
     requireLiveMutation(service, request.url);
     return openAiAction(service, value);

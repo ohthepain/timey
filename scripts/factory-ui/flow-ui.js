@@ -1252,6 +1252,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         void refreshIssueStore();
       }
       if (selectedOnly) void refreshSidebar(refreshIndex);
+      if (result.environment?.checkoutPending)
+        setTimeout(() => {
+          if (sequence === state.sequence) queueUpdate();
+        }, 1500);
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
@@ -3249,6 +3253,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     mergeMenu.hidden = !environment.merge;
     mergeMenu.title = environment.merge?.conflicts.join(', ') || 'A local merge is awaiting completion.';
     const chips = [];
+    if (environment.checkoutPending) chips.push('<span class="environment-chip">Checking Git…</span>');
     if (environment.branch)
       chips.push(`<span class="environment-chip" title="Current issue branch">⑂ ${escape(environment.branch)}</span>`);
     if (environment.dirty === true) chips.push('<span class="environment-chip warning">● Uncommitted changes</span>');
@@ -3367,7 +3372,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const destination = state.view?.destination;
     return (
       state.view?.issue?.github?.state === 'closed' ||
-      (['publish', 'merge'].includes(block?.kind) && Boolean(destination?.proposedBranch)) ||
+      (['publish', 'merge'].includes(block?.kind) &&
+        Boolean(destination?.proposedBranch || state.view?.environment?.checkoutPending)) ||
       (block?.kind === 'publish' && Boolean(destination?.pr?.mergedAt))
     );
   }

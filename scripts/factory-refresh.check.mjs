@@ -244,10 +244,23 @@ test('Hosted Flow reuses unchanged selections across navigation and rechecks cha
     return response.json();
   };
   const selected = 'view=selected&issue=' + id;
+  await read('');
   const initial = await read(selected);
+  assert.equal(initial.environment.checkoutPending, true);
+  assert.equal(initial.environment.dirty, null);
+  assert.equal(initial.startingPointEditable, false);
+  assert.equal(initial.destination.locked, true);
+  assert.ok(initial.flow.blocks.length);
   const compact = selected + '&catalogRevision=' + initial.catalogRevision;
   await read('view=sidebar');
-  await read(compact);
+  const deadline = Date.now() + 5000;
+  let complete = await read(compact);
+  while (complete.environment.checkoutPending && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    complete = await read(compact);
+  }
+  assert.ok(complete.environment.head);
+  assert.equal(complete.flow.revision, initial.flow.revision);
   const view = t.mock.method(service.flows, 'view');
   assert.equal((await read(compact)).catalog, undefined);
   const again = await read(selected);

@@ -25,9 +25,10 @@ function unchanged(before, after) {
   return after && before.snapshot === after.snapshot && before.flow === after.flow;
 }
 
-function reusable(result, id) {
+function reusable({ environment = {}, ...result }, id) {
   if (result.issue?.id !== id) return false;
   return ![
+    environment.checkoutPending,
     result.issue.localOwner,
     result.issue.status === 'running',
     result.masterRun?.status === 'running',
@@ -38,13 +39,12 @@ function reusable(result, id) {
   ].some(Boolean);
 }
 
-function remember(entries, key, service, before, result) {
+function remember(entries, key, before, result) {
   const id = result.issue.id;
-  const checkout = flowWorkspace(service, result.flow)?.checkout;
   const json = JSON.stringify(result);
   if (Buffer.byteLength(json) > 2 * 1024 * 1024) return;
   if (entries.size >= 8) entries.delete(entries.keys().next().value);
-  entries.set(key, { ...before, id, checkout, json, expires: performance.now() + 10000 });
+  entries.set(key, { ...before, id, json, expires: performance.now() + 10000 });
 }
 
 function selectionKey(id) {
@@ -56,10 +56,8 @@ function current(hit, before) {
   return hit && hit.expires > performance.now() && unchanged(hit, before);
 }
 
-function replay(service, id, hit) {
-  const result = JSON.parse(hit.json);
-  service.flowChanges.checkout(id, hit.checkout, result.masterRun?.masterId);
-  return result;
+function indexRead(id, options) {
+  return !id && !options.refresh && !options.requestOnly && !options.sidebarOnly;
 }
 
 function eligible(id, options) {
@@ -69,11 +67,11 @@ function eligible(id, options) {
 async function selected(service, entries, id, before, load) {
   const key = selectionKey(id);
   const hit = entries.get(key);
-  if (current(hit, before)) return replay(service, id, hit);
+  if (current(hit, before)) return JSON.parse(hit.json);
   entries.delete(key);
   const result = await load();
   if (reusable(result, id) && unchanged(before, generation(service, id))) {
-    remember(entries, key, service, before, result);
+    remember(entries, key, before, result);
   }
   return result;
 }
@@ -81,22 +79,45 @@ async function selected(service, entries, id, before, load) {
 // Only the hosted HTTP display uses these snapshots. Actions always build their own view.
 export function selectedFlowViews(service) {
   let entries = new Map();
+  let project;
+  function inputs() {
+    const key = selectionKey(null);
+    if (!project || project.key !== key || project.expires <= performance.now())
+      project = { key, expires: performance.now() + 10000, inputs: {} };
+    return project.inputs;
+  }
 
   function invalidate(id) {
+    if (!id) {
+      project = undefined;
+      service.flows?.observer?.invalidateDisplay?.();
+    }
     // A read started before the change must not refill the new cache.
     entries = id ? new Map([...entries].filter(([, entry]) => entry.id !== id)) : new Map();
   }
 
-  function read(id, options) {
-    const load = () => service.flows.view(id, options);
+  function read(id, options, response) {
     if (options.refresh) invalidate();
+    const load = () => service.flows.view(id, options);
+    if (indexRead(id, options)) return service.flows.view(id, { ...options, displayInputs: inputs() });
     if (!eligible(id, options)) return load();
+    return readSelection(id, options, response);
+  }
+  async function readSelection(id, options, response) {
     const before = generation(service, id);
     if (!before) {
       invalidate(id);
-      return load();
+      return service.flows.view(id, options);
     }
-    return selected(service, entries, id, before, load);
+    const result = await selected(service, entries, id, before, () =>
+      service.flows.view(id, { ...options, displayInputs: inputs() })
+    );
+    // Installing recursive checkout watchers can block the first response on network storage.
+    if (result.flow) {
+      const checkout = flowWorkspace(service, result.flow)?.checkout;
+      response.once('finish', () => service.flowChanges.checkout(id, checkout, result.masterRun?.masterId));
+    }
+    return result;
   }
   return { read, invalidate };
 }

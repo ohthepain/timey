@@ -157,6 +157,11 @@ children to include. Sequential and stacked groups keep their prescribed order.
 Drafts and selections survive the refresh. Save and Run still check the saved
 revision. Publish and Merge wait for full details. When you return to an unchanged issue within
 a minute, Factory can reopen its full inspector while checking for updates.
+Hosted Factory shares project settings and block definitions between the issue
+list and the inspector for up to ten seconds. On first selection, the saved
+Flow opens while **Checking Git…** appears. Editing and running Work are
+available during this check. Publish, Merge and starting branch changes wait
+for the Git result. The inspector updates automatically when it arrives.
 Hosted Factory can reuse the selected issue's details for up to ten seconds.
 A changed Flow revision, a project change notification or a manual refresh
 forces a new read. Save and Run always use the current stored state.

@@ -262,3 +262,24 @@ test('skill directory membership is reused until a skill or settings file appear
   fs.unlinkSync(settings);
   assert.deepEqual(inspect(), [false, false]);
 });
+
+test('hosted selections share the index inputs until the display snapshot changes', async (t) => {
+  const { flows, issues } = fixture(t);
+  const catalog = t.mock.method(flows.catalog, 'read');
+  const branches = t.mock.method(flows, 'codeBranches');
+  const inputs = {};
+  const index = flows.prepareView(null, false, inputs);
+  const settings = await flows.workspaceSettings(index.folderSnapshot, false, false, inputs);
+  for (const issue of issues) {
+    const selection = flows.prepareView(issue, false, inputs);
+    assert.equal(selection.observedFlow.issueId, issue.id);
+    assert.deepEqual(await flows.workspaceSettings(selection.folderSnapshot, false, false, inputs), settings);
+  }
+  assert.equal(catalog.mock.callCount(), 1);
+  assert.equal(branches.mock.callCount(), 1);
+  const next = {};
+  const fresh = flows.prepareView(issues[0], false, next);
+  await flows.workspaceSettings(fresh.folderSnapshot, false, false, next);
+  assert.equal(catalog.mock.callCount(), 2);
+  assert.equal(branches.mock.callCount(), 2);
+});
