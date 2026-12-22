@@ -7080,42 +7080,69 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return true;
   }
   let reviewedGitHubClaim;
-  function showGitHubClaim(result) {
-    const { claim, ownedHere, canStopHere } = result ?? {};
-    reviewedGitHubClaim = claim;
+  function showGitHubClaim(issueId, result) {
+    const { claim, activity, worker, status, github, advice, canStopHere, canRecover, review } = result;
+    reviewedGitHubClaim = { issueId, claim, review, stopWorker: result.stopWorker, worker };
+    $('github-claim-status').textContent = [status || activity, worker, github].filter(Boolean).join(' · ');
     $('github-claim-details').textContent = claim
-      ? `Run ${claim.runId} on ${claim.runner} holds this claim.`
+      ? 'Run ' + claim.runId + ' on ' + claim.runner + ' holds this claim.'
       : 'This issue has no run claim.';
-    $('github-claim-confirmation').hidden = !claim || ownedHere;
-    $('confirm-github-claim-clear').checked = false;
-    $('clear-github-claim').hidden = !claim || ownedHere;
-    $('clear-github-claim').disabled = true;
-    $('stop-claimed-run').hidden = !ownedHere || !canStopHere;
+    $('github-claim-time').textContent = claimTime(claim);
+    $('github-claim-advice').textContent = advice || '';
+    $('clear-github-claim').hidden = !canRecover;
+    $('clear-github-claim').disabled = !canRecover;
+    ownershipControls(canStopHere, result.stopWorker);
   }
-  $('inspect-github-claim').addEventListener('click', async () => {
+
+  function ownershipControls(canStopHere, stopWorker) {
+    $('stop-claimed-run').hidden = !canStopHere && !stopWorker;
+    $('stop-claimed-run').textContent = stopWorker ? 'Stop worker' : 'Stop paused run';
+    $('resume-claimed-run').hidden = !canStopHere || playbackAction() !== 'resume';
+  }
+
+  function claimTime(claim) {
+    if (!claim?.observedAt) return '';
+    const label = claim.activity ? 'Last check-in' : 'Claim created';
+    return label + ' ' + new Date(claim.observedAt).toLocaleString();
+  }
+
+  async function inspectOwnership() {
     const issueId = state.issueId;
-    const result = await action('inspect-github-claim', { issueId }, { global: true });
-    if (!result || state.issueId !== issueId) return;
-    showGitHubClaim(result);
-    $('github-claim-dialog').showModal();
-  });
-  $('confirm-github-claim-clear').addEventListener('change', (event) => {
-    $('clear-github-claim').disabled = !event.target.checked;
-  });
-  $('clear-github-claim').addEventListener('click', async () => {
-    const confirmed = $('confirm-github-claim-clear').checked;
     $('clear-github-claim').disabled = true;
-    const result = await action(
-      'clear-github-claim',
-      { issueId: state.issueId, oid: reviewedGitHubClaim.oid, confirmed },
-      { global: true }
-    );
-    if (result) showGitHubClaim(result);
+    const result = await action('inspect-github-claim', { issueId }, { global: true });
+    if (!result || state.issueId !== issueId) return $('github-claim-dialog').close();
+    showGitHubClaim(issueId, result);
+    $('github-claim-dialog').showModal();
+  }
+  $('inspect-github-claim').addEventListener('click', inspectOwnership);
+  $('refresh-github-claim').addEventListener('click', inspectOwnership);
+  $('clear-github-claim').addEventListener('click', async () => {
+    const { issueId, claim, review } = reviewedGitHubClaim;
+    if (issueId !== state.issueId) return $('github-claim-dialog').close();
+    if (
+      review &&
+      !window.confirm(
+        'Release ownership held by ' +
+          claim.runner +
+          '? This will not stop a remote worker. Another run could start while earlier work is still in progress.'
+      )
+    )
+      return;
+    $('clear-github-claim').disabled = true;
+    const result = await action('clear-github-claim', { issueId, oid: claim.oid, confirmed: true }, { global: true });
+    if (result) showGitHubClaim(issueId, result);
     else $('github-claim-dialog').close();
   });
   $('stop-claimed-run').addEventListener('click', async () => {
     $('github-claim-dialog').close();
-    await action('stop');
+    const { issueId, claim, stopWorker, worker } = reviewedGitHubClaim;
+    if (issueId !== state.issueId) return;
+    await action('stop', { reviewedRun: claim.runId, reviewedWorker: stopWorker, blockId: worker });
+  });
+  $('resume-claimed-run').addEventListener('click', () => {
+    $('github-claim-dialog').close();
+    if (reviewedGitHubClaim.issueId === state.issueId && playbackAction() === 'resume')
+      void playIssueRoute(state.view, 'resume');
   });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });

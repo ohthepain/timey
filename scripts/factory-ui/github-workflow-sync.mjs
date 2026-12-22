@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { redactValue } from './activity.mjs';
@@ -116,8 +117,21 @@ export class GitHubWorkflowSync {
     const { number } = issue.github_issue;
     const { remote } = await connectedIssue(this.flows.service, issue.github_issue);
     if (await this.observe(issue, client, remote)) return;
-    const updated = await client.update(number, fields);
+    const write = () => client.update(number, fields);
+    const updated = issue.closed ? await this.writeClosure(issue, write) : await write();
     await this.observe(issue, client, updated);
+  }
+
+  async writeClosure(issue, write) {
+    const claims = this.flows.githubClaims;
+    const existing = claims.local(issue);
+    const temporary = existing ? null : await claims.acquire(issue, randomUUID(), 'closure');
+    try {
+      await claims.authorizeDelivery(issue);
+      return await write();
+    } finally {
+      if (temporary) await claims.release(issue, temporary);
+    }
   }
 }
 

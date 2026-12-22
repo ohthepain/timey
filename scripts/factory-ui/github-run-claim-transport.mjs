@@ -16,6 +16,11 @@ const ownerRecord = z.strictObject({
   runner: identity,
   nonce: z.uuid(),
 });
+const renewable = ownerRecord.extend({
+  activity: z.enum(['running', 'paused', 'waiting', 'closing']),
+  protectedWrite: z.boolean(),
+  worker: z.string().max(80).optional(),
+});
 const refRecords = z.array(
   z.object({
     ref: z.string(),
@@ -44,10 +49,15 @@ function claimFailure(action, reason) {
 }
 
 function claimHeld(claim) {
-  return Object.assign(Error(`GitHub issue claim is held by run ${claim.runId} on ${claim.runner}.`), {
-    code: 'GITHUB_RUN_CLAIM_HELD',
-    claim,
-  });
+  return Object.assign(
+    Error(
+      `GitHub issue claim is held by run ${claim.runId} on ${claim.runner}. Open Ownership to check its status and recovery options.`
+    ),
+    {
+      code: 'GITHUB_RUN_CLAIM_HELD',
+      claim,
+    }
+  );
 }
 
 function requireExpectedClaim(claim, oid) {
@@ -59,9 +69,12 @@ function claimOwner(commit, sourceId, oid) {
     commit?.sha === oid && typeof commit.message === 'string' && commit.message.startsWith(marker),
     'GitHub returned an unreadable issue claim commit.'
   );
-  const record = ownerRecord.parse(JSON.parse(commit.message.slice(marker.length)));
+  const record = z.union([renewable, ownerRecord]).parse(JSON.parse(commit.message.slice(marker.length)));
   requireThat(record.issueNodeId === sourceId, 'The GitHub issue claim belongs to a different issue.');
-  return { oid, runId: record.runId, runner: record.runner };
+  const { runId, runner, activity, protectedWrite, worker } = record;
+  const observedAt = commit.committer.date;
+  requireThat(Number.isFinite(Date.parse(observedAt)), 'The claim has no valid GitHub timestamp.');
+  return { oid, runId, runner, observedAt, activity, protectedWrite, worker };
 }
 
 async function readClaim(write, path, sourceId) {
@@ -77,13 +90,17 @@ async function readClaim(write, path, sourceId) {
   return claimOwner(await write(path + '/commits/' + sha, 'GET'), sourceId, sha);
 }
 
-async function prepareClaim(write, path, owner) {
-  const message = marker + JSON.stringify(ownerRecord.parse({ ...owner, nonce: randomUUID() }));
+async function prepareClaim(write, path, owner, parent) {
+  const message = marker + JSON.stringify(renewable.parse({ ...owner, nonce: randomUUID() }));
   const tree = await write(path + '/trees', 'POST', {
     tree: [{ path: 'README', mode: '100644', type: 'blob', content: 'Timey GitHub issue run claim.\n' }],
   });
   requireThat(isOid(tree?.sha), 'GitHub did not create an issue claim tree.');
-  const commit = await write(path + '/commits', 'POST', { tree: tree.sha, message });
+  const commit = await write(path + '/commits', 'POST', {
+    tree: tree.sha,
+    message,
+    parents: [parent].filter(Boolean),
+  });
   requireThat(isOid(commit?.sha) && commit.message === message, 'GitHub did not create the requested issue claim.');
   return commit.sha;
 }
@@ -134,17 +151,26 @@ export function githubRunClaims(repository, write) {
       throw claimFailure('ownership', error.message);
     }
   }
+  async function replaceClaim(sourceId, owner, parent) {
+    const record = { activity: 'running', protectedWrite: false, ...owner, issueNodeId: sourceId };
+    const oid = await prepareClaim(write, path, record, parent).catch((error) => {
+      throw claimFailure('acquisition', error.message);
+    });
+    const failure = await attemptUpdate(claimRef(sourceId), parent ?? absent, oid);
+    return confirmAcquisition(await readRunClaim(sourceId), oid, failure);
+  }
   return {
     readRunClaim,
-    async acquireRunClaim(sourceId, { runId, runner }) {
+    async acquireRunClaim(sourceId, owner) {
+      requireExpectedClaim(await readRunClaim(sourceId), absent);
+      return replaceClaim(sourceId, owner);
+    },
+    async renewRunClaim(sourceId, owner, expected) {
+      requireThat(isOid(expected), 'Choose the exact claim to renew.');
       const current = await readRunClaim(sourceId);
-      requireExpectedClaim(current, absent);
-      const owner = { issueNodeId: sourceId, runId, runner };
-      const oid = await prepareClaim(write, path, owner).catch((error) => {
-        throw claimFailure('acquisition', error.message);
-      });
-      const failure = await attemptUpdate(claimRef(sourceId), absent, oid);
-      return confirmAcquisition(await readRunClaim(sourceId), oid, failure);
+      requireExpectedClaim(current, expected);
+      if (!current) throw Object.assign(Error('The GitHub run claim disappeared.'), { code: 'GITHUB_RUN_CLAIM_LOST' });
+      return replaceClaim(sourceId, owner, expected);
     },
     async releaseRunClaim(sourceId, oid) {
       requireThat(isOid(oid), 'Choose the exact GitHub issue claim to release.');

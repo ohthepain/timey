@@ -324,6 +324,10 @@ function suggestionTarget(screen: ScreenComposer, ids: string[]) {
   if (screen.aware) return 'the referenced page';
   return 'this project using the available repository context';
 }
+function SkillStatus({ view }: { view: ChatView | null }) {
+  if (!view || view.designSkills) return null;
+  return <small role="status">Design skills unavailable. Update or restart Factory and reconnect.</small>;
+}
 function Composer({
   request,
   conversation,
@@ -412,6 +416,7 @@ function Composer({
           {error}
         </p>
       </div>
+      <SkillStatus view={current} />
       <ChatSuggestions
         skills={view.designSkills}
         prototype={Boolean(ids.length)}
@@ -549,7 +554,7 @@ function FileInput({ attach }: { attach: (file: Attachment) => void }) {
   );
 }
 
-function useDetachedWindow(conversation: string) {
+export function useDetachedWindow(conversation: string) {
   const [popup, setPopup] = useState<Window | null>(null);
 
   useEffect(() => {
@@ -612,7 +617,7 @@ function ConfiguredChat({ page, factoryOrigin }: { page: string; factoryOrigin: 
   const scope = JSON.stringify([factoryOrigin, bridge.conversation]);
   return <ConnectedChat key={scope} scope={scope} bridge={bridge} page={page} detached={detached} />;
 }
-function ConnectedChat({
+export function ConnectedChat({
   scope,
   bridge,
   page,

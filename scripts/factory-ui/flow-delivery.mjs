@@ -74,6 +74,7 @@ export async function requireOpenDeliveryIssues(service, { issue, signal }, rela
     signal.throwIfAborted();
     await requireOpenGitHubWorkflow(service, deliveryIssue);
   }
+  if (issue.github_issue?.workflow) await service.flows.githubClaims.authorizeDelivery(issue);
   signal.throwIfAborted();
 }
 

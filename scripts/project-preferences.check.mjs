@@ -68,6 +68,7 @@ test('disabling a design skill blocks its command only in that project and resto
   project.save({ designSkills: {} });
   const settings = connectedDesignSkills(project.root, session, { text: '/audit' });
   assert.deepEqual(settings.skills, ['audit']);
+  assert.deepEqual(connectedDesignSkills(project.root, session, { text: '$audit this page' }), settings);
   assert.equal(designSuggestions(project.root, { messages: [{ role: 'user', settings }] })[0].name, 'clarity-pass');
 });
 

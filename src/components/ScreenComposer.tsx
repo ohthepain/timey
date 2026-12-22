@@ -215,9 +215,6 @@ function Selection({
       setBusy(false);
     }
   }
-  function toggle(id: number) {
-    setMembers((current) => toggleMember(current, id));
-  }
   return createPortal(
     <dialog
       ref={dialog}
@@ -234,11 +231,7 @@ function Selection({
       <SelectionSurface {...{ capture, masking, showPreview, members, number, busy, select, mask }} />
       <section>
         <span>{masking ? 'Drag to cover an area.' : 'Click or drag · Shift to adjust · Esc to finish'}</span>
-        {members.map((id) => (
-          <button key={id} onClick={() => toggle(id)}>
-            Remove {memberLabel(capture, id)} #{id}
-          </button>
-        ))}
+        {members.length > 0 && <span role="status">{members.length} selected</span>}
         <button disabled={[busy, masking].some(Boolean)} aria-pressed={showPreview} onClick={() => show(!showPreview)}>
           {previewLabel(showPreview)}
         </button>

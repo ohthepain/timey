@@ -118,7 +118,7 @@ export function connectedDesignSkills(root, session, input) {
 function designSettings(root, settings, input) {
   const name = String(input.text)
     .trim()
-    .match(/^\/([a-z][a-z0-9-]*)(?:\s|$)/)?.[1];
+    .match(/^[/$]([a-z][a-z0-9-]*)(?:\s|$)/)?.[1];
   if (!name) return input.settings;
   const skill = designCatalog(root).entries.find((s) => s.name === name);
   if (!skill) return input.settings;

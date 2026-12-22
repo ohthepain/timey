@@ -159,9 +159,10 @@ function claimFixture() {
         }
         if (path === git + '/trees') return page({ sha: 'a'.repeat(40) });
         if (path === git + '/commits') {
-          const { message } = JSON.parse(options.body);
+          const { message, parents } = JSON.parse(options.body);
+          if (parents.length) assert.ok(commits.has(parents[0]));
           const sha = createHash('sha1').update(message).digest('hex');
-          const commit = { message, sha };
+          const commit = { message, sha, committer: { date: new Date().toISOString() } };
           commits.set(sha, commit);
           return page(commit);
         }
@@ -183,7 +184,7 @@ function claimFixture() {
         return page({ data: { updateRefs: { clientMutationId } } });
       },
     });
-  return { connect, controls };
+  return { connect, controls, commits };
 }
 
 test('confirms one shared claim when independent clients race and releases only the exact owner', async () => {
@@ -262,4 +263,28 @@ test('GitHub Issues require the project token even when gh has an ambient token'
   writeFileSync(join(root, '.env'), 'FACTORY_GITHUB_ISSUES_TOKEN=issues-fixture-token\n');
   assert.deepEqual(await api.list(), []);
   assert.equal(calls, 1);
+});
+
+test('Reads legacy ownership and renews only the exact GitHub claim even on a lost response', async () => {
+  const { connect, controls, commits } = claimFixture();
+  const client = connect();
+  const owner = { runId: 'first', runner: 'Mac mini' };
+  const claim = await client.acquireRunClaim('issue-361', owner);
+  const original = commits.get(claim.oid);
+  const [marker, payload] = original.message.split('\n\n');
+  const { issueNodeId, runId, runner, nonce } = JSON.parse(payload);
+  original.message = marker + '\n\n' + JSON.stringify({ issueNodeId, runId, runner, nonce });
+  original.committer.date = '2026-12-08T17:31:18Z';
+  const legacy = await client.readRunClaim(issueNodeId);
+  assert.equal(legacy.activity, undefined);
+  assert.equal(legacy.observedAt, original.committer.date);
+  await client.releaseRunClaim(issueNodeId, legacy.oid);
+  const current = await client.acquireRunClaim(issueNodeId, owner);
+  controls.loseMutationReply = true;
+  const renewed = await client.renewRunClaim(issueNodeId, { ...owner, activity: 'paused' }, current.oid);
+  assert.notEqual(renewed.oid, current.oid);
+  assert.equal(renewed.activity, 'paused');
+  await assert.rejects(client.renewRunClaim(issueNodeId, owner, current.oid), { code: 'GITHUB_RUN_CLAIM_HELD' });
+  await assert.rejects(client.releaseRunClaim(issueNodeId, current.oid), { code: 'GITHUB_RUN_CLAIM_HELD' });
+  assert.deepEqual(await client.readRunClaim(issueNodeId), renewed);
 });

@@ -377,6 +377,9 @@ test(
     );
 
     await loser.finish();
+    await assert.rejects(loser.action('clear-github-claim', { oid: claim.oid, confirmed: true }), /still checking in/);
+    const abandoned = await github.client.readRunClaim('I_queued');
+    abandoned.observedAt = new Date(Date.now() - 3600000).toISOString();
     await loser.action('clear-github-claim', { oid: claim.oid, confirmed: true });
     assert.equal((await loser.action('inspect-github-claim')).claim, null);
     await loser.action('play');

@@ -307,6 +307,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       workspaceChat: { kind: 'project' },
     });
     window.bindAppChatConnection({ request, post, discuss });
+    window.bindFloatingChat({ request, post, discuss });
     const boss = window.createBossChatUI({ request, post });
     const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
     const publish = window.createProjectPublishUI({ request, post });

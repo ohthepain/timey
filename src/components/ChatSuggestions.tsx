@@ -125,6 +125,19 @@ function PromptSetup({
   );
 }
 
+function suggestedSkills(skills: DesignSkill[], text: string, contexts: Record<DesignSkill['context'], boolean>) {
+  const draft = text.trim();
+  if (!draft) return skills.filter((skill) => contexts[skill.context]);
+  const prefix = draft.match(/^[/$]([a-z0-9-]*)$/)?.[1];
+  if (prefix === undefined) return [];
+  return skills.filter((skill) => skill.name.startsWith(prefix));
+}
+function groupSuggestions(skills: DesignSkill[], text: string, contexts: Record<DesignSkill['context'], boolean>) {
+  const choices = suggestedSkills(skills, text, contexts);
+  const others = choices.slice(4);
+  if (!text.trim()) others.push(...skills.filter((skill) => skill.context === 'manual'));
+  return { visible: choices.slice(0, 4), others };
+}
 export function ChatSuggestions({
   skills = [],
   target,
@@ -136,15 +149,12 @@ export function ChatSuggestions({
   submit,
 }: Props) {
   const contexts = { page: !selected, selection: selected, prototype, manual: false, always: true };
-  const visible = skills.filter((skill) => contexts[skill.context]).slice(0, 4);
-  if (text.length || !skills.length) return null;
+  const { visible, others } = groupSuggestions(skills, text, contexts);
+  if (visible.length + others.length === 0) return null;
   const screenshot = attachments.find((file) => file.mime.startsWith('image/'));
   const render = (skill: DesignSkill) => (
     <PromptSetup key={skill.name} {...{ skill, screenshot, target, submit, disabled }} />
   );
-  const others = skills
-    .filter((skill) => skill.context === 'manual' || contexts[skill.context])
-    .filter((skill) => !visible.includes(skill));
   return (
     <fieldset aria-label="Suggested prompts" disabled={disabled} className="chat-suggestions">
       {visible.map(render)}

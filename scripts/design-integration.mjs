@@ -12,8 +12,7 @@ function origin(value) {
 export async function integrationBundle(factory, app, environment, revision) {
   if (!['staging', 'production', 'development'].includes(environment) || !revision)
     throw Error('Specify the deployment environment and revision.');
-  const builder = createRequire(require.resolve('vite/package.json'))('esbuild');
-  const result = await builder.build({
+  return buildChat({
     stdin: {
       resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)),
       loader: 'tsx',
@@ -43,8 +42,14 @@ export async function integrationBundle(factory, app, environment, revision) {
         VITE_FACTORY_REVISION: revision,
         DEV: false,
       }),
-      'process.env.NODE_ENV': '"production"',
     },
+  });
+}
+async function buildChat({ define, ...options }) {
+  const builder = createRequire(require.resolve('vite/package.json'))('esbuild');
+  const result = await builder.build({
+    ...options,
+    define: { ...define, 'process.env.NODE_ENV': '"production"' },
     bundle: true,
     write: false,
     minify: true,
@@ -52,6 +57,25 @@ export async function integrationBundle(factory, app, environment, revision) {
     loader: { '.css': 'text' },
   });
   return result.outputFiles[0].text;
+}
+let floatingBundle;
+export async function serveFloatingChat(service, _request, response) {
+  floatingBundle ??= buildChat({
+    entryPoints: [fileURLToPath(new URL('../src/components/FactoryFloatingChat.tsx', import.meta.url))],
+    format: 'esm',
+    define: {
+      'import.meta.env': JSON.stringify({
+        VITE_FACTORY_ENVIRONMENT: 'Factory',
+        VITE_FACTORY_REVISION: service.runtimeIdentity?.revision,
+      }),
+    },
+  }).catch((error) => {
+    floatingBundle = undefined;
+    throw error;
+  });
+  const script = await floatingBundle;
+  response.setHeader('Content-Type', 'text/javascript');
+  response.end(script);
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [factory, app, environment, revision, output] = process.argv.slice(2);

@@ -64,6 +64,7 @@ import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/sett
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { githubWorkflowLink, requireOpenGitHubWorkflow, writeGitHubWorkflowField } from './github-workflow-fields.mjs';
 import { GitHubWorkflowSync } from './github-workflow-sync.mjs';
+import { ownershipPanel } from './github-ownership.mjs';
 import { GitHubRunClaims } from './github-workflow-claims.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
 import { closeDeliveryReference } from './flow-retro-delivery.mjs';
@@ -2293,6 +2294,7 @@ class IssueFlows {
     let claim;
     try {
       claim = await this.githubClaims.acquire(issue, closing.id, 'closure');
+      if (claim) await this.githubClaims.authorizeDelivery(issue);
       return await this.service.decideIssue(
         issue.id,
         input.state,
@@ -3247,7 +3249,10 @@ class IssueFlows {
     const issue = this.selected(input.issueId);
     requireThat(this.githubClaims.source(issue), 'Choose a linked GitHub issue.');
     if (input.action === 'inspect-github-claim')
-      return { ...(await this.githubClaims.inspect(issue)), canStopHere: this.canStopGitHubClaim(issue) };
+      return ownershipPanel(this.service, issue, {
+        ...(await this.githubClaims.inspect(issue)),
+        canStopHere: this.canStopGitHubClaim(issue),
+      });
     this.service.ownServer();
     return this.githubClaims.clear(issue, input, async ({ runId }) => {
       requireThat(!this.active.has(issue.id), 'Stop the local attempt before clearing its GitHub run claim.');
@@ -3266,7 +3271,7 @@ class IssueFlows {
           status: 'stopped',
           endedAt: at,
           reconciledAt: at,
-          summary: 'The operator confirmed the GitHub run and its workers stopped.',
+          summary: 'Ownership was recovered. The earlier attempt can no longer use its claim.',
         });
       await this.store.save(current, current.revision);
     });
@@ -3346,7 +3351,7 @@ class IssueFlows {
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
-    if (input.action === 'stop') return this.stop(flow, input);
+    if (input.action === 'stop') return this.stopReviewedRun(issue, flow, input);
     if (input.action === 'agent-answer') return this.answerAgent(issue, flow, input);
     requireThat(!this.flowBuilds.has(issue.id), 'Wait for the flow structure to finish building.');
     if (input.action === 'preview-publish' || input.action === 'confirm-publish')
@@ -5710,6 +5715,19 @@ class IssueFlows {
     if (!claim?.value.attemptId || claim.value.purpose === 'closure') return;
     await this.stopInactive({ issueId: id }, { operationId: 'github-closed-' + digest(claim.value.token) });
   }
+  stopReviewedRun(issue, flow, input) {
+    if (input.reviewedRun) {
+      requireThat(
+        this.githubClaims.local(issue)?.runId === input.reviewedRun,
+        'Run ownership changed. Refresh Ownership.'
+      );
+      requireThat(
+        this.active.get(issue.id)?.attemptId === input.reviewedWorker,
+        'The worker changed. Refresh Ownership.'
+      );
+    }
+    return this.stop(flow, input);
+  }
   async stop(flow, input) {
     const active = this.active.get(flow.issueId);
     if (!active?.task && !active?.storeOwner && (await this.runCapacity.cancel(flow.issueId))) {
@@ -6278,6 +6296,7 @@ class IssueFlows {
   }
   close() {
     this.runCapacity.closed = true;
+    this.githubClaims.close();
     this.branchRepairs.close();
     this.overnight.close();
     this.autoplay.clear();

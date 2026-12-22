@@ -8,8 +8,19 @@ export function githubRunClaimFixture() {
     },
     async acquireRunClaim(sourceId, owner) {
       const current = claims.get(sourceId);
-      if (current) throw Error(`GitHub issue claim is held by run ${current.runId} on ${current.runner}.`);
-      const claim = { ...owner, oid: randomUUID() };
+      if (current)
+        throw Object.assign(Error(`GitHub issue claim is held by run ${current.runId} on ${current.runner}.`), {
+          code: 'GITHUB_RUN_CLAIM_HELD',
+          claim: current,
+        });
+      const claim = { observedAt: new Date().toISOString(), ...owner, oid: randomUUID() };
+      claims.set(sourceId, claim);
+      return claim;
+    },
+    async renewRunClaim(sourceId, owner, oid) {
+      if (claims.get(sourceId)?.oid !== oid)
+        throw Object.assign(Error('The GitHub run claim changed.'), { code: 'GITHUB_RUN_CLAIM_HELD' });
+      const claim = { ...owner, observedAt: new Date().toISOString(), oid: randomUUID() };
       claims.set(sourceId, claim);
       return claim;
     },

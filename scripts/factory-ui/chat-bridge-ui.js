@@ -69,3 +69,63 @@
     };
   }
 })();
+
+window.bindFloatingChat = ({ request, post, discuss }) => {
+  const settings = document.getElementById('project-settings');
+  if (!settings || window !== window.top) return;
+  const key = 'floating-project-chat';
+  const remember = (id) => window.timeyView.write(key, id);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'small-button';
+  button.textContent = 'Chat';
+  button.title = 'Floating Factory chat';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', 'false');
+  const status = document.createElement('small');
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+  settings.before(button, status);
+  const host = document.createElement('div');
+  host.dataset.factoryUi = '';
+  document.body.append(host);
+  let unmount;
+  function disconnect() {
+    unmount?.();
+    unmount = undefined;
+    button.setAttribute('aria-pressed', 'false');
+    remember(null);
+  }
+  async function conversation() {
+    const saved = window.timeyView.read(key) || discuss.composer.conversation().conversationId;
+    const { selected, conversations } = await request('/api/project-discuss');
+    if (conversations.some((item) => item.id === saved)) return saved;
+    if (selected) return selected.id;
+    const created = await post('project-discuss-action', { action: 'create', requestId: crypto.randomUUID() });
+    return created.selected.id;
+  }
+  async function open() {
+    button.disabled = true;
+    status.hidden = true;
+    try {
+      const { mount } = await import(new URL('/floating-chat.js', location.origin).href);
+      const initial = await conversation();
+      unmount = mount(host, {
+        initial,
+        disconnect,
+        remember,
+        shortcut: window.FactoryHotkeys?.binding('dictateHot') ?? 'Alt+D',
+        relay: (id, operation, payload) => window.timeyChatBridge(request, post, id, operation, payload),
+      });
+      remember(initial);
+      button.setAttribute('aria-pressed', 'true');
+    } catch (error) {
+      status.textContent = 'Cannot open chat. Reload after restarting Factory. ' + error.message;
+      status.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  button.onclick = () => (unmount ? disconnect() : open());
+  if (window.timeyView.read(key)) void open();
+};

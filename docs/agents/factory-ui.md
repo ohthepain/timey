@@ -683,10 +683,23 @@ the Timey instance. It stays in place during pauses and approval waits. Timey
 releases it when the run finishes. If GitHub cannot confirm ownership, the run
 stays unstarted and Factory shows the reason.
 
-Use **Run claim** on the issue page to see the owner. After a crash, confirm the
-original run and its workers have stopped, then select **Clear claim**. If Issue
-settings also shows a retained attempt, recover that ownership first. Clearing
-the claim allows a subsequent start.
+Choose **Ownership** to see the runner, its last check-in, the current block
+and GitHub status. **Refresh** checks again. Use **Stop paused run** to release
+a paused run owned here. On the owning machine, **Stop worker** stops the
+reviewed attempt and **Resume** continues a paused route.
+
+While it owns a claim, Factory checks in every two minutes, including while
+paused. Five missed check-ins allow the next run to replace the expired claim
+unless it was protecting publication, merge or closure. Losing ownership stops
+the original runner at its next check. The ten-minute window tolerates short
+network outages. A missed check-in cannot prove that a remote process exited.
+
+**Recover ownership** releases an unreachable or legacy claim. For older
+claims Factory displays GitHub’s creation time because no heartbeat exists.
+Review the GitHub outcome and any in-flight delivery before confirming a
+legacy or protected release. Recovery does not stop another machine or change
+GitHub’s closure reason. Recover retained attempts in Issue settings first.
+A changed claim requires a fresh inspection.
 
 GitHub credentials need Contents write access, and repository rules must permit
 Timey to create and delete the reserved `timey-issue-claims/*` branches. The

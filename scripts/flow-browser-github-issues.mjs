@@ -478,8 +478,8 @@ async function recoverWorkflowClaim({ page, service, poll }, { client }) {
     Boolean,
     'The blocked route did not finish pausing.'
   );
-  const dialog = page.getByRole('dialog', { name: 'GitHub run claim' });
-  const button = page.getByRole('button', { name: 'Run claim', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'GitHub issue ownership' });
+  const button = page.getByRole('button', { name: 'Ownership', exact: true });
   await button.click();
   await dialog.getByText(/holds this claim/).waitFor();
   await dialog.getByRole('button', { name: 'Stop paused run' }).click();
@@ -492,9 +492,14 @@ async function recoverWorkflowClaim({ page, service, poll }, { client }) {
   const retained = await client.acquireRunClaim('I_native_parent', { runId: 'crashed-run', runner: 'fixture peer' });
   await button.click();
   await dialog.getByText('Run crashed-run on fixture peer holds this claim.').waitFor();
-  const clear = dialog.getByRole('button', { name: 'Clear claim' });
-  assert.equal(await clear.isDisabled(), true);
-  await dialog.getByRole('checkbox').check();
+  const clear = dialog.getByRole('button', { name: 'Recover ownership' });
+  await dialog.getByText(/older claim has no heartbeat/).waitFor();
+  await dialog.getByText(/Claim created/).waitFor();
+  assert.equal(await dialog.getByRole('checkbox').count(), 0);
+  page.once('dialog', (warning) => warning.dismiss());
+  await clear.click();
+  assert.equal((await client.readRunClaim('I_native_parent')).oid, retained.oid);
+  page.once('dialog', (warning) => warning.accept());
   await clear.click();
   await dialog.getByText('This issue has no run claim.').waitFor();
   await dialog.getByRole('button', { name: 'Done' }).click();

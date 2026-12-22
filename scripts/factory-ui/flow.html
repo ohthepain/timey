@@ -1133,7 +1133,7 @@
                 >
                 <span id="issue-releases"></span>
                 <span id="github-workflow-status" class="muted" hidden></span>
-                <button class="small-button" id="inspect-github-claim" type="button" hidden>Run claim</button>
+                <button class="small-button" id="inspect-github-claim" type="button" hidden>Ownership</button>
                 <button
                   class="icon-button issue-header-icon"
                   id="edit-issue-nickname"
@@ -2649,16 +2649,17 @@
       </form>
     </dialog>
     <dialog id="github-claim-dialog" class="modal" aria-labelledby="github-claim-title">
-      <h2 id="github-claim-title">GitHub run claim</h2>
+      <h2 id="github-claim-title">GitHub issue ownership</h2>
+      <p><strong id="github-claim-status" role="status"></strong></p>
       <p id="github-claim-details" role="status"></p>
-      <label id="github-claim-confirmation" hidden>
-        <input id="confirm-github-claim-clear" type="checkbox" />
-        I confirmed that the original run and its workers have stopped.
-      </label>
+      <p id="github-claim-time"></p>
+      <p id="github-claim-advice"></p>
       <div class="folder-controls">
         <form method="dialog"><button class="small-button" type="submit">Done</button></form>
+        <button class="small-button" id="refresh-github-claim" type="button">Refresh</button>
+        <button class="small-button" id="resume-claimed-run" type="button" hidden>Resume</button>
         <button class="small-button" id="stop-claimed-run" type="button" hidden>Stop paused run</button>
-        <button class="small-button" id="clear-github-claim" type="button" hidden disabled>Clear claim</button>
+        <button class="small-button" id="clear-github-claim" type="button" hidden disabled>Recover ownership</button>
       </div>
     </dialog>
     <dialog id="github-issue-move-review" class="modal" aria-labelledby="github-issue-move-heading">

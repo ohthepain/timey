@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
-  "entry": ["src/routes/**/*.{ts,tsx}", "src/router.tsx", "src/start.ts"],
+  "entry": ["src/routes/**/*.{ts,tsx}", "src/router.tsx", "src/start.ts", "src/components/FactoryFloatingChat.tsx"],
   "ignorePatterns": [".output/**", "src/routeTree.gen.ts", ".agents/**", "src/app.config.ts", ".timey-format-staged-*"],
   "production": {
     "health": true,

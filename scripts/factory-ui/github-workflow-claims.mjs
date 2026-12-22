@@ -1,3 +1,4 @@
+import { expired, heartbeatMs, ownerState, recoveryBlocker } from './github-ownership.mjs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { redactValue } from './activity.mjs';
@@ -10,6 +11,7 @@ export class GitHubRunClaims {
     this.runner = `${hostname()} / ${randomUUID()}`;
     this.held = new Map();
     this.pending = new Map();
+    this.timers = new Map();
   }
 
   source(issue) {
@@ -39,22 +41,108 @@ export class GitHubRunClaims {
     return this.track(issue, async (source) => {
       const client = this.client(source);
       const held = this.held.get(source.id);
-      if (held) {
-        await this.verifyHeld(client, source, held);
-        if (scope !== 'block') held.scope = scope;
-        return held;
-      }
-      const claim = await client.acquireRunClaim(source.id, { runId, runner: this.runner });
+      if (held) return this.reuse(issue, source, held, scope);
+      const owner = {
+        runId,
+        runner: this.runner,
+        activity: scope === 'closure' ? 'closing' : 'running',
+        protectedWrite: scope === 'closure',
+      };
+      const claim = await this.enter(issue, client, source, owner);
       const owned = { ...claim, scope };
       this.held.set(source.id, owned);
+      this.schedule(issue, source, owned);
       return owned;
     });
+  }
+
+  async reuse(issue, source, held, scope) {
+    await this.verifyHeld(this.client(source), source, held);
+    if (scope !== 'block') held.scope = scope;
+    if (scope === 'closure' && !held.protectedWrite) await this.renew(issue, source, held, true);
+    return held;
+  }
+
+  async enter(issue, client, source, owner) {
+    try {
+      return await client.acquireRunClaim(source.id, owner);
+    } catch (error) {
+      const previous = error.claim;
+      if (error.code !== 'GITHUB_RUN_CLAIM_HELD' || !replaceable(previous)) throw error;
+      const blocker = await recoveryBlocker(this.service, issue, owner.runId);
+      requireThat(!blocker, blocker);
+      return client.renewRunClaim(source.id, owner, previous.oid);
+    }
+  }
+
+  schedule(issue, source, held) {
+    const timer = setTimeout(async () => {
+      try {
+        await this.heartbeat(issue, held);
+      } catch (error) {
+        this.checkRenewalFailure(issue, source, held, error);
+      }
+      if (this.local(issue) === held && this.timers.get(source.id) === timer) this.schedule(issue, source, held);
+    }, heartbeatMs);
+    timer.unref();
+    this.timers.set(source.id, timer);
+  }
+
+  checkRenewalFailure(issue, source, held, error) {
+    if (this.local(issue) !== held) return;
+    if (expired(held) || ['GITHUB_RUN_CLAIM_LOST', 'GITHUB_RUN_CLAIM_HELD'].includes(error.code))
+      this.lost(issue, source);
+  }
+
+  heartbeat(issue, expected) {
+    return this.track(issue, async (source) => {
+      if (this.local(issue) !== expected) return;
+      await this.renew(issue, source, expected, expected.protectedWrite);
+    });
+  }
+
+  async renew(issue, source, held, protectedWrite) {
+    const { runId, runner, scope } = held;
+    const state = ownerState(this.service.flows, issue, scope);
+    const observed = await this.client(source).renewRunClaim(
+      source.id,
+      { runId, runner, ...state, protectedWrite },
+      held.oid
+    );
+    Object.assign(held, observed);
+  }
+
+  authorizeDelivery(issue) {
+    return this.track(issue, async (source) => {
+      const held = this.local(issue);
+      requireThat(held, 'GitHub ownership was lost. Restart delivery from the issue.');
+      if (!held.protectedWrite) return this.renew(issue, source, held, true);
+      await this.verifyHeld(this.client(source), source, held);
+    });
+  }
+
+  lost(issue, source) {
+    this.forget(source.id);
+    const flows = this.service.flows;
+    const reason = 'GitHub ownership could not be renewed. Check Ownership before resuming.';
+    flows.pause(issue.id, reason);
+    flows.active.get(issue.id)?.controller.abort(Error(reason));
+  }
+
+  forget(id) {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.held.delete(id);
+  }
+
+  close() {
+    for (const id of this.timers.keys()) this.forget(id);
   }
 
   async verifyHeld(client, source, held) {
     const observed = await client.readRunClaim(source.id);
     if (held.oid === observed?.oid) return;
-    this.held.delete(source.id);
+    this.forget(source.id);
     throw changedClaimError(observed);
   }
 
@@ -63,8 +151,11 @@ export class GitHubRunClaims {
     const scope = expected.scope;
     await this.track(issue, async (source) => {
       if (this.held.get(source.id) !== expected || expected.scope !== scope) return;
-      this.held.delete(source.id);
-      await this.client(source).releaseRunClaim(source.id, expected.oid);
+      try {
+        await this.client(source).releaseRunClaim(source.id, expected.oid);
+      } finally {
+        this.forget(source.id);
+      }
     });
   }
 
@@ -76,14 +167,19 @@ export class GitHubRunClaims {
   }
 
   clear(issue, { oid, confirmed }, reconcile) {
-    requireThat(confirmed === true, 'Confirm that the original GitHub issue run and its workers have stopped.');
+    requireThat(confirmed === true, 'Confirm ownership recovery.');
     return this.track(issue, async (source) => {
       const client = this.client(source);
       const claim = await client.readRunClaim(source.id);
       requireThat(claim && claim.oid === oid, 'The GitHub run claim changed. Inspect the current claim again.');
       requireThat(!this.local(issue), 'This Timey instance owns the run. Stop it before clearing the claim.');
+      requireThat(!claim.activity || expired(claim), 'The runner is still checking in. Refresh Ownership.');
+      const blocker = await recoveryBlocker(this.service, issue);
+      requireThat(!blocker, blocker);
+      const next = await client.releaseRunClaim(source.id, claim.oid);
+      requireThat(!next, 'Ownership changed. Refresh Ownership.');
       await reconcile(claim);
-      return { claim: await client.releaseRunClaim(source.id, claim.oid) };
+      return { claim: null, status: 'Available' };
     });
   }
 
@@ -93,6 +189,10 @@ export class GitHubRunClaims {
       redactValue(error.message)
     );
   }
+}
+
+function replaceable(previous) {
+  return expired(previous) && !previous.protectedWrite;
 }
 
 function changedClaimError(claim) {

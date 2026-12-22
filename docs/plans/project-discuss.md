@@ -359,9 +359,17 @@ when the operator reconnects.
 
 ### Design skills
 
+Use **Chat** beside Factory settings to open the floating Project Chat on any
+Factory workspace. The window stays open across navigation and reloads in that tab.
+Choose **Chat** again to close it. The window uses a project conversation even
+when you are looking at an issue. Use Shift-click to remove a component from
+a selection. The selection toolbar shows a count.
+
 Project Discuss and connected apps use the same four Factory skills. Start a
 message with `/audit`, `/ref-rebuild`, `/clarity-pass` or `/accessibility`.
-Describe the task in ordinary language for implicit selection when allowed.
+The same commands accept a dollar sign, for example `$audit`. Suggestions
+appear when the draft is empty or while typing a command prefix. Describe the task in ordinary language for
+implicit selection when allowed.
 Explicit choices travel with the message through the queue. In Discuss, shortcuts
 that need more context insert the command so you can add the reference or audience.
 Existing reply recommendations take priority over design shortcuts.

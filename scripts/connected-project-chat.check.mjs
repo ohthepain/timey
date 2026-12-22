@@ -355,3 +355,35 @@ async function exerciseSettings(context, url, app, factory) {
     .first()
     .waitFor();
 }
+
+test('Factory header opens persistent floating chat with screen selection and both skill prefixes', async (t) => {
+  const received = [];
+  const { context, reply, url } = await connectedChatFixture(t, (message) => {
+    received.push(message.settings.skills);
+    return { text: 'Checked the page ' + received.length };
+  });
+  reply.resolve();
+  const page = await context.newPage();
+  page.on('pageerror', (error) => console.error(error.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(url);
+  const toggle = page.getByRole('button', { name: 'Floating Factory chat' });
+  await toggle.click();
+  const panel = page.getByLabel('Factory Project Chat');
+  await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
+  await panel.getByLabel('Select components').click();
+  await page.getByRole('dialog', { name: 'Screen selection' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Expand', exact: true }).click();
+  for (const prefix of ['/', '$']) {
+    await panel.getByLabel('Project Chat message').fill(prefix + 'audit');
+    await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByText('Checked the page ' + (prefix === '/' ? 1 : 2), { exact: false }).waitFor();
+  }
+  assert.deepEqual(received, [['audit'], ['audit']]);
+  await toggle.click();
+  await panel.waitFor({ state: 'detached' });
+});

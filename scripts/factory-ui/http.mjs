@@ -77,6 +77,7 @@ import { join, basename, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { digest, requireThat } from './common.mjs';
+import { serveFloatingChat } from '../design-integration.mjs';
 import { uiDirectory } from './ui-source.mjs';
 import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
@@ -1580,6 +1581,7 @@ function readResource(service, request, response, owner) {
     response.setHeader('Content-Type', 'image/png');
     return response.end(readFileSync(join(uiDirectory(service), 'assets', 'chat-icons', icon)));
   }
+  if (path === '/floating-chat.js') return serveFloatingChat(service, request, response);
   const resource = resourceReaders.get(path);
   if (resource) return resource(service, request, response);
   if (request.url.startsWith('/api/project-discuss-attachment?')) {

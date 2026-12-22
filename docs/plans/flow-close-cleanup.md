@@ -14,6 +14,8 @@ Agreed design for the Factory issue flow.
 - For a GitHub-backed issue, Factory verifies its run claim before recording
   closure on either side. If another run owns the claim, Close leaves the
   issue open. Factory keeps its claim through Retro and Cleanup.
+  Closure claims require reviewed recovery after missed check-ins. Factory
+  rechecks ownership before writing the GitHub closure.
 - Submitting Close dismisses the confirmation dialog while Factory saves the
   decision, so you can navigate and queue other issues during that save.
   Another Close on the same page waits until that request finishes. If Flow
