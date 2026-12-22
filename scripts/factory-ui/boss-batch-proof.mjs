@@ -18,6 +18,7 @@ import { mergedDelivery } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import {
   browserReplayBelongs,
+  isFocusedBrowserReplay,
   proofJson,
   readProofAttachment,
   receiptBrowserReplays,
@@ -149,14 +150,29 @@ export function legacyBrowserProofRequirements({ requested, attempts = [], openB
   const historical = sentences.filter((check) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
-  const browser = workFocusedCommands(attempts).some(flowBrowserCommand) || openBrowserReplays.length;
+  const browser = workFocusedCommands(attempts).some(browserCommand) || openBrowserReplays.length;
   const behavior = sentences
     .filter((check) => /\bbrowser\b/i.test(check) && !historical.includes(check))
+    .filter((check) => !browserReportingOnly(check))
     .filter((check) => deliveryBrowserRequest(check) || (!browser && !fixtureBrowserInput(requested, check)));
   return [
     ...historical.map((check) => ({ check, source: 'historical-browser' })),
     ...behavior.map((check) => ({ check, source: 'requested-browser' })),
   ];
+}
+
+function browserCommand(command) {
+  return flowBrowserCommand(command) || isFocusedBrowserReplay({ command });
+}
+
+function browserReportingOnly(check) {
+  return (
+    /^\s*(?:[-*]|\d+[.)])?\s*(?:record|document|include|attach|retain|report|provide|save|list)\b/i.test(check) &&
+    /\bbrowser (?:evidence|artifacts?|screenshots?|results?|traces?|logs?)\b/i.test(check) &&
+    !/\b(?:run|rerun|replay|execute|exercise|verify|test(?! results)|observe|capture|restart|resume|confirm|demonstrate)\b/i.test(
+      check
+    )
+  );
 }
 
 function fixtureBrowserInput(requested, check) {
@@ -166,7 +182,7 @@ function fixtureBrowserInput(requested, check) {
 function deliveryBrowserRequest(check) {
   const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture)\b/i.test(check);
   const delivery =
-    /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\bafter (?:delivery|merge)\b/i.test(
+    /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge)|post[- ]merge)\b/i.test(
       check
     );
   return execution && delivery;

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { digest, git } from './factory-ui/common.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { flowChromeFixture, issuePage, savedIssue } from './flow-chrome-fixture.mjs';
@@ -35,11 +37,29 @@ async function deliverWhileBusy(flows, prerequisite, page, capture) {
   await queue.transition(holder);
 }
 
+function publishQueueProof(output, screenshots, scenario) {
+  const root = process.cwd();
+  const candidate = {
+    revision: git(root, 'rev-parse', 'HEAD'),
+    tree: git(root, 'rev-parse', 'HEAD^{tree}'),
+    clean: !git(root, 'status', '--porcelain', '--untracked-files=all'),
+  };
+  const name = 'dependency-queue.zip';
+  execFileSync('zip', ['-q', name, ...screenshots.keys()], { cwd: output });
+  const archive = { name, sha256: digest(readFileSync(join(output, name))) };
+  const files = Array.from(screenshots, ([name, sha256]) => ({ name, sha256 }));
+  const results = [{ name: scenario, passed: true }];
+  writeFileSync(
+    join(output, 'focused-browser-results.json'),
+    JSON.stringify({ candidate, passed: true, results, archive, files })
+  );
+}
+
 test(
   'Work links its queued prerequisite on all surfaces and starts automatically after delivery and capacity',
   { timeout: 60000 },
   async (t) => {
-    const output = '.issues/evidence/dependency-queue';
+    const output = process.env.TIMEY_FOCUSED_TEST_OUTPUT || '.issues/evidence/dependency-queue';
     mkdirSync(output, { recursive: true });
     const app = await flowChromeFixture(t);
     const { service, executions } = app;
@@ -48,7 +68,12 @@ test(
     await service.flows.runCapacity.queue().configure(1);
     const { page, errors } = await issuePage(app, dependent);
     page.setDefaultTimeout(14000);
-    const capture = (name) => page.screenshot({ path: join(output, name + '.png') });
+    const screenshots = new Map();
+    const capture = async (name) => {
+      const file = name + '.png';
+      const image = await page.screenshot({ path: join(output, file) });
+      screenshots.set(file, digest(image));
+    };
     try {
       const work = page.locator('#graph [data-block="' + dependent.blocks[1] + '"]');
       await work.click();
@@ -66,6 +91,7 @@ test(
       );
       await capture('pickup');
       assert.deepEqual(errors, []);
+      if (process.env.TIMEY_FOCUSED_TEST_OUTPUT) publishQueueProof(output, screenshots, t.name);
     } catch (error) {
       await capture('failure');
       t.diagnostic(await page.locator('body').innerText());

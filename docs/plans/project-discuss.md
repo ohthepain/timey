@@ -369,7 +369,10 @@ media, form values, URL parameters and dynamic path values. Mark app content
 with `data-factory-sensitive` to mask the entire region. The floating chat
 window is excluded. Turn off **Screen awareness** to discard screen references
 and send ordinary chat. In a detached chat following another tab, use that
-tab’s composer to capture its page.
+tab’s composer to capture its page. If a pinned tab leaves Timey, the detached
+composer stays unavailable until the tab returns, you pin a connected page or
+you choose **Unpin tab** to follow the most recently active connected tab.
+Your draft stays with the conversation.
 
 ## Connect another web app
 

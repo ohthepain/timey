@@ -2562,6 +2562,7 @@ class IssueFlows {
     const { close, retro, cleanup } = closureBlocks(flow, catalog);
     const latestForClosure = (block) => block?.attempts.findLast((attempt) => attempt.closureId === closing.id);
     if (!latestForClosure(close)) {
+      const { childProof } = closing;
       delete closing.childProof;
       const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
@@ -2573,7 +2574,7 @@ class IssueFlows {
         endedAt: issue.closure?.at ?? new Date().toISOString(),
         summary: 'Closure saved.',
         evidence: deliveryRecord ? [{ ...deliveryRecord, label: 'Close delivery evidence' }] : [],
-        ...(closing.groupProof && { result: { groupProof: closing.groupProof } }),
+        ...(closing.groupProof && { result: { groupProof: closing.groupProof, childProof } }),
       });
       await this.store.save(flow, flow.revision);
       return this.advanceClosure(id, retry, resourceId);

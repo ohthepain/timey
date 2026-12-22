@@ -40,6 +40,10 @@ export function useProjectChatSources(conversation: string, page: string, id: st
   const selectedId = chosen || id;
   const selected = sources[selectedId];
   const available = sourceAvailable(selected);
+  const connected = Object.values(sources)
+    .filter(sourceAvailable)
+    .sort((a, b) => b.active - a.active);
+  const recentId = connected[0]?.id;
   useEffect(() => {
     if (!detached) {
       setChosen('');
@@ -47,18 +51,24 @@ export function useProjectChatSources(conversation: string, page: string, id: st
       return;
     }
     if (keepSource(pinned, chosen, available)) return;
-    const recent = Object.values(sources)
-      .filter((s) => Date.now() - s.seen < 7000)
-      .sort((a, b) => b.active - a.active)[0];
-    if (recent) setChosen(recent.id);
-  }, [sources, pinned, detached, available, chosen]);
+    if (recentId) setChosen(recentId);
+  }, [recentId, pinned, detached, available, chosen]);
+  function pin(sourceId: string) {
+    setChosen(sourceId);
+    setPinned(true);
+  }
+  function unpin() {
+    setChosen(recentId ?? '');
+    setPinned(false);
+  }
   return {
-    page: selected?.page ?? page,
-    label: sourceLabel(selected, available),
+    ...sourceDetails(selected, page, available),
     pinLabel: pinLabel(pinned),
     available,
     selectedId,
-    toggle: () => setPinned((v) => !v),
+    connected,
+    pin,
+    toggle: pinned ? unpin : () => pin(selectedId),
   };
 }
 
@@ -68,8 +78,9 @@ function sourceAvailable(source?: Source) {
 function keepSource(pinned: boolean, chosen: string, available: boolean) {
   return pinned || (!!chosen && !available);
 }
-function sourceLabel(value: Source, available: boolean) {
-  return available ? value.page : 'Source unavailable';
+function sourceDetails(value: Source | undefined, fallback: string, available: boolean) {
+  const page = value?.page ?? fallback;
+  return { page, label: available ? page : 'Source unavailable' };
 }
 function pinLabel(pinned: boolean) {
   return pinned ? 'Unpin tab' : 'Pin tab';

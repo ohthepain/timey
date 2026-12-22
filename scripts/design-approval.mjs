@@ -205,14 +205,22 @@ function confirm(proposal, issues) {
   proposal.status = 'confirmed';
 }
 
-function review(history, input, actor) {
-  const proposal = history.proposal;
-  requireThat(proposal, 'Prepare the breakdown first.');
+function confirmUpdate(proposal, input) {
+  const item = proposal.items.find((entry) => entry.id === input.itemId);
   requireThat(
-    [proposal.id === input.proposalId, proposal.revision === input.revision].every(Boolean),
-    'Reopen the current reviewed breakdown.'
+    proposal.status === 'confirmed' && item?.status === 'conflict',
+    'Resume the handoff to check this update.'
   );
-  if (input.command === 'confirm-proposal' && ['confirmed', 'completed'].includes(proposal.status)) return;
+  requireThat(item.conflict.revision === input.reportRevision, 'The report changed. Review the refreshed report.');
+  const target = proposal.relatedIssues.find((issue) => issue.id === item.existingIssueId);
+  target.revision = item.conflict.revision;
+  delete item.conflict;
+  item.status = 'pending';
+  return { itemId: item.id, reportRevision: target.revision };
+}
+
+function applyReview(proposal, input) {
+  if (input.command === 'confirm-update') return confirmUpdate(proposal, input);
   requireThat(proposal.status === 'draft', 'This breakdown has already been submitted or cancelled.');
   const changes = {
     'save-proposal': () => {
@@ -224,9 +232,21 @@ function review(history, input, actor) {
     'confirm-proposal': () => confirm(proposal, input.relatedIssues),
   };
   changes[input.command]();
+}
+
+function review(history, input, actor) {
+  const proposal = history.proposal;
+  requireThat(proposal, 'Prepare the breakdown first.');
+  requireThat(
+    [proposal.id === input.proposalId, proposal.revision === input.revision].every(Boolean),
+    'Reopen the current reviewed breakdown.'
+  );
+  if (input.command === 'confirm-proposal' && ['confirmed', 'completed'].includes(proposal.status)) return;
+  const decision = applyReview(proposal, input);
   proposal.revision++;
   proposal.decisions.push({
     command: input.command,
+    ...decision,
     actor,
     revision: proposal.revision,
     at: new Date().toISOString(),
@@ -251,7 +271,8 @@ export async function designApprovalAction(discuss, session, input, actor) {
     const relatedIssues = relatedIssueChoices(discuss, input.command);
     const act = input.command === 'prepare' ? prepare : review;
     discuss.change(session.id, (saved) => act(saved.design, { ...input, relatedIssues }, actor));
-    if (input.command === 'confirm-proposal') await submitDesignHandoff(discuss, session.id, input.proposalId);
+    if (['confirm-proposal', 'confirm-update'].includes(input.command))
+      await submitDesignHandoff(discuss, session.id, input.proposalId);
   }
 }
 

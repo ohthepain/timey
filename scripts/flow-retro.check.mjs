@@ -1127,3 +1127,19 @@ test('Retro exports an attached delivered replay alongside the saved Close decis
   assert.equal(attachment.tree, delivered.tree);
   assert.equal(readFileSync(attachment.exported.path, 'utf8'), 'The delivered check passed.');
 });
+
+for (const mode of ['stacked', 'Boss']) {
+  test(`Retro preserves ${mode} Close evidence across a previous single-run closure`, async (t) => {
+    const row = { id: 'child', verdict: null, outstandingProof: 'Verify live behavior.' };
+    const children = mode === 'Boss' ? [{ id: 'contribution', children: [row] }] : [row];
+    const groupProof = { children, proofDecision: { resolution: 'fixed', reason: 'Accepted pending check.' } };
+    const attempts = [
+      { id: 'previous', closureId: 'old', result: { childProof: [{ id: 'old-child' }] } },
+      { id: 'current', closureId: 'new', result: { groupProof } },
+    ];
+    const sections = await deliveryRetro(t, [{ kind: 'close', attempts }], ({ flow }) => {
+      flow.closing = { id: 'new', groupProof };
+    });
+    assert.deepEqual(sections('groupClosure'), groupProof);
+  });
+}
