@@ -53,6 +53,7 @@ locals {
     { name = "FACTORY_GITHUB_APP_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
     { name = "FACTORY_GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
     { name = "FACTORY_OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
+    { name = "FACTORY_GITHUB_ISSUES_TOKEN", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
   ], local.factory_storage_secrets, local.factory_plan_secrets) : []
   factory_secret_arns = distinct([for secret in local.factory_secrets : secret.valueFrom])
   factory_port_mappings = var.factory_enabled ? [

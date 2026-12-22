@@ -1349,6 +1349,7 @@ key. Claude and Gemini receive their native API-key variables. Restart Factory
 after rotating a provider key.
 
 The **AI providers** page has a tab for OpenAI, Anthropic, and Google. Switching tabs preserves unsaved model and quota changes.
+When **Allow work without quota monitoring** is enabled, unknown quota alone does not trigger a banner. Low allowance warnings and blocked models still appear.
 
 Under **Factory settings → AI providers → OpenAI**, **Use project API key when
 available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
@@ -1591,8 +1592,8 @@ including one you can permanently delete.
 
 ### GitHub issue refresh
 
-The refresh icon beside **New GitHub folder** reloads every configured GitHub
-folder. The left column and the Issues page use the same confirmed snapshots.
+Click **↻** beside **＋** on any GitHub folder in the sidebar to refresh all
+GitHub folders, including collapsed ones. The left column and the Issues page use the same confirmed snapshots.
 Creating an issue adds its row as soon as GitHub confirms it and preserves the
 current selection. The GitHub and Factory rows identify their sources.
 

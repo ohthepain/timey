@@ -11,6 +11,7 @@ import { fixtureRoute } from './flow-browser-routes.mjs';
 export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
 const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
+const otherFolder = 'Second repository fixture';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
 const secondLocalId = '20261208-second-github-transfer-fixture';
@@ -76,7 +77,8 @@ function issueFixture() {
   const comments = [{ id: 21, user: { login: 'octocat' }, body: 'Original comment' }];
   const calls = [];
   let refreshes = 0;
-  const snapshots = () => ({ folders: { [folder]: view() } });
+  const other = { repository: 'fixture/second', issues: [] };
+  const snapshots = () => ({ folders: { [folder]: view(), [otherFolder]: other } });
   const view = () => ({ repository, issues: [...issues.values()] });
   const commands = {
     view,
@@ -86,6 +88,7 @@ function issueFixture() {
     },
     'view-all': snapshots,
     'refresh-all'() {
+      other.issues = [sample(16, 'Refreshed second repository')];
       issues.set(15, sample(15, 'Refreshed from the sidebar'));
       return { ...snapshots(), errors: [] };
     },
@@ -559,11 +562,18 @@ async function checkSharedIssueViews(page) {
     .getByRole('link', { name: /Created in Timey/ })
     .getByRole('img', { name: 'GitHub issue' })
     .waitFor();
-  const refresh = sidebar.getByRole('button', { name: 'Refresh GitHub issues' });
+  const refresh = sidebar
+    .locator(`[data-issue-folder-drop="${folder}"]`)
+    .getByRole('button', { name: 'Refresh all GitHub folders' });
+  const second = sidebar.locator(`[data-issue-folder-drop="${otherFolder}"]`);
+  await second.getByRole('button', { name: 'Refresh all GitHub folders' }).waitFor();
+  assert.equal(await sidebar.getByRole('button', { name: 'Refresh all GitHub folders' }).count(), 2);
   assert.equal(await refresh.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)');
   await refresh.click();
   await sidebar.getByRole('link', { name: /Refreshed from the sidebar/ }).waitFor();
   await issues.getByRole('link', { name: /Refreshed from the sidebar/ }).waitFor();
+  await second.getByRole('button', { name: 'Expand ' + otherFolder }).click();
+  await sidebar.getByRole('link', { name: /Refreshed second repository/ }).waitFor();
   await sidebar.getByRole('link', { name: folder, exact: true }).click();
 }
 
@@ -777,6 +787,11 @@ async function createIssueFolders(page, project) {
   const box = await icon.boundingBox();
   assert.ok(box.width > 0 && box.x + box.width <= (await link.locator('.issue-folder-name').boundingBox()).x);
   await folders.getByText(repository, { exact: true }).waitFor();
+  await sidebar.getByRole('button', { name: 'New GitHub folder' }).click();
+  await repositoryField.fill('fixture/second');
+  await dialog.getByLabel('Folder name').fill(otherFolder);
+  await dialog.getByRole('button', { name: 'Create folder' }).click();
+  await folders.getByRole('link', { name: otherFolder, exact: true }).waitFor();
   await sidebar.locator('#in-progress-issues > summary').waitFor();
   await sidebar.locator('#closed-issues > summary').waitFor();
   await sidebar.getByRole('button', { name: 'New folder', exact: true }).click();
@@ -864,6 +879,7 @@ export async function gitHubIssuesBrowserChecks({
     assert.equal(await titleField.evaluate((input) => input === document.activeElement), true);
     await titleField.fill('Keep this draft');
     await checkSharedIssueViews(page);
+    assert.equal(fixture.calls.filter((call) => call.action === 'refresh-all').length, 1);
     await screenshot('github-shared-issue-views');
     await reviewDeliveredIssue(page);
     const title = await editIssue(page, fixture.calls);
@@ -896,6 +912,7 @@ export async function gitHubIssuesBrowserChecks({
       await removeBrowserIssue(project, githubWorkflowId);
       restoreQueue();
       rmSync(join(project, 'user', folder), { recursive: true, force: true });
+      rmSync(join(project, 'user', otherFolder), { recursive: true, force: true });
       rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
     } finally {
       service.githubIssueFolders = githubIssueFolders;

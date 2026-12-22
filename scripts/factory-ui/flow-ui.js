@@ -1853,7 +1853,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div class="sidebar-folder-row issue-folder-actions" role="group" aria-label="Issue folder actions">
       <button class="small-button" type="button" id="new-folder" data-create-issue-source="factory">New folder</button>
       <button class="small-button" type="button" id="new-github-folder" data-create-issue-source="github">New GitHub folder</button>
-      <button class="icon-button" type="button" id="refresh-github-sidebar" aria-label="Refresh GitHub issues" title="Refresh GitHub issues"${refreshingGitHub ? ' disabled' : ''}>↻</button>
     </div>`;
   }
 
@@ -2051,7 +2050,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       hidden: !expanded,
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected} aria-label="${name}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub folder" focusable="false"><use href="#github-mark"></use></svg><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}<button class="icon-button sidebar-folder-create" type="button" data-create-folder-issue="${name}" aria-label="Create GitHub issue in ${name}" title="Create GitHub issue in ${name}">＋</button></div>${list}</section>`;
+    const refresh = `<button class="icon-button" type="button" data-refresh-github-sidebar aria-label="Refresh all GitHub folders" title="Refresh all GitHub folders"${refreshingGitHub ? ' disabled' : ''}>↻</button>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected} aria-label="${name}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub folder" focusable="false"><use href="#github-mark"></use></svg><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}${refresh}<button class="icon-button sidebar-folder-create" type="button" data-create-folder-issue="${name}" aria-label="Create GitHub issue in ${name}" title="Create GitHub issue in ${name}">＋</button></div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
@@ -6336,7 +6336,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
-    if (button.id === 'refresh-github-sidebar') return void refreshGitHubSnapshots();
+    if (button.hasAttribute('data-refresh-github-sidebar')) return void refreshGitHubSnapshots();
     if (!button.dataset.toggleFolder) return;
     const folder = button.dataset.toggleFolder;
     const collapsedFolders = sidebarCollapsedFolders();
