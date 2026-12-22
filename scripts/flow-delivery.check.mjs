@@ -2608,6 +2608,22 @@ test('closure uses the selected flow type when derived Request fields were inval
 const browserReport =
   'Record the tested revision, environment, automated results, sanitized browser evidence and remaining limitations.';
 
+for (const requested of [
+  '#337 — Add a regression using the proof wording, focused node --test commands and retained archive from source issue 20261221T150210968-808c16a31981e8dc. Verify that reporting instructions create no outstanding browser replay, both missing hosted checks remain outstanding and an explicit post-merge browser rerun requires matching delivery evidence. Verify historical replay requirements remain enforced.',
+  '#336 — Use the saved proof request from source issue 20261221T150220515-0ba96c0abae98805. Verify that “Record the tested revision, environment, automated results, sanitized browser evidence and remaining limitations” creates no browser replay requirement. Confirm restart and resume remains a genuine requirement, explicit post-merge browser checks require matching evidence and missing documentation remains visible through the appropriate evidence checks.',
+  'Confirm separately that direct historical replay requests, explicit post-merge runs, missing hosted checks and stale evidence remain visible.',
+]) {
+  test('browser evidence reporting creates no replay for classifier checks ' + requested.split(' ')[0], (t) => {
+    const { root } = gitFixture(t, 'classifier-proof-');
+    const candidate = { commit: 'classifier', tree: 'proof' };
+    const hostedProof = [{ check: 'Hosted capture' }, { check: 'Hosted retrieval' }];
+    const workProof = { requested, attempts: [], hostedProof };
+    const proof = deliveryFeatureProof(root, { candidate, workProof });
+    assert.deepEqual(proof.outstandingBrowser, []);
+    assert.deepEqual(proof.outstandingHosted, hostedProof);
+  });
+}
+
 test('browser evidence reporting preserves hosted gaps and missing Work documentation', (t) => {
   const { root } = gitFixture(t, 'screen-proof-');
   const candidate = { commit: 'screen', tree: 'masked' };
