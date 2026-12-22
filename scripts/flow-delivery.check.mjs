@@ -2196,6 +2196,11 @@ test('Publish rechecks the linked GitHub issue before pushing and again before c
   f.ctx.issue.github_issue = source;
   f.ctx.input = { automaticPublication: true };
   let state = 'closed';
+  const authorizeDelivery = t.mock.fn(async (issue) => {
+    assert.equal(issue.id, f.ctx.issue.id);
+    assert.equal(state, 'open');
+  });
+  f.service.flows = { githubClaims: { authorizeDelivery }, close: t.mock.fn() };
   f.service.githubIssueFolders = {
     client: () => ({
       async get(number) {
@@ -2211,6 +2216,7 @@ test('Publish rechecks the linked GitHub issue before pushing and again before c
   state = 'open';
   const push = f.options.execute;
   f.options.execute = async (input) => {
+    assert.equal(authorizeDelivery.mock.callCount(), 1);
     await push(input);
     state = 'closed';
   };
