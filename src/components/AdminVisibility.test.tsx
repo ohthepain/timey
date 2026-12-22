@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, getDefaultNormalizer, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import type { ComponentType } from 'react';
 import { Route } from '~/routes/method.$id';
@@ -9,6 +9,8 @@ import { Module } from '~/types/Module';
 import { setPracticeUser } from '~/state/privatePractice';
 import { usePersistedStore } from '~/state/PersistedStore';
 import { createBeatServerFn } from '~/services/beatService';
+
+const normalize = getDefaultNormalizer();
 
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: unknown) => ({ options, useParams: () => ({ id: 'method' }) }),
@@ -81,7 +83,9 @@ it.each(viewers)(
         expect(within(details).getByText(field)).toBeVisible();
     } else {
       expect(container.querySelector('details,summary')).toBeNull();
-      expect(container).not.toHaveTextContent(/Method details|Index: 7|Author ID:|Created At:|Modified At:/);
+      expect(normalize(container.textContent ?? '')).not.toMatch(
+        /Method details|Index: 7|Author ID:|Created At:|Modified At:/
+      );
     }
   }
 );
@@ -105,12 +109,12 @@ it.each(viewers)('preserves existing beat permissions for $user admin=$admin', a
     );
   } else {
     expect(container.querySelector('hr,section[aria-label="New beat"],input')).toBeNull();
-    expect(container).not.toHaveTextContent(/New Beat|Add Bar|Save|create beats/);
+    expect(normalize(container.textContent ?? '')).not.toMatch(/New Beat|Add Bar|Save|create beats/);
   }
 });
 
 it('leaves no invitation on an empty module for an ordinary author', () => {
   setPracticeUser('owner');
   const { container } = showModule(false);
-  expect(container).toHaveTextContent(/^Same moduleNo beats yet\.$/);
+  expect(normalize(container.textContent ?? '')).toMatch(/^Same moduleNo beats yet\.$/);
 });
