@@ -2613,7 +2613,8 @@ for (const requested of [
   '#336 — Use the saved proof request from source issue 20261221T150220515-0ba96c0abae98805. Verify that “Record the tested revision, environment, automated results, sanitized browser evidence and remaining limitations” creates no browser replay requirement. Confirm restart and resume remains a genuine requirement, explicit post-merge browser checks require matching evidence and missing documentation remains visible through the appropriate evidence checks.',
   'Confirm separately that direct historical replay requests, explicit post-merge runs, missing hosted checks and stale evidence remain visible.',
 ]) {
-  test('browser evidence reporting creates no replay for classifier checks ' + requested.split(' ')[0], (t) => {
+  const example = requested.match(/^#\d+/)?.[0] ?? 'evidence visibility';
+  test('browser evidence reporting creates no replay for classifier checks ' + example, (t) => {
     const { root } = gitFixture(t, 'classifier-proof-');
     const candidate = { commit: 'classifier', tree: 'proof' };
     const hostedProof = [{ check: 'Hosted capture' }, { check: 'Hosted retrieval' }];
@@ -2623,6 +2624,18 @@ for (const requested of [
     assert.deepEqual(proof.outstandingHosted, hostedProof);
   });
 }
+
+test('browser evidence reporting keeps a direct rerun alongside a classifier assertion', (t) => {
+  const { root } = gitFixture(t, 'mixed-proof-');
+  const candidate = { commit: 'mixed', tree: 'proof' };
+  const requested = 'Verify historical replay requirements remain enforced and rerun the browser check after merge.';
+  const workProof = { requested, attempts: [] };
+  const proof = deliveryFeatureProof(root, { candidate, workProof });
+  assert.deepEqual(
+    proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
+    [{ check: 'rerun the browser check after merge.', source: 'requested-browser' }]
+  );
+});
 
 test('browser evidence reporting preserves hosted gaps and missing Work documentation', (t) => {
   const { root } = gitFixture(t, 'screen-proof-');
