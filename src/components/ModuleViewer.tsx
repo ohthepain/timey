@@ -13,11 +13,7 @@ export interface ModuleProps {
 
 export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) => {
   const userId = useNavigationStore((state) => state.practiceUserId);
-  const beatProgressMap = new Map(beatProgress.map((progress) => [progress.beatId, progress]));
-
-  // Sort beats by index
-  const sortedBeats = module.beats ? [...module.beats].sort((a, b) => a.index - b.index) : [];
-
+  const canCreate = useNavigationStore((state) => state.isAdmin && state.practiceUserId === module.authorId);
   return (
     <div className="module-page">
       <div className="flex-1">
@@ -34,45 +30,41 @@ export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) =
           </h1>
         </div>
         <div className="mt-4">
-          {sortedBeats.length > 0 ? (
-            <div className="space-y-4">
-              {sortedBeats.map((beat) => (
-                <BeatViewer
-                  key={`${beat.id}:${userId}`}
-                  beat={beat}
-                  module={module}
-                  beatProgress={beatProgressMap.get(beat.id!)}
-                  onSaved={onCreated}
-                />
-              ))}
-            </div>
-          ) : (
-            <p className="text-gray-500">No beats yet. Add your first beat!</p>
-          )}
+          <ModuleBeats module={module} beatProgress={beatProgress} onCreated={onCreated} />
         </div>
       </div>
-      <hr className="my-8" />
-      <BeatCreation module={module} onCreated={onCreated} />
+      {canCreate && (
+        <>
+          <hr className="my-8" />
+          <section aria-label="New beat">
+            <h2>New Beat</h2>
+            <BeatEditor key={`${module.id}:${userId}`} beat={null} module={module} onSave={onCreated} />
+          </section>
+        </>
+      )}
     </div>
   );
 };
 
-function BeatCreation({ module, onCreated }: { module: Module; onCreated: () => void }) {
+function ModuleBeats({ module, beatProgress, onCreated }: ModuleProps) {
   const userId = useNavigationStore((state) => state.practiceUserId);
-  if (!userId)
-    return (
-      <a
-        className="text-indigo-600 underline"
-        href={`/auth/login?returnTo=${encodeURIComponent('/module/' + module.id)}`}
-      >
-        Sign in to create beats
-      </a>
-    );
-  if (module.authorId !== userId) return <p>Only the module author can create beats here.</p>;
+  const beatProgressMap = new Map(beatProgress.map((progress) => [progress.beatId, progress]));
+
+  // Sort beats by index
+  const sortedBeats = module.beats ? [...module.beats].sort((a, b) => a.index - b.index) : [];
+
+  if (!sortedBeats.length) return <p className="text-gray-500">No beats yet.</p>;
   return (
-    <section aria-label="New beat">
-      <h2>New Beat</h2>
-      <BeatEditor key={`${module.id}:${userId}`} beat={null} module={module} onSave={onCreated} />
-    </section>
+    <div className="space-y-4">
+      {sortedBeats.map((beat) => (
+        <BeatViewer
+          key={`${beat.id}:${userId}`}
+          beat={beat}
+          module={module}
+          beatProgress={beatProgressMap.get(beat.id!)}
+          onSaved={onCreated}
+        />
+      ))}
+    </div>
   );
 }

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Typecheck AdminVisibility method metadata, beat controls and empty module",
+  "command": ["node", "--test", "--test-name-pattern=^Typecheck the project$", "scripts/admin-repair.check.mjs"],
+  "source": {
+    "attemptId": "1a4b71bf-14ef-4b33-9ed3-20825c2abedf",
+    "checkout": "53fd5c1f2e50ee279ccd4171a1a6fad4041325c5",
+    "tree": "1465dc7b0429281cd60ec80765c092e3c8aff15a"
+  },
+  "expectedTests": ["Typecheck the project"]
+}

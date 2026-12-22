@@ -435,6 +435,7 @@ export class GitHubIssueFolders {
     if (action === 'create') {
       const issue = await client.create(checkedFields(input, { create: true }));
       this.install(folder, replaceCachedIssue(snapshot, issue));
+      return { ...cacheView(this.cached(folder)), created: { number: issue.number, url: issue.html_url } };
     } else {
       const issue = checkedIssue(await client.get(input.number));
       await this.editExisting(action, folder, issue, input, client, snapshot);

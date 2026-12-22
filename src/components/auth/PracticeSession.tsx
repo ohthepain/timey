@@ -13,15 +13,15 @@ export function PracticeSession() {
     let latest = 0;
     setPracticeUser(null);
     if (isAuthScreen) return;
-    const apply = (sequence: number, userId: string | null) => {
-      if (active && sequence === latest) setPracticeUser(userId);
+    const apply = (sequence: number, identity: Awaited<ReturnType<typeof practiceIdentity>>) => {
+      if (active && sequence === latest) setPracticeUser(identity.userId, identity.isAdmin === true);
     };
     const refresh = async () => {
       const sequence = ++latest;
       try {
         apply(sequence, await practiceIdentity());
       } catch {
-        apply(sequence, null);
+        apply(sequence, { userId: null });
       }
     };
     void refresh();

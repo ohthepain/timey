@@ -1,23 +1,26 @@
 import { useNavigationStore } from './NavigationStore';
 
 // Browser cache ownership only. Server authorization always revalidates the cookie.
-export function setPracticeUser(userId: string | null) {
+export function setPracticeUser(userId: string | null, isAdmin = false) {
   const state = useNavigationStore.getState();
   if (state.practiceUserId !== userId) {
     useNavigationStore.setState({
       practiceUserId: userId,
+      isAdmin,
       practiceGeneration: state.practiceGeneration + 1,
       performancesByBeatId: {},
       currentPerformance: null,
     });
+  } else if (state.isAdmin !== isAdmin) {
+    useNavigationStore.setState({ isAdmin });
   }
 }
 
-export async function practiceIdentity(): Promise<string | null> {
+export async function practiceIdentity(): Promise<{ userId: string | null; isAdmin?: boolean }> {
   const response = await fetch('/api/session', { cache: 'no-store' });
-  if (response.status === 401) return null;
+  if (response.status === 401) return { userId: null };
   if (!response.ok) throw new Error('Practice profile unavailable. Retry the request.');
-  return (await response.json()).userId;
+  return response.json();
 }
 
 function acceptIdentity(owner: string, generation: number, identity: string | null) {
@@ -31,9 +34,9 @@ function acceptIdentity(owner: string, generation: number, identity: string | nu
 }
 
 async function checkedPractice<T>(owner: string, generation: number, operation: () => Promise<T>) {
-  if (!acceptIdentity(owner, generation, await practiceIdentity())) return;
+  if (!acceptIdentity(owner, generation, (await practiceIdentity()).userId)) return;
   const result = await operation();
-  if (!acceptIdentity(owner, generation, await practiceIdentity())) return;
+  if (!acceptIdentity(owner, generation, (await practiceIdentity()).userId)) return;
   return result;
 }
 

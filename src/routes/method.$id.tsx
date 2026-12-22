@@ -75,13 +75,7 @@ function MethodPage() {
       <div className="mb-4">
         <AddModule method={method} onCreated={() => setRevision((value) => value + 1)} />
       </div>
-      <details>
-        <summary>Method details</summary>
-        <p className="mb-2">Index: {method.index}</p>
-        <p className="mb-2">Author ID: {method.authorId}</p>
-        <p className="text-sm text-gray-500">Created At: {new Date(method.createdAt).toISOString()}</p>
-        <p className="text-sm text-gray-500">Modified At: {new Date(method.modifiedAt).toISOString()}</p>
-      </details>
+      <MethodDetails method={method} />
     </div>
   );
 }
@@ -104,5 +98,19 @@ function MethodError({ error }: { error: string | null }) {
         <p className="text-gray-600">{error || 'Method not found'}</p>
       </div>
     </div>
+  );
+}
+
+function MethodDetails({ method }: { method: Method }) {
+  const isAdmin = useNavigationStore((state) => state.isAdmin);
+  if (!isAdmin) return null;
+  return (
+    <details>
+      <summary>Method details</summary>
+      <p className="mb-2">Index: {method.index}</p>
+      <p className="mb-2">Author ID: {method.authorId}</p>
+      <p className="text-sm text-gray-500">Created At: {new Date(method.createdAt).toISOString()}</p>
+      <p className="text-sm text-gray-500">Modified At: {new Date(method.modifiedAt).toISOString()}</p>
+    </details>
   );
 }
