@@ -23,6 +23,7 @@ locals {
     { name = "FACTORY_BIND_HOST", value = "0.0.0.0" },
     { name = "FACTORY_PORT", value = "4317" },
     { name = "FACTORY_PUBLIC_ORIGIN", value = var.factory_origin },
+    { name = "TIMEY_FACTORY_ADMIN_IDS", value = join(",", sort(tolist(var.timey_factory_admin_ids))) },
     { name = "FACTORY_OPERATOR_SUBJECTS", value = join(",", var.factory_operator_subjects) },
     { name = "FACTORY_WORKSPACE", value = "/var/factory/workspace/project" },
     { name = "FACTORY_PROJECT_URL", value = var.factory_project_url },

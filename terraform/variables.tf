@@ -96,6 +96,12 @@ variable "factory_enabled" {
   default     = false
 }
 
+variable "timey_factory_admin_ids" {
+  description = "Better Auth user IDs allowed to discover Factory from Timey. Factory operator access is checked separately."
+  type        = set(string)
+  default     = []
+}
+
 variable "factory_origin" {
   description = "Public HTTPS origin for Factory, without a trailing slash."
   type        = string

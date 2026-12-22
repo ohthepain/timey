@@ -85,6 +85,13 @@ copy the old disposable experiment's history or dependency-probe table into this
 
 Set `TIMEY_FACTORY_ADMIN_IDS` on the Timey server to a comma-separated list of stable Better Auth user IDs. Use the ID from `auth.user` after confirming the account. Remove an ID to revoke the link and restart the server after changing its environment. An empty list hides the link for everyone.
 
+Project Chat uses the same discovery endpoint on sign-in and window focus.
+No local Factory port or build-time origin is needed. In a combined Terraform
+deployment, set `timey_factory_admin_ids` to the authorized Timey account IDs.
+The deployment already supplies both service origins. Factory operator
+authorization remains separate. An explicit `VITE_FACTORY_ORIGIN` overrides
+discovery for Project Chat and exposes its connection button to that build’s users.
+
 The signed-in account menu checks `/api/factory-status` while open. Local development requires a running Factory matching this checkout’s discovery file. Hosted Timey uses the configured HTTPS `FACTORY_PUBLIC_ORIGIN`. The link grants no Factory permissions or content editing rights. The practice Admin toggle has no effect on this check.
 
 ## Timey account in Factory

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
+import { createProjectApp } from './factory-ui/project-app.mjs';
+import { gitFixture } from './git-fixture.mjs';
+import { join } from 'node:path';
 
 const script = readFileSync(new URL('./factory-ui/app-chat-connection.js', import.meta.url), 'utf8');
 const origin = 'https://timey.example';
@@ -78,7 +81,7 @@ test('opening from Project Chat navigates to the configured app and waits for it
   assert.equal(f.tab.location, origin);
   const offer = f.missingIntegration();
   assert.equal(offer.hidden, false);
-  assert.match(offer.textContent, /VITE_FACTORY_ORIGIN=http:\/\/localhost/);
+  assert.match(offer.textContent, /Factory link in the account menu/);
   assert.equal(f.sent[0].message.type, 'factory-probe');
   await f.message({ type: 'timey-chat-request', operation: 'view' });
   assert.equal(f.requests.length, 0);
@@ -108,4 +111,24 @@ test('connected switcher selects listed project chats and reuses a creation requ
   await assert.rejects(bridge('select', { id: 'private' }), /open project conversation/);
   assert.equal((await bridge('create', { clientId: 'new-request' })).id, 'three');
   await assert.rejects(bridge('create', {}), /request ID/);
+});
+
+test('hosted Timey chat uses the app origin unless the project saved another URL', async (t) => {
+  const root = realpathSync(gitFixture(t, 'hosted-chat-').root);
+  mkdirSync(join(root, 'src/lib'), { recursive: true });
+  writeFileSync(join(root, 'src/lib/BeatRecorder.ts'), '');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'tanstack-start-example-basic' }));
+  const original = process.env;
+  t.after(() => {
+    process.env = original;
+  });
+  process.env = { ...original, FACTORY_HOSTED: '1', BETTER_AUTH_URL: origin + '/' };
+  const app = createProjectApp({ root, ownServer() {} });
+  const connect = () => app.action({ action: 'connect' });
+  assert.equal((await connect()).url, origin + '/');
+  process.env.BETTER_AUTH_URL = 'http://localhost:3000';
+  await assert.rejects(connect, /app URL/);
+  const { settings, revision } = app.view();
+  await app.action({ action: 'save', revision, settings: { ...settings, url: 'https://custom.example' } });
+  assert.equal((await connect()).url, 'https://custom.example/');
 });

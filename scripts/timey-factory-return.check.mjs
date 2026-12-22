@@ -121,6 +121,7 @@ async function verifyOrdinary(browser, origin) {
   await openMenu(page);
   assert.deepEqual(await (await response).json(), { url: null });
   assert.equal(await page.getByRole('link', { name: 'Factory', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Connect Project Chat' }).count(), 0);
   await context.close();
 }
 
@@ -150,6 +151,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const reservation = reservePort();
     const port = await listen(reservation);
     await new Promise((resolve) => reservation.close(resolve));
+    process.env.VITE_FACTORY_ORIGIN = '';
     timey = await startTimeyApp(root, { db, port });
     const timeyOrigin = new URL(timey.resolvedUrls.local[0]).origin;
     coverage?.addOrigin(timeyOrigin, 'vite');
@@ -173,6 +175,13 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     await openMenu(observer);
     await factory.waitFor();
     await observedFactory.waitFor();
+    const chat = observer.getByRole('button', { name: 'Connect Project Chat' });
+    await chat.waitFor({ timeout: 5000 });
+    const popup = observer.waitForEvent('popup');
+    await chat.click();
+    const discussion = await popup;
+    await discussion.waitForURL(matchingOrigin + '/?projectTab=discuss&timeySource=' + encodeURIComponent(timeyOrigin));
+    await discussion.close();
     const href = await factory.getAttribute('href');
     assert.equal(new URL(href).origin, matchingOrigin);
     await page.screenshot({ path: join(output, 'timey-factory-link.png') });
@@ -188,6 +197,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
 
     assert.equal(await matching.close(), 0, 'Matching Factory stopped cleanly');
     await observedFactory.waitFor({ state: 'detached' });
+    await chat.waitFor({ state: 'detached', timeout: 6000 });
     const stoppedFactoryLinkCount = await observedFactory.count();
     assert.equal(stoppedFactoryLinkCount, 0);
     await observer.screenshot({ path: join(output, 'timey-matching-factory-stopped.png') });
@@ -207,6 +217,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     await nextDiscovery(observer);
     const unrelatedFactoryLinkCount = await observedFactory.count();
     assert.equal(unrelatedFactoryLinkCount, 0);
+    assert.equal(await chat.count(), 0);
     await observer.screenshot({ path: join(output, 'timey-only-unrelated-factory.png') });
 
     const proof = join(output, 'timey-factory-return.json');

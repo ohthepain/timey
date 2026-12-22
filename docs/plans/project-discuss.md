@@ -335,11 +335,18 @@ extensions; the separate block-skills JSON configuration has been removed.
 
 ## Connect Project Chat to Timey
 
-Set the Factory project’s App URL to the Timey instance you want to review.
-Build Timey with `VITE_FACTORY_ORIGIN` set to that Factory origin, including the
-port for a local Factory. Set `VITE_FACTORY_ENVIRONMENT` and
-`VITE_FACTORY_REVISION` to the deployment label and the revision that produced
-that build. These values are public build metadata.
+Sign in with a [Factory-enabled Timey account](../../AUTH_SETUP.md#factory-link-in-timey).
+Project Chat discovers the same Factory as the account menu at runtime.
+Local discovery verifies the running instance for this checkout, including
+its current port. Refocus Timey after starting Factory. Hosted Timey uses
+the configured HTTPS Factory origin. Hosted Factory defaults to the Timey
+origin from `BETTER_AUTH_URL` when the App settings have not been saved.
+Change the App URL in Factory settings to target another trusted instance.
+
+An explicit `VITE_FACTORY_ORIGIN` still takes precedence for builds pinned
+to a specific integration. Leave it unset for automatic discovery.
+`VITE_FACTORY_ENVIRONMENT` and `VITE_FACTORY_REVISION` are optional public
+build metadata for the deployment label and revision.
 
 In an active Project Chat, choose **Open app with chat**. To use a tab you
 already have open, choose **Connect Project Chat** in Timey, select the chat in

@@ -8,9 +8,8 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
   const setup = document.createElement('details');
   setup.innerHTML = '<summary>Configure web app integration</summary><p></p>';
   setup.querySelector('p').textContent =
-    'In Factory Settings → App, set the App URL to the trusted operator app. For Timey set VITE_FACTORY_ORIGIN=' +
-    location.origin +
-    ', then rebuild. For another web app, load the script generated with node scripts/design-integration.mjs ' +
+    'In Factory Settings → App, set the App URL to the trusted operator app. For Timey, sign in with a Factory-enabled Timey account and check the Factory link in the account menu. ' +
+    'For another web app, load the script generated with node scripts/design-integration.mjs ' +
     location.origin +
     ' APP_ORIGIN staging REVISION factory-chat.js. Use production for production builds.';
   setup.hidden = true;

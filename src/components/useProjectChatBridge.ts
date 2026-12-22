@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export const factoryOrigin = import.meta.env.VITE_FACTORY_ORIGIN as string | undefined;
 export const environment =
   import.meta.env.VITE_FACTORY_ENVIRONMENT || (import.meta.env.DEV ? 'local development' : locationEnvironment());
 function locationEnvironment() {
@@ -11,7 +10,7 @@ function locationEnvironment() {
     ] || 'unknown'
   );
 }
-export function useProjectChatBridge(page: string) {
+export function useProjectChatBridge(page: string, factoryOrigin: string) {
   const [conversation, setConversation] = useState('');
   const [shortcut, setShortcut] = useState('Alt+D');
   const peer = useRef<Window | null>(null);
@@ -26,15 +25,14 @@ export function useProjectChatBridge(page: string) {
   const pending = useRef(new Map<string, { resolve: (value: ChatView) => void; reject: (reason: Error) => void }>());
   const lastSeen = useRef(0);
   const disconnect = useCallback(() => {
-    if (factoryOrigin) peer.current?.postMessage({ type: 'timey-disconnect' }, factoryOrigin);
+    peer.current?.postMessage({ type: 'timey-disconnect' }, factoryOrigin);
     peer.current = null;
     setConversation('');
     for (const waiter of pending.current.values())
       waiter.reject(new Error('Connection interrupted. Check history before sending again.'));
     pending.current.clear();
-  }, []);
+  }, [factoryOrigin]);
   useEffect(() => {
-    if (!factoryOrigin) return;
     const report = () =>
       peer.current?.postMessage({ type: 'timey-source', source: source(), active: document.hasFocus() }, factoryOrigin);
     function answer(id: string, value: ChatView, error: string) {
@@ -46,7 +44,7 @@ export function useProjectChatBridge(page: string) {
     function probe(sender: Window) {
       if (peer.current && peer.current !== sender && !peer.current.closed) return;
       peer.current = sender;
-      sender.postMessage({ type: 'timey-ready', source: source(), active: document.hasFocus() }, factoryOrigin!);
+      sender.postMessage({ type: 'timey-ready', source: source(), active: document.hasFocus() }, factoryOrigin);
     }
     function connected(id: unknown, hotkey: unknown, sourceId: string) {
       tabId.current = sourceId;
@@ -85,11 +83,11 @@ export function useProjectChatBridge(page: string) {
       window.removeEventListener('focus', report);
       clearInterval(check);
     };
-  }, [page, disconnect]);
+  }, [page, disconnect, factoryOrigin]);
   const request = useCallback(
     (operation: string, payload: Record<string, unknown> = {}) =>
       new Promise<ChatView>((resolve, reject) => {
-        if (!factoryOrigin || !peer.current || !conversation) {
+        if (!peer.current || !conversation) {
           reject(new Error('Disconnected'));
           return;
         }
@@ -113,7 +111,7 @@ export function useProjectChatBridge(page: string) {
           factoryOrigin
         );
       }),
-    [conversation]
+    [conversation, factoryOrigin]
   );
   return { conversation, request, disconnect, shortcut, tabId };
 }

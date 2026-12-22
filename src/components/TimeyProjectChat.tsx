@@ -11,13 +11,7 @@ import { useRouterState } from '@tanstack/react-router';
 import { screenPath } from './screenCapture';
 import { useScreenComposer } from './ScreenComposer';
 import { ProjectChatWindow } from './ProjectChatWindow';
-import {
-  environment,
-  factoryOrigin,
-  useProjectChatBridge,
-  type Attachment,
-  type ChatView,
-} from './useProjectChatBridge';
+import { environment, useProjectChatBridge, type Attachment, type ChatView } from './useProjectChatBridge';
 
 type ScreenComposer = ReturnType<typeof useScreenComposer>;
 type Request = ReturnType<typeof useProjectChatBridge>['request'];
@@ -460,16 +454,21 @@ function useDetachedWindow(conversation: string) {
   };
   return { popup, popOut };
 }
-export function TimeyProjectChat({ page }: { page?: string }) {
+export function TimeyProjectChat({ page, origin }: { page?: string; origin?: string }) {
+  const factoryOrigin = import.meta.env.VITE_FACTORY_ORIGIN || origin;
   if (!factoryOrigin) return null;
-  return page ? <ConfiguredChat page={page} /> : <RouterChat />;
+  return page ? (
+    <ConfiguredChat page={page} factoryOrigin={factoryOrigin} />
+  ) : (
+    <RouterChat key={factoryOrigin} factoryOrigin={factoryOrigin} />
+  );
 }
-function RouterChat() {
+function RouterChat({ factoryOrigin }: { factoryOrigin: string }) {
   const page = useRouterState({ select: (state) => screenPath(state.location.pathname) });
-  return <ConfiguredChat page={page} />;
+  return <ConfiguredChat page={page} factoryOrigin={factoryOrigin} />;
 }
-function ConfiguredChat({ page }: { page: string }) {
-  const bridge = useProjectChatBridge(page);
+function ConfiguredChat({ page, factoryOrigin }: { page: string; factoryOrigin: string }) {
+  const bridge = useProjectChatBridge(page, factoryOrigin);
   const detached = useDetachedWindow(bridge.conversation);
   if (!bridge.conversation)
     return (

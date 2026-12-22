@@ -50,7 +50,18 @@ function defaultSettings(root) {
   const manifest = readJson(file);
   if (manifest.name !== 'tanstack-start-example-basic' || !existsSync(join(root, 'src/lib/BeatRecorder.ts')))
     return empty;
+  return timeyAppSettings();
+}
+
+function timeyAppSettings() {
+  if (process.env.FACTORY_HOSTED === '1') return hostedAppSettings();
   return { ...empty, command: 'pnpm run dev', url: 'http://localhost:3000' };
+}
+
+function hostedAppSettings() {
+  const url = URL.parse(process.env.BETTER_AUTH_URL);
+  if (!url || url.protocol !== 'https:') return empty;
+  return hasCredentials(url) ? empty : { ...empty, url: url.origin };
 }
 
 async function matchesResponse(body, expected) {
