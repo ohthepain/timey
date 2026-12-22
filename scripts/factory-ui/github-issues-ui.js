@@ -236,13 +236,13 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     if (destination === location) return;
     location = destination;
     showIssueRoute(folder, repository, requested);
-    const link = $('github-issue-repository');
-    link.hidden = panel.hidden = !repository;
+    panel.hidden = !repository;
     active = repository ? { folder, requested, issues: [], selected: new Set() } : null;
     if (!active) return;
     panel.removeAttribute('aria-busy');
     detail.hidden = draft.hidden = moveForm.hidden = true;
     list.replaceChildren();
+    const link = $('github-issue-repository');
     link.textContent = repository;
     link.href = 'https://github.com/' + repository.split('/').map(encodeURIComponent).join('/');
     void act(readFolder, 'Loading saved issues…');

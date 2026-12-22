@@ -626,8 +626,8 @@ Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists **GitHub Issues** above
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
-repository in the creation dialog. Hover over the folder name to see the
-repository or open the folder to follow the repository link beneath the title.
+repository in the creation dialog. Factory shows that repository beside the
+folder name.
 
 In Discuss, ask to create an issue in a named GitHub folder to publish directly
 to its configured repository. Discuss can look up the folder with `issues_list`.

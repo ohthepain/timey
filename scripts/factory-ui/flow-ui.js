@@ -2066,7 +2066,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       hidden: !expanded,
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}" title="${repo}"${selected}><em class="issue-folder-name">${name}</em><span aria-hidden="true">${window.issueGroupUI.sourceIcon('github')}</span></a>${sidebarScrollToggle(id, folder)}</div>${list}</section>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}</div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
