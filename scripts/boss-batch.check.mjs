@@ -375,6 +375,7 @@ function runMerge(f, world, pr, id, runs, setup) {
   const service = {
     root: f.root,
     githubIssueFolders: setup?.githubIssueFolders,
+    flows: setup?.flows,
     autoRestart: setup?.autoRestart,
     sharedIssues: setup?.sharedIssues,
     guard() {},
@@ -509,6 +510,7 @@ test('Boss Merge rechecks the linked GitHub issue immediately before the merge w
   await assert.rejects(
     runMerge(f, world, pr, 'github-closure-before-merge', [], {
       githubIssue,
+      flows: { githubClaims: { authorizeDelivery: (issue) => assert.deepEqual(issue.github_issue, githubIssue) } },
       githubIssueFolders: {
         client: () => ({
           async get(number) {

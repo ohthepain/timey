@@ -119,7 +119,7 @@ and returning to **Investigate** restores your selection. **Automate me** contai
 the session history and the control to start a conversation.
 
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash, Factory settings gear, developer account button, and theme choices
+immediately after **Automate me**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
 appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.

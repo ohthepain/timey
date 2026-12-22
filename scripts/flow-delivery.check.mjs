@@ -2194,6 +2194,10 @@ test('Publish rechecks the linked GitHub issue before pushing and again before c
   const f = fixture(t);
   const source = { workflow: true, repository: 'test/fixture', number: 42, id: 'github-issue-id' };
   f.ctx.issue.github_issue = source;
+  f.service.flows = {
+    githubClaims: { authorizeDelivery: (issue) => assert.deepEqual(issue.github_issue, source) },
+    close() {},
+  };
   f.ctx.input = { automaticPublication: true };
   let state = 'closed';
   f.service.githubIssueFolders = {

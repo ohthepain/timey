@@ -377,8 +377,15 @@ export async function issueStatusFoldersBrowserChecks({
       await page.locator('#blocked-status-issues .folder-count').textContent(),
       String(initialBlocked.length)
     );
-    const order = await page.locator('#issue-list').evaluate((node) => [...node.children].map((child) => child.id));
-    assert.deepEqual(order.slice(0, 3), ['in-progress-issues', 'blocked-status-issues', 'open-issues']);
+    const order = await page
+      .locator('#issue-list')
+      .evaluate((node) => [...node.children].map((child) => child.id || child.getAttribute('aria-label')));
+    assert.deepEqual(order.slice(0, 4), [
+      'in-progress-issues',
+      'blocked-status-issues',
+      'Issue folder actions',
+      'open-issues',
+    ]);
     assert.equal(await page.locator('#issue-list [data-issue="' + foreignId + '"]').count(), 0);
     const initial = { running: await members('in-progress-issues'), blocked: await members('blocked-status-issues') };
     const indicators = await checkStatusIndicators(page, fixtures, expectIndicator, screenshot);

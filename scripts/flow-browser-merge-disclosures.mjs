@@ -5,12 +5,14 @@ import { fixtureRoute } from './flow-browser-routes.mjs';
 async function copyPromptPassage(page) {
   await page.locator('.system-prompt > summary').click();
   const prompt = page.getByRole('textbox', { name: 'Prompt text' });
+  await page.bringToFront();
   await prompt.focus();
   await prompt.press('ControlOrMeta+Home');
   for (let index = 0; index < 'Select'.length; index++) await prompt.press('Shift+ArrowRight');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  assert.equal(await prompt.evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), 'Select');
   await prompt.press('ControlOrMeta+C');
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Select');
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()) === 'Select');
 }
 
 export async function mergeDisclosuresBrowserChecks({ page, service, project }) {
