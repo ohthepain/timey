@@ -240,6 +240,24 @@ def stop_application(process):
                      "exit": process.returncode})
 
 
+def start_application(env, app_log):
+    app = subprocess.Popen(["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", str(APP_PORT)],
+                           cwd=ROOT, env=env, stdout=app_log, stderr=subprocess.STDOUT, start_new_session=True)
+    COMMANDS.append({"command": ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", str(APP_PORT)],
+                     "log": str(OUT / "application.log"), "pid": app.pid})
+    for attempt in range(90):
+        if app.poll() is not None:
+            raise RuntimeError("Application stopped; inspect application.log")
+        try:
+            if http("GET", "/api/session")[0] == 401:
+                return app
+        except (OSError, TimeoutError):
+            pass
+        time.sleep(1)
+    stop_application(app)
+    raise RuntimeError("Application not ready; inspect application.log")
+
+
 app = None
 mail = None
 started = False
@@ -272,21 +290,11 @@ try:
     env.pop("SMTP_PASSWORD", None)
     (OUT / "browser-target.json").write_text(json.dumps({"base": BASE, "database": ADMIN_URL + "foundation"}))
     app_log = (OUT / "application.log").open("w")
-    app = subprocess.Popen(["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", str(APP_PORT)],
-                           cwd=ROOT, env=env, stdout=app_log, stderr=subprocess.STDOUT, start_new_session=True)
-    COMMANDS.append({"command": ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", str(APP_PORT)],
-                     "log": str(OUT / "application.log"), "pid": app.pid})
-    for attempt in range(90):
-        if app.poll() is not None:
-            raise RuntimeError("Application stopped; inspect application.log")
-        try:
-            if http("GET", "/api/session")[0] == 401:
-                break
-        except (OSError, TimeoutError):
-            pass
-        time.sleep(1)
-    else:
-        raise RuntimeError("Application not ready; inspect application.log")
+    app = start_application(env, app_log)
+    if '--beats' in sys.argv:
+        admin_id, _ = signup("contenta")
+        stop_application(app)
+        app = start_application({**env, "TIMEY_FACTORY_ADMIN_IDS": admin_id}, app_log)
     if FACTORY_ACCOUNT:
         subprocess.run(["node", "scripts/factory-project-account-browser.mjs", "--fixture", str(OUT)]
                        + (["--developer-session"] if DEVELOPER_SESSION else []), cwd=ROOT, check=True)

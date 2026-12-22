@@ -76,7 +76,7 @@ async function closeIssue(registry, input, review) {
 export function remoteIssueTools(service, { flows, close, archive, requireEditable }) {
   const readOnly = { readOnlyHint: true, openWorldHint: false };
   const writes = { readOnlyHint: false, destructiveHint: true };
-  const controls = createProjectDiscussTools(service, { flows, admitMutation: requireEditable });
+  const controls = createProjectDiscussTools(service, { flows, admitMutation: requireEditable, localOnly: true });
   const shared = (name, annotations) => ({
     ...controls.definitions.find((tool) => tool.name === name),
     annotations,

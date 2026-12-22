@@ -247,7 +247,7 @@ if __name__ == '__main__':
         code('switch-clears-editor', '''
           await page.getByPlaceholder('Enter beat name').first().fill('Stale edit draft');
           await page.evaluate(async()=>{const c=(await import('/src/server/auth-runtime/client.ts')).authClient;await c.signOut();await c.signIn.username({username:'contentb',password:'Content-fixture-password-123!'});});
-          await page.getByText('Only the module author can create beats here.',{exact:true}).waitFor();
+          await page.getByPlaceholder('Enter beat name').waitFor({state:'detached'});
           check(await page.getByPlaceholder('Enter beat name').count()===0,'editor cleared');return true;
         ''')
         code('switch-back-clean-editor', '''

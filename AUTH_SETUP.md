@@ -85,6 +85,11 @@ copy the old disposable experiment's history or dependency-probe table into this
 
 Set `TIMEY_FACTORY_ADMIN_IDS` on the Timey server to a comma-separated list of stable Better Auth user IDs. Use the ID from `auth.user` after confirming the account. Remove an ID to revoke the link and restart the server after changing its environment. An empty list hides the link for everyone.
 
+The same ID list controls visibility of Method details and New Beat through the uncached
+`/api/session` response. Only a listed module owner sees New Beat. Changing the practice
+Admin toggle has no effect on either section. All server writes retain their existing
+ownership checks.
+
 Project Chat uses the same discovery endpoint on sign-in and window focus.
 No local Factory port or build-time origin is needed. In a combined Terraform
 deployment, set `timey_factory_admin_ids` to the authorized Timey account IDs.
@@ -279,8 +284,8 @@ rendered create/edit controls, permission errors and account switching.
 Method/module deletion is covered by the separate deletion slice below. Legacy user APIs may
 still need coordinated cutover; server helpers use `requireDomainUser` through `withAuth`.
 Beat creation/copy and existing-beat edits/moves are covered by the separate slices below.
-The browser Admin toggle still grants no trusted method/module authority; trusted
-admin designation and beat exceptions remain unimplemented. Public browsing and
+The browser Admin toggle still grants no trusted method/module authority; admin
+write exceptions remain unimplemented. Public browsing and
 anonymous local practice stay available. Remaining ORM replacement, exact-candidate integration approval,
 combined verification, human UX judgment and acceptance are separate obligations.
 Dependency pins, 44 reported vulnerabilities, build warnings and the migration
@@ -294,7 +299,7 @@ Inspect the printed absolute directory's `beat-assertions.json`, `beat-commands.
 SQL logs, application log and `output/playwright/` browser console/network results.
 Run `--content` and `--practice` separately for the integrated slices' regressions.
 
-Creation inventory: `ModuleViewer` mounts the owner-only, account-keyed new
+Creation inventory: `ModuleViewer` mounts the admin-owner-only, account-keyed new
 `BeatEditor`, which calls `createBeatServerFn`; `/api/beats` PUT without an existing
 ID is the equivalent API entry. `saveBeatServerFn` and PUT with an existing ID
 use the ordinary-author editing boundary described below. `BeatViewer` exposes `CopyBeat` independently of the persisted

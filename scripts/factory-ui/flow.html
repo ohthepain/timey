@@ -285,11 +285,17 @@
       .sidebar-folder-row .issue-source-toggle {
         width: auto;
       }
-      .sidebar-github-repository {
-        max-width: 46%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+      #github-issue-folders .issue-folder-name {
+        overflow-wrap: anywhere;
+      }
+      #folder-workspace-title[data-github-backed] {
+        margin-bottom: 4px;
+      }
+      #github-issue-repository {
+        display: inline-block;
+        margin-bottom: 20px;
+        overflow-wrap: anywhere;
+        font-weight: 600;
       }
       #project-app-status {
         max-width: 22rem;
@@ -1494,7 +1500,10 @@
         </div>
         <section id="folder-workspace" class="folder-workspace" aria-labelledby="folder-workspace-title" hidden>
           <div class="folder-landing-heading">
-            <h1 id="folder-workspace-title"></h1>
+            <div>
+              <h1 id="folder-workspace-title"></h1>
+              <a id="github-issue-repository" target="_blank" rel="noopener noreferrer" hidden></a>
+            </div>
             <div class="folder-landing-actions">
               <button
                 id="folder-discuss-toggle"
@@ -1551,7 +1560,6 @@
               <section id="github-issue-folder" class="folder-details" aria-label="GitHub issues" hidden>
                 <a id="github-issue-back" class="small-button" hidden>Back to folder</a>
                 <div id="github-folder-toolbar" class="folder-controls">
-                  <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
                   <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
                   <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
                 </div>
