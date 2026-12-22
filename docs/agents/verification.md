@@ -367,6 +367,13 @@ the uncovered requirement visible. A verified repair artifact can include
 behavior a partial observation leaves outstanding. A passing fixture run with a
 dirty parent checkout stays in the repair history with that qualification.
 
+Close distinguishes instructions to record browser evidence from requests to
+run browser checks. Explicit delivery checks and historical replays still
+require matching evidence. The dependency queue browser check saves screenshots
+in `.issues/evidence/dependency-queue` when run alone. During focused replay it
+writes them to `TIMEY_FOCUSED_TEST_OUTPUT` with a ZIP archive and the tested
+revision, tree and file digests in `focused-browser-results.json`.
+
 Merge retains a timing record with the candidate and target revisions, CI run
 and attempt IDs, and repair attempt and turn IDs. It measures target refreshes,
 observed CI queues and execution, failure evidence collection, repairs, and

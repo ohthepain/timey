@@ -64,22 +64,26 @@ async function applyItem(discuss, item, description, dependencies, reviewed) {
       type: 'feature',
     });
     if (!result.issue?.id) throw Error('The original capture has no confirmed issue. Reconcile its saved receipt.');
-    return result.issue.id;
+    return { status: 'completed', issueId: result.issue.id };
   }
   await discuss.service.projectStores?.refresh({ issueIds: [item.existingIssueId] });
   const issue = flows.selected(item.existingIssueId);
   return updateReviewedIssue(discuss.service.root, issue, item, description, dependencies, reviewed);
 }
 
-function requireReviewedRevision(issue, reviewed) {
-  if (issue.closed || digest(issue.content) !== reviewed?.revision)
-    throw Error('The reviewed issue changed. Review its current report before updating.');
+function reportConflict(issue, item, reviewed = {}) {
+  if (issue.closed) throw Error('The reviewed issue is closed.');
+  const revision = digest(issue.content);
+  if (revision !== reviewed.revision || item.status === 'conflict') {
+    return { revision, content: issue.content };
+  }
 }
 
 async function updateReviewedIssue(root, issue, item, description, dependencies, reviewed) {
   const addition = '\n\n## Reviewed design update\n\n' + description + '\n\nDesign handoff request: ' + item.requestId;
   if (!issue.content.includes('Design handoff request: ' + item.requestId)) {
-    requireReviewedRevision(issue, reviewed);
+    const conflict = reportConflict(issue, item, reviewed);
+    if (conflict) return { status: 'conflict', conflict };
     const original = dependencies.length
       ? issue.content.replace(
           /^## Blocked by[ \t]*$/m,
@@ -90,7 +94,7 @@ async function updateReviewedIssue(root, issue, item, description, dependencies,
       operationId: 'design-' + item.requestId,
     });
   }
-  return issue.id;
+  return { status: 'completed', issueId: issue.id };
 }
 
 function journal(discuss, id, proposalId) {
@@ -115,16 +119,16 @@ function journal(discuss, id, proposalId) {
 async function submitItem(discuss, journal, item, approval, evidence) {
   const dependencies = item.dependencies.map((key) => journal.read().items.find((other) => other.id === key).issueId);
   const description = wording(item, approval, evidence, dependencies);
-  journal.itemChange(item.id, { status: 'uncertain', dependencyIssues: dependencies });
+  journal.itemChange(item.id, { status: 'uncertain', conflict: undefined, dependencyIssues: dependencies });
   try {
-    const issueId = await applyItem(
+    const result = await applyItem(
       discuss,
       item,
       description,
       dependencies,
       journal.read().relatedIssues?.find((issue) => issue.id === item.existingIssueId)
     );
-    journal.itemChange(item.id, { status: 'completed', issueId, error: null });
+    journal.itemChange(item.id, { ...result, error: null });
   } catch (error) {
     journal.itemChange(item.id, { error: error.message });
   }

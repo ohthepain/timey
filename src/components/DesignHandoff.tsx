@@ -21,6 +21,7 @@ type Item = {
   status?: string;
   issueId?: string;
   dependencyIssues?: string[];
+  conflict?: { revision: string; content: string };
   error?: string;
 };
 type RelatedIssue = { id: string; title: string; excerpt?: string };
@@ -280,8 +281,30 @@ function ReceiptList({ proposal, run }: { proposal: Proposal; run: Command }) {
             ))}
         </section>
       ))}
+      {proposal.items.map(
+        ({ id, title, existingIssueId, criteria, conflict }) =>
+          conflict && (
+            <section key={id} aria-label="Review changed issue">
+              <h5>{existingIssueId} changed</h5>
+              <p>Review the current report before adding {title}.</p>
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '16rem', overflow: 'auto' }}>
+                {conflict.content}
+              </pre>
+              <p>{criteria}</p>
+              <button
+                onClick={() =>
+                  void run('confirm-update', { ...payload, itemId: id, reportRevision: conflict.revision })
+                }
+              >
+                Confirm update to {existingIssueId}
+              </button>
+            </section>
+          )
+      )}
       {proposal.status !== 'completed' && proposal.status !== 'cancelled' && (
-        <button onClick={() => void run('confirm-proposal', payload)}>Resume handoff</button>
+        <button onClick={() => void run('confirm-proposal', payload)}>
+          {proposal.items.some((item) => item.conflict) ? 'Refresh reports and resume handoff' : 'Resume handoff'}
+        </button>
       )}
     </>
   );

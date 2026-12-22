@@ -591,7 +591,8 @@ function focusedCheck(root, candidate, replays, repair, command, work) {
 }
 
 function existingCommandProof(check, work) {
-  if (check.status !== 'missing' || isFocusedBrowserReplay(check.replay)) return check;
+  const { replay = check } = check;
+  if (check.status !== 'missing' || isFocusedBrowserReplay(replay)) return check;
   return passingCommandWork(check.command, work) ?? check;
 }
 

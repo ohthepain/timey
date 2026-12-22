@@ -1,4 +1,5 @@
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
+import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -2602,4 +2603,56 @@ test('closure uses the selected flow type when derived Request fields were inval
   f.ctx.details = { type: undefined };
   const result = await flowClosureArtifact(f.service, f.ctx, f.workspace, f.folder, f.options);
   assert.equal(result.revision, f.input.revision);
+});
+
+const browserReport =
+  'Record the tested revision, environment, automated results, sanitized browser evidence and remaining limitations.';
+
+test('browser evidence reporting preserves hosted gaps and missing Work documentation', (t) => {
+  const { root } = gitFixture(t, 'screen-proof-');
+  const candidate = { commit: 'screen', tree: 'masked' };
+  const focusedTests = ['screen-selection', 'connected-project-chat'].map((name) => [
+    'node',
+    '--test',
+    'scripts/' + name + '.check.mjs',
+  ]);
+  const hostedProof = [{ check: 'Hosted capture' }, { check: 'Hosted retrieval' }];
+  retainBossCloseFile({ folder: root }, 'report.txt', browserReport);
+  const path = join(root, 'proof.zip');
+  assert.equal(spawnSync('zip', ['-q', path, 'report.txt'], { cwd: root }).status, 0);
+  const file = { path, sha256: digest(readFileSync(path)) };
+  const attempts = [{ head: candidate.commit, tree: candidate.tree, focusedTests, file }];
+  const proof = () =>
+    deliveryFeatureProof(root, { candidate, workProof: { requested: browserReport, attempts, hostedProof } });
+  assert.deepEqual(proof().outstandingBrowser, []);
+  assert.deepEqual(proof().outstandingHosted, hostedProof);
+  assert.equal(proof().current.status, 'passed');
+  assert.equal(proof().retainedWork[0].file.sha256, file.sha256);
+  unlinkSync(path);
+  assert.deepEqual(proof().retainedWork, []);
+  assert.equal(proof().current.status, 'outstanding');
+  assert.deepEqual(proof().outstandingBrowser, []);
+});
+
+test('browser evidence reporting keeps restart, explicit delivery and historical replay requirements', (t) => {
+  const { root } = gitFixture(t, 'resume-proof-');
+  const restart = 'Verify browser restart and resume.';
+  const rerun = 'Rerun the browser check after merge.';
+  const historical = 'Verify the historical replay.';
+  const candidate = { commit: 'resume', tree: 'design' };
+  const workProof = {
+    requested: [restart, browserReport, rerun, historical].join(' '),
+    attempts: [{ focusedTests: [['node', '--test', 'scripts/connected-design-resume.check.mjs']] }],
+  };
+  const gaps = (browser) =>
+    deliveryFeatureProof(root, { candidate, workProof, browser }).outstandingBrowser.map((row) => row.check);
+  assert.deepEqual(gaps(), [historical, restart, rerun]);
+  const results = retainBossCloseFile({ folder: root }, 'results.json', {
+    candidate,
+    results: [{ name: rerun, passed: true }],
+  });
+  const log = retainBossCloseFile({ folder: root }, 'browser.log', 'passed');
+  const replay = { candidate, results, log, exit: 0 };
+  assert.deepEqual(gaps({ ...replay, candidate: { commit: 'old', tree: 'stale' } }), [historical, restart, rerun]);
+  assert.deepEqual(gaps(replay), [historical, restart]);
 });

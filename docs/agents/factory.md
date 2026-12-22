@@ -235,7 +235,9 @@ Record what you observed on the authorized commit and tree and attach the
 supporting logs. The attachment is an operator attestation. Group verification
 shows the current status, and the delivery receipt records the status at Merge.
 When a single-run master closes as Fixed, the child's closure record keeps the
-check and its status. For a sequential or Stacked Master, select **Close with
+check and its status. Retro exports the original child rows from that Close
+attempt in `groupClosure.json`. Those rows do not affect the master decision.
+For a sequential or Stacked Master, select **Close with
 outstanding child proof** to close with a declared check unresolved. The Close
 snapshot retains the check and the decision.
 

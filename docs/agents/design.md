@@ -36,7 +36,11 @@ criteria and dependencies, and select any existing issue to update. Save edits
 before confirming. Cancellation leaves the issue queue untouched. Confirmation
 retains the approval in the configured artifact store and creates the selected
 issues idle. If storage or a write fails, reopen the same proposal and choose
-**Resume handoff** to reconcile the saved request identifiers.
+**Resume handoff** to reconcile the saved request identifiers. If an existing issue changed,
+review its current report and the proposed addition. **Refresh reports and
+resume handoff** checks again without approving a conflict. **Confirm update**
+applies the addition only to the revision you reviewed. Completed items stay
+linked and confirmed proposals cannot be replaced or cancelled.
 
 An authorized worker in the project checkout can retrieve the evidence named in
 an issue with `node scripts/design-handoff.mjs <issue-report.md> <approved-version-id>`.

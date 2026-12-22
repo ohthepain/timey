@@ -915,10 +915,9 @@ export class ProjectDiscuss {
             history.archivedBy = designActor();
           }),
       ],
-      ...['approve', 'prepare', 'save-proposal', 'cancel-proposal', 'confirm-proposal'].map((command) => [
-        command,
-        () => designApprovalAction(this, session, input, designActor()),
-      ]),
+      ...['approve', 'prepare', 'save-proposal', 'cancel-proposal', 'confirm-proposal', 'confirm-update'].map(
+        (command) => [command, () => designApprovalAction(this, session, input, designActor())]
+      ),
       ...['share', 'revoke'].map((command) => [command, () => this.shares.action(session, input, designActor())]),
       ...['save-guidelines', 'approve-preference'].map((command) => [
         command,

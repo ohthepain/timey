@@ -220,7 +220,8 @@ function namedBrowserFile({ path, issueId } = {}, name, sha256) {
 }
 
 export function isFocusedBrowserReplay({ focusedBrowser, command: [tool, mode, ...args] = [] } = {}) {
-  return focusedBrowser || (tool === 'node' && mode === '--test' && args.includes('scripts/fixer-browser.check.mjs'));
+  const browserTests = ['scripts/fixer-browser.check.mjs', 'scripts/flow-dependency-browser.check.mjs'];
+  return focusedBrowser || (tool === 'node' && mode === '--test' && browserTests.some((path) => args.includes(path)));
 }
 
 function focusedArchiveStatus(read, data, files) {

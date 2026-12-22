@@ -433,6 +433,10 @@ values, URL parameters and dynamic path values. Mark private regions with
 `data-factory-sensitive`. The chat window itself is excluded. Turn off
 **Screen awareness** to clear references and send text without a capture.
 In a detached chat following another tab, use that tab’s composer for capture.
+If a pinned tab leaves Timey, the detached
+composer stays unavailable until the tab returns, you pin a connected page or
+you choose **Unpin tab** to follow the most recently active connected tab.
+Your draft stays with the conversation.
 
 ## Connect another web app
 
