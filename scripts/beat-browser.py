@@ -131,7 +131,11 @@ try:
         rejected(label,[['createBeatServerFn',create],['copyBeatServerFn',copies]],status,session)
         api(label+'-api','PUT',api_input,status,session)
     denied('missing-session',401)
-    a=signup('a'); b=signup('b')
+    a=evaluate('signin-admin', '''
+      const r=await fetch('/api/auth/sign-in/username',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'contenta',password:'Disposable-fixture-password-123!'})});
+      if(!r.ok)throw new Error('admin sign in failed'); return (await r.json()).user.id;
+    ''')
+    b=signup('b')
     # B initially has no owned destination; use the existing method/module controls to recover.
     ma=sf('method-a','createMethodServerFn',{'title':'Beat fixture A'})
     mod=sf('module-a','createModuleServerFn',{'title':'Module A','methodId':ma['id']})
@@ -205,7 +209,7 @@ try:
         assert exit_code==0
         sql('restore-'+label,f'''UPDATE domain."Module" SET "authorId"='{a}' WHERE id='{mod['id']}';''')
     assert state('after-concurrency')==before
-    # Rendered owner creation and destination selection, independent of persisted Admin flag.
+    # Rendered owner creation and destination selection, with the configured admin ID.
     code('rendered-owner-create', '''
       await page.goto(base+'/module/MODULE');
       const section=page.getByRole('region',{name:'New beat'});await section.waitFor();
@@ -230,7 +234,7 @@ try:
       await page.getByRole('button',{name:'Copy',exact:true}).first().click();
       await page.getByLabel('Destination module').selectOption(DESTINATION);
       await page.evaluate(async()=>{const c=(await import('/src/server/auth-runtime/client.ts')).authClient;await c.signOut();await c.signIn.username({username:'contentb',password:'Content-fixture-password-123!'});});
-      await page.getByText('Only the module author can create beats here.',{exact:true}).waitFor();
+      await page.getByRole('region',{name:'New beat'}).waitFor({state:'detached'});
       check(await page.getByLabel('Destination module').count()===0,'old destination cleared');
       await page.getByRole('button',{name:'Copy',exact:true}).first().click();
       const select=page.getByLabel('Destination module');await select.waitFor();
@@ -238,7 +242,7 @@ try:
       check(await select.locator('option[value="'+DESTINATION+'"]').count()===0,'old destination unavailable');return true;
     '''.replace('MODULE',mod['id']).replace('DESTINATION',json.dumps(mod['id'])))
     code('switch-back-clears-draft', '''
-      await page.evaluate(async()=>{const c=(await import('/src/server/auth-runtime/client.ts')).authClient;await c.signOut();await c.signIn.username({username:'contenta',password:'Content-fixture-password-123!'});});
+      await page.evaluate(async()=>{const c=(await import('/src/server/auth-runtime/client.ts')).authClient;await c.signOut();await c.signIn.username({username:'contenta',password:'Disposable-fixture-password-123!'});});
       const name=page.getByRole('region',{name:'New beat'}).getByPlaceholder('Enter beat name');await name.waitFor();
       check(await name.inputValue()==='New Beat','old draft removed');return true;
     ''')
@@ -265,7 +269,7 @@ try:
     code('public-local-practice', '''
       await page.goto(base+'/module/MODULE');
       await page.getByText('Source 7',{exact:true}).waitFor();
-      await page.getByRole('link',{name:'Sign in to create beats',exact:true}).waitFor();
+      check(await page.getByText(/Sign in to create beats|Only the module author can create beats here/).count()===0,'creation hints hidden');
       await page.getByRole('link',{name:'Sign in to copy',exact:true}).first().waitFor();
       await page.locator('svg').first().locator('..').click();
       await page.getByRole('button',{name:'Play',exact:true}).click();

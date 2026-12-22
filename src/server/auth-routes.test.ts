@@ -24,6 +24,22 @@ describe('auth HTTP response boundaries', () => {
     expect(response.headers.getSetCookie()).toHaveLength(2);
   });
 
+  it('recognizes only configured admin IDs from the authenticated session', async () => {
+    vi.stubEnv('TIMEY_FACTORY_ADMIN_IDS', 'first, trusted ');
+    try {
+      const handlers = sessionRoute.options.server!.handlers as unknown as {
+        GET: (ctx: { request: Request }) => Promise<Response>;
+      };
+      for (const userId of ['trusted', 'trust']) {
+        vi.mocked(requireDomainUser).mockResolvedValue({ userId });
+        const response = await handlers.GET({ request });
+        expect(await response.json()).toEqual(userId === 'trusted' ? { userId, isAdmin: true } : { userId });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('returns only the provisioned ID with private caching', async () => {
     vi.mocked(requireDomainUser).mockResolvedValue({ userId: 'trusted' });
     const sessionHandlers = sessionRoute.options.server!.handlers as unknown as {

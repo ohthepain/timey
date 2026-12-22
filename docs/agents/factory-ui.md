@@ -626,14 +626,22 @@ Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
 A GitHub icon precedes each GitHub folder name. Choose **New folder** or
 **New GitHub folder** above the list to create a folder and its `folder.md`.
-For GitHub folders, confirm the
-repository in the creation dialog. Factory shows that repository beside the
-folder name. Use **＋** beside a GitHub folder to draft a new issue for its repository.
+For GitHub folders, confirm the repository in the creation dialog. Factory
+shows that repository beside the folder name. Use **＋** beside a GitHub
+folder to draft a new issue for its repository.
+
 Open the folder to see **Open issues** by default. Choose **Closed issues** under
 **Show** to switch lists. **Select all** applies to the visible list and switching
 lists clears the selection. Start and master creation use the selected open
 issues’ Factory workflows. Choose a Factory folder for the master. **Delete
 selected** reviews deletion of Factory workflows only and keeps the GitHub issues.
+
+In Discuss, ask to create an issue in a named GitHub folder to publish directly
+to its configured repository. Discuss can look up the folder with `issues_list`.
+It sends a title and Markdown description in one request and returns a link
+with the GitHub issue number. If publication fails, Discuss reports the error
+without creating a local copy. An ordinary Inbox request stays local.
+
 Expand a GitHub folder to see its saved issues. Each row
 starts with a status indicator, like a Factory issue, and shows the GitHub
 logo after the title. Select an issue to open the full Factory issue

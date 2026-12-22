@@ -1,3 +1,4 @@
+import { isConfiguredAdmin } from '~/server/admin';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFileRoute } from '@tanstack/react-router';
@@ -28,12 +29,11 @@ async function reachableFactoryUrl(): Promise<string | null> {
 }
 
 async function factoryDestination(request: Request) {
-  const configured = process.env.TIMEY_FACTORY_ADMIN_IDS;
-  if (!configured) return null;
+  if (!process.env.TIMEY_FACTORY_ADMIN_IDS) return null;
   const auth = await getAuth();
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return null;
-  if (!configured.split(',').some((id) => id.trim() === session.user.id)) return null;
+  if (!isConfiguredAdmin(session.user.id)) return null;
   return factoryOrigin(new URL(request.url).hostname);
 }
 

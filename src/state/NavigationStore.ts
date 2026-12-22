@@ -4,6 +4,7 @@ import { Performance } from '~/types/Performance';
 
 interface NavigationState {
   practiceUserId: string | null;
+  isAdmin: boolean;
   practiceGeneration: number;
   currentBeat: Beat | null;
   currentPerformance: Performance | null;
@@ -23,6 +24,7 @@ interface NavigationState {
 
 export const useNavigationStore = create<NavigationState>((set) => ({
   practiceUserId: null,
+  isAdmin: false,
   practiceGeneration: 0,
   currentBeat: null,
   currentPerformance: null,

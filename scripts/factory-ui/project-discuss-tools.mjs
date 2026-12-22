@@ -2,6 +2,8 @@ import { nightPlanToolDefinitions } from './night-run-planner.mjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { digest, requireThat } from './common.mjs';
+import { GitHubIssueFolders } from './github-issues.mjs';
+import { requireIssueFolder } from './issue-folder-settings.mjs';
 import { readQueue } from './data.mjs';
 import { listIssueStorage, moveIssueStorage, readIssueStorageReport } from './issue-storage-actions.mjs';
 import { issueTypes } from './flow-definitions.mjs';
@@ -28,6 +30,67 @@ const id = z
   .string()
   .regex(/^[\w-]+$/)
   .max(200);
+function githubDestination(root, name, localOnly) {
+  if (!name || localOnly) return;
+  const folder = requireIssueFolder(root, name);
+  if (Object.hasOwn(folder, 'githubRepository')) return folder;
+}
+
+function issueCreationTool(service, options, flows) {
+  const prepare = (input) => options.prepareIssueCreation?.(input) ?? input;
+  return {
+    description:
+      'Create an idle issue from a user-requested description. Start with a concise title on its own line and follow with structured Markdown. Preserve all requested behaviors, observable checks, diagnostic questions and constraints, including decisions or operations the person reserved. Pass the type when the person explicitly supplies it. With an omitted type, use the requested outcome and let Request refine the route. An implementation question can stay with a well-defined Bug or Feature. Offer Investigation if an unanswered question changes the scope or proof. Starting Work authorizes in-scope implementation. Set needsApproval only when explicitly requested. Use the named folder when specified. Storage defaults to the destination folder’s inherited profile. Pass a profile ID only for a requested override. Creation does not start work. Reuse the same UUID requestId when retrying local creation.' +
+      (options.localOnly
+        ? ' Only local issue creation is available.'
+        : ' Check issues_list for the exact folder name. Publish to GitHub only when the user explicitly requests creation in that named GitHub-backed folder. No second confirmation is needed. Return the linked issue number. Report errors without retrying or falling back to local storage.'),
+    schema: z
+      .object({
+        description: text.min(1),
+        requestId: id.optional(),
+        folder: text.optional(),
+        storageProfile: z.string().min(1).max(100).optional(),
+        type: text.optional(),
+        needsApproval: z.boolean().optional(),
+      })
+      .strict(),
+    path: '/api/flow-action',
+    run: async (input) => {
+      const prepared = prepare(input);
+      const destination = githubDestination(service.root, prepared.folder, options.localOnly);
+      if (destination) return publishIssue(service, flows, destination, prepared.description);
+      const capture = capturedIssue(prepared, options.reportContext?.());
+      capture.storageProfile = prepared.storageProfile ?? inheritedIssueCaptureProfile(service);
+      return issueCreationReceipt(await flows().capture(capture), options.issueCreated);
+    },
+  };
+}
+
+async function publishIssue(service, flows, folder, description) {
+  const [heading, ...lines] = description.trim().split('\n');
+  const title = heading
+    .replace(/^#+\s*/, '')
+    .trim()
+    .slice(0, 160);
+  const body = lines.join('\n').trim() || description.trim();
+  const publisher = (service.githubIssueFolders ??= new GitHubIssueFolders(service, { flows }));
+  const {
+    created: { number, url },
+  } = await publisher.action({
+    action: 'create',
+    folder: folder.name,
+    fields: { title, body },
+  });
+  return {
+    action: 'created',
+    status: 'accepted',
+    repository: folder.githubRepository,
+    number,
+    url,
+    link: `[#${number}](${url})`,
+  };
+}
+
 function capturedIssue(input, report) {
   const requestId = input.requestId || randomUUID();
   if (!report) return { ...input, requestId };
@@ -143,7 +206,6 @@ function nightPlanTools(run) {
 export function createProjectDiscussTools(service, options = {}) {
   const home = () => options.home?.() || service.projectHome;
   const flows = () => options.flows?.() || service.flows;
-  const { reportContext = () => undefined } = options;
   const registry = {
     ...nightPlanTools(options.nightPlan),
     ...(options.annotationActor && {
@@ -179,7 +241,7 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issues_list: {
       description:
-        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. No issue transcripts or ongoing progress are imported.',
+        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. The open list includes folder names and githubRepository for GitHub-backed folders. No issue transcripts or ongoing progress are imported.',
       schema: z
         .object({ location: z.enum(['open', 'closed', 'archive']).default('open'), issueId: id.optional() })
         .strict(),
@@ -226,27 +288,7 @@ export function createProjectDiscussTools(service, options = {}) {
         run: (input) => discussIssueDecision(service, flows(), options, input),
       },
     }),
-    issue_create: {
-      description:
-        'Create an idle issue from a user-requested description. Preserve all requested behaviors, observable checks, diagnostic questions and constraints, including decisions or operations the person reserved. Pass the type when the person explicitly supplies it. With an omitted type, use the requested outcome and let Request refine the route. An implementation question can stay with a well-defined Bug or Feature. Offer Investigation if an unanswered question changes the scope or proof. Starting Work authorizes in-scope implementation. Set needsApproval only when explicitly requested. Use the named folder when specified. Storage defaults to the destination folder’s inherited profile. Pass a profile ID only for a requested override. Creation does not start work. Reuse the same UUID requestId when retrying.',
-      schema: z
-        .object({
-          description: text.min(1),
-          requestId: id.optional(),
-          folder: text.optional(),
-          storageProfile: z.string().min(1).max(100).optional(),
-          type: text.optional(),
-          needsApproval: z.boolean().optional(),
-        })
-        .strict(),
-      path: '/api/flow-action',
-      run: async (input) => {
-        const prepared = options.prepareIssueCreation?.(input) ?? input;
-        const capture = capturedIssue(prepared, reportContext());
-        capture.storageProfile = prepared.storageProfile ?? inheritedIssueCaptureProfile(service);
-        return issueCreationReceipt(await flows().capture(capture), options.issueCreated);
-      },
-    },
+    issue_create: issueCreationTool(service, options, flows),
     issue_folder_create: {
       description:
         'Create a top-level Factory issue folder when the person explicitly asks for one. Pass its name without a path. The folder inherits project settings and is available for issue assignment immediately. Report the returned folder name.',
@@ -442,7 +484,11 @@ function issueControlSnapshot(issue, flow, { records, warning }, closureReasons)
 
 async function openIssueList(service, issueId, flows) {
   const { issues, issueFolders, closureReasons } = readQueue(service.root, { issueId });
-  const folders = issueFolders.map(({ id, name }) => ({ id, name }));
+  const folders = issueFolders.map(({ id, name, githubRepository }) => ({
+    id,
+    name,
+    ...(githubRepository !== undefined && { githubRepository }),
+  }));
   if (!issueId || !issues.length) return { folders, issues: issues.map(listedIssue) };
   const annotations = await issueAnnotations(service).view(issues.map(({ id }) => id));
   return {
