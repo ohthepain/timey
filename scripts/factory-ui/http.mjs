@@ -1081,6 +1081,10 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
+  if (name === 'flow.html') {
+    const policy = response.getHeader('Content-Security-Policy');
+    response.setHeader('Content-Security-Policy', `${policy}; img-src 'self' data:`);
+  }
   const html = pageHtml(service, name, url.searchParams).replace(
     'data-factory-instance=""',
     `data-factory-instance="${response.getHeader('X-Factory-Instance')}"`

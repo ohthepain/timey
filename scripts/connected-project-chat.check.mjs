@@ -392,6 +392,11 @@ test('Factory header opens persistent floating chat with screen selection and bo
   await toggle.click();
   const panel = page.getByLabel('Factory Project Chat');
   await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
+  const thumbnail = panel.getByRole('img', { name: 'Current screen' });
+  await thumbnail.evaluate((image) => image.decode());
+  await panel.getByRole('button', { name: 'Preview screen' }).click();
+  await page.getByRole('dialog', { name: 'Screen selection' }).getByRole('button', { name: 'Back to page' }).waitFor();
+  await page.keyboard.press('Escape');
   await panel.getByLabel('Select components').click();
   await page.getByRole('dialog', { name: 'Screen selection' }).waitFor();
   await page.keyboard.press('Escape');

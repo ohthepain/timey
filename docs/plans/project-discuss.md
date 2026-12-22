@@ -418,6 +418,9 @@ replies and choose **↓ Latest** to catch up. The composer stays available.
 Ask questions, request a prototype and review a delivery in one conversation.
 Use the prototype controls to compare versions and explicitly approve a handoff.
 
+Click the thumbnail beside **Screen awareness** in the floating Factory chat
+to inspect the current screen preview. Factory displays the PNG locally.
+
 Choose **Select** or press **Alt+S**. The window steps aside and the app
 remains visible under the selection outlines. Click a component or drag over
 several. Shift-click to adjust the group. **Preview sharing** shows the
