@@ -4,6 +4,13 @@
   display: grid;
   gap: 20px;
 }
+
+.closure-review-controls input {
+  min-height: 40px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
 .closure-review-feedback:empty {
   display: none;
 }
@@ -28,6 +35,10 @@
   background: light-dark(#f9f9f9, #1c1d1d);
   overflow-wrap: anywhere;
 }
+[data-closure-parent] {
+  margin-inline-start: clamp(16px, 5vw, 40px);
+  border-inline-start: 3px solid var(--green);
+}
 [data-closure-entry] h3 {
   margin-bottom: 5px;
   font-size: 17px;
@@ -43,13 +54,17 @@
   margin: 0;
   padding-inline-start: 1.4em;
 }
+.closure-review-controls,
 [data-closure-heading],
 [data-closure-actions] {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 20px;
+}
+[data-closure-heading],
+[data-closure-actions] {
+  justify-content: space-between;
 }
 [data-closure-status] {
   color: var(--yellow);

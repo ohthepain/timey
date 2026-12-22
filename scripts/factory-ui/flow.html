@@ -1776,6 +1776,14 @@
                 </div>
                 <div id="home-review-retros-error" class="home-error" role="alert"></div>
               </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">✓</span>
+                <h2>Review</h2>
+                <p>Review yesterday’s closed issues, choose an earlier day, or see today’s closures so far.</p>
+                <div class="home-controls">
+                  <a class="primary-button" href="/?projectTab=review">Daily closure review</a>
+                </div>
+              </article>
             </div>
             <section class="home-activity" aria-label="Project activity">
               <div class="home-section-title">
@@ -1879,6 +1887,10 @@
               <h1>Daily closure review</h1>
               <p>Dates and times are shown in UTC.</p>
             </header>
+            <div class="closure-review-controls">
+              <label>Closure date <input type="date" required id="closure-review-date" /></label>
+              <button type="button" class="small-button" id="closure-review-today">Today</button>
+            </div>
             <p id="closure-review-status" class="closure-review-feedback muted" role="status">Loading closures…</p>
             <p id="closure-review-error" class="home-error" role="alert"></p>
             <div id="closure-review-days" class="closure-review-days"></div>

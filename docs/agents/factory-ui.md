@@ -1572,8 +1572,12 @@ numbers and titles when opened. A PR with an empty association shows
 
 ## Daily closure review
 
-Open the project's **Review** tab to see filed issue closures grouped by UTC
-date. Newer days and newer closures appear first. Each closure has its own
+On Project home, choose **Daily closure review** beside **Investigate**, or
+open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
+past date or choose **Today** for a partial review. Only closures from the
+selected UTC day appear, newest first. Empty days stay empty.
+Sub-issues closed by a master appear indented directly below its matching
+closure. A sub-issue stays visible on its own if that report is unavailable. Each closure has its own
 report and **Mark reviewed** control, even when the same issue closes twice.
 
 The report uses saved passing observations, verified checklist criteria and
