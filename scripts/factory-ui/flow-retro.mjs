@@ -116,6 +116,8 @@ async function retroHistory(service, { issue, flow, signal }) {
     closeDelivery,
     threads: threads.toSorted((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)),
     groupClosure: closureSnapshot(service.root, issue, flow),
+    childProof: attempts.find(({ kind, closureId }) => kind === 'close' && closureId === flow.closing?.id)?.result
+      ?.childProof,
     coverage:
       'The report and histories available to this runner are included. Other runners may have local records this runner cannot see.',
   };
@@ -155,13 +157,16 @@ function withIndexedRepairTurns(attempts, mergeAttempts, indexes) {
   });
 }
 
-function retroEvidence(root, { issueId, mergeAttempts, mergeRepairs, histories, closeDelivery, ...history }) {
+function retroEvidence(
+  root,
+  { issueId, mergeAttempts, mergeRepairs, histories, closeDelivery, childProof, ...history }
+) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const fixtures = deliveryRepairFixtures(root, mergeAttempts, mergeRepairs);
   const delivery = exportCloseDelivery(root, directory, closeDelivery, history.groupClosure, fixtures);
   const safe = redactValue({
     ...history,
-    groupClosure: retroGroupClosure(history.groupClosure, delivery),
+    groupClosure: retroGroupClosure(history.groupClosure, delivery, childProof),
     repairs: exportRepairEvidence(root, directory, repairEvidenceSources(issueId, history.attempts, histories)),
     mergeRepairs: mergeRepairs.map((entry, index) =>
       exportMergeRepair(
@@ -216,9 +221,9 @@ function retroEvidence(root, { issueId, mergeAttempts, mergeRepairs, histories, 
   return { index, reference: writeDiscussionEvidence(directory, 'index.json', JSON.stringify(index, null, 2)) };
 }
 
-function retroGroupClosure(group, { proofRevisions }) {
-  if (group && proofRevisions) return { ...group, proofRevisions };
-  return group;
+function retroGroupClosure(group, { proofRevisions }, childProof) {
+  if (!group) return group;
+  return { ...group, ...(proofRevisions && { proofRevisions }), ...(childProof && { children: childProof }) };
 }
 
 function repairLinks(repairs = []) {

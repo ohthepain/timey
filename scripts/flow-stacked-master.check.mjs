@@ -568,7 +568,11 @@ test('Night Run repairs a stacked CI failure and verifies the repaired commit be
   for (const id of children) {
     assert.equal(proof.get(id)?.status, 'passed');
     const { base, revision } = report.children.find((child) => child.id === id).integration;
-    assert.deepEqual(issueContribution(f.flows, f.flows.selected(id)), { base, revision });
+    assert.deepEqual(issueContribution(f.flows, f.flows.selected(id)), {
+      base,
+      revision,
+      deliveryRevision: merge.result.revision,
+    });
   }
 });
 

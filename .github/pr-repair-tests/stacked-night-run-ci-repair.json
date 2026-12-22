@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it$",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": ["Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "50960977976",
+    "jobId": "157324301527",
+    "checkout": "0b8dd7ba25014e05cea968368d509c3ff22dff78",
+    "tree": "d31c1e7507101caf31149561ad14b000cee065ab"
+  }
+}

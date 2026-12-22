@@ -511,7 +511,7 @@ function ConnectedChat({
           {source.label} · {environment} · {revision}
         </header>
         <button onClick={source.toggle}>{source.pinLabel}</button>
-        {source.available && (
+        {source.available ? (
           <Composer
             key={conversation}
             page={source.page}
@@ -521,6 +521,12 @@ function ConnectedChat({
             conversation={conversation}
             expanded
           />
+        ) : (
+          source.connected.map((tab) => (
+            <button key={tab.id} onClick={() => source.pin(tab.id)}>
+              Pin {tab.page}
+            </button>
+          ))
         )}
       </>,
       popup.document.body

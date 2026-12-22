@@ -1,3 +1,4 @@
+import { runRetro } from './factory-ui/flow-retro.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
@@ -403,17 +404,25 @@ test('a single-run master closes without accepting its child’s outstanding liv
   const childId = '20261025-live';
   const check = 'Observe protected Retry on a disposable PR.';
   const report = join(root, '.issues', id + '.md');
+  const passed = '20261025-passed';
+  const missing = '20261025-missing';
+  const children = [
+    { id: childId, title: 'Child issue', requestedProof: check },
+    { id: passed, title: 'Passed', requestedProof: 'Verify the result.' },
+    { id: missing, title: 'Missing', requestedProof: 'Check pending behavior.' },
+  ];
   writeFileSync(
     report,
     readFileSync(report, 'utf8').replace(
       'autonomy: ask\n',
-      `autonomy: ask\nissue_group:\n  children:\n    - id: ${childId}\n      title: Child issue\n      requestedProof: ${check}\n`
+      `autonomy: ask\nissue_group: ${JSON.stringify({ children })}\n`
     )
   );
-  writeFileSync(
-    join(root, '.issues', childId + '.md'),
-    `---\nid: ${childId}\ntitle: Child issue\nstate: backlog\n---\n`
-  );
+  for (const child of children)
+    writeFileSync(
+      join(root, '.issues', child.id + '.md'),
+      `---\nid: ${child.id}\ntitle: ${child.title}\nstate: backlog\n---\n`
+    );
   const flows = (service.flows = createIssueFlows(service, {
     executor: {
       async run() {
@@ -427,18 +436,24 @@ test('a single-run master closes without accepting its child’s outstanding liv
   const flow = flows.read(issue);
   const work = flow.blocks.find(({ kind }) => kind === 'work') ?? makeBlock('work');
   if (!flow.blocks.includes(work)) flow.blocks.push(work);
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const path = join(root, '.issues', 'child-verdicts.json');
+  const bytes = JSON.stringify([{ id: passed, status: 'passed', observation: 'Verified the result.' }]);
+  writeFileSync(path, bytes);
   work.attempts.push({
+    artifacts: { files: { subIssueProof: { path, sha256: digest(bytes) } } },
     id: 'prior-work',
     status: 'completed',
     result: {
+      head,
+      tree,
       liveProofRequirements: reportedLiveProofRequirements(
         { issue },
         { liveProofRequirements: [{ id: childId, check }] }
       ),
     },
   });
-  const head = git('rev-parse', 'HEAD');
-  const tree = git('rev-parse', 'HEAD^{tree}');
   const merge = flow.blocks.find(({ kind }) => kind === 'merge') ?? makeBlock('merge', [work.id]);
   if (!flow.blocks.includes(merge)) flow.blocks.push(merge);
   const receiptPath = join(root, '.issues', 'pre-upgrade-receipt.json');
@@ -475,7 +490,7 @@ test('a single-run master closes without accepting its child’s outstanding liv
   const child = flows.selected(childId);
   assert.equal(child.closure.reason, 'fixed-by');
   assert.equal(child.closure.fixed_by, id);
-  assert.equal(projectHomeStats(root).closed, 2);
+  assert.equal(projectHomeStats(root).closed, 4);
   assert.deepEqual(
     child.closure.proof.requirements.map(({ check, status }) => ({ check, status })),
     [{ check, status: 'unresolved' }]
@@ -488,7 +503,44 @@ test('a single-run master closes without accepting its child’s outstanding liv
   assert.match(panel.textContent, /Child issue/);
   assert.ok(panel.textContent.includes(hostedCheck));
   assert.doesNotMatch(panel.textContent, /Observe protected Retry|Outstanding proof|outstanding child proof/i);
+
+  const rows = children.map(({ id }) => flows.selected(id).closure.proof);
+  assert.equal(rows[1].verdict.status, 'passed');
+  assert.equal(rows[1].verdict.head, head);
+  assert.equal(rows[1].verdict.tree, tree);
+  assert.equal(rows[1].outstandingProof, null);
+  assert.equal(rows[2].verdict, null);
+  assert.equal(rows[2].outstandingProof, children[2].requestedProof);
+  await verifyRetroSnapshot(service, flows, id, rows);
+  writeFileSync(path, '[]');
+  await flows.close();
+  const restarted = (service.flows = createIssueFlows(service));
+  t.after(() => restarted.close());
+  await verifyRetroSnapshot(service, restarted, id, rows);
 });
+
+async function verifyRetroSnapshot(service, flows, id, rows) {
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  assert.deepEqual(flow.closing.groupProof.children, []);
+  assert.equal(flow.closing.resolution, 'fixed');
+  const result = await runRetro(
+    service,
+    { issue, flow, definition: { prompt: 'Review.' }, signal: new AbortController().signal },
+    () => ({
+      async begin() {},
+      async ask() {
+        return JSON.stringify({ summary: 'Reviewed.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  const { sections } = JSON.parse(readFileSync(result.evidence[0].path));
+  const group = JSON.parse(readFileSync(sections.groupClosure.path));
+  assert.deepEqual(group.children, rows);
+  assert.deepEqual(group.candidate, flow.closing.groupProof.candidate);
+  assert.equal(group.proofDecision, undefined);
+}
 
 test('closing a single-run master counts its attached sub-issue as closed', async (t) => {
   const { root, service } = captureFixture(t);
