@@ -29,7 +29,9 @@ export const ModuleViewer = ({ module, beatProgress, onCreated }: ModuleProps) =
               </Link>
             </h2>
           )}
-          <h1 className="page-title">{module.title}</h1>
+          <h1 data-screen-title="" className="page-title">
+            {module.title}
+          </h1>
         </div>
         <div className="mt-4">
           {sortedBeats.length > 0 ? (

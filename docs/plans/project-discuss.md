@@ -197,7 +197,7 @@ The bundled `ui-design` skill applies to UI-change requests and page feedback in
 Project Discuss. Enter `/ui-design` to invoke it explicitly. It uses the existing
 chat, the configured clarification setting, and the available skills.
 
-In the connected app's Design mode, an opinion request gets a critique and a
+In connected Project Chat, an opinion request gets a critique and a
 request for ideas gets alternatives and an offer to prototype them. A direct
 change starts a version from the submitted page and revision. Select versions
 in Project Chat to compare, refine or combine them. The preview identifies its
@@ -346,7 +346,9 @@ Change the App URL in Factory settings to target another trusted instance.
 An explicit `VITE_FACTORY_ORIGIN` still takes precedence for builds pinned
 to a specific integration. Leave it unset for automatic discovery.
 `VITE_FACTORY_ENVIRONMENT` and `VITE_FACTORY_REVISION` are optional public
-build metadata for the deployment label and revision.
+build metadata for the deployment label and revision. The build falls back to
+`GITHUB_SHA` or the current Git commit. Open **Connection details** to inspect
+the masked page path, environment and build revision.
 
 In an active Project Chat, choose **Open app with chat**. To use a tab you
 already have open, choose **Connect Project Chat** in Timey, select the chat in
@@ -355,28 +357,74 @@ while working. Factory checks the configured app origin and authorizes the
 connection through its operator session. Timey can recover the saved draft
 when the operator reconnects.
 
+### Design skills
+
+Project Discuss and connected apps use the same four Factory skills. Start a
+message with `/audit`, `/ref-rebuild`, `/clarity-pass` or `/accessibility`.
+Describe the task in ordinary language for implicit selection when allowed.
+Explicit choices travel with the message through the queue. In Discuss, shortcuts
+that need more context insert the command so you can add the reference or audience.
+Existing reply recommendations take priority over design shortcuts.
+
+Open **Settings → Skills** to edit the project’s request templates, instructions
+and suggestion conditions. Save after disabling a skill or restoring its defaults.
+Project overrides live in `user/factory-preferences.json`. **Add design skill**
+creates a project-owned `user/skills/<command>/SKILL.md`. The template can
+include `{target}`. The reference form also supplies `{reference}`, `{brand}`
+and `{cta}`. The audience form supplies `{audience}`. Templates are visible to
+connected apps. Keep private information out of them.
+
+The floating window shows up to four applicable shortcuts and puts additional
+choices under **More skills**. The last user-selected design skill can prioritize
+follow-ups using comma-separated commands in `metadata.design-next`. Its other
+metadata fields are `design-label`, `design-request`, `design-context`
+(always, page, selection, prototype or manual) and `design-input`
+(none, audience or reference). The Markdown body supplies the instructions.
+
+### Suggested prompts in Timey
+
+An empty message box offers shortcuts scoped to selected components, a selected
+prototype, the visible page or the project when screen awareness is off.
+**Audit** sends a prioritized UX and conversion review request immediately
+and disappears when components are selected. **Accessibility** immediately
+requests a mobile and desktop review, including form behaviour and any checks
+that still need verification. Both include the current attachments.
+
+**Clarity Pass** asks for the target audience. **Ref Rebuild** accepts a
+reference URL or an image already attached with the paperclip. Optionally
+specify a brand and primary call to action. **Send request** submits through
+the same conversation. The URL is passed as text. Supply a screenshot when
+the provider cannot inspect the site. Cancel leaves the draft untouched.
+
 ### Share the visible page
 
-When Project Chat connects, the composer shows a local preview. Choose **Select
-components** or press **Alt+S** to freeze that moment. Click a component or drag
-across several, then adjust the highlighted selection. Choose **Mask area** and
-drag over anything else you want to hide. Expand **Shared context** to inspect
-the page, revision, scroll position and component details.
+Drag the Factory title bar to move the window. Drag its top-left corner to
+resize it while keeping the bottom-right corner fixed.
 
-Choose **Add reference** to keep the selection in the composer. An empty
-selection keeps the whole screen. Escape returns to the app. References keep
-their numbers and captured page as you navigate. Click a numbered attachment
-to remove it.
+Expand Factory to read the latest messages. Scroll up to pause following
+replies and choose **↓ Latest** to catch up. The composer stays available.
+Ask questions, request a prototype and review a delivery in one conversation.
+Use the prototype controls to compare versions and explicitly approve a handoff.
 
-**Send** shares the saved references, or the current preview when there are no
-references. **Observe screen** submits an observation with an empty composer.
-Factory receives a PNG and a JSON description for each screen. The preview
-reconstructs visible layout and recognized labels. It omits unverified text,
-media, form values, URL parameters and dynamic path values. Mark app content
-with `data-factory-sensitive` to mask the entire region. The floating chat
-window is excluded. Turn off **Screen awareness** to discard screen references
-and send ordinary chat. In a detached chat following another tab, use that
-tab’s composer to capture its page.
+Choose **Select** or press **Alt+S**. The window steps aside and the app
+remains visible under the selection outlines. Click a component or drag over
+several. Shift-click to adjust the group. **Preview sharing** shows the
+filtered capture. Choose **Mask area** and drag to hide more content.
+Expand **Shared context** to inspect the page and component details.
+
+Choose **Add reference** or press Escape with components selected to keep
+the numbered group. Adding an empty selection attaches the whole screen.
+**Cancel** discards the current selection. Click a reference chip to remove
+it. References keep their original page and number across navigation.
+
+**Send** shares saved references or, when there are none, the current
+preview. Factory receives an image and a component description per screen.
+Timey reconstructs the layout, recognized labels, method and module titles
+and score notation. It omits other unverified text, general media, form
+values, URL parameters and dynamic path values. Mark private regions with
+`data-factory-sensitive`. The chat window itself is excluded. Turn off
+**Screen awareness** to clear references and send text without a capture.
+In a detached chat following another tab, use that tab’s composer for capture.
 
 ## Connect another web app
 

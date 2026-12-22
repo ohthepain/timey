@@ -171,12 +171,20 @@ export class FlowGrouping {
     );
   }
 
-  hasStarted(flow) {
+  groupingBlocks(flow, issue) {
+    const request = requestBlock(flow);
+    const clarifiedProposal =
+      issue.state === 'needs-approval' && request?.attempts.every(({ status }) => status === 'completed');
+    return clarifiedProposal ? flow.blocks.filter((block) => block !== request) : flow.blocks;
+  }
+
+  hasStarted(flow, issue) {
+    const blocks = this.groupingBlocks(flow, issue);
     return [
       flow.discarding,
       flowWorkspace(this.service, flow),
       flow.destination?.pr,
-      hasCurrentAttempts(flow),
+      hasCurrentAttempts(flow, blocks),
       hasCurrentAttempts(flow, flow.retiredBlocks ?? []),
     ].some(Boolean);
   }
@@ -191,7 +199,7 @@ export class FlowGrouping {
   }
 
   requireUnstarted(issue, flow, issues) {
-    if (!this.hasStarted(flow)) return;
+    if (!this.hasStarted(flow, issue)) return;
     const canReset = this.canResetForGrouping(issue, flow, issues);
     const guidance = canReset
       ? 'Discard its work before trying again.'
@@ -721,8 +729,39 @@ export class FlowGrouping {
   async applyScopeChange(input, options) {
     const context = await this.prepareScopeChange(input, options);
     if (!context) return;
+    if (this.attachingProposal(context)) return this.attachProposal(context);
+    return this.changeExistingScope(context);
+  }
+
+  changeExistingScope(context) {
     if (this.service.projectStores && !context.active) return this.changeIdleSharedScope(context);
     return this.changeLocalScope(context);
+  }
+
+  attachingProposal({ operation, target }) {
+    return operation === 'folder-attach' && this.flows.selected(target.id).state === 'needs-approval';
+  }
+
+  async attachProposal(context) {
+    const { master, flow, target } = context;
+    const child = this.flows.selected(target.id);
+    const candidate = this.checkScopeChange(context);
+    const changes = this.scopeMetadata(context, candidate);
+    invalidateBlocks(flow, new Set([requestBlock(flow).id]));
+    activeGroupRequest(proposedGroup(master, changes), flow);
+    const queue = this.service.sharedIssues;
+    const approval = queue?.acquireForApproval(child);
+    const shared = queue?.acquire(master, true);
+    if (!this.service.projectStores) await this.flows.store.save(flow, flow.revision);
+    await updateStoredGroup(this.service.root, [
+      { issue: master, changes, flow },
+      { issue: child, changes: { state: 'backlog', updated: changes.updated } },
+    ]);
+    if (approval) queue.checkpoint(child.id, 'Approved by attaching to master', approval);
+    if (shared) queue.checkpoint(master.id, 'Sub-issue attached', shared);
+    this.flows.pause(master.id, 'A sub-issue was attached.');
+    this.service.flowChanges?.notify('flow', master.id);
+    this.service.flowChanges?.notify('flow', child.id);
   }
 
   async prepareScopeChange({ issueId, subIssueId, revision }, { operation = 'folder-detach-blocked', ...options }) {

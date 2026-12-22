@@ -5,4 +5,5 @@ branch: default
 skill: default
 model: default
 effort: default
+selection_strategy: user/selection-strategies/different-blast-radii-2a0b0dbc.md
 ---

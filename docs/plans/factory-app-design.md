@@ -76,11 +76,11 @@ component cannot be identified, indicate that uncertainty in the reference.
 
 ### Window layouts
 
-| Size      | Visible controls                                                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Collapsed | Factory launcher, microphone and result indicator                                                                                                             |
-| Compact   | Page and environment, mode selector, pop-out and collapse, screen thumbnail, reference chips, composer, selection, recording, dictation, attachments and Send |
-| Expanded  | Compact controls plus conversation switcher, new chat, history, progress, preview cards, Open and Compare                                                     |
+| Size      | Visible controls                                                                                                                                                 |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Collapsed | Factory launcher, microphone and result indicator                                                                                                                |
+| Compact   | Friendly page name, connection details, pop-out and collapse, screen thumbnail, reference chips, composer, selection, recording, dictation, attachments and Send |
+| Expanded  | Compact controls plus conversation switcher, new chat, history, progress, preview cards, Open and Compare                                                        |
 
 Show controls as their capabilities ship. The comparison view offers Original,
 named alternatives, side by side, earlier versions and **Approve design**.
@@ -96,10 +96,11 @@ snapping and a shortcut to hide or restore the window. Hide it during selection
 and screen capture. Preserve viewport dimensions and leave focus where it is
 when replies arrive.
 
-**Chat** handles project questions. **Design** supports screen feedback,
-manipulation and prototyping. Selecting an element or drawing a box enters
-Design automatically. **Review** compares delivered work with an approved
-design and supports corrections. All three share one conversation.
+Connected chat opens at the latest messages. Pause automatic scrolling
+while reading earlier messages and keep the composer fixed. Handle questions,
+design and delivery review in the same conversation without a mode switch.
+Show comparison and handoff controls when versions exist and delivery review
+after handoff. Keep issue creation explicit.
 
 Support the configured hold-to-dictate shortcut throughout the connected app,
 including while selecting. Release to insert editable text. A final spoken
@@ -113,7 +114,7 @@ Only authorized Factory users who launch the app through Factory or explicitly
 connect an existing session see these controls. Disconnecting leaves the app
 usable. Track the visible page and elements locally while connected. Show a
 thumbnail in the composer and send screen context to the AI only with a
-message or an explicit observation request.
+message.
 
 Exclude passwords, credentials, tokens and hidden fields from shared context.
 Obscure app-marked sensitive regions. Let the person preview what will be
@@ -131,8 +132,9 @@ and underlying components where available. Support whole-screen feedback,
 selecting one element and dragging a box around several components. Show
 selections as removable visual attachments in the composer.
 
-Entering selection mode by button or keyboard shortcut freezes the view,
-including temporary menus, hover states and dialogs. Click one element or
+Entering selection by button or keyboard shortcut captures the moment,
+including temporary menus, hover states and dialogs. Overlay outlines on the
+visible page and show the filtered image only when previewing or masking. Click one element or
 drag a box, inspect the highlighted components and adjust membership.
 Number selections so a person can say “Move ① below ②.” Resume normal
 interaction after selection or Escape. Keep completed references tied to

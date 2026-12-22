@@ -10,6 +10,7 @@ import {
   effectiveProjectPrompt,
 } from './factory-ui/project-preferences.mjs';
 import { createProjectDiscussProvider } from './factory-ui/project-discuss-provider.mjs';
+import { designCatalog, designSuggestions, connectedDesignSkills } from './factory-ui/design-skills.mjs';
 
 function fixture(t) {
   const evidence = resolve('.issues/evidence');
@@ -52,6 +53,22 @@ test('four project chat overrides show their effective source, remain isolated a
   assert.equal(restored.prompts.project.value, before.prompts.project.value);
   assert.equal(restored.prompts.project.overridden, false);
   assert.equal(restored.prompts.issue.value, 'Issue instructions');
+});
+
+test('disabling a design skill blocks its command only in that project and restoring it recovers follow-ups', (t) => {
+  const project = fixture(t);
+  const other = fixture(t);
+  const session = { messages: [], settings: { skills: [] } };
+  const defaults = designCatalog(project.root).entries.find((s) => s.name === 'audit').defaults;
+  project.save({ designSkills: { audit: { ...defaults, enabled: false } } });
+  const offersAudit = (root) => designSuggestions(root, session).some((s) => s.name === 'audit');
+  assert.equal(offersAudit(project.root), false);
+  assert.throws(() => connectedDesignSkills(project.root, session, { text: '/audit' }), /disabled/);
+  assert.equal(offersAudit(other.root), true);
+  project.save({ designSkills: {} });
+  const settings = connectedDesignSkills(project.root, session, { text: '/audit' });
+  assert.deepEqual(settings.skills, ['audit']);
+  assert.equal(designSuggestions(project.root, { messages: [{ role: 'user', settings }] })[0].name, 'clarity-pass');
 });
 
 test('hotkey saves normalize aliases, block duplicates atomically and reject stale revisions', (t) => {
@@ -108,10 +125,11 @@ test('Merge Repairs overrides persist independently and clear back to inheritanc
 test('browser hotkey matching reads saved configuration and changes only after apply', async (t) => {
   const f = fixture(t);
   const window = {};
-  const document = { dispatchEvent() {}, getElementById() {} };
+  const document = { addEventListener() {}, dispatchEvent() {}, getElementById() {} };
   const context = {
     window,
     document,
+    navigator: { platform: 'MacIntel' },
     CustomEvent: class {},
     fetch: async () => ({ ok: true, json: async () => readProjectPreferences(f.root) }),
   };

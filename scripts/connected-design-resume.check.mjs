@@ -30,7 +30,6 @@ test('a new Chrome process resumes the design and forks an isolated copy', async
   const fixture = await connectedChatFixture(t, respond, true);
   fixture.reply.resolve();
   const first = await connect(fixture.context, fixture.url, true);
-  await first.getByLabel('Mode', { exact: true }).selectOption('Design');
   await first.getByRole('button', { name: 'Expand', exact: true }).click();
   await first.getByLabel('Project Chat message').fill(decision);
   await first.getByRole('button', { name: 'Send', exact: true }).click();

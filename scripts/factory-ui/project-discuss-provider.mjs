@@ -1,3 +1,4 @@
+import { withDesignSkills } from './design-skills.mjs';
 import { hostedRemoteKey } from './codex-profile-home.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { fileURLToPath } from 'node:url';
@@ -52,7 +53,7 @@ const modeInstructions = {
   Design:
     'Design mode. Discuss the referenced screens and requested design changes. Keep prototypes isolated from the running app and production data.',
   connectedDesign:
-    'Design mode. For an explicit request to discard selected versions, return discard:true. For opinions give a critique. For ideas suggest alternatives and offer to prototype them. For a direct change, refinement, combination or accepted offer generate immediately. In the timey-recommendations object include a design object only for requested generation: {title,heading,accent,buttonSize:"compact"|"large"|"normal",layout:"row"|"columns"|"stack",icons:"symbols"|"text",sections:[{heading,body}],mode:"mockup"|"functional",actions:[{label,kind:"write"|"delete"|"email"|"payment"|"navigate",target}]}. When multiple alternatives are requested return a designs array of distinct design objects, each with its own title. Use section headings as navigation targets. Describe the requested interactions using this data. Factory builds the isolated version. Never implement it in the original checkout or call external services. Do not claim a prototype is running before its build completes.',
+    'Answer ordinary questions normally. For delivery reviews compare against the approval and identify missing evidence. Never create an issue without an explicit request and confirmation. For an explicit request to discard selected versions, return discard:true. For opinions give a critique. For ideas suggest alternatives and offer to prototype them. For a direct change, refinement, combination or accepted offer generate immediately. In the timey-recommendations object include a design object only for requested generation: {title,heading,accent,buttonSize:"compact"|"large"|"normal",layout:"row"|"columns"|"stack",icons:"symbols"|"text",sections:[{heading,body}],mode:"mockup"|"functional",actions:[{label,kind:"write"|"delete"|"email"|"payment"|"navigate",target}]}. When multiple alternatives are requested return a designs array of distinct design objects, each with its own title. Use section headings as navigation targets. Describe the requested interactions using this data. Factory builds the isolated version. Never implement it in the original checkout or call external services. Do not claim a prototype is running before its build completes.',
   Review:
     'Review mode. Compare the delivered work with the approved design when available. Identify missing evidence and record the requested corrections.',
 };
@@ -216,6 +217,9 @@ class ProjectDiscussProvider {
     );
   }
   async skills(model, scope) {
+    return withDesignSkills(this.service.root, await this.discoverSkills(model, scope));
+  }
+  async discoverSkills(model, scope) {
     if (!model || modelAgent(model) === 'codex') return listAvailableSkills(this.connection, this.service.root, scope);
     const connection = new NativeAgentConnection({ root: this.service.root, model });
     try {
@@ -427,7 +431,9 @@ class ProjectDiscussProvider {
   }
   async prepareDevice(session, message, profile) {
     this.connection.close();
-    const skills = deviceSkills(session, message);
+    const names = deviceSkills(session, message);
+    const design = withDesignSkills(this.service.root, []).filter((skill) => names.includes(skill.name));
+    const skills = names.filter((name) => !design.some((skill) => skill.name === name));
     this.active.skills = skills;
     this.connection = new DeviceTurnConnection({
       root: this.service.root,
@@ -441,7 +447,7 @@ class ProjectDiscussProvider {
       definitions: this.tools.definitions.filter(({ name }) => tools.includes(name)),
       invoke: (name, input) => this.tools.invoke(name, input),
     };
-    const inputs = message.attachments.map(deviceAttachment);
+    const inputs = [...skillInputs(design), ...message.attachments.map(deviceAttachment)];
     const { sandbox } = this.threadParameters(session);
     await this.connection.attach(
       this.service.root,
@@ -565,7 +571,7 @@ class ProjectDiscussProvider {
   instructions(available, clarification, kind = 'project') {
     const catalogue = available
       .filter((skill) => skill.allowImplicitInvocation !== false)
-      .map(({ name, description, path }) => ({ name, description, path }));
+      .map(({ name, description, path, content }) => ({ name, description, path, instructions: content }));
     return (
       effectiveProjectPrompt(this.service.root, kind) +
       issueDiscussPermissions(kind) +

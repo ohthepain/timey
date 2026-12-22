@@ -65,7 +65,9 @@ function MethodPage() {
 
   return (
     <div className="method-page">
-      <h1 className="page-title">{method.title}</h1>
+      <h1 data-screen-title="" className="page-title">
+        {method.title}
+      </h1>
       {method.description && <p>{method.description}</p>}
       <div className="panel">
         <ModuleList method={method} onDeleted={() => setRevision((value) => value + 1)} />

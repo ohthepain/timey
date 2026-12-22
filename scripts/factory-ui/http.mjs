@@ -1,3 +1,4 @@
+import { designCatalog } from './design-skills.mjs';
 import { projectReleases } from './project-releases.mjs';
 import { chatContext } from './chat-context.mjs';
 import { mergeStoreFailures } from './merge-store-failures.mjs';
@@ -1251,6 +1252,7 @@ async function read(service, request, response, owner) {
       const choices = readClarificationSkills(service.root);
       return {
         skills,
+        ...(url.searchParams.get('all') === 'true' && { designCatalog: designCatalog(service.root) }),
         userSkills: projectUserSkills(service.root).map(({ name }) => name),
         setup: skillSetup(
           skills,

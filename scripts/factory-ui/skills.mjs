@@ -17,15 +17,22 @@ export function projectUserSkills(root) {
     .flatMap(readProjectUserSkill);
 }
 
+function chatOnly(metadata) {
+  return metadata?.['note-discussion-only'] === 'true' || metadata?.['design-label'];
+}
 function readProjectUserSkill(path) {
   const { name, metadata } = skillMetadata(readFileSync(path, 'utf8'));
   if (!validBlockSkillName(name)) return [];
-  if (metadata?.['note-discussion-only'] === 'true') return [];
+  if (chatOnly(metadata)) return [];
   return [{ name, path, source: 'Project' }];
 }
 
 export function validBlockSkillName(name) {
   return typeof name === 'string' && /^[\w.:-]{1,160}$/.test(name);
+}
+
+function generalSkill({ name, metadata }) {
+  return typeof name === 'string' && name.length > 0 && !metadata?.['design-label'];
 }
 
 export async function listAvailableSkills(connection, cwd, { noteDiscussion = false } = {}) {
@@ -53,7 +60,7 @@ export async function listAvailableSkills(connection, cwd, { noteDiscussion = fa
       if (!existsSync(path) || found.some((entry) => entry.path === path)) continue;
       const content = readFileSync(path, 'utf8');
       const metadata = skillMetadata(content);
-      if (typeof metadata.name !== 'string' || !metadata.name) continue;
+      if (!generalSkill(metadata)) continue;
       const duplicate = found.findIndex((entry) => entry.name === metadata.name);
       if (duplicate !== -1) {
         if (found[duplicate].source === 'Factory') continue;
@@ -72,12 +79,12 @@ export async function listAvailableSkills(connection, cwd, { noteDiscussion = fa
   return found.filter((skill) => noteDiscussion || !skill.noteDiscussionOnly);
 }
 
-function skillMetadata(content) {
+export function skillMetadata(content) {
   const yaml = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
   return yaml ? parse(yaml) || {} : {};
 }
 
-function skillPolicy(path) {
+export function skillPolicy(path) {
   const metadata = skillMetadata(readFileSync(path, 'utf8'));
   const configPath = join(dirname(path), 'agents/openai.yaml');
   const config = existsSync(configPath) ? parse(readFileSync(configPath, 'utf8')) : null;
@@ -101,11 +108,11 @@ export function selectedSkills(skills, names) {
 }
 
 export function skillInputs(skills) {
-  return skills.map(({ name, path, source }) =>
+  return skills.map(({ name, path, source, content }) =>
     source === 'Factory' || source === 'Project'
       ? {
           type: 'text',
-          text: `Selected project skill: ${name}\nSkill file: ${path}\nResolve supporting files relative to this skill file. Follow these instructions for this request:\n\n${readFileSync(path, 'utf8')}`,
+          text: `Selected project skill: ${name}\nSkill file: ${path}\nResolve supporting files relative to this skill file. Follow these instructions for this request:\n\n${content ?? readFileSync(path, 'utf8')}`,
         }
       : { type: 'skill', name, path }
   );

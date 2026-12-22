@@ -37,7 +37,7 @@ const privateRegion = [
   'video',
   'canvas',
   'img',
-  'svg',
+  'svg:not([data-component="ScoreView"] > svg)',
   '[inert]',
   '[aria-hidden="true"]',
   '[hidden]',
@@ -91,6 +91,7 @@ const componentNames = new Set(
   )
 );
 const selector = [
+  'div',
   ...Object.keys(semantics),
   ...componentRoots.keys(),
   '[role]',
@@ -108,7 +109,7 @@ function componentOf(el: Element) {
   return '';
 }
 const labels = new Set(
-  'Home Modules Sequence Dev Admin Slave INT Metronome EXT MIDI Login Account Kick Snare Tempo Save Cancel Open Close Settings Home Methods Users Practice Play Pause Stop Edit Delete Add Remove Next Previous Back Menu Copy Search Submit Start Record Help File View Select Apply Done Options'.split(
+  'Good Early Late Missed Exercises Home Modules Sequence Dev Admin Slave INT Metronome EXT MIDI Login Account Kick Snare Tempo Save Cancel Open Close Settings Home Methods Users Practice Play Pause Stop Edit Delete Add Remove Next Previous Back Menu Copy Search Submit Start Record Help File View Select Apply Done Options'.split(
     ' '
   )
 );
@@ -172,7 +173,7 @@ function paintNode(ctx: CanvasRenderingContext2D, node: Text, style: CSSStyleDec
   const range = document.createRange();
   range.selectNodeContents(node);
   const box = range.getBoundingClientRect();
-  if (!labels.has(text)) {
+  if (!labels.has(text) && !node.parentElement?.hasAttribute('data-screen-title')) {
     obscure(ctx, box);
     return;
   }
@@ -181,7 +182,45 @@ function paintNode(ctx: CanvasRenderingContext2D, node: Text, style: CSSStyleDec
   ctx.fillStyle = style.color;
   ctx.fillText(text, box.x, box.y + box.height / 2, box.width);
 }
+function scoreMark(ctx: CanvasRenderingContext2D, mark: SVGGraphicsElement) {
+  const matrix = mark.getScreenCTM();
+  if (!matrix || !visible(mark)) return;
+  const style = getComputedStyle(mark);
+  ctx.setTransform(matrix);
+  ctx.fillStyle = style.fill;
+  ctx.strokeStyle = style.stroke;
+  ctx.lineWidth = parseFloat(style.strokeWidth);
+  if (mark instanceof SVGTextElement) paintGlyph(ctx, mark, style);
+  else paintShape(ctx, mark, style);
+}
+function paintGlyph(ctx: CanvasRenderingContext2D, mark: SVGTextElement, style: CSSStyleDeclaration) {
+  const text = mark.textContent || '';
+  if (!labels.has(text) && !/^[\uE000-\uF8FF0-9]{1,4}$/.test(text)) return;
+  ctx.font = style.font;
+  ctx.fillText(text, mark.x.baseVal.getItem(0).value, mark.y.baseVal.getItem(0).value);
+}
+function paintShape(ctx: CanvasRenderingContext2D, mark: SVGGraphicsElement, style: CSSStyleDeclaration) {
+  const shape = scoreShape(mark);
+  if (style.fill !== 'none') ctx.fill(shape);
+  if (style.stroke !== 'none') ctx.stroke(shape);
+}
+function scoreShape(mark: SVGGraphicsElement) {
+  const shape = new Path2D(mark.getAttribute('d') ?? '');
+  if (mark instanceof SVGRectElement)
+    shape.rect(mark.x.baseVal.value, mark.y.baseVal.value, mark.width.baseVal.value, mark.height.baseVal.value);
+  return shape;
+}
+function paintScore(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, box: Rect) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(box.x, box.y, box.width, box.height);
+  ctx.clip();
+  for (const mark of svg.querySelectorAll<SVGGraphicsElement>('path,rect,text'))
+    if (!mark.closest(privateRegion)) scoreMark(ctx, mark);
+  ctx.restore();
+}
 function paint(ctx: CanvasRenderingContext2D, el: Element, box: Rect) {
+  if (el instanceof SVGSVGElement) return paintScore(ctx, el, box);
   const style = getComputedStyle(el);
   ctx.save();
   ctx.beginPath();
@@ -199,6 +238,8 @@ function paint(ctx: CanvasRenderingContext2D, el: Element, box: Rect) {
   ctx.restore();
 }
 function exposed(el: Element, box: Rect) {
+  // VexFlow disables pointer events on its SVG, so hit testing returns the score container.
+  const hitTarget = el instanceof SVGSVGElement ? el.parentElement : el;
   const points = [
     [0.5, 0.5],
     [0.1, 0.1],
@@ -209,7 +250,7 @@ function exposed(el: Element, box: Rect) {
   return points.some(([x, y]) => {
     const stack = document.elementsFromPoint(box.x + box.width * x, box.y + box.height * y);
     const top = stack.find((candidate) => !candidate.closest(factoryUI));
-    return top && el.contains(top);
+    return top && hitTarget?.contains(top);
   });
 }
 export function screenPath(pathname: string) {
@@ -227,7 +268,7 @@ function exposedBounds(el: Element, ctx: CanvasRenderingContext2D) {
 }
 function paintPage(ctx: CanvasRenderingContext2D, masks: Rect[]) {
   const elements: ScreenElement[] = [];
-  for (const el of document.querySelectorAll('body, body *')) {
+  for (const el of document.querySelectorAll('body, body *:not(svg *)')) {
     const box = exposedBounds(el, ctx);
     if (!box) continue;
     paint(ctx, el, box);
@@ -259,7 +300,7 @@ export function captureScreen(): ScreenCapture {
     image: ctx.canvas.toDataURL('image/png'),
     elements,
     omissions: [
-      'Safe viewport reconstruction. Unverified text, dynamic URL segments, query parameters, fragments, media and private fields are omitted.',
+      'Timey titles and notation are included. Other unverified text, dynamic URL segments, query parameters, fragments, media and private fields are omitted.',
     ],
   };
 }

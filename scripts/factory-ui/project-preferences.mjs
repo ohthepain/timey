@@ -31,8 +31,20 @@ const mergeRepairsSchema = z
     effort: z.string().max(200).nullable().optional(),
   })
   .strict();
+const designOverrides = z.record(
+  z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
+  z
+    .object({
+      enabled: z.boolean(),
+      context: z.enum(['page', 'selection', 'prototype', 'always', 'manual']),
+      request: z.string().trim().min(1).max(4000),
+      instructions: z.string().trim().min(1).max(8000),
+    })
+    .strict()
+);
 const settingsSchema = z
   .object({
+    designSkills: designOverrides.optional(),
     prompts: promptsSchema.optional(),
     hotkeys: hotkeysSchema.optional(),
     mergeRepairs: mergeRepairsSchema.optional(),
@@ -89,7 +101,7 @@ function normalizedHotkeys(values) {
   return normalized;
 }
 
-function readPreferences(root) {
+export function readPreferences(root) {
   const path = join(root, preferencesFile);
   const source = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const settings = source ? settingsSchema.parse(JSON.parse(source)) : {};
@@ -177,6 +189,7 @@ export function saveProjectPreferences(service, input) {
   const current = readPreferences(service.root);
   requireThat(changes.revision === current.revision, 'Project settings changed. Reload Settings before saving.');
   const next = updatedPreferences(current.settings, { ...changes, root: service.root });
+  if (changes.designSkills) next.designSkills = changes.designSkills;
   const directory = join(service.root, 'user');
   const path = join(service.root, preferencesFile);
   const directoryStat = lstatSync(directory, { throwIfNoEntry: false });

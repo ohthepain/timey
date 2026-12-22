@@ -37,7 +37,12 @@ export const ModuleList = ({ method, onDeleted }: ModuleListProps) => {
       <ul className="list-disc pl-5">
         {sortedModules.map((module) => (
           <li key={module.id} className="mb-2 flex items-center gap-2">
-            <Link to="/module/$id" params={{ id: module.id }} className="text-blue-500 hover:underline">
+            <Link
+              data-screen-title=""
+              to="/module/$id"
+              params={{ id: module.id }}
+              className="text-blue-500 hover:underline"
+            >
               {module.title}
             </Link>
             <p className="text-sm text-gray-500">Index: {module.index}</p>

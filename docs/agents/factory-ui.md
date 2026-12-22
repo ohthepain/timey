@@ -271,7 +271,10 @@ folder moves, enable **Prevent moves into folders** on its Request block.
 it leaves the original issues linked and assigns their work to the master.
 The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
-onto a master to attach or transfer it. Drop a sub-issue onto a sidebar folder
+onto a master to attach or transfer it. Attaching a proposal marked **Needs approval**
+by dragging or choosing **Approve and attach** approves it without starting Work.
+Factory keeps completed Request clarification. Other attempts, a checkout or a
+pull request still prevent attachment until the run is reset. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
 the Issue and Coordination stores to support the same transaction. On a combined

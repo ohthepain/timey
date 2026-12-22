@@ -1059,6 +1059,9 @@ and report conversations retain these controls. Shared chat dictation uses the
 same caret tracking as the hover controls.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
+`design-skills.mjs` resolves design metadata and project overrides for Discuss,
+the app bridge and Settings. `ChatSuggestions.tsx` uses this catalogue to collect
+inputs and submit slash commands. See [Design skills](../plans/project-discuss.md#design-skills).
 The factory's `archive` skill submits issue numbers to the existing archive tool
 in one batch. Storage controls resolve numbers from one registry read, deduplicate
 the selection, and retain per-issue outcomes and existing publication safeguards.

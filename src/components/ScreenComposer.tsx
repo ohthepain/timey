@@ -40,29 +40,82 @@ async function highlight(capture: ScreenCapture, members: number[]) {
   return { ...capture, image: canvas.toDataURL('image/png') };
 }
 function memberLabel(capture: ScreenCapture, id: number) {
-  return capture.elements.find((e) => e.id === id)?.label || 'component';
+  const el = capture.elements.find((e) => e.id === id);
+  if (!el) return 'component';
+  return el.label === 'group' && el.component ? el.component : el.label;
 }
-function Selection({
-  initial,
-  done,
-  cancel,
-}: {
-  initial: ScreenCapture;
-  done: (capture: ScreenCapture, members: number[]) => void;
-  cancel: () => void;
-}) {
+type Box = ReturnType<typeof bounds>;
+function hits(capture: ScreenCapture, box: Box) {
+  return capture.elements.filter(
+    (e) => e.x <= box.x + box.width && e.x + e.width >= box.x && e.y <= box.y + box.height && e.y + e.height >= box.y
+  );
+}
+function target(capture: ScreenCapture, point: Point) {
+  return hits(capture, bounds(point, point)).sort((a, b) => a.width * a.height - b.width * b.height || b.id - a.id)[0];
+}
+function group(capture: ScreenCapture, box: Box) {
+  return hits(capture, box)
+    .filter((e) => e.width <= box.width || e.height <= box.height || e.width * e.height < box.width * box.height * 4)
+    .map((e) => e.id);
+}
+function Outline({ element, number }: { element: ScreenCapture['elements'][number]; number: number }) {
+  const { x, y, width, height } = element;
+  return (
+    <g>
+      <rect x={x} y={y} width={width} height={height} />
+      <text x={x + 2} y={y + 17}>
+        {label(number)}
+      </text>
+    </g>
+  );
+}
+function adjust(capture: ScreenCapture, box: Box, extend: boolean, current: number[]) {
+  const base = extend ? current : [];
+  if (Math.max(box.width, box.height) < 4) {
+    const hit = target(capture, box);
+    if (!hit) return current;
+    return toggleMember(base, hit.id);
+  }
+
+  return Array.from(new Set([...base, ...group(capture, box)]));
+}
+function toggleMember(current: number[], id: number) {
+  return current.includes(id) ? current.filter((i) => i !== id) : [...current, id];
+}
+function useSelectionDialog(cancel: () => void) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [capture, setCapture] = useState(initial);
-  const [members, setMembers] = useState<number[]>([]);
-  const [masking, setMasking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [drag, setDrag] = useState<{ start: Point; end: Point } | null>(null);
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
-    return () => node.close();
+    window.addEventListener('resize', cancel);
+    return () => {
+      window.removeEventListener('resize', cancel);
+      node.close();
+    };
   }, []);
+  return dialog;
+}
+function SelectionSurface({
+  capture,
+  masking,
+  showPreview,
+  members,
+  number,
+  busy,
+  select,
+  mask,
+}: {
+  capture: ScreenCapture;
+  masking: boolean;
+  showPreview: boolean;
+  members: number[];
+  number: number;
+  busy: boolean;
+  select: (box: Box, extend: boolean) => void;
+  mask: (box: Box) => Promise<void>;
+}) {
+  const [hover, setHover] = useState<ScreenCapture['elements'][number]>();
+  const [drag, setDrag] = useState<{ start: Point; end: Point } | null>(null);
   function point(event: ReactPointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     return {
@@ -70,16 +123,71 @@ function Selection({
       y: ((event.clientY - rect.top) * capture.height) / rect.height,
     };
   }
-  async function finish(event: ReactPointerEvent<SVGSVGElement>) {
+  function finish(event: ReactPointerEvent<SVGSVGElement>) {
     if (!drag) return;
     const box = bounds(drag.start, point(event));
     setDrag(null);
     if (masking) {
-      await mask(box);
+      void mask(box);
       return;
     }
-    select(box);
+    select(box, event.shiftKey);
   }
+  return (
+    <svg
+      role="img"
+      aria-label="Screen selection area"
+      viewBox={`0 0 ${capture.width} ${capture.height}`}
+      preserveAspectRatio="none"
+      onPointerDown={(e) => {
+        if (busy) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const start = point(e);
+        setHover(undefined);
+        setDrag({ start, end: start });
+      }}
+      onPointerMove={(e) => {
+        if (drag) setDrag({ ...drag, end: point(e) });
+        else setHover(masking ? undefined : target(capture, point(e)));
+      }}
+      onPointerUp={finish}
+      onPointerCancel={() => setDrag(null)}
+    >
+      {showPreview && <image href={capture.image} width={capture.width} height={capture.height} />}
+      {hover && <rect className="hover" x={hover.x} y={hover.y} width={hover.width} height={hover.height} />}
+      {capture.elements
+        .filter((e) => members.includes(e.id))
+        .map((e) => (
+          <Outline key={e.id} element={e} number={number} />
+        ))}
+      {drag && <rect {...bounds(drag.start, drag.end)} />}
+    </svg>
+  );
+}
+function previewLabel(preview: boolean) {
+  return preview ? 'Back to page' : 'Preview sharing';
+}
+function Selection({
+  initial,
+  number,
+  preview,
+  done,
+  cancel,
+}: {
+  initial: ScreenCapture;
+  number: number;
+  preview: boolean;
+  done: (capture: ScreenCapture, members: number[]) => void;
+  cancel: () => void;
+}) {
+  const dialog = useSelectionDialog(cancel);
+  const [showPreview, show] = useState(preview);
+
+  const [capture, setCapture] = useState(initial);
+  const [members, setMembers] = useState<number[]>([]);
+  const [masking, setMasking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   async function mask(box: ReturnType<typeof bounds>) {
     if (!box.width || !box.height) return;
     setBusy(true);
@@ -94,17 +202,21 @@ function Selection({
       setBusy(false);
     }
   }
-  function select(box: ReturnType<typeof bounds>) {
-    const hits = capture.elements.filter(
-      (e) => e.x <= box.x + box.width && e.x + e.width >= box.x && e.y <= box.y + box.height && e.y + e.height >= box.y
-    );
-    if (box.width < 4 && box.height < 4) {
-      const hit = hits.sort((a, b) => a.width * a.height - b.width * b.height)[0];
-      if (hit) toggle(hit.id);
-    } else setMembers((current) => Array.from(new Set([...current, ...hits.map((e) => e.id)])));
+  function select(box: Box, extend: boolean) {
+    setMembers((current) => adjust(capture, box, extend, current));
+  }
+  async function commit() {
+    if ([busy, masking, error].some(Boolean)) return;
+    setBusy(true);
+    try {
+      done(await highlight(capture, members), members);
+    } catch {
+      setError('The selection could not be rendered. Cancel and capture again.');
+      setBusy(false);
+    }
   }
   function toggle(id: number) {
-    setMembers((current) => (current.includes(id) ? current.filter((i) => i !== id) : [...current, id]));
+    setMembers((current) => toggleMember(current, id));
   }
   return createPortal(
     <dialog
@@ -112,46 +224,32 @@ function Selection({
       aria-label="Screen selection"
       data-factory-ui=""
       className="factory-screen-dialog"
-      onCancel={cancel}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (members.length && !masking) void commit();
+        else cancel();
+      }}
     >
       <style>{styles}</style>
-      <svg
-        role="img"
-        aria-label="Frozen screen"
-        viewBox={`0 0 ${capture.width} ${capture.height}`}
-        preserveAspectRatio="none"
-        onPointerDown={(e) => {
-          if (busy) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          const start = point(e);
-          setDrag({ start, end: start });
-        }}
-        onPointerMove={(e) => {
-          if (drag) setDrag({ ...drag, end: point(e) });
-        }}
-        onPointerUp={finish}
-        onPointerCancel={() => setDrag(null)}
-      >
-        <image href={capture.image} width={capture.width} height={capture.height} />
-        {capture.elements
-          .filter((e) => members.includes(e.id))
-          .map((e) => (
-            <rect key={e.id} x={e.x} y={e.y} width={e.width} height={e.height} />
-          ))}
-        {drag && <rect {...bounds(drag.start, drag.end)} />}
-      </svg>
+      <SelectionSurface {...{ capture, masking, showPreview, members, number, busy, select, mask }} />
       <section>
-        <span>
-          {masking
-            ? 'Drag to cover an area.'
-            : 'Click a component or drag across several. Leave the selection empty for the whole screen.'}
-        </span>
+        <span>{masking ? 'Drag to cover an area.' : 'Click or drag · Shift to adjust · Esc to finish'}</span>
         {members.map((id) => (
           <button key={id} onClick={() => toggle(id)}>
             Remove {memberLabel(capture, id)} #{id}
           </button>
         ))}
-        <button disabled={busy} aria-pressed={masking} onClick={() => setMasking(!masking)}>
+        <button disabled={[busy, masking].some(Boolean)} aria-pressed={showPreview} onClick={() => show(!showPreview)}>
+          {previewLabel(showPreview)}
+        </button>
+        <button
+          disabled={busy}
+          aria-pressed={masking}
+          onClick={() => {
+            show(true);
+            setMasking(!masking);
+          }}
+        >
           Mask area
         </button>
         <details>
@@ -159,18 +257,7 @@ function Selection({
           <pre>{JSON.stringify({ ...capture, image: undefined, members }, null, 2)}</pre>
         </details>
         {error && <span role="alert">{error}</span>}
-        <button
-          disabled={[busy, error, masking].some(Boolean)}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              done(await highlight(capture, members), members);
-            } catch {
-              setError('The selection could not be rendered. Cancel and capture again.');
-              setBusy(false);
-            }
-          }}
-        >
+        <button disabled={[busy, error, masking].some(Boolean)} onClick={() => void commit()}>
           Add reference
         </button>
         <button onClick={cancel}>Cancel</button>
@@ -178,6 +265,11 @@ function Selection({
     </dialog>,
     document.body
   );
+}
+function referenceName({ members, capture }: Reference) {
+  if (!members.length) return 'Screen';
+  if (members.length > 1) return members.length + ' components';
+  return memberLabel(capture, members[0]);
 }
 function useAwareness() {
   const [aware, setAware] = useState(() => {
@@ -211,6 +303,15 @@ function useScreenPreview(enabled: boolean) {
   }
   const [preview, setPreview] = useState<ScreenCapture | null>(null);
   const [editing, setEditing] = useState<ScreenCapture | null>(null);
+  const [inspect, setInspect] = useState(false);
+  function open() {
+    setInspect(false);
+    setEditing(snapshot());
+  }
+  function inspectPreview(value: ScreenCapture) {
+    setInspect(true);
+    setEditing(value);
+  }
   useEffect(() => {
     if (!enabled || editing) return;
     function refresh() {
@@ -246,13 +347,13 @@ function useScreenPreview(enabled: boolean) {
     function shortcut(e: KeyboardEvent) {
       if (e.altKey && e.code === 'KeyS' && !e.repeat) {
         e.preventDefault();
-        setEditing(snapshot());
+        open();
       }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, [enabled, editing]);
-  return { editing, setEditing, preview, setPreview, snapshot, omission };
+  return { editing, setEditing, preview, setPreview, open, inspect, inspectPreview, omission };
 }
 function Preview({
   preview,
@@ -348,11 +449,15 @@ function useReferences(scope: string) {
   const clear = () => store({ scope, next: 1, references: [] });
   return { ...saved, append, remove, clear, warning };
 }
-export function useScreenComposer(available: boolean, scope: string) {
+function hasSelection(enabled: boolean, references: Reference[]) {
+  return enabled && references.some((ref) => ref.members.length > 0);
+}
+export function useScreenComposer(available: boolean, scope: string, page: string) {
   const [aware, setAware] = useAwareness();
   const { references, next, append, remove, clear, warning } = useReferences(scope);
   const enabled = aware && available;
-  const { editing, setEditing, preview, setPreview, snapshot, omission } = useScreenPreview(enabled);
+  const { editing, setEditing, preview, setPreview, open, inspect, inspectPreview, omission } =
+    useScreenPreview(enabled);
   function attachments() {
     if (!enabled) return [];
     if (references.length) return references.flatMap(files);
@@ -362,9 +467,7 @@ export function useScreenComposer(available: boolean, scope: string) {
     append(capture, members);
     setEditing(null);
   }
-  function open() {
-    setEditing(preview ?? snapshot());
-  }
+
   const controls = (
     <div className="factory-screen-controls" data-factory-ui="">
       <style>{styles}</style>
@@ -380,17 +483,17 @@ export function useScreenComposer(available: boolean, scope: string) {
       />
       {enabled && (
         <>
-          <Preview preview={preview} omission={[warning, omission].filter(Boolean).join(' ')} open={setEditing} />
-          <button onMouseDown={(e) => e.preventDefault()} title="Select components (Alt+S)" onClick={open}>
-            Select components
-          </button>
+          <Preview preview={preview} omission={[warning, omission].filter(Boolean).join(' ')} open={inspectPreview} />
+          <span>{page}</span>
           {references.map((ref) => (
             <button key={ref.number} aria-label={`Remove reference ${ref.number}`} onClick={() => remove(ref.number)}>
               <img src={ref.capture.image} alt="" />
-              {label(ref.number)} ×
+              {label(ref.number)} {referenceName(ref)} ×
             </button>
           ))}
-          {editing && <Selection initial={editing} done={add} cancel={() => setEditing(null)} />}
+          {editing && (
+            <Selection initial={editing} number={next} preview={inspect} done={add} cancel={() => setEditing(null)} />
+          )}
         </>
       )}
     </div>
@@ -400,5 +503,15 @@ export function useScreenComposer(available: boolean, scope: string) {
     const reference = references.at(-1);
     return reference?.capture ?? preview;
   }
-  return { controls, attachments, designCapture, clear, aware: enabled, canSend: !editing };
+  return {
+    selected: hasSelection(enabled, references),
+    controls,
+    open,
+    editing: !!editing,
+    attachments,
+    designCapture,
+    clear,
+    aware: enabled,
+    canSend: !editing,
+  };
 }

@@ -144,7 +144,6 @@ test('edit, point and record in a connected prototype', async (t) => {
   await factory.locator('#discuss-new').click();
   const app = await openFromFactory(factory);
   const button = (name) => app.getByRole('button', { name, exact: true });
-  await app.getByLabel('Mode', { exact: true }).selectOption('Design');
   await button('Expand').click();
   await app.getByLabel('Project Chat message').fill('Create a prototype');
   await button('Send').click();

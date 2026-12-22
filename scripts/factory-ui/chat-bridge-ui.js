@@ -59,6 +59,7 @@
       title: selected.title,
       conversations: conversations.map(({ id, title, readyDesign, gallery }) => ({ id, title, readyDesign, gallery })),
       ...(selected.design ? { design: selected.design } : {}),
+      designSkills: selected.designSkills,
       guidelines: selected.guidelines,
       mode: selected.mode || 'Chat',
       status: selected.status,

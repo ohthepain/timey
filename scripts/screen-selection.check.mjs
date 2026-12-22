@@ -20,7 +20,7 @@ function fixtureMenu() {
 }
 
 async function gesture(page, from, to = from) {
-  const rect = await page.getByLabel('Frozen screen').boundingBox();
+  const rect = await page.locator('.factory-screen-dialog > svg').boundingBox();
   const point = ([x, y]) => [rect.x + (x * rect.width) / 1440, rect.y + (y * rect.height) / 900];
   await page.mouse.move(...point(from));
   await page.mouse.down();
@@ -61,11 +61,16 @@ async function selectMenu(page) {
   await controls.first().hover();
   await page.keyboard.press('Alt+s');
   await page.getByRole('dialog', { name: 'Screen selection' }).waitFor();
-  await page.evaluate(() => document.getElementById('capture-menu').remove());
+  assert.equal(await page.getByLabel('Factory Project Chat').isVisible(), false);
+  assert.equal(await page.locator('.factory-screen-dialog image').count(), 0);
+  await page.mouse.move(...save);
+  await page.locator('.factory-screen-dialog rect.hover').waitFor();
   await gesture(page, save, [edit[0], edit[1] + 3]);
   const member = page.getByRole('button', { name: /^Remove Save #/ });
   await member.click();
+  await page.keyboard.down('Shift');
   await gesture(page, save);
+  await page.keyboard.up('Shift');
   await member.waitFor();
   await page.getByRole('button', { name: 'Mask area' }).click();
   await gesture(page, [455, 215], [545, 255]);
@@ -73,7 +78,7 @@ async function selectMenu(page) {
   await page.waitForFunction((el) => !el.disabled, await add.elementHandle());
   await page.getByText('Shared context', { exact: true }).click();
   const preview = JSON.parse(await page.getByRole('dialog', { name: 'Screen selection' }).locator('pre').textContent());
-  const image = await page.getByLabel('Frozen screen').locator('image').getAttribute('href');
+  const image = await page.locator('.factory-screen-dialog > svg').locator('image').getAttribute('href');
   assert.doesNotMatch(JSON.stringify(preview), /private-fixture/);
   const pixels = await maskPixels(page, image, points);
   assert.deepEqual(
@@ -81,6 +86,7 @@ async function selectMenu(page) {
     points.map(() => [71, 75, 80, 255])
   );
   await add.click();
+  await page.evaluate(() => document.getElementById('capture-menu').remove());
   return { preview, image, points, pixels };
 }
 
@@ -120,9 +126,17 @@ test('connected screen references retain the masked menu and page where each was
   await page.keyboard.press('Escape');
   const { preview, image, points, pixels } = await selectMenu(page);
   await page.getByRole('button', { name: 'Remove reference 1', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Audit', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Ref Rebuild' }).click();
+  await page
+    .getByRole('dialog', { name: 'Ref Rebuild' })
+    .getByText(/For the selected components/)
+    .waitFor();
+  await page.getByRole('dialog', { name: 'Ref Rebuild' }).getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('link', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Select components' }).click();
-  await page.getByRole('button', { name: 'Add reference' }).click();
+  await gesture(page, [40, 40]);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Remove reference 2', exact: true }).click();
   await page.getByRole('button', { name: 'Preview screen' }).click();
   await page.getByRole('button', { name: 'Add reference' }).click();
@@ -169,7 +183,7 @@ test('connected screen references retain the masked menu and page where each was
   const observation = factory.waitForResponse(
     (r) => r.url().endsWith('/api/project-discuss-action') && r.request().postDataJSON()?.action === 'send'
   );
-  await page.getByRole('button', { name: 'Observe screen' }).click();
+  await submit(page, factory, 'What do you see?');
   const observed = await observation;
   assert.equal(observed.status(), 200);
   assert.equal(captureRecords(observed.request().postDataJSON()).length, 1);

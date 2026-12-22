@@ -69,12 +69,36 @@ async function practiceData(context) {
     });
   });
 }
+async function checkNotation(page) {
+  const ink = await page
+    .locator('.notation svg')
+    .first()
+    .evaluate(async (svg) => {
+      const image = new Image();
+      image.src = document.querySelector('.factory-screen-dialog image').getAttribute('href');
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const { x, y, width, height } = svg.getBoundingClientRect();
+      const pixels = ctx.getImageData(x, y, width, Math.min(height, innerHeight - y)).data;
+      return pixels.filter((v, i) => i % 4 === 0 && v < 100).length;
+    });
+  assert.ok(ink > 100, 'Shared preview includes staff lines');
+}
 async function selectTransport(page) {
   const transport = page.locator('.transport-controls');
   const box = await transport.boundingBox();
   assert.ok(box);
+  await page.getByRole('button', { name: 'Select components' }).waitFor();
+  await page.getByRole('button', { name: 'Preview screen' }).waitFor();
   await page.keyboard.press('Alt+s');
-  const svg = await page.getByLabel('Frozen screen').boundingBox();
+  await page.getByRole('button', { name: 'Preview sharing' }).click();
+  await checkNotation(page);
+  await page.getByRole('button', { name: 'Back to page' }).click();
+  const svg = await page.getByLabel('Screen selection area').boundingBox();
   const point = (x, y) => [svg.x + (x / 1440) * svg.width, svg.y + (y / 900) * svg.height];
   await page.mouse.move(...point(box.x, box.y));
   await page.mouse.down();
@@ -157,9 +181,8 @@ test('dictated Practice alternatives combine into a pinned, reviewed idle issue'
       sent.push(req.postDataJSON().text);
   });
   const app = await openFromFactory(factory);
-  await app.getByLabel('Mode', { exact: true }).selectOption('Design');
   await app.getByText('Practice beat', { exact: true }).waitFor();
-  await app.locator('.module-page .flex-row.items-center.mx-4').first().click();
+  await app.locator('.module-page .score-row').first().click();
   await selectTransport(app);
   await app.evaluate((text) => (window.testDictation = text), words);
   await app.keyboard.down('Alt');

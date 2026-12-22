@@ -209,6 +209,51 @@ test('Investigative grouping enforces current types and preserves memberships on
   }
 });
 
+for (const shared of [false, true]) {
+  test(
+    'Attaching a proposal approves it and keeps its Request in ' + (shared ? 'project stores' : 'local reports'),
+    async (t) => {
+      const { newFlows, service } = fixture(t);
+      if (shared) {
+        await ensureProjectStores(service, { fresh: true });
+        t.after(() => closeProjectStores(service));
+      }
+      const flows = newFlows();
+      const { create } = await group(flows);
+      let master = await flows.action(create);
+      for (const clarified of [false, true]) {
+        const { issue, flow } = await flows.action({
+          action: 'capture',
+          requestId: randomUUID(),
+          description: 'Save proposal ' + clarified,
+          folder: master.flow.folder,
+          needsApproval: true,
+          storageProfile: 'files',
+        });
+        const attach = (revision) =>
+          flows.action({ action: 'folder-attach', issueId: master.issue.id, subIssueId: issue.id, revision });
+        if (clarified) {
+          requestBlock(flow).attempts.push({
+            id: randomUUID(),
+            status: 'completed',
+            startedAt: new Date().toISOString(),
+          });
+          await flows.store.save(flow, flow.revision);
+        }
+        const before = flows.read(flows.selected(issue.id));
+        await assert.rejects(attach(master.flow.revision + 1), /master changed/);
+        assert.equal(flows.selected(issue.id).state, 'needs-approval');
+        assert.equal(flows.groups.masterId(issue.id), null);
+        master = await attach(master.flow.revision);
+        assert.equal(flows.selected(issue.id).state, 'backlog');
+        assert.equal(flows.groups.masterId(issue.id), master.issue.id);
+        assert.equal(flows.selected(master.issue.id).issue_group.children.at(-1).previousState, 'needs-approval');
+        assert.deepEqual(flows.read(flows.selected(issue.id)), before);
+      }
+    }
+  );
+}
+
 test('Started issues require an explicit discard before they can join a master', async (t) => {
   const { root, newFlows } = fixture(t);
   const flows = newFlows();

@@ -116,7 +116,15 @@ export function useProjectChatBridge(page: string, factoryOrigin: string) {
   return { conversation, request, disconnect, shortcut, tabId };
 }
 export type Attachment = { id?: string; name: string; mime: string; data?: string };
+export type DesignSkill = {
+  name: string;
+  label: string;
+  input: 'reference' | 'audience' | 'none';
+  context: 'page' | 'selection' | 'prototype' | 'manual' | 'always';
+  request: string;
+};
 export type ChatView = {
+  designSkills?: DesignSkill[];
   id?: string;
   design?: import('./DesignHandoff').Handoff & {
     origin?: { conversationId: string; versionId: string | null };

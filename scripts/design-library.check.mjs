@@ -25,7 +25,6 @@ async function connect(f, environment) {
   await factory.goto(f.url + '/?projectTab=discuss');
   await factory.locator('#discuss-new').click();
   const app = await openFromFactory(factory);
-  await app.getByLabel('Mode', { exact: true }).selectOption('Design');
   await button(app, 'Expand').click();
   return app;
 }
@@ -134,7 +133,7 @@ test('gallery restores archived decisions and only applies agreed defaults', asy
   await app.screenshot({ path: join(f.project, 'gallery.png') });
   await button(app, 'New chat').click();
   await app.getByRole('button', { name: /Open prototype from First alternatives/ }).waitFor();
-  await app.getByLabel('Mode', { exact: true }).selectOption('Design');
+  await app.getByText('Design library', { exact: true }).click();
   await app.getByText('Designs', { exact: true }).click();
   await filter.selectOption('Archived');
   await app.getByRole('img', { name: 'Prototype thumbnail' }).click();

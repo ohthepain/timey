@@ -1037,7 +1037,7 @@ class IssueFlows {
     });
   }
   groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues(), owned) {
-    if (this.groups.hasStarted(flow)) return false;
+    if (this.groups.hasStarted(flow, issue)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
     const claimed =
       owned ??
@@ -1129,7 +1129,8 @@ class IssueFlows {
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim)),
-      groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
+      groupingStarted:
+        !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow, issue),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
       activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,

@@ -9,23 +9,31 @@ async function valueIs(locator, value) {
   await locator.page().waitForFunction(([input, text]) => input.value === text, [handle, value]);
 }
 
+async function dragBy(page, box, dx, dy) {
+  const x = box.x + 10;
+  const y = box.y + 10;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 4 });
+  await page.mouse.up();
+}
+
 async function verifyWindow(page) {
   const viewport = await page.evaluate(() => [innerWidth, innerHeight]);
   const panel = page.getByLabel('Factory Project Chat');
-  const move = await panel.getByTitle('Move window').boundingBox();
-  await page.mouse.move(move.x + 2, move.y + 2);
-  await page.mouse.down();
-  await page.mouse.move(8, 6);
-  await page.mouse.up();
+  const title = await panel.locator('.chat-brand').boundingBox();
+  const initial = await panel.boundingBox();
+  await dragBy(page, title, -initial.x, -initial.y);
   const snapped = await panel.boundingBox();
   assert.deepEqual([snapped.x, snapped.y], [0, 0]);
   const resize = panel.getByLabel('Resize window');
   const start = await resize.boundingBox();
-  await page.mouse.move(start.x + 2, start.y + 2);
-  await page.mouse.down();
-  await page.mouse.move(start.x - 30, start.y - 20);
-  await page.mouse.up();
+  assert.ok(start.x < 4 && start.y < 4);
+  await dragBy(page, start, 42, 30);
+  assert.deepEqual(await panel.boundingBox(), { x: 42, y: 30, width: snapped.width - 42, height: snapped.height - 30 });
+  await dragBy(page, await resize.boundingBox(), -22, -15);
   const position = await panel.boundingBox();
+  assert.deepEqual(position, { x: 20, y: 15, width: snapped.width - 20, height: snapped.height - 15 });
   await panel.getByRole('button', { name: 'Collapse' }).click();
   await panel.getByRole('button', { name: 'Factory Chat' }).click();
   await page.keyboard.press('Alt+Shift+KeyF');
@@ -66,11 +74,11 @@ async function dictate(page, words) {
 }
 
 async function verifyComposer(page, factory) {
-  const mode = page.getByRole('combobox', { name: 'Mode', exact: true });
-  for (const value of ['Design', 'Review', 'Chat']) {
-    await mode.selectOption(value);
-    await valueIs(factory.locator('#discuss-mode'), value);
-  }
+  assert.equal(await page.getByRole('combobox', { name: 'Mode', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: /Reference page|Observe screen/ }).count(), 0);
+  await page.getByRole('button', { name: 'Connection details' }).click();
+  await page.getByText(/local development/).waitFor();
+  await page.getByRole('button', { name: 'Connection details' }).click();
   await page
     .getByLabel('Attach file')
     .setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('Example') });
@@ -100,20 +108,14 @@ async function verifySources(factory, first) {
   const secondPanel = second.getByLabel('Factory Project Chat');
   await secondPanel.waitFor();
   await second.getByRole('link', { name: 'Sign in', exact: true }).click();
-  await secondPanel.getByText(/login.*local development/).waitFor();
+  await secondPanel.getByText('Login', { exact: true }).waitFor();
   const firstPanel = first.getByLabel('Factory Project Chat');
-  await firstPanel.getByText(/^\/ · local development/).waitFor();
+  await firstPanel.getByText('Home', { exact: true }).waitFor();
   const draft = first.getByLabel('Project Chat message');
-  await draft.fill('');
-  await firstPanel.getByRole('button', { name: 'Reference page' }).click();
-  const reference = await draft.inputValue();
-  assert.match(reference, /unknown component/);
-  await valueIs(second.getByLabel('Project Chat message'), reference);
-  await secondPanel.getByRole('button', { name: 'Reference page' }).click();
-  const both = await second.getByLabel('Project Chat message').inputValue();
-  assert.match(both, /login/);
-  assert.ok(both.includes(reference));
-  await valueIs(draft, both);
+  await draft.fill('Compare pages');
+  await valueIs(second.getByLabel('Project Chat message'), 'Compare pages');
+  await second.getByLabel('Project Chat message').fill('Compare pages and sign in');
+  await valueIs(draft, 'Compare pages and sign in');
   await first.bringToFront();
   const opened = first.waitForEvent('popup');
   await firstPanel.getByRole('button', { name: 'Pop out' }).click();
@@ -154,7 +156,7 @@ async function verifyInterruptedDelivery(page, factory) {
     await message.fill('Uncertain submission');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page
-      .getByRole('status')
+      .getByRole('alert')
       .filter({ hasText: /error|failed|fetch/i })
       .first()
       .waitFor();
@@ -176,7 +178,9 @@ async function reconnect(page) {
 }
 
 test('Timey and Factory share an authorized Project Chat across reload and disconnect', async (t) => {
-  const { project, reply, url, appUrl, context } = await connectedChatFixture(t);
+  const { project, reply, url, appUrl, context } = await connectedChatFixture(t, () => ({
+    text: 'Fixture response' + '\nAdditional detail'.repeat(32),
+  }));
   await context.addInitScript(fakeSpeech);
   const plain = await context.newPage();
   await plain.goto(appUrl);
@@ -202,7 +206,20 @@ test('Timey and Factory share an authorized Project Chat across reload and disco
   await connected.getByText('Fixture response', { exact: false }).waitFor();
   assert.equal(await message.evaluate((input) => input === document.activeElement), true);
   await valueIs(draft, 'Continue typing');
+  const log = connected.getByLabel('Conversation history');
+  await connected.getByRole('button', { name: 'Compact', exact: true }).click();
+  await connected.getByRole('button', { name: 'Expand', exact: true }).click();
+  const atEnd = (el) => el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  await connected.waitForFunction(atEnd, await log.elementHandle());
+  await log.evaluate((el) => {
+    el.scrollTop = 0;
+  });
   await verifySpeech(connected, draft, factory);
+  const latest = connected.getByRole('button', { name: '↓ Latest' });
+  await latest.waitFor();
+  assert.equal(await log.evaluate((el) => el.scrollTop), 0);
+  await latest.click();
+  await connected.waitForFunction(atEnd, await log.elementHandle());
   await verifyInterruptedDelivery(connected, factory);
   await verifySources(factory, connected);
   await message.fill('Continue typing');
@@ -214,3 +231,127 @@ test('Timey and Factory share an authorized Project Chat across reload and disco
   await reconnect(connected);
   console.log('Sanitized local browser evidence', join(project, 'connected-chat.png'));
 });
+
+test('connected prompt suggestions send the requested review, audience and design reference', async (t) => {
+  const invoked = [];
+  const { context, reply, url } = await connectedChatFixture(t, (message) => {
+    invoked.push(message.settings.skills);
+    return { text: 'Skill received' };
+  });
+  reply.resolve();
+  const factory = await context.newPage();
+  await factory.goto(url + '/?projectTab=discuss');
+  await factory.locator('#discuss-new').click();
+  const app = await openFromFactory(factory);
+  const button = (name) => app.getByRole('button', { name, exact: true });
+  const sent = [];
+  factory.on('request', (req) => {
+    if (!req.url().endsWith('/api/project-discuss-action')) return;
+    const payload = req.postDataJSON();
+    if (payload.action === 'send') sent.push(payload);
+  });
+  async function send(name) {
+    const result = factory.waitForResponse(
+      (r) => r.url().endsWith('/api/project-discuss-action') && r.request().postDataJSON().action === 'send'
+    );
+    await button(name).click();
+    assert.equal((await result).status(), 200);
+    return sent.at(-1);
+  }
+  await button('Preview screen').waitFor();
+  const audit = await send('Audit');
+  assert.match(audit.text, /senior UX designer and CRO specialist.*top 5.*prioritized redesign plan/);
+  assert.ok(audit.attachments.some((file) => file.mime === 'image/png'));
+  const draft = app.getByLabel('Project Chat message');
+  await draft.fill('unsent');
+  assert.equal(await button('Audit').count(), 0);
+  await draft.fill('');
+  await button('Clarity Pass').click();
+  await app.getByLabel('Target audience').fill('New drummers');
+  const clarity = await send('Send request');
+  assert.match(clarity.text, /New drummers.*5 seconds.*provided product facts/);
+  await button('Ref Rebuild').click();
+  const reference = app.getByLabel('Reference URL');
+  await reference.fill('javascript:alert(1)');
+  await button('Send request').click();
+  assert.equal(await reference.evaluate((input) => input.checkValidity()), false);
+  await reference.fill('https://example.org/layout');
+  await app.getByLabel('Brand', { exact: true }).fill('Timey');
+  await app.getByLabel('Primary CTA').fill('Start practising');
+  const rebuild = await send('Send request');
+  assert.match(
+    rebuild.text,
+    /example.org\/layout.*Timey.*Start practising.*design tokens.*analytics events.*form endpoints/
+  );
+  await app.getByLabel('Screen awareness').uncheck();
+  await app.getByLabel('Attach file').setInputFiles({
+    name: 'example.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(audit.attachments[0].data, 'base64'),
+  });
+  await app.getByText('example.png', { exact: true }).waitFor();
+  await button('Ref Rebuild').click();
+  const screenshot = await send('Send request');
+  assert.match(screenshot.text, /attached reference screenshot/);
+  assert.deepEqual(
+    screenshot.attachments.map((a) => a.name),
+    ['example.png']
+  );
+  const access = await send('Accessibility');
+  assert.match(access.text, /mobile and desktop.*keyboard.*validation.*placeholder/);
+  assert.equal(access.attachments.length, 0);
+  assert.equal(sent.length, 5);
+  await app.getByRole('button', { name: 'Expand', exact: true }).click();
+  await app
+    .getByLabel('Conversation history')
+    .getByText(/Skill received/)
+    .nth(4)
+    .waitFor();
+  assert.deepEqual(invoked, [['audit'], ['clarity-pass'], ['ref-rebuild'], ['ref-rebuild'], ['accessibility']]);
+  await exerciseSettings(context, url, app, factory);
+});
+
+async function exerciseSettings(context, url, app, factory) {
+  const settings = await context.newPage();
+  await settings.goto(url + '/?settings=skills');
+  const panel = settings.locator('#project-settings-content');
+  const editor = panel.locator('[data-design-editor="audit"]');
+  async function save() {
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await panel.getByText('Saved', { exact: true }).waitFor();
+  }
+  await editor.locator('summary').click();
+  await editor.getByLabel('Enabled').uncheck();
+  await save();
+  await app.getByRole('button', { name: 'Audit', exact: true }).waitFor({ state: 'hidden' });
+  await editor.locator('summary').click();
+  await editor.getByRole('button', { name: 'Restore default' }).click();
+  await save();
+  await app.getByRole('button', { name: 'Audit', exact: true }).waitFor();
+  await panel.getByText('Add design skill', { exact: true }).click();
+  const form = panel.locator('[data-new-design]');
+  await form.getByLabel('Command').fill('musician-review');
+  await form.getByLabel('Button label').fill('Musician review');
+  await form.getByLabel('Request template').fill('Review {target} for musicians');
+  await form.getByLabel('Skill instructions').fill('Check hands-free navigation.');
+  await form.getByRole('button', { name: 'Create design skill' }).click();
+  await panel.locator('[data-design-editor="musician-review"]').waitFor();
+  await app.getByText('More skills', { exact: true }).click();
+  await app.getByRole('button', { name: 'Musician review' }).click();
+  await factory
+    .locator('#discuss-messages')
+    .getByText(/Review this project using the available repository context for musicians/)
+    .first()
+    .waitFor();
+  await factory.locator('#discuss-new').click();
+  const suggestions = factory.locator('#discuss-recommendations');
+  await suggestions.getByRole('button', { name: 'Clarity Pass' }).click();
+  await valueIs(factory.locator('#discuss-draft'), '/clarity-pass ');
+  await factory.locator('#discuss-draft').fill('');
+  await suggestions.getByRole('button', { name: 'Audit', exact: true }).click();
+  await factory
+    .locator('#discuss-messages')
+    .getByText(/Audit this project as a senior UX designer/)
+    .first()
+    .waitFor();
+}

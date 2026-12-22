@@ -5,6 +5,7 @@ import { stringify } from 'yaml';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
 import { withHealthyBrowserFixture } from './flow-browser-routes.mjs';
+import { updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 
 const master = '20261124-group-master';
@@ -417,11 +418,17 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
     await page.goto('/?folder=' + encodeURIComponent(flow.folder));
   };
   await checkStartedAttachment(page, service.flows, to, sidebar);
+  await prepareClarifiedProposal(service, sidebar);
   await page.setViewportSize({ width: 760, height: 600 });
   await page.goto('/?issue=' + from);
+  await page.locator('#issue-attach-choice').selectOption(sidebar);
+  await page.getByRole('button', { name: 'Approve and attach' }).waitFor();
   const sidebarRow = page.locator('#issue-list [data-issue="' + sidebar + '"]');
   await dragIssue(sidebarRow, destination);
   await waitOwner(sidebar, to);
+  const approved = service.flows.selected(sidebar);
+  assert.equal(approved.state, 'backlog');
+  assert.equal(requestBlock(service.flows.read(approved)).attempts[0].status, 'completed');
   await page.getByText('Attached issue to ' + to + '.', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1440, height: 960 });
   const childLink = page.locator('#issue-sub-issues [data-issue="' + child + '"]');
@@ -467,6 +474,14 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
       2
     )
   );
+}
+
+async function prepareClarifiedProposal(service, id) {
+  const issue = service.flows.selected(id);
+  await updateStoredIssueMetadata(service.root, issue, { state: 'needs-approval' });
+  const flow = service.flows.read(service.flows.selected(id));
+  requestBlock(flow).attempts.push({ id: 'clarification', status: 'completed', startedAt: new Date().toISOString() });
+  await service.flows.store.save(flow, flow.revision);
 }
 
 async function checkStartedAttachment(page, flows, master, child) {

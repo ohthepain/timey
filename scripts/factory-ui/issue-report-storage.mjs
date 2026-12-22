@@ -161,17 +161,34 @@ export function changedMetadata(issue, changes) {
 }
 
 export function updateStoredIssueMetadata(root, issue, changes) {
-  requireUnmergedIssue(root, issue.id);
-  if (registeredProjectStores(root)) return commitStoredReport(root, issue, changedMetadata(issue, changes));
-  const path = storedIssuePath(root, issue.id, issue.location);
+  if (registeredProjectStores(root)) {
+    requireUnmergedIssue(root, issue.id);
+    return commitStoredReport(root, issue, changedMetadata(issue, changes));
+  }
+  return updateLocalReportGroup(root, [{ issue, changes }]);
+}
+
+function updateLocalReportGroup(root, updates) {
   const lock = join(root, '.issues/factory.lock');
   mkdirSync(lock);
+  const written = [];
   try {
-    const details = reportFile(path);
-    requireThat(details, 'The issue report is missing.');
-    const content = readFileSync(path, 'utf8');
-    requireThat(content === issue.content, 'The issue report changed. Refresh before saving.');
-    replaceReport(path, changedMetadata(issue, changes), details.mode);
+    const reports = updates.map(({ issue, changes }) => {
+      requireUnmergedIssue(root, issue.id);
+      const path = storedIssuePath(root, issue.id, issue.location);
+      const details = reportFile(path);
+      requireThat(details, 'The issue report is missing.');
+      const content = readFileSync(path, 'utf8');
+      requireThat(content === issue.content, 'The issue report changed. Refresh before saving.');
+      return { path, content, mode: details.mode, next: changedMetadata(issue, changes) };
+    });
+    for (const report of reports) {
+      replaceReport(report.path, report.next, report.mode);
+      written.push(report);
+    }
+  } catch (error) {
+    for (const { path, content, mode } of written.reverse()) replaceReport(path, content, mode);
+    throw error;
   } finally {
     rmdirSync(lock);
   }

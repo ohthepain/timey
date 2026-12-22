@@ -658,3 +658,32 @@ test('connected design uses read-only generation and returns only the requested 
   assert.equal(start.params.approvalPolicy, 'never');
   assert.deepEqual(start.params.dynamicTools, []);
 });
+
+test('design skills resolve project overrides for implicit discovery and explicit turns', async (t) => {
+  const f = fixture(t);
+  const { readProjectPreferences, saveProjectPreferences } = await import('./factory-ui/project-preferences.mjs');
+  const save = (designSkills) =>
+    saveProjectPreferences(
+      { root: f.root, ownServer() {} },
+      { revision: readProjectPreferences(f.root).revision, designSkills }
+    );
+  const audit = {
+    enabled: true,
+    context: 'page',
+    request: 'Evaluate {target}',
+    instructions: 'Check navigation for drummers.',
+  };
+  save({ audit });
+  const skills = await f.provider.skills();
+  assert.equal(skills.filter((s) => s.name === 'audit').length, 1);
+  f.message.settings.skills = ['audit'];
+  await f.provider.turn(f.session, f.message, f.context);
+  const turn = f.calls.find((c) => c.method === 'provider/turn');
+  assert.match(turn.params.inputs[0].text, /Selected project skill: audit[\s\S]*Check navigation for drummers/);
+  const start = f.calls.find((c) => c.method === 'thread/start');
+  assert.match(JSON.stringify(start.params), /Check navigation for drummers/);
+  save({ audit: { ...audit, enabled: false } });
+  assert.ok(!(await f.provider.skills()).some((s) => s.name === 'audit'));
+  save({});
+  assert.match((await f.provider.skills()).find((s) => s.name === 'audit').content, /CRO specialist/);
+});

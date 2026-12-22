@@ -236,6 +236,7 @@
       }
     }
     function changedDraft() {
+      renderRecommendations();
       draftDirty = true;
       draftRevision++;
       remember();
@@ -631,19 +632,49 @@
         id + ':' + selectedId
       );
     }
+    function designChoices() {
+      return session()?.designSkills ?? [];
+    }
+    function designConversation(current) {
+      if (!current) return false;
+      if (!current.messages.length || current.design) return true;
+      const last = current.messages.findLast((m) => m.role === 'user');
+      return designChoices().some((skill) => last?.settings?.skills?.includes(skill.name));
+    }
+    function designButtons() {
+      if ([!projectChat, draft.value, editId, !designConversation(session())].some(Boolean)) return [];
+      return designChoices()
+        .filter((skill) => ['page', 'always'].includes(skill.context))
+        .slice(0, 4)
+        .map((skill) => ({ id: 'design/' + skill.name, label: skill.label }));
+    }
+    function invokeDesign(name) {
+      const skill = designChoices().find((entry) => entry.name === name);
+      if ([!skill, draft.value, composerBusy()].some(Boolean)) return;
+      const prefix = '/' + name + ' ';
+      draft.value = skill.input === 'none' ? prefix + skill.request.replaceAll('{target}', 'this project') : prefix;
+      changedDraft();
+      if (skill.input === 'none') void submit();
+      else {
+        draft.focus();
+        draft.setSelectionRange(draft.value.length, draft.value.length);
+      }
+    }
     function renderRecommendations() {
       const prompts = session()?.recommendations || [];
       renderPromptButtons('discuss-note-actions', prompts.filter(isNoteAction));
-      renderPromptButtons(
-        'discuss-recommendations',
-        prompts.filter((entry) => !isNoteAction(entry))
-      );
+      renderPromptButtons('discuss-recommendations', [
+        ...prompts.filter((entry) => !isNoteAction(entry)),
+        ...(prompts.length ? [] : designButtons()),
+      ]);
     }
     function recommendationForEvent(event) {
       const clicked = event.target.closest('[data-prompt-id]')?.dataset.promptId;
       return session()?.recommendations?.find(({ id }) => id === clicked);
     }
     function chooseRecommendation(event) {
+      const id = event.target.closest('[data-prompt-id]')?.dataset.promptId;
+      if (id?.startsWith('design/')) return invokeDesign(id.slice(7));
       const recommendation = recommendationForEvent(event);
       if (recommendation) void sendRecommendation(recommendation);
     }
@@ -876,6 +907,7 @@
       remember();
       renderAttachments();
       renderSuggestion();
+      renderRecommendations();
       updateControls();
       void saveDraft();
     }

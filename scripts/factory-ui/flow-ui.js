@@ -2750,7 +2750,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : investigative
         ? 'Investigation masters accept only investigative sub-issues.'
         : 'Non-investigation masters accept only non-investigative sub-issues.';
-    form.querySelector('button').disabled = form.hidden || !candidate || incompatible;
+    const attach = form.querySelector('button');
+    attach.textContent = candidate?.state === 'needs-approval' ? 'Approve and attach' : 'Attach sub-issue';
+    attach.disabled = form.hidden || !candidate || incompatible;
   }
 
   function renderIssueAttachment(grouping) {

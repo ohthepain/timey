@@ -1,3 +1,4 @@
+import { connectedDesignSkills, designSuggestions, withDesignSkills } from './design-skills.mjs';
 import { DesignShares } from '../design-shares.mjs';
 import { DesignLibrary, galleryEntry } from '../design-library.mjs';
 import { readStoreConfig } from './stores/config.mjs';
@@ -126,7 +127,7 @@ function designFork(session, input) {
   };
 }
 function designSubmission(session, input, library) {
-  if (session.mode !== 'Design' || !input.source) return {};
+  if (!input.source) return {};
   const { ids = [] } = input;
   const { versions = [] } = session.design ?? {};
   const byId = new Map(versions.map((v) => [v.id, v]));
@@ -175,7 +176,8 @@ export async function projectDiscussionSkills(discussions, model = discussions.c
     !session.closedAt &&
     discussions.recommendations(session).some(({ id }) => id === 'dnextnote')
   );
-  if (discussions.options.skills) return discussions.options.skills({ noteDiscussion });
+  if (discussions.options.skills)
+    return withDesignSkills(discussions.service.root, await discussions.options.skills({ noteDiscussion }));
   return discussions.provider('_discovery').skills(model, { noteDiscussion });
 }
 export function readClarificationSkills(root) {
@@ -582,12 +584,13 @@ export class ProjectDiscuss {
   designView(session) {
     const design = this.designs.public(session.id, session.design);
     if (design) design.shares = this.shares.list(session.id);
-    const guidelines = session.mode === 'Design' ? this.library.view(session.design) : undefined;
+    const guidelines = session.mode === 'Design' || design ? this.library.view(session.design) : undefined;
     return { design, guidelines };
   }
   publicSession(session) {
     const result = { ...copy(session), ...this.presentation(session) };
     Object.assign(result, this.designView(result));
+    result.designSkills = designSuggestions(this.service.root, session);
     delete result.executionConnection;
     delete result.threadId;
     delete result.contextPath;
@@ -697,7 +700,7 @@ export class ProjectDiscuss {
       mode: session.mode,
       ...designSubmission(session, input, this.library),
       text: text(input.text ?? '', Boolean(input.attachments?.length)),
-      settings: this.settings(input.settings, session.settings),
+      settings: this.settings(connectedDesignSkills(this.service.root, session, input), session.settings),
       attachments: this.attachments(session.id, input.attachments || []),
       status: 'queued',
       ...reportMessageContext(input),

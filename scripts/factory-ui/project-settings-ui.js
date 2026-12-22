@@ -1078,8 +1078,100 @@
         `<p>${esc(status?.provider === 'github' && status?.configuration.branch ? 'Git queue branch · ' + status.configuration.branch : status?.status)}</p><button class="small-button" type="button" data-settings-action="test-storage">${test}</button><p data-connection-result role="status"></p>`
       );
     }
+    function designEditor({ name, card, context, enabled, instructions, request, source: origin }) {
+      const choices = {
+        always: 'Always',
+        page: 'No components selected',
+        selection: 'Components selected',
+        prototype: 'Prototype selected',
+        manual: 'More skills only',
+      };
+      const options = Object.entries(choices)
+        .map(([key, label]) => `<option value="${key}" ${key === context ? 'selected' : ''}>${label}</option>`)
+        .join('');
+      return `<details data-design-editor="${name}"><summary>${esc(card.label)} · /${name} · ${origin}</summary>
+        <label><input type="checkbox" name="${name}:enabled" ${enabled ? 'checked' : ''}> Enabled</label>
+        <label class="field">Suggest when<select name="${name}:context">${options}</select></label>
+        <label class="field">Request template<textarea name="${name}:request" rows="5" required maxlength="4000">${esc(request)}</textarea></label>
+        <label class="field">Skill instructions<textarea name="${name}:instructions" rows="6" required maxlength="8000">${esc(instructions)}</textarea></label>
+        <button class="small-button" type="button" data-design-restore="${name}">Restore default</button>
+      </details>`;
+    }
+    function designEditors() {
+      if (!data.designCatalog) return '';
+      return `<h3>Design skills</h3><p>These skills apply to Project Discuss and connected apps. Request templates are shared with connected apps. Keep private details out of templates.</p>
+      <form data-settings-form>${data.designCatalog.entries.map(designEditor).join('')}${saveButton}</form>
+      <details><summary>Add design skill</summary><form data-new-design>
+      <label class="field">Command<input name="name" required pattern="[a-z][a-z0-9\\-]{0,63}" placeholder="visual-polish"></label>
+      <label class="field">Button label<input name="label" required maxlength="48"></label>
+      <label class="field">Request template<textarea name="request" rows="3" required maxlength="4000" placeholder="Review {target} for…"></textarea></label>
+      <label class="field">Skill instructions<textarea name="instructions" rows="5" required maxlength="8000"></textarea></label>
+      <button class="small-button" type="submit">Create design skill</button></form></details>`;
+    }
+    function restoreDesign(name) {
+      const { defaults } = data.designCatalog.entries.find((entry) => entry.name === name);
+      for (const [key, value] of Object.entries(defaults)) {
+        const field = form().elements.namedItem(name + ':' + key);
+        if (key === 'enabled') field.checked = value;
+        else field.value = value;
+      }
+    }
+    function designChanges(fields) {
+      const changed = {};
+      for (const { name, defaults } of data.designCatalog.entries) {
+        const values = {
+          enabled: fields[name + ':enabled'] === 'on',
+          context: fields[name + ':context'],
+          request: fields[name + ':request'].trim(),
+          instructions: fields[name + ':instructions'].trim(),
+        };
+        if (Object.keys(values).some((key) => values[key] !== defaults[key])) changed[name] = values;
+      }
+      return changed;
+    }
+    async function saveDesignSkills(fields) {
+      await post('/api/project-preferences', {
+        revision: data.designCatalog.revision,
+        designSkills: designChanges(fields),
+      });
+      return request('/api/project-discuss-skills?all=true');
+    }
+    async function createDesignSkill(element) {
+      if (busy) return;
+      if (dirty()) return showError('Save your edits before creating another skill.');
+      const { name, label, request, instructions } = Object.fromEntries(new FormData(element));
+      if ([...data.skills, ...data.designCatalog.entries].some((skill) => skill.name === name))
+        return showError('Choose a new skill command.');
+      if (![label, request, instructions].every((value) => value.trim()))
+        return showError('Fill out the label, request and instructions.');
+      const header = [
+        'name: ' + name,
+        'description: ' + JSON.stringify(label),
+        'metadata:',
+        '  design-label: ' + JSON.stringify(label),
+        '  design-request: ' + JSON.stringify(request),
+      ];
+      busy = true;
+      try {
+        await post('/api/sidebar-files-action', {
+          action: 'save',
+          root: 'user',
+          path: 'skills/' + name + '/SKILL.md',
+          create: true,
+          text: ['---', ...header, '---', '', instructions, ''].join('\n'),
+        });
+        await load('skills', { preserveScroll: true });
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        busy = false;
+      }
+    }
     function renderSkills() {
-      return `<h3>Installed skills</h3><ul>${data.skills.map((skill) => `<li>${esc(skill.name)}${source(skill.path || skill.source || 'Installed project skill catalogue')}</li>`).join('')}</ul><h3>Required skill libraries</h3>${data.setup.sets.map((set) => `<p>${esc(set.name)} · ${set.missing.length ? 'Missing ' + esc(set.missing.join(', ')) : 'Available'}${source(set.source || 'user/skills/requirements.json')}</p>`).join('') || '<p>No required libraries configured.</p>'}`;
+      return (
+        designEditors() +
+        `<h3>Installed skills</h3><ul>${data.skills.map((skill) => `<li>${esc(skill.name)}${source(skill.path || skill.source || 'Installed project skill catalogue')}</li>`).join('')}</ul><h3>Required skill libraries</h3>${data.setup.sets.map((set) => `<p>${esc(set.name)} · ${set.missing.length ? 'Missing ' + esc(set.missing.join(', ')) : 'Available'}${source(set.source || 'user/skills/requirements.json')}</p>`).join('') || '<p>No required libraries configured.</p>'}`
+      );
     }
     function renderPrompts() {
       return `<form data-settings-form>${Object.entries(promptNames)
@@ -1418,6 +1510,7 @@
       try {
         const fields = values();
         const saves = {
+          skills: () => saveDesignSkills(fields),
           general: () => saveGeneral(fields),
           providers: () => post('/api/ai-providers', window.factoryProviderSettings.input(data, fields)),
           app: () => post('/api/project-app', { action: 'save', revision: data.revision, settings: fields }),
@@ -1512,7 +1605,16 @@
       updateUrl(selected, artifactStore);
       void load(selected);
     }
+    content.addEventListener('click', (event) => {
+      const name = event.target.closest('[data-design-restore]')?.dataset.designRestore;
+      if (name) restoreDesign(name);
+    });
     content.addEventListener('submit', (event) => {
+      if (event.target.matches('[data-new-design]')) {
+        event.preventDefault();
+        void createDesignSkill(event.target);
+        return;
+      }
       if (!event.target.matches('[data-settings-form]')) return;
       event.preventDefault();
       void save();

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 
 type Placement = { x: number; y: number; width: number; height: number; state: 'compact' | 'expanded' | 'collapsed' };
+const minWidth = 280;
+const minHeight = 260;
 const key = 'timey.projectChat.placement.v1';
 
 function initialPlacement(): Placement {
@@ -20,8 +22,8 @@ function initialPlacement(): Placement {
 
 function fit(value: Placement) {
   const collapsed = value.state === 'collapsed';
-  const width = Math.min(innerWidth, collapsed ? 215 : Math.max(280, value.width));
-  const height = Math.min(innerHeight, collapsed ? 52 : Math.max(180, value.height));
+  const width = Math.min(innerWidth, collapsed ? 215 : Math.max(minWidth, value.width));
+  const height = Math.min(innerHeight, collapsed ? 52 : Math.max(minHeight, value.height));
   return {
     width,
     height,
@@ -34,17 +36,21 @@ export function ProjectChatWindow({
   children,
   popOut,
   label,
+  selecting,
   disconnect,
 }: {
   children: (expanded: boolean, collapsed: boolean) => ReactNode;
   popOut: () => void;
   label: string;
+  selecting: boolean;
   disconnect: () => void;
 }) {
   const [placement, setPlacement] = useState(initialPlacement);
+  const [details, setDetails] = useState(false);
   const [hidden, setHidden] = useState(false);
   const drag = useRef<{ startX: number; startY: number; resize: boolean; placement: Placement } | null>(null);
   const rect = fit(placement);
+  const size = windowSize(placement.state);
   const collapsed = placement.state === 'collapsed';
   useEffect(() => {
     try {
@@ -68,38 +74,41 @@ export function ProjectChatWindow({
       window.removeEventListener('resize', resize);
     };
   }, []);
-  function start(event: PointerEvent<HTMLButtonElement>, resize: boolean) {
+  function start(event: PointerEvent<HTMLElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    const target = event.target as Element;
+    if (target.closest('button:not(.chat-resize)')) return;
+    const resize = Boolean(target.closest('.chat-resize'));
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { startX: event.clientX, startY: event.clientY, resize, placement: { ...placement, ...rect } };
   }
-  function move(event: PointerEvent<HTMLButtonElement>) {
+  function move(event: PointerEvent<HTMLElement>) {
     const active = drag.current;
-    if (!active) return;
+    if (!active || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const { x, y, width, height } = active.placement;
     const dx = event.clientX - active.startX,
       dy = event.clientY - active.startY;
-    if (active.resize)
-      setPlacement({ ...placement, width: Math.max(280, width + dx), height: Math.max(180, height + dy) });
-    else {
+    if (active.resize) {
+      const right = x + width;
+      const bottom = y + height;
+      const nextWidth = Math.min(right, Math.max(minWidth, width - dx));
+      const nextHeight = Math.min(bottom, Math.max(minHeight, height - dy));
+      setPlacement({
+        ...placement,
+        x: right - nextWidth,
+        y: bottom - nextHeight,
+        width: nextWidth,
+        height: nextHeight,
+      });
+    } else {
       const snap = (offset: number, limit: number) => (offset < 16 ? 0 : offset > limit - 16 ? limit : offset);
       setPlacement({ ...placement, x: snap(x + dx, innerWidth - width), y: snap(y + dy, innerHeight - height) });
     }
   }
-  function handle(resize: boolean) {
-    return {
-      onPointerDown: (event: PointerEvent<HTMLButtonElement>) => start(event, resize),
-      onPointerMove: move,
-      onPointerUp: () => {
-        drag.current = null;
-      },
-      onPointerCancel: () => {
-        drag.current = null;
-      },
-    };
-  }
   return (
     <aside
       className="timey-project-chat"
+      data-layout={placement.state}
       hidden={hidden}
       aria-label="Factory Project Chat"
       style={{
@@ -109,8 +118,7 @@ export function ProjectChatWindow({
         top: rect.y,
         width: rect.width,
         height: rect.height,
-        display: visibility(hidden),
-        flexDirection: collapsed ? 'row' : 'column',
+        display: visibility(hidden, selecting),
         background: '#17212b',
         color: 'white',
         borderRadius: 10,
@@ -118,49 +126,70 @@ export function ProjectChatWindow({
         overflow: 'hidden',
       }}
     >
-      <header style={{ display: 'flex', alignItems: 'center', padding: 6, gap: 8, flexWrap: 'wrap' }}>
-        <button type="button" {...handle(false)} title="Move window" style={{ cursor: 'move', touchAction: 'none' }}>
-          ⠿
-        </button>
+      <header
+        className="chat-header"
+        onPointerDown={start}
+        onPointerMove={move}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+      >
+        {!collapsed && (
+          <button type="button" className="chat-resize" title="Resize window" aria-label="Resize window">
+            ◤
+          </button>
+        )}
         {collapsed ? (
           <button onClick={() => setPlacement({ ...placement, state: 'compact' })}>Factory Chat</button>
         ) : (
           <>
-            <span style={{ flex: '1 1 100%' }}>{label}</span>
+            <strong className="chat-brand">Factory</strong>
             <button
-              onClick={() =>
-                setPlacement({
-                  ...placement,
-                  state: placement.state === 'compact' ? 'expanded' : 'compact',
-                  height: placement.state === 'compact' ? 600 : 320,
-                })
-              }
+              title="Connection details"
+              aria-label="Connection details"
+              aria-expanded={details}
+              onClick={() => setDetails(!details)}
             >
-              {placement.state === 'compact' ? 'Expand' : 'Compact'}
+              ⓘ
             </button>
-            <button onClick={() => setPlacement({ ...placement, state: 'collapsed' })}>Collapse</button>
-            <button onClick={popOut}>Pop out</button>
-            <button onClick={disconnect}>Disconnect</button>
+            <button title="Pop out" aria-label="Pop out" onClick={popOut}>
+              ↗
+            </button>
+            <button
+              aria-label={size.label}
+              title={size.label}
+              onClick={() => setPlacement({ ...placement, state: size.state, height: size.height })}
+            >
+              {size.icon}
+            </button>
+            <button
+              title="Collapse"
+              aria-label="Collapse"
+              onClick={() => setPlacement({ ...placement, state: 'collapsed' })}
+            >
+              −
+            </button>
+            <button title="Disconnect" aria-label="Disconnect" onClick={disconnect}>
+              ×
+            </button>
           </>
         )}
       </header>
+      <small hidden={collapsed || !details} className="chat-details">
+        {label}
+      </small>
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
         {children(placement.state === 'expanded', collapsed)}
-      </div>
-      <div hidden={collapsed} style={{ alignSelf: 'end' }}>
-        <button
-          title="Resize window"
-          aria-label="Resize window"
-          style={{ alignSelf: 'end', cursor: 'nwse-resize', touchAction: 'none', padding: '0 8px' }}
-          {...handle(true)}
-        >
-          ◢
-        </button>
       </div>
     </aside>
   );
 }
 
-function visibility(hidden: boolean) {
-  return hidden ? 'none' : 'flex';
+function windowSize(state: Placement['state']) {
+  return state === 'compact'
+    ? { label: 'Expand', icon: '⛶', height: 600, state: 'expanded' as const }
+    : { label: 'Compact', icon: '⊟', height: 320, state: 'compact' as const };
+}
+function visibility(hidden: boolean, selecting: boolean) {
+  return hidden || selecting ? 'none' : 'flex';
 }

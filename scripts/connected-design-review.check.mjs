@@ -40,8 +40,6 @@ test('compare sequential prototypes from connected Design chat', async (t) => {
   await factory.goto(url + '/?projectTab=discuss');
   await factory.locator('#discuss-new').click();
   const app = await openFromFactory(factory);
-  const mode = app.getByLabel('Mode', { exact: true });
-  await mode.selectOption('Design');
   const versions = app.getByLabel('Design version', { exact: true });
   const message = app.getByLabel('Project Chat message');
   async function submit(text) {
