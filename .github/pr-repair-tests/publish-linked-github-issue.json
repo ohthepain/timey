@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Publish checks linked GitHub issue state before each write",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Publish rechecks the linked GitHub issue before pushing and again before creating a PR$",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "expectedTests": ["Publish rechecks the linked GitHub issue before pushing and again before creating a PR"],
+  "source": {
+    "runId": "51110141770",
+    "jobId": "157830384063",
+    "checkout": "7d35d8c4e4e877d7c32a0b10037a1bb8687c3172",
+    "tree": "d454d4895c2530a468fb321989019f7c07638935"
+  }
+}

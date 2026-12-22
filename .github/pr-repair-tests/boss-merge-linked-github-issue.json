@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Boss Merge rechecks the linked GitHub issue immediately before the merge write",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss Merge rechecks the linked GitHub issue immediately before the merge write$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": ["Boss Merge rechecks the linked GitHub issue immediately before the merge write"],
+  "source": {
+    "runId": "51113325757",
+    "jobId": "157841604075",
+    "checkout": "f53b2a53d72f82b23adddad152f6b20e5af1d766",
+    "tree": "0da7791370f9684b322ed4a205d4165acbb74c44"
+  }
+}

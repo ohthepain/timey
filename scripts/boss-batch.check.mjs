@@ -502,15 +502,21 @@ test('Boss Merge rechecks the linked GitHub issue immediately before the merge w
   const pr = pullRequest(f, world, 'github-linked', 1, published[0]);
   const githubIssue = { workflow: true, repository, number: 42, id: 'linked-issue-id' };
   let state = 'open';
+  const authorizeDelivery = t.mock.fn(async (issue) => {
+    assert.equal(issue.id, pr.issue);
+    assert.deepEqual(issue.github_issue, githubIssue);
+    assert.equal(state, 'open');
+  });
   const merge = world.provider.merge;
   world.provider.merge = function (...args) {
+    assert.ok(authorizeDelivery.mock.callCount() > 0);
     state = 'closed';
     return merge.apply(this, args);
   };
   await assert.rejects(
     runMerge(f, world, pr, 'github-closure-before-merge', [], {
       githubIssue,
-      flows: { githubClaims: { authorizeDelivery: (issue) => assert.deepEqual(issue.github_issue, githubIssue) } },
+      flows: { githubClaims: { authorizeDelivery } },
       githubIssueFolders: {
         client: () => ({
           async get(number) {

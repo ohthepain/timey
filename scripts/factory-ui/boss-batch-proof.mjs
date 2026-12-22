@@ -146,7 +146,7 @@ function childRequest({ requestedProof }, { nextAction, observation } = {}) {
 
 export function legacyBrowserProofRequirements({ requested, attempts = [], openBrowserReplays = [] }) {
   if (typeof requested !== 'string') return [];
-  const sentences = requested.split(/(?<=[.!?])\s+/);
+  const sentences = requested.split(/(?<=[.!?])\s+/).flatMap(replayInstructions);
   const historical = sentences.filter((check) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
@@ -159,6 +159,20 @@ export function legacyBrowserProofRequirements({ requested, attempts = [], openB
     ...historical.map((check) => ({ check, source: 'historical-browser' })),
     ...behavior.map((check) => ({ check, source: 'requested-browser' })),
   ];
+}
+
+const replayClaims = [
+  /\bcreates? no (?:outstanding )?browser replay\b/i,
+  /\bhistorical replay (?:requirements?|requests?)\b.*\bremains? (?:enforced|visible)\b/i,
+  /\bbrowser (?:checks?|reruns?) requires? matching (?:delivery )?evidence\b/i,
+];
+
+function replayInstructions(sentence) {
+  if (!/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(sentence)) return [sentence];
+  const [claim, ...actions] = sentence.split(
+    /(?:\s+(?:and|then)|[,;])\s+(?=(?:run|rerun|execute|replay|exercise|verify|confirm|test|observe|capture)\b)/i
+  );
+  return replayClaims.some((pattern) => pattern.test(claim)) ? actions : [sentence];
 }
 
 function browserCommand(command) {
