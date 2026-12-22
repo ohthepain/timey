@@ -92,7 +92,7 @@ export async function discussFoldersBrowserChecks({
       request,
       observations: [],
     };
-    const siblings = page.locator('#factory-issue-folders > .issue-folder');
+    const siblings = page.locator('#open-issues > .issue-folder');
     const sidebarFolder = (name) => siblings.filter({ has: page.locator(`[data-folder="${name}"]`) });
     const tab = page.locator('#project-tab-discuss');
 

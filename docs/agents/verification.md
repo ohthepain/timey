@@ -562,7 +562,8 @@ next view, and started work retains its frozen settings. The folder-settings
 checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
-the sidebar, reads their `folder.md` files, and checks collapse persistence,
+the sidebar, reads their `folder.md` files, and checks the mixed folder list,
+GitHub icons before repository folder names,
 status indicators before GitHub issue titles, and the GitHub logo after the
 title. It compares approval and pause indicators on both issue types. It expands an
 indented GitHub folder, opens the full Factory issue page with Flow, Chat,

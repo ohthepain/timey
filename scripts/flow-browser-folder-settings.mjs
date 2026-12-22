@@ -199,6 +199,11 @@ export async function flowFolderSettingsBrowserChecks({
     assert.equal(metadata(settingsPath).effort, 'default');
     assert.equal(metadata(settingsPath).custom_field, 'retain-me');
 
+    const strategy = page.locator('#folder-selection-strategy');
+    if ((await strategy.inputValue()) !== 'different-blast-radii') {
+      await strategy.selectOption('different-blast-radii');
+      await page.getByText('Selection strategy saved.', { exact: true }).waitFor();
+    }
     await page.locator('#copy-folder-strategy').click();
     await page.getByText('Selection strategy copied to your user folder.', { exact: true }).waitFor();
     const copy = metadata(settingsPath).selection_strategy;

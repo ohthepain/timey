@@ -623,11 +623,18 @@ and its GitHub issues remain on GitHub.
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
-store assignments on the issue reports. The sidebar lists **GitHub Issues** above
-**Factory Issues**. Each section remembers its collapsed state. Its **+** creates
-a folder and writes a description in `folder.md`. For GitHub folders, confirm the
+store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
+A GitHub icon precedes each GitHub folder name. Choose **New folder** or
+**New GitHub folder** above the list to create a folder and its `folder.md`.
+For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name. Expand a GitHub folder to see its saved issues. Each row
+folder name. Use **＋** beside a GitHub folder to draft a new issue for its repository.
+Open the folder to see **Open issues** by default. Choose **Closed issues** under
+**Show** to switch lists. **Select all** applies to the visible list and switching
+lists clears the selection. Start and master creation use the selected open
+issues’ Factory workflows. Choose a Factory folder for the master. **Delete
+selected** reviews deletion of Factory workflows only and keeps the GitHub issues.
+Expand a GitHub folder to see its saved issues. Each row
 starts with a status indicator, like a Factory issue, and shows the GitHub
 logo after the title. Select an issue to open the full Factory issue
 page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
@@ -955,7 +962,7 @@ note conversation offers actions based on the saved note and its neighbors.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
-In Project Discuss, click **New folder** beside **Factory Issues**, enter a
+In Project Discuss, click **New folder** above the issue folders, enter a
 folder name, and click **Create folder**. You can also ask in chat, for example,
 “Create an issue folder named Release planning.”
 Both methods create a top-level issue folder that inherits the project's folder
@@ -1584,7 +1591,7 @@ including one you can permanently delete.
 
 ### GitHub issue refresh
 
-The refresh icon beside **GitHub Issues** reloads every configured GitHub
+The refresh icon beside **New GitHub folder** reloads every configured GitHub
 folder. The left column and the Issues page use the same confirmed snapshots.
 Creating an issue adds its row as soon as GitHub confirms it and preserves the
 current selection. The GitHub and Factory rows identify their sources.

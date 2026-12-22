@@ -118,7 +118,18 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
   };
 }
 
-window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, updated, showWorkflow }) => {
+window.createGitHubIssuesUI = ({
+  $,
+  post,
+  escape,
+  localFolders,
+  reload,
+  notify,
+  updated,
+  showWorkflow,
+  selectionChanged,
+  renderButtons,
+}) => {
   const panel = $('github-issue-folder');
   const back = $('github-issue-back');
   const list = $('github-issue-list');
@@ -155,10 +166,40 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     moveForm.hidden = !active?.selected.size;
   }
 
+  function visibleIssues(current) {
+    const closed = $('folder-issue-view').value === 'closed';
+    return current.issues.filter((issue) => (issue.state === 'closed') === closed);
+  }
+
+  function selectNumbers(numbers) {
+    if (!active) return;
+    active.selected = new Set(numbers);
+    selectionChanged();
+    renderIssueList(active);
+    showMoveOptions();
+  }
+
+  function prepareWorkflows(review) {
+    return act(async (current, request) => {
+      const selected = current.selected;
+      const issues = [];
+      for (const number of selected) {
+        const { issueId } = await request('open-workflow', { number });
+        if (selected !== active?.selected) return;
+        issues.push({ id: issueId, title: label(current.issues.find((issue) => issue.number === number)) });
+      }
+      await review(issues);
+    }, 'Preparing selected GitHub issues…');
+  }
+
   function replaceIssues(current, result) {
     current.issues = result.issues;
     const existing = new Set(current.issues.map(({ number }) => number));
-    current.selected = new Set([...current.selected].filter((number) => existing.has(number)));
+    const retained = visibleIssues(current).filter((issue) => current.selected.has(issue.number));
+    if (retained.length !== current.selected.size) {
+      current.selected = new Set(retained.map((issue) => issue.number));
+      selectionChanged();
+    }
     if (current.number && !existing.has(current.number)) {
       current.number = null;
       detail.hidden = true;
@@ -172,8 +213,10 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
       current.issues.flatMap((issue) => (issue.children || []).map((child) => [child, issue.number]))
     );
     list.innerHTML =
-      current.issues.map((issue) => issueRow(current, issue, parents.get(issue.number))).join('') ||
-      '<li class="muted">No issues to show.</li>';
+      visibleIssues(current)
+        .map((issue) => issueRow(current, issue, parents.get(issue.number)))
+        .join('') || '<li class="muted">No issues to show.</li>';
+    renderButtons();
   }
 
   function issueRow(current, issue, parent) {
@@ -202,6 +245,8 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     status.textContent = message;
     panel.setAttribute('aria-busy', String(current.pending));
     refresh.disabled = create.disabled = current.pending;
+    if (!draft.hidden) draft.querySelector('button').disabled = current.pending;
+    renderButtons();
   }
 
   async function runRequest(current, run) {
@@ -418,12 +463,15 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
         if (current.number) await readDetails(current, request, current.number);
       }, 'Refreshing GitHub issues…')
   );
-  create.addEventListener('click', () => {
-    if (!active || active.pending) return;
+  function openDraft() {
+    if (!active) return;
+    if (!draft.hidden) return draft.querySelector('input').focus();
     draft.hidden = false;
     draft.innerHTML = `<h2>New GitHub issue</h2><form data-github-action="create">${fields()}<button class="small-button" type="submit">Create issue</button></form>`;
+    draft.querySelector('button').disabled = active.pending;
     draft.querySelector('input').focus();
-  });
+  }
+  create.addEventListener('click', openDraft);
   panel.addEventListener('click', (event) => {
     const button = event.target.closest('[data-github-number]');
     if (!button) return;
@@ -433,9 +481,10 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     const checkbox = event.target;
     if (checkbox.type !== 'checkbox' || !active) return;
     const number = Number(checkbox.value);
-    if (checkbox.checked) active.selected.add(number);
-    else active.selected.delete(number);
-    showMoveOptions();
+    const numbers = new Set(active.selected);
+    if (checkbox.checked) numbers.add(number);
+    else numbers.delete(number);
+    selectNumbers(numbers);
   });
   moveForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -449,6 +498,17 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
 
   return {
     setFolder,
+    openDraft,
+    prepareWorkflows,
+    selectedNumbers: () => [...active.selected],
+    selectNumbers,
+    selectAll(checked) {
+      selectNumbers(checked ? visibleIssues(active).map((issue) => issue.number) : []);
+    },
+    selection() {
+      if (!active) return null;
+      return { count: active.selected.size, total: visibleIssues(active).length, pending: active.pending };
+    },
     updateSnapshots(folders) {
       if (active && folders[active.folder]) replaceIssues(active, folders[active.folder]);
     },

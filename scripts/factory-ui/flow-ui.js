@@ -10,32 +10,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   const view = window.timeyView;
   const startup = window.factoryIssueStartup;
   const inboxFiltersKey = 'factory.inbox.filters';
-  const issueSourceSectionsKey = 'factory.issue-source-sections';
-  const issueSourceSections = { github: 'GitHub Issues', factory: 'Factory Issues' };
-
   function readInboxFilters() {
     try {
       return JSON.parse(localStorage.getItem(inboxFiltersKey)) ?? {};
     } catch {
       return {};
-    }
-  }
-  function readCollapsedIssueSources() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(issueSourceSectionsKey));
-      return new Set(Array.isArray(saved) ? saved : []);
-    } catch {
-      return new Set();
-    }
-  }
-
-  function setIssueSourceCollapsed(source, collapsed) {
-    if (collapsed) state.collapsedIssueSources.add(source);
-    else state.collapsedIssueSources.delete(source);
-    try {
-      localStorage.setItem(issueSourceSectionsKey, JSON.stringify([...state.collapsedIssueSources]));
-    } catch {
-      // Collapse still works when browser storage is unavailable.
     }
   }
   function readFileFolder(root, path) {
@@ -87,7 +66,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     draggedIssueId: null,
     collapsedFolders: new Set(view.read('flow-collapsed-folders', [])),
     expandedGitHubFolders: new Set(view.read('flow-expanded-github-folders', [])),
-    collapsedIssueSources: readCollapsedIssueSources(),
+
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
     archivedIssues: null,
     collapsedSearchFolders: new Set(),
@@ -179,6 +158,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       await readGitHubSnapshots();
     },
     notify: toast,
+    renderButtons: renderFolderButtons,
+    selectionChanged() {
+      folderSelection = { ...emptyFolderSelection(), view: $('folder-issue-view').value };
+      renderFolderBulk();
+      $('folder-group-form').hidden = true;
+    },
     showWorkflow: (issue) =>
       navigateWorkspace({ issue, chat: issueTabFromLocation(issue) === 'chat' ? 'issue' : null }, { replace: true }),
     updated: (folder, snapshot) => installGitHubSnapshots({ ...githubSnapshots, [folder]: snapshot }),
@@ -1544,6 +1529,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     navigateWorkspace({ issue: id });
   }
 
+  function createFolderIssue(folder) {
+    if (!githubRepository(folder)) return openCapture(folder);
+    selectFolder(folder);
+    githubIssues.openDraft();
+  }
+
   function selectFolder(folder) {
     navigateWorkspace({ folder });
   }
@@ -1858,20 +1849,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return !state.issueId && !state.folder && !state.fileFolder && $('project-home').dataset.projectTab === 'discuss';
   }
 
-  function issueSourceSection(source, folders) {
-    const title = issueSourceSections[source];
-    const collapsed = state.collapsedIssueSources.has(source);
-    const group = `${source}-issue-folders`;
-    const createId = source === 'factory' ? 'new-folder' : 'new-github-folder';
-    const refresh =
-      source === 'github'
-        ? `<button class="icon-button" type="button" id="refresh-github-sidebar" aria-label="Refresh GitHub issues" title="Refresh GitHub issues"${refreshingGitHub ? ' disabled' : ''}>↻</button>`
-        : '';
-    const showLabel = source === 'factory' && isProjectDiscussion();
-    return `<section aria-label="${title}"><div class="sidebar-folder-row">
-      <button class="folder-toggle folder-disclosure issue-source-toggle" type="button" data-toggle-issue-source="${source}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${title}" aria-expanded="${!collapsed}" aria-controls="${group}">${title}</button>${refresh}
-      <button class="${showLabel ? 'small-button' : 'icon-button'}" type="button" id="${createId}" data-create-issue-source="${source}" aria-label="New folder in ${title}" title="New folder in ${title}">${showLabel ? 'New folder' : '＋'}</button>
-      </div><div id="${group}"${collapsed ? ' hidden' : ''}>${folders}</div></section>`;
+  function issueFolderActions() {
+    return `<div class="sidebar-folder-row issue-folder-actions" role="group" aria-label="Issue folder actions">
+      <button class="small-button" type="button" id="new-folder" data-create-issue-source="factory">New folder</button>
+      <button class="small-button" type="button" id="new-github-folder" data-create-issue-source="github">New GitHub folder</button>
+      <button class="icon-button" type="button" id="refresh-github-sidebar" aria-label="Refresh GitHub issues" title="Refresh GitHub issues"${refreshingGitHub ? ' disabled' : ''}>↻</button>
+    </div>`;
   }
 
   function sidebarIssueShortcuts(row, destination) {
@@ -1959,13 +1942,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             children.map((child) => row(child, collectionId, true, shortcuts)).join('')
         )
         .join('');
-    const githubFolders = folders.filter((folder) => githubRepository(folder));
+
     const githubWorkflows = new Map(
       (state.index.issues || []).flatMap((issue) => (issue.github ? [[issue.github.url.toLowerCase(), issue]] : []))
     );
     const groups = folders
-      .filter((folder) => !githubRepository(folder))
       .map((folder) => {
+        if (githubRepository(folder)) return githubSidebarFolder(folder, filtering, githubWorkflows);
         const children = issues
           .filter((issue) => issue.folder === folder && issue.status !== 'closed')
           .sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
@@ -2007,7 +1990,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const sidebar = document.createElement('template');
     sidebar.innerHTML =
       statusCollections.join('') +
-      `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
+      issueFolderActions() +
+      `<div id="open-issues">${groups || empty}</div>` +
       collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
       collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
         placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
@@ -2029,7 +2013,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const repository = githubRepository(folder);
     const repo = escape(repository);
     const id = 'sidebar-folder-' + encodeURIComponent(folder);
-    const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
+    const expanded = state.expandedGitHubFolders.has(folder);
     const content = expanded
       ? issues
           .map((issue) => {
@@ -2067,7 +2051,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       hidden: !expanded,
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}</div>${list}</section>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected} aria-label="${name}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub folder" focusable="false"><use href="#github-mark"></use></svg><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}<button class="icon-button sidebar-folder-create" type="button" data-create-folder-issue="${name}" aria-label="Create GitHub issue in ${name}" title="Create GitHub issue in ${name}">＋</button></div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
@@ -2273,14 +2257,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ?.focus();
       return;
     }
-    const toggle = event.target.closest('[data-toggle-issue-source]');
-    if (toggle) {
-      const source = toggle.dataset.toggleIssueSource;
-      setIssueSourceCollapsed(source, toggle.getAttribute('aria-expanded') === 'true');
-      renderSidebar();
-      $('issue-list').querySelector(`[data-toggle-issue-source="${source}"]`)?.focus();
-      return;
-    }
     const create = event.target.closest('[data-create-issue-source]');
     if (create) return openIssueFolderDialog(create.dataset.createIssueSource);
     const collection = event.target.closest('summary')?.parentElement;
@@ -2371,7 +2347,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       ${url ? prLink({ url, number: pr }) : ''}</li>`;
   }
 
+  function placeFolderActions(repository) {
+    const target = $(repository ? 'github-folder-actions' : 'local-folder-actions');
+    if ($('folder-actions').parentElement === target) return;
+    const previews = [$('folder-bulk-preview'), $('folder-bulk-results'), $('folder-selection-summary')];
+    target.append($('folder-actions'));
+    if (repository) target.append(...previews, $('folder-group-form'));
+    else {
+      $('folder-member-list').before(...previews);
+      $('folder-member-list').after($('folder-group-form'));
+    }
+  }
+
+  function renderGitHubButtons({ count, total, pending }) {
+    const closed = folderSelection.view === 'closed';
+    const busy = pending || state.pending || state.newActionsPaused;
+    const check = $('folder-select-all');
+    check.checked = total > 0 && count === total;
+    check.indeterminate = count > 0 && count < total;
+    check.disabled = !total || pending;
+    $('folder-selection-summary').textContent = count ? count + ' selected' : '';
+    $('folder-group-reason').hidden = true;
+    const bulk = document.querySelector('[data-folder-command="bulk"]');
+    bulk.textContent = check.indeterminate ? 'Start selected (' + count + ')' : 'Start all';
+    bulk.disabled = busy || closed || !count;
+    document.querySelector('[data-folder-command="delete"]').disabled = busy || !count;
+    const target = $('github-master-folder');
+    $('github-master-target').hidden = closed || count < 2;
+    const previous = target.value || state.index.defaultFolder;
+    const folders = state.index.folders.filter((folder) => !githubRepository(folder));
+    updateFolderMarkup(target, folders.map((folder) => '<option>' + escape(folder) + '</option>').join(''));
+    if (folders.includes(previous)) target.value = previous;
+    document.querySelector('[data-folder-command="group"]').disabled = busy || closed || count < 2 || !target.value;
+  }
+
   function renderFolderButtons() {
+    const github = githubIssues.selection();
+    if (github) return renderGitHubButtons(github);
+    $('github-master-target').hidden = true;
     const selected = state.index.issues.filter((issue) => folderSelection.issueIds.has(issue.id));
     const count = selected.length;
     $('folder-selection-summary').textContent = count ? `${count} selected` : '';
@@ -2451,9 +2464,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const review = (folderDeletionReview = Symbol());
     const entries = new Map(issues.map((issue) => [issue.id, issue]));
     const labels = new Map(issues.map((issue) => [issue.id, issueLabel(issue)]));
-    $('folder-delete-issues-heading').textContent = selection
-      ? 'Permanently delete selected issues'
-      : 'Permanently delete issue';
+    $('folder-delete-issues-heading').textContent =
+      selection && githubIssues.selection()
+        ? 'Delete Factory workflows only · GitHub issues will remain'
+        : selection
+          ? 'Permanently delete selected issues'
+          : 'Permanently delete issue';
     status.textContent = 'Checking the selected issues…';
     eligible.hidden = true;
     confirm.hidden = true;
@@ -2521,6 +2537,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       }
       const pending = new Set(accepted);
       for (const id of pending) selection?.issueIds.delete(id);
+      if (selection === folderSelection && githubIssues.selection()) githubIssues.selectNumbers([]);
       state.sidebarRevision++;
       state.index.issues = state.index.issues.filter(({ id }) => !pending.has(id));
       dialog.close();
@@ -2566,13 +2583,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
-  async function previewFolderBulk() {
+  async function previewFolderBulk(issueIds) {
     const preview = await folderAction('folder-bulk-preview', {
       folder: state.folder,
       view: folderSelection.view,
-      issueIds: folderMembers()
-        .filter((issue) => folderSelection.issueIds.has(issue.id))
-        .map(({ id }) => id),
+      issueIds:
+        issueIds ??
+        folderMembers()
+          .filter((issue) => folderSelection.issueIds.has(issue.id))
+          .map(({ id }) => id),
     });
     if (!preview) return;
     folderSelection.bulk = preview;
@@ -2584,6 +2603,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!folderSelection.bulk) return;
     const result = await folderAction('folder-bulk-run', { previewId: folderSelection.bulk.id });
     if (!result) return;
+    if (githubIssues.selection()) githubIssues.selectNumbers([]);
     folderSelection.bulkResults = result.results;
     folderSelection.bulk = null;
     folderSelection.issueIds.clear();
@@ -2691,6 +2711,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('graph-scroll').hidden = selected || Boolean(state.view?.masterRun?.child);
     $('graph-region').hidden = selected;
     const repository = !missing && githubRepository(state.folder);
+    placeFolderActions(repository);
     githubIssues.setFolder(state.folder, repository);
     $('issue-folder-content').hidden = !state.folder || missing || Boolean(repository);
     renderFolderDiscuss();
@@ -2701,7 +2722,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     title.toggleAttribute('data-github-backed', Boolean(repository));
     if (missing) return;
     folderSettingsUI.setLocation(folderLocation());
-    if (repository) return;
+    if (repository) {
+      $('folder-group-form').hidden = !folderSelection.group;
+      renderFolderBulk();
+      renderFolderButtons();
+      return;
+    }
     $('issue-folder-content').hidden = !state.folder || folderConfig?.kind === 'plain';
     if (!state.folder || folderConfig?.kind === 'plain') return;
     const { issues, folders } = state.index;
@@ -3121,10 +3147,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function previewFolderGroup() {
     const preview = await folderAction('folder-group-preview', {
-      folder: state.folder,
+      folder: githubIssues.selection() ? $('github-master-folder').value : state.folder,
+      acrossFolders: Boolean(githubIssues.selection()),
       issueIds: [...folderSelection.issueIds],
       selectionId: folderSelection.selection?.id,
-      strategy: $('folder-selection-strategy').value,
+      strategy: githubIssues.selection() ? undefined : $('folder-selection-strategy').value,
     });
     if (!preview) return;
     folderSelection.group = { ...preview, requestId: crypto.randomUUID() };
@@ -3210,6 +3237,30 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function closeFolderPreview(key) {
     folderSelection[key] = null;
     renderFolderWorkspace();
+  }
+
+  function reviewGitHubDeletion() {
+    const repository = githubRepository(state.folder);
+    const urls = new Set(
+      githubIssues
+        .selectedNumbers()
+        .map((number) => window.issueGroupUI.githubIssueUrl(repository, number).toLowerCase())
+    );
+    const issues = state.index.issues.filter(
+      (issue) => issue.folder === state.folder && issue.github && urls.has(issue.github.url.toLowerCase())
+    );
+    if (!issues.length) return toast('No Factory workflows to delete. GitHub issues will remain.');
+    folderSelection.issueIds = new Set(issues.map((issue) => issue.id));
+    return reviewIssueDeletion(issues, folderSelection);
+  }
+
+  function reviewGitHubSelection(command) {
+    if (command === 'delete') return reviewGitHubDeletion();
+    return githubIssues.prepareWorkflows((issues) => {
+      folderSelection.issueIds = new Set(issues.map((issue) => issue.id));
+      if (command === 'bulk') return previewFolderBulk([...folderSelection.issueIds]);
+      return previewFolderGroup();
+    });
   }
 
   const folderCommands = {
@@ -6300,8 +6351,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('folder-workspace').addEventListener('click', (event) => {
     if (followFolderLink(event)) return;
     const button = event.target.closest('[data-folder-command]');
-    if (button && !button.disabled && folderCommands[button.dataset.folderCommand])
-      void folderCommands[button.dataset.folderCommand]();
+    if (!button || button.disabled) return;
+    const command = button.dataset.folderCommand;
+    if (githubIssues.selection() && ['bulk', 'group', 'delete'].includes(command))
+      return void reviewGitHubSelection(command);
+    if (Object.hasOwn(folderCommands, command)) void folderCommands[command]();
   });
 
   $('issue-master').addEventListener('click', (event) => {
@@ -6416,7 +6470,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (button.dataset.cleanupRetry) return void action('retry-closure', { resourceId: button.dataset.cleanupRetry });
     if (button.dataset.closureAction) return runClosureRecovery(button.dataset.closureAction);
-    if (button.dataset.createFolderIssue) return openCapture(button.dataset.createFolderIssue);
+    if (button.dataset.createFolderIssue) return createFolderIssue(button.dataset.createFolderIssue);
     if (button.dataset.issue) return selectIssue(button.dataset.issue);
     if (button.dataset.block) return selectBlock(button.dataset.block, { armDeletion: $('graph').contains(button) });
     if (button.dataset.tab) {
@@ -6605,6 +6659,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   });
   $('folder-issue-view').addEventListener('change', (event) => {
+    if (githubIssues.selection()) return githubIssues.selectNumbers([]);
     folderSelection = { ...emptyFolderSelection(), view: event.target.value };
     $('folder-search-form').reset();
     $('folder-search-status').hidden = true;
@@ -6614,6 +6669,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if ($('folder-delete-dismiss').disabled) event.preventDefault();
   });
   $('folder-select-all').addEventListener('change', (event) => {
+    if (githubIssues.selection()) return githubIssues.selectAll(event.target.checked);
     const ids = new Set(folderSelection.issueIds);
     for (const issue of folderMembers()) {
       if (event.target.checked) ids.add(issue.id);
@@ -6663,6 +6719,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('folder-scan-list').addEventListener('change', renderFolderButtons);
   $('folder-scan-form').addEventListener('submit', (event) => void scanForFolderIssues(event));
   $('folder-scan-review').addEventListener('submit', (event) => void moveReviewedIssues(event));
+  $('github-master-folder').addEventListener('change', () => closeFolderPreview('group'));
   $('folder-group-form').addEventListener('submit', (event) => void createFolderMaster(event));
   document.addEventListener('change', async (event) => {
     const field = event.target;
@@ -7281,7 +7338,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (github && state.index.projectGitHubRepository === undefined)
       return toast('Restart Factory to enable GitHub folder creation.');
     const repository = $('folder-repository');
-    $('folder-dialog-title').textContent = `New folder in ${issueSourceSections[source]}`;
+    $('folder-dialog-title').textContent = 'New ' + (github ? 'GitHub ' : '') + 'folder';
     $('folder-repository-field').hidden = !github;
     repository.disabled = !github;
     repository.required = github;
@@ -7396,7 +7453,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       { global: true, errorId: 'folder-error' }
     );
     if (!result) return;
-    setIssueSourceCollapsed(repository ? 'github' : 'factory', false);
     window.dispatchEvent(new CustomEvent('factory-issue-folder-created', { detail: name }));
     $('folder-name').value = '';
     $('folder-dialog').close();
