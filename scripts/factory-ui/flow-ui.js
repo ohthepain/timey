@@ -271,6 +271,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       .then(showAppState)
       .catch(() => {});
   }
+  window.addEventListener('factory-app-started', readAppState);
   void (startup ? startup.ready.then(readAppState) : readAppState());
   appButton.addEventListener('click', async () => {
     if (appButton.disabled) return;

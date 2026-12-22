@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -25,7 +26,9 @@ function fixture(t, { url = existingUrl, configured = origin } = {}) {
   window.eval(script);
   let authorized = true;
   const requests = [];
-  const post = async () => {
+  const actions = [];
+  const post = async (_path, { action }) => {
+    actions.push(action);
     if (!authorized) throw Error('Session expired');
     return { url: configured };
   };
@@ -41,7 +44,7 @@ function fixture(t, { url = existingUrl, configured = origin } = {}) {
     probe();
     return window.document.querySelector('details');
   };
-  return { button, message, sent, requests, missingIntegration, revoke: () => (authorized = false), tab };
+  return { actions, button, message, sent, requests, missingIntegration, revoke: () => (authorized = false), tab };
 }
 
 test('existing app needs operator action and exact configured window and origin', async (t) => {
@@ -56,6 +59,7 @@ test('existing app needs operator action and exact configured window and origin'
     ['factory-probe']
   );
   await f.message({ type: 'timey-ready' });
+  assert.deepEqual(f.actions, ['connect', 'connect']);
   assert.equal(f.sent.at(-1).message.conversationId, 'one');
   await f.message({ type: 'timey-chat-request', operation: 'view', conversationId: 'other', id: 3 });
   assert.equal(f.requests.length, 0);
@@ -79,6 +83,7 @@ test('opening from Project Chat navigates to the configured app and waits for it
   const f = fixture(t, { url: 'http://localhost/?projectTab=discuss' });
   await f.button.onclick();
   assert.equal(f.tab.location, origin);
+  assert.deepEqual(f.actions, ['open-chat']);
   const offer = f.missingIntegration();
   assert.equal(offer.hidden, false);
   assert.match(offer.textContent, /Factory link in the account menu/);
@@ -131,4 +136,38 @@ test('hosted Timey chat uses the app origin unless the project saved another URL
   const { settings, revision } = app.view();
   await app.action({ action: 'save', revision, settings: { ...settings, url: 'https://custom.example' } });
   assert.equal((await connect()).url, 'https://custom.example/');
+});
+
+test('opening chat reuses an external app and starts a stopped app once, waiting for readiness', async (t) => {
+  const root = realpathSync(gitFixture(t, 'chat-start-').root);
+  const external = createServer((_, res) => res.end('external'));
+  await new Promise((resolve) => external.listen(0, '127.0.0.1', resolve));
+  t.after(() => external.close());
+  const port = external.address().port;
+  const url = 'http://127.0.0.1:' + port + '/';
+  const app = createProjectApp({ root, ownServer() {} });
+  t.after(() => app.close());
+  const { revision, settings } = app.view();
+  writeFileSync(
+    join(root, 'boot.mjs'),
+    `import {createServer} from 'node:http';
+ import {appendFileSync} from 'node:fs';
+ appendFileSync('starts','1');
+ setTimeout(()=>createServer((_,res)=>res.end('ready')).listen(${port},'127.0.0.1'),200);`
+  );
+  await app.action({ action: 'save', revision, settings: { ...settings, url, command: 'node boot.mjs' } });
+  const open = () => app.action({ action: 'open-chat' });
+  assert.deepEqual(await open(), { url, managed: false });
+  assert.equal((await app.action({ action: 'stop' })).managed, false);
+  assert.equal(await (await fetch(url)).text(), 'external');
+  await new Promise((resolve) => external.close(resolve));
+  assert.deepEqual(await app.action({ action: 'connect' }), { url });
+  assert.equal(app.view().managed, false);
+  assert.deepEqual(await Promise.all([open(), open()]), [
+    { url, managed: true },
+    { url, managed: true },
+  ]);
+  assert.equal(await (await fetch(url)).text(), 'ready');
+  assert.deepEqual(await open(), { url, managed: true });
+  assert.equal(readFileSync(join(root, 'starts'), 'utf8'), '1');
 });

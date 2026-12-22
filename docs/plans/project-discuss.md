@@ -350,7 +350,11 @@ build metadata for the deployment label and revision. The build falls back to
 `GITHUB_SHA` or the current Git commit. Open **Connection details** to inspect
 the masked page path, environment and build revision.
 
-In an active Project Chat, choose **Open app with chat**. To use a tab you
+In an active Project Chat, choose **Open app with chat**. For a local app with
+a configured command, Factory checks readiness, starts the app if needed and
+waits for it before opening the page. Concurrent opens share a startup. Hosted
+apps and URL-only integrations open directly. Reconnecting to an existing tab
+never runs a command. To use a tab you
 already have open, choose **Connect Project Chat** in Timey, select the chat in
 Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
 while working. Factory checks the configured app origin and authorizes the

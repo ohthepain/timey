@@ -1,6 +1,7 @@
 window.bindAppChatConnection = ({ request, post, discuss }) => {
   const peers = new Map();
   const existing = new URL(location.href).searchParams.get('timeySource');
+  const launchAction = existing ? 'connect' : 'open-chat';
   const controls = document.createElement('div');
   controls.innerHTML = '<button type="button" class="small-button"></button> <span role="status"></span>';
   const button = controls.querySelector('button');
@@ -44,15 +45,39 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
       status.textContent = 'Open the connection from Timey or allow this window to open a tab.';
       return;
     }
-    return open(tab, conversationId).catch((error) => {
-      setup.hidden = false;
-      if (!existing) tab.close();
-      status.textContent = error.message;
-    });
+    return launch(tab, conversationId);
   };
 
-  async function open(tab, conversationId) {
-    const { url } = await post('project-app', { action: 'connect' });
+  function showProgress(tab) {
+    status.textContent = existing ? 'Connecting…' : 'Checking and starting the app…';
+    if (existing || !tab.document) return;
+    tab.document.title = 'Opening app with chat';
+    tab.document.body.textContent = 'Factory is checking the app and starting it if needed…';
+  }
+
+  async function launchUrl() {
+    const { url, managed } = await post('project-app', { action: launchAction });
+    if (managed) window.dispatchEvent(new Event('factory-app-started'));
+    return url;
+  }
+
+  async function launch(tab, conversationId) {
+    button.disabled = true;
+    setup.hidden = true;
+    try {
+      showProgress(tab);
+      const url = await launchUrl();
+      if (available(tab)) open(tab, conversationId, url);
+    } catch (error) {
+      setup.hidden = false;
+      if (!existing) tab.close();
+      status.textContent = error.message.split('\n')[0];
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function open(tab, conversationId, url) {
     const origin = new URL(url).origin;
     if (existing && existing !== origin) throw Error('This tab does not match the configured App URL.');
     const peer = { origin, tab, tabId: crypto.randomUUID(), conversationId, ready: false, since: Date.now() };
