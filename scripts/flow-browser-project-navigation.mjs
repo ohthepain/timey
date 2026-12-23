@@ -1,3 +1,5 @@
+import { LocalNotes } from './factory-ui/local-notes.mjs';
+import { randomUUID } from 'node:crypto';
 import { fixtureRoute, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { assertControlText, readyControl } from './browser-controls.mjs';
 import assert from 'node:assert/strict';
@@ -154,18 +156,20 @@ async function checkProjectControls(page, header, poll) {
     await popup.waitFor({ state: 'hidden' });
     controls.push({ trigger, result: `Opened and closed ${dialog}` });
   }
-  const search = header.locator('#issue-search');
+  assert.equal(await header.getByRole('searchbox').count(), 0);
+  const search = page.locator('.sidebar').getByRole('searchbox', { name: 'Search notes and issues' });
+  assert.ok((await search.boundingBox()).y < (await page.locator('#local-notes').boundingBox()).y);
   const folders = page.locator('#open-issues .issue-folder');
   const count = await poll(() => folders.count(), Boolean, 'Issue folders did not load.');
   await search.fill('no-matching-project-header-issue');
-  await page.locator('#open-issues').getByText('No matching issues.').waitFor();
+  await page.getByText('No matching notes or issues.').waitFor();
   await search.clear();
   await poll(
     () => folders.count(),
     (value) => value === count,
     'Clearing search did not restore the folder list.'
   );
-  controls.push({ trigger: 'Find an issue', result: 'Filtered and restored the issue list' });
+  controls.push({ trigger: 'Sidebar search', result: 'Showed no matches and restored the issue list' });
   return controls;
 }
 
@@ -507,10 +511,42 @@ async function checkHistoryDraft(page, destinations, wording) {
   return { inApp, browser };
 }
 
+async function checkSidebarSearch({ page, project, service, screenshot }, first) {
+  const { issueNumber } = service.flows.selected(first);
+  assert.ok(issueNumber);
+  const store = new LocalNotes(project);
+  const id = randomUUID();
+  const text = `Reminder. Check login for ${issueNumber}`;
+  store.action({ action: 'create', id, text });
+  try {
+    const search = page.locator('#issue-search');
+    const results = page.getByRole('navigation', { name: 'Search results' });
+    await search.fill('LOGIN');
+    const note = results.getByRole('button', { name: 'Note · ' + text });
+    await note.waitFor();
+    await results.getByRole('link', { name: `#${issueNumber} - Fix login`, exact: true }).waitFor();
+    const shared = await results.innerText();
+    await screenshot('sidebar-search-shared');
+    await search.fill(String(issueNumber));
+    await note.waitFor();
+    const numeric = await results.innerText();
+    assert.equal(numeric.split('\n')[0], `#${issueNumber} - Fix login`);
+    await screenshot('sidebar-search-number');
+    await note.click();
+    await page.locator('#local-note-text').waitFor();
+    assert.equal(await page.locator('#local-note-text').inputValue(), text);
+    await page.locator('#local-note-edit-cancel').click();
+    return { shared, numeric };
+  } finally {
+    store.action({ action: 'delete', id, basis: store.view().basis });
+  }
+}
+
 async function checkNativeHistory({ page, poll, tablist, project, service, screenshot }) {
   const fixtures = await navigationFixtures(project, service);
   const { first, second, investigation, request, work } = fixtures;
   await page.goto('/');
+  const search = await checkSidebarSearch({ page, project, service, screenshot }, first);
   await page.evaluate(() => {
     // Exercise history eviction even when this scenario runs on its own.
     for (let index = 0; index < 50; index++) history.pushState(null, '', location.href);
@@ -596,7 +632,7 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     const beforeRefresh = await history.send('Page.getNavigationHistory');
     await page.locator('#tab-artifacts').click();
     await page.locator('#issue-search').fill('filter-navigation-proof');
-    await page.locator('#open-issues').getByText('No matching issues.').waitFor();
+    await page.getByText('No matching notes or issues.').waitFor();
     await page.locator('#issue-search').clear();
     const inboxFilters = page.getByRole('button', { name: 'Inbox filters', exact: true });
     await inboxFilters.click();
@@ -635,7 +671,7 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     await unavailable();
     await page.goForward();
     await entries.home.check();
-    return { recorded, observations, copied, drafts, historyIndexAfterRefresh: afterRefresh.currentIndex };
+    return { search, recorded, observations, copied, drafts, historyIndexAfterRefresh: afterRefresh.currentIndex };
   } finally {
     await history.detach();
     await removeBrowserIssue(project, first);

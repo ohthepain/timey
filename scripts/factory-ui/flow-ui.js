@@ -58,7 +58,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     tab: 'details',
     progressTab: Object.hasOwn(progressTabs, savedProgressTab) ? savedProgressTab : 'commentary',
     showBlockErrorOutput: false,
-    search: '',
     badgeFilter: Object.hasOwn(window.issueGroupUI.badgeLabels, savedInboxFilters.badge) ? savedInboxFilters.badge : '',
     attentionFirst: savedInboxFilters.attentionFirst === true,
     annotationSaving: false,
@@ -1550,7 +1549,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   });
 
   function sidebarCollapsedFolders() {
-    return state.search || state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
+    return state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
   }
 
   function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
@@ -1900,11 +1899,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (state.draggedIssueId) return;
     void updateProjectActions();
     observeGitHubFolders();
-    const matches = (issue) =>
-      `${issue.title} ${issue.issueNumber || ''}`.toLowerCase().includes(state.search.toLowerCase()) &&
-      (!state.badgeFilter || issue.badges?.includes(state.badgeFilter));
+    renderSearchResults();
+    const matches = (issue) => !state.badgeFilter || issue.badges?.includes(state.badgeFilter);
     const issues = (state.index.issues || []).filter(matches);
-    const filtering = state.search || state.badgeFilter;
+    const filtering = state.badgeFilter;
     const folders = [
       ...new Set([...(state.index.folders || []), ...issues.map((issue) => issue.folder).filter(Boolean)]),
     ];
@@ -2000,13 +1998,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function githubSidebarFolder(folder, filtering, githubWorkflows) {
-    const query = state.search.toLowerCase();
-    const matchingFolder = folder.toLowerCase().includes(query);
-    const issues = (githubSnapshots[folder]?.issues ?? []).filter(
-      ({ number, title }) =>
-        !state.badgeFilter && (matchingFolder || `#${number} ${title}`.toLowerCase().includes(query))
-    );
-    if (filtering && !matchingFolder && !issues.length) return '';
+    const issues = filtering ? [] : (githubSnapshots[folder]?.issues ?? []);
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
     const repository = githubRepository(folder);
@@ -6342,7 +6334,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const collapsedFolders = sidebarCollapsedFolders();
     const expanded = collapsedFolders.delete(folder);
     if (!expanded) collapsedFolders.add(folder);
-    if (!state.search && !state.badgeFilter) view.write('flow-collapsed-folders', [...collapsedFolders]);
+    if (!state.badgeFilter) view.write('flow-collapsed-folders', [...collapsedFolders]);
     button.setAttribute('aria-expanded', String(expanded));
     button.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${folder}`);
     button.closest('.issue-folder').querySelector('[data-sidebar-list-region]').hidden = !expanded;
@@ -7291,10 +7283,65 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       toast('Clipboard unavailable. The full revision is in the tooltip.');
     }
   });
-  $('issue-search').addEventListener('input', (event) => {
-    state.search = event.target.value;
-    state.collapsedSearchFolders.clear();
-    renderSidebar();
+  function searchEntries() {
+    const notes = (window.localNotesUI?.notes ?? []).map(({ id, text }) => ({ noteId: id, label: text }));
+    const issues = [...(state.index.issues ?? []), ...(state.archivedIssues ?? [])].map(
+      ({ id, title, issueNumber }) => ({
+        issueId: id,
+        number: issueNumber,
+        label: issueNumber ? `#${issueNumber} - ${title}` : title,
+        href: '?' + new URLSearchParams({ issue: id }),
+      })
+    );
+    const github = Object.keys(state.index.githubIssueFolders ?? {}).flatMap((folder) =>
+      (githubSnapshots[folder]?.issues ?? []).map(({ number, title }) => ({
+        number,
+        label: `#${number} ${title} · ${folder}`,
+        href: '?' + new URLSearchParams({ folder, githubIssue: number }),
+      }))
+    );
+    return [...notes, ...issues, ...github];
+  }
+
+  function searchRow({ noteId, label, href, issueId }) {
+    const text = escape(label);
+    if (noteId)
+      return `<button type="button" class="issue-row" data-search-note="${escape(noteId)}">Note · ${text}</button>`;
+    const target = issueId ? ` data-search-issue="${escape(issueId)}"` : '';
+    return `<a class="issue-row" href="${escape(href)}"${target}>${text}</a>`;
+  }
+
+  function renderSearchResults() {
+    const results = $('sidebar-search-results');
+    const query = $('issue-search').value.trim().toLowerCase();
+    results.hidden = !query;
+    if (!query) return;
+    const matches = searchEntries().filter(({ label }) => label.toLowerCase().includes(query));
+    const number = query.replace(/^#/, '');
+    const exact = (entry) => String(entry.number ?? '') === number;
+    if (/^\d+$/.test(number)) matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+    view.render(
+      results,
+      matches.map(searchRow).join('') || '<p class="sidebar-empty">No matching notes or issues.</p>'
+    );
+  }
+
+  window.addEventListener('factory-notes-updated', renderSearchResults);
+  $('issue-search').addEventListener('input', () => {
+    const results = $('sidebar-search-results');
+    const opening = results.hidden;
+    renderSearchResults();
+    results.scrollTop = 0;
+    if (opening && !results.hidden && !state.archivedIssues) void loadArchive();
+  });
+  $('sidebar-search-results').addEventListener('click', (event) => {
+    const row = event.target.closest('[data-search-issue], [data-search-note]');
+    if (!row || !view.isPlainClick(event)) return;
+    event.preventDefault();
+    $('issue-search').value = '';
+    renderSearchResults();
+    if (row.dataset.searchNote) window.localNotesUI.edit(row.dataset.searchNote);
+    else selectIssue(row.dataset.searchIssue);
   });
   const inboxFilters = $('issue-badge-controls');
   const inboxFilterToggle = $('inbox-filter-toggle');
