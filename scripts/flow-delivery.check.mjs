@@ -2678,12 +2678,14 @@ for (const [separator, action] of [
     const { root } = gitFixture(t, 'mixed-proof-');
     const candidate = { commit: 'mixed', tree: 'proof' };
     const requested = 'Verify historical replay requirements remain enforced' + separator + action;
-    const workProof = { requested, attempts: [] };
-    const proof = deliveryFeatureProof(root, { candidate, workProof });
-    assert.deepEqual(
-      proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
-      [{ check: action, source: 'requested-browser' }]
-    );
+    const focusedTests = [['node', 'scripts/flow-browser.mjs', '--folder-chat']];
+    for (const attempts of [[], [{ focusedTests }]]) {
+      const proof = deliveryFeatureProof(root, { candidate, workProof: { requested, attempts } });
+      assert.deepEqual(
+        proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
+        [{ check: action, source: 'requested-browser' }]
+      );
+    }
   });
 }
 

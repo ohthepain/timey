@@ -682,6 +682,7 @@ function retainedDelivery(root, number, head, passed) {
       number,
       head,
       candidateTree: candidate.tree,
+      mergeCommit: delivered.commit,
       deliveredMergeRevision: delivered.commit,
       delivered,
       browser,
@@ -696,7 +697,7 @@ async function saveDeliveryClose({ root, service, flow, id }, order) {
   const evidence = order === 'source first' ? [source, current] : [current, source];
   if (order === 'missing') evidence.shift();
   if (order === 'wrong PR') evidence.splice(0, 1, retainedDelivery(root, 462, 'current', false));
-  const accepted_result = { revision: 'current', evidence };
+  const accepted_result = { revision: order === 'wrong revision' ? 'other' : 'current', evidence };
   const path = join(root, '.issues', id + '.md');
   writeFileSync(
     path,
@@ -720,7 +721,7 @@ async function saveDeliveryClose({ root, service, flow, id }, order) {
   assert.equal(JSON.parse(readFileSync(source.path)).browser.exit, 1);
 }
 
-for (const order of ['source first', 'current first', 'missing', 'wrong PR']) {
+for (const order of ['source first', 'current first', 'missing', 'wrong PR', 'wrong revision']) {
   test('Close and Retro select the accepted delivery with ' + order, async (t) => {
     const close = { kind: 'close', attempts: [] };
     const sections = await deliveryRetro(t, [close], (context) => saveDeliveryClose(context, order));
@@ -738,7 +739,7 @@ for (const order of ['source first', 'current first', 'missing', 'wrong PR']) {
         unavailable: result.unavailable,
       })
     );
-    if (order === 'missing' || order === 'wrong PR') {
+    if (order !== 'source first' && order !== 'current first') {
       assert.deepEqual(attempt.evidence, []);
       assert.match(attempt.summary, /no matching/i);
       assert.ok(result.unavailable);
@@ -749,6 +750,7 @@ for (const order of ['source first', 'current first', 'missing', 'wrong PR']) {
     assert.equal(saved.head, 'current');
     assert.equal(saved.deliveredMergeRevision, 'merge-464');
     assert.equal(saved.browser.exit, 0);
+    assert.equal(JSON.parse(readFileSync(saved.deliveryReceipt.path)).jobs[0].conclusion, 'SUCCESS');
     assert.deepEqual(JSON.parse(readFileSync(result.manifest.path)), saved);
     assert.equal(result.issueCI.pr, 464);
     assert.equal(result.issueCI.jobs[0].conclusion, 'SUCCESS');

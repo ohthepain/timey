@@ -369,7 +369,8 @@ dirty parent checkout stays in the repair history with that qualification.
 
 Close skips instructions to record browser evidence or test how Factory
 classifies replay requests. A direct request to run a browser check after
-merge or verify a historical replay still requires matching evidence.
+merge or verify a historical replay still requires matching evidence, even
+when the request follows a classification assertion in the same sentence.
 
 The dependency queue browser check saves screenshots
 in `.issues/evidence/dependency-queue` when run alone. During focused replay it
@@ -1158,6 +1159,10 @@ per check in `.github/pr-repair-tests/`. Record the check's `name`, the full
 `checkout` and `tree` fields from the failed run. Include `runId` and `jobId`
 for a GitHub job or `attemptId` for a Factory attempt. Independent files let
 branches add checks without writing over one another's source details.
+Work and Merge accept saved repair commands for Node tests, Flow browser
+scenarios and version 2 Work checkpoints. To record a pnpm check, wrap it
+in a named Node test and save a command such as
+`["node", "--test", "--test-name-pattern=^Typecheck the project$", "scripts/admin-repair.check.mjs"]`.
 For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
@@ -1385,6 +1390,10 @@ The capture-start browser scenario waits for active route handlers before removi
 its mocks. Issue refreshes can still be fetching the fixture queue when capture
 finishes; removing those routes immediately can release a request before its
 handler fulfills it.
+
+Close and Retro match retained delivery manifests against the accepted
+revision and the recorded delivery. Inherited manifests remain supporting
+evidence. If no manifest matches, both report the gap.
 
 When closing a delivered flow, the delivery manifest records the verified
 candidate tree and the upstream Work blocks' requested proof. The Close export

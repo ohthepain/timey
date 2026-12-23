@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { contributionOrigin } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
+import { mergedDelivery } from './merged-issue.mjs';
 import { deliveryTarget, mergeAttempts } from './flow-block-data.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
@@ -306,14 +307,29 @@ function observedBatchDelivery(root, flow, result) {
   return recovered.batchDelivery ?? data.fullSuite;
 }
 
-function matchingCloseRecord(root, ref, merged) {
+function matchesRevision(expected, actual) {
+  return ['commit', 'tree'].every((key) => !expected?.[key] || expected[key] === actual?.[key]);
+}
+
+function matchesAcceptedDelivery(record, { accepted_result, closure = {} }) {
+  const candidate = record.testedIssueCandidate ?? { commit: record.head, tree: record.candidateTree };
+  return [
+    !accepted_result || record.head === accepted_result.revision,
+    matchesRevision(closure.candidate, candidate),
+    matchesRevision(closure.delivered, record.delivered),
+  ].every(Boolean);
+}
+
+function matchesMerge(record, merged) {
+  if (!merged) return true;
+  return record.number === merged.pr && record.head === merged.head && record.mergeCommit === merged.revision;
+}
+
+function matchingCloseRecord(root, ref, merged, report = {}) {
   if (!ref) return;
   try {
     const record = JSON.parse(readRetroEvidence(root, ref));
-    if (
-      [record.number === merged.pr, record.head === merged.head, record.mergeCommit === merged.revision].every(Boolean)
-    )
-      return record;
+    if ([matchesMerge(record, merged), matchesAcceptedDelivery(record, report)].every(Boolean)) return record;
   } catch {
     // Historical Close may be unavailable. The batch issue can supply delivery.
   }
@@ -407,15 +423,13 @@ export async function retroBatchContributions(service, issueId, flow, closeRef) 
   );
 }
 
-export function closeDeliveryReference(report, attempts) {
-  const accepted = report.accepted_result?.evidence?.find(
-    ({ source }) => source && basename(source) === 'merged-delivery.json'
-  );
-  return (
-    accepted ??
-    attempts
-      .filter(({ kind }) => kind === 'close')
-      .flatMap(({ evidence = [] }) => evidence)
-      .findLast(({ path }) => path && basename(path) === 'merged-delivery.json')
-  );
+export function closeDeliveryReference(root, report, flow, attempts = []) {
+  const merged = mergedDelivery(flow);
+  const evidence =
+    report.accepted_result?.evidence ??
+    attempts.filter(({ kind }) => kind === 'close').flatMap(({ evidence = [] }) => evidence);
+  return evidence.findLast((ref) => {
+    const file = ref.source ?? ref.path;
+    return file && basename(file) === 'merged-delivery.json' && matchingCloseRecord(root, ref, merged, report);
+  });
 }

@@ -154,9 +154,19 @@ export function normalizeFocusedTests(value, browserPolicy = defaultBrowserPolic
   return [...unique.values()];
 }
 
-export function normalizeRepairCommand({ version, command }, browserPolicy) {
+export function normalizeRepairCommand({ version, name, command }, browserPolicy) {
   const checkpoint = version === 2 ? workCheckpoint(command) : undefined;
-  return checkpoint ?? normalizeFocusedTests([command], browserPolicy)[0];
+  if (checkpoint) return checkpoint;
+  const [normalized] = normalizeFocusedTests([command], browserPolicy);
+  if (isRepairTest(normalized)) return normalized;
+  throw Error(
+    `Unsupported repair command for ${name}: ${JSON.stringify(command)}. ` +
+      'Wrap the check in a named node --test case. Use "command": ["node", "--test", "--test-name-pattern=^Case name$", "scripts/repair.check.mjs"], "expectedTests": ["Case name"].'
+  );
+}
+
+function isRepairTest([tool, script]) {
+  return tool === 'node' && ['--test', 'scripts/flow-browser.mjs'].includes(script);
 }
 
 function workCheckpoint(command) {
