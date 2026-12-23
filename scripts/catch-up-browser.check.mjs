@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { inboxScreenshot } from './inbox-screenshot.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -7,6 +8,8 @@ import { ProjectDiscuss } from './factory-ui/project-discuss.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 
 const skill = readFileSync(new URL('../factory/system/skills/catch-up/SKILL.md', import.meta.url), 'utf8');
+
+const label = 'RECOMMENDATION_RENDERING_CONFIGURATION';
 
 function recordTurns(service, turns) {
   let thread = 0;
@@ -30,7 +33,10 @@ function recordTurns(service, turns) {
         'Recorded turn ' +
         turns.length +
         '\n\n```timey-recommendations\n' +
-        JSON.stringify({ needsInput: true, recommendations: [suggestion] }) +
+        JSON.stringify({
+          needsInput: true,
+          recommendations: [{ label, prompt: 'Show the configuration.' }, suggestion],
+        }) +
         '\n```'
       );
     },
@@ -48,14 +54,69 @@ function recordTurns(service, turns) {
   return service.projectDiscuss;
 }
 
-async function exercise(page, discuss, id, turns) {
+async function checkLayout(form, chat, narrow) {
+  const prompts = form.getByLabel('Recommended prompts').getByRole('button');
+  assert.deepEqual(await prompts.allTextContents(), [label, 'Inspect status', 'Catch up']);
+  const boxes = await prompts.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { top, bottom, left, right } = button.getBoundingClientRect();
+      return {
+        top,
+        bottom,
+        left,
+        right,
+        overflow: button.scrollWidth > button.clientWidth || button.scrollHeight > button.clientHeight,
+      };
+    })
+  );
+  const [config, status, shortcut] = boxes;
+  const frame = await form.boundingBox();
+  console.log(chat, narrow ? 'narrow' : 'wide', boxes);
+  assert.equal(status.top, shortcut.top);
+  assert.ok(status.right <= shortcut.left);
+  if (narrow) assert.ok(config.bottom <= status.top);
+  else {
+    assert.equal(config.top, status.top);
+    assert.ok(config.right <= status.left);
+  }
+  if (chat === 'note') {
+    const actions = form.getByLabel('Note actions');
+    await actions.getByRole('button', { name: 'Create issue' }).waitFor();
+    const box = await actions.boundingBox();
+    assert.ok(box.y + box.height <= config.top);
+  }
+  for (const box of boxes) {
+    assert.ok(box.left >= frame.x && box.right <= frame.x + frame.width, 'Prompt extends outside composer');
+    assert.equal(box.overflow, false);
+  }
+  for (const button of await prompts.all()) await button.click({ trial: true });
+}
+
+async function exercise(page, discuss, id, turns, chat) {
   const start = turns.length;
-  await page.getByRole('button', { name: 'Catch up', exact: true }).waitFor();
+  const form = page.locator('.discuss-composer:visible');
+  const shortcut = form.getByRole('button', { name: 'Catch up', exact: true });
+  await shortcut.waitFor();
+  assert.deepEqual(await form.getByLabel('Recommended prompts').getByRole('button').allTextContents(), ['Catch up']);
   await inboxScreenshot(page, 'recent-' + start);
-  const shortcut = page.getByRole('button', { name: 'Catch up', exact: true });
-  await shortcut.click();
-  await page.getByText('Recorded turn ' + (start + 1), { exact: true }).waitFor();
-  assert.equal(turns.length, start + 1);
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: form,
+        control: shortcut,
+        instruction: 'Click Catch up in the ' + chat + ' chat.',
+        expected: 'The chat sends one request and shows the reply’s suggestions alongside Catch up.',
+        act: async () => {
+          await shortcut.click();
+          await page.getByText('Recorded turn ' + (start + 1), { exact: true }).waitFor();
+          assert.equal(turns.length, start + 1);
+          await checkLayout(form, chat, false);
+        },
+      },
+    ],
+    '20261223T193954338-a7f532147a531a06'
+  );
   const session = discuss.read(id);
   assert.equal(session.messages.at(-1).needsInput, true);
   const thread = session.threadId;
@@ -66,8 +127,13 @@ async function exercise(page, discuss, id, turns) {
   const other = page.getByRole('button', { name: 'Inspect status', exact: true });
   await other.waitFor();
   await inboxScreenshot(page, 'suggestions-' + start);
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ ...viewport, width: 375 });
+  await inboxScreenshot(form, 'narrow-' + chat);
+  await checkLayout(form, chat, true);
   await shortcut.click();
   await page.getByText('Recorded turn ' + (start + 2), { exact: true }).waitFor();
+  await page.setViewportSize(viewport);
   assert.equal(turns.length, start + 2);
   for (const turn of turns.slice(start)) {
     assert.equal(turn.id, thread);
@@ -103,8 +169,8 @@ test('note and issue shortcuts send the full Catch up skill once per click on ne
   );
   await page.locator('#issue-tab-chat').click();
   const chat = (await (await response).json()).selected;
-  await exercise(page, discuss, chat.id, turns);
+  await exercise(page, discuss, chat.id, turns, 'issue');
   await page.goto(new URL('/?projectTab=discuss&conversation=' + note.id, page.url()).href);
-  await exercise(page, discuss, note.id, turns);
+  await exercise(page, discuss, note.id, turns, 'note');
   assert.deepEqual(errors, []);
 });
