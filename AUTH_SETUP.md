@@ -396,3 +396,21 @@ survives deletion of a child. Responses contain only success, never private hist
 
 Designated-admin authorization, combined verification, integration, human UX
 judgment and acceptance remain separate.
+
+## Verify a saved Factory checkout
+
+From a writable Factory runner, run
+`pnpm run factory -- verify-auth /path/to/saved/checkout FULL_COMMIT`
+with the full Git hash of a trusted, clean checkout. The runner needs Python 3,
+PostgreSQL tools on PATH, Node, pnpm and a writable TMPDIR outside that checkout.
+Keep the checkout read-only. Run this command on the runner that has permission
+to install packages and start loopback servers.
+
+Factory exports the commit, installs its frozen workspace, and uses the Chromium
+build selected by its Playwright dependency. It downloads a missing browser into
+the temporary directory. The runner supplies the test harness. The application
+and migrations come from the saved commit. The command prints JSON with the
+revision, package versions, profile identity, cookie and database expiry changes,
+session count after sign-out and stale cookie response. Save stdout for proof.
+The fixture uses its own loopback PostgreSQL cluster and removes the workspace
+after success or failure.
