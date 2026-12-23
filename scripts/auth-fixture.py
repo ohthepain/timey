@@ -15,7 +15,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVELOPER_SESSION = "--developer-session" in sys.argv
-FACTORY_ACCOUNT = "--factory-account" in sys.argv or DEVELOPER_SESSION
+SAVED_AUTH = "--saved-auth" in sys.argv
+FACTORY_ACCOUNT = SAVED_AUTH or "--factory-account" in sys.argv or DEVELOPER_SESSION
 EVIDENCE = ROOT / ".issues" / "evidence" if FACTORY_ACCOUNT else Path("/private/tmp")
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 OUT = Path(tempfile.mkdtemp(prefix="timey-auth-foundation-", dir=EVIDENCE))
@@ -295,7 +296,9 @@ try:
         admin_id, _ = signup("contenta")
         stop_application(app)
         app = start_application({**env, "TIMEY_FACTORY_ADMIN_IDS": admin_id}, app_log)
-    if FACTORY_ACCOUNT:
+    if SAVED_AUTH:
+        subprocess.run(["node", "scripts/saved-auth-browser.mjs", str(OUT)], cwd=ROOT, check=True)
+    elif FACTORY_ACCOUNT:
         subprocess.run(["node", "scripts/factory-project-account-browser.mjs", "--fixture", str(OUT)]
                        + (["--developer-session"] if DEVELOPER_SESSION else []), cwd=ROOT, check=True)
     elif '--delete-content' in sys.argv:
