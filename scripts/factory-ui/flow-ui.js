@@ -70,6 +70,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
     archivedIssues: null,
     collapsedSearchFolders: new Set(),
+    collapsedSearchCollections: new Set(),
     drafts: new Map(Object.entries(view.read('flow-drafts', {}))),
     repoFiles: new Map(),
     loading: false,
@@ -1553,6 +1554,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return state.search || state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
   }
 
+  function collapsedCollections() {
+    return state.search || state.badgeFilter ? state.collapsedSearchCollections : state.collapsedCollections;
+  }
+
   function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
@@ -1970,7 +1975,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const listId = id + '-list';
       const list = sidebarIssueList({ id: listId, label: name, content, placeholder });
       const badge = count == null ? '' : `<span class="folder-count">${count}</span>`;
-      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure" aria-label="${name}">${name}${badge}${sidebarScrollToggle(listId, name)}</summary>${list}</details>`;
+      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${!collapsedCollections().has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure" aria-label="${name}">${name}${badge}${sidebarScrollToggle(listId, name)}</summary>${list}</details>`;
     };
     const statusCollections = [
       { id: 'in-progress-issues', name: 'In progress', matches: (issue) => issue.status === 'running' },
@@ -1996,7 +2001,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
       });
     window.sidebarListResize.prepare(sidebar.content);
+    const column = $('issue-list').closest('.sidebar-content');
+    const top = column.scrollTop;
     view.render($('issue-list'), sidebar.content, 'flow-sidebar:' + state.index.project);
+    column.scrollTop = top;
   }
 
   function githubSidebarFolder(folder, filtering, githubWorkflows) {
@@ -2020,6 +2028,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             const href = '?' + new URLSearchParams(destination);
             const issueUrl = window.issueGroupUI.githubIssueUrl(repository, issue.number);
             const workflow = githubWorkflows.get(issueUrl.toLowerCase());
+            const current = workflow && workflow.id === state.issueId;
             const master = workflow && progressMaster(workflow);
             const status = workflow
               ? issueStatusIndicator(workflow, master, `${id}-status-${issue.number}`)
@@ -2031,9 +2040,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
               status,
               github: true,
               extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
-              attributes: workflow?.bossBatchAssignable
-                ? ` data-boss-batch-drag-issue="${escape(workflow.id)}" draggable="true"`
-                : '',
+              className: current ? ' selected' : '',
+              attributes:
+                ' data-sidebar-github-issue' +
+                (current ? ' aria-current="page"' : '') +
+                (workflow?.bossBatchAssignable
+                  ? ` data-boss-batch-drag-issue="${escape(workflow.id)}" draggable="true"`
+                  : ''),
             });
             const content =
               master && !master.subIssueOrder
@@ -2261,9 +2274,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (create) return openIssueFolderDialog(create.dataset.createIssueSource);
     const collection = event.target.closest('summary')?.parentElement;
     if (!collection?.hasAttribute('data-collection')) return;
-    if (collection.open) state.collapsedCollections.add(collection.id);
+    if (collection.open) collapsedCollections().add(collection.id);
     else {
-      state.collapsedCollections.delete(collection.id);
+      collapsedCollections().delete(collection.id);
       if (collection.id === 'archived-issues') void loadArchive();
     }
     view.write('flow-collapsed-collections', [...state.collapsedCollections]);
@@ -6305,7 +6318,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         issueId = result.issueId;
       }
       if (!playButton) {
-        if (page === location.href) navigateWorkspace({ issue: issueId, chat: 'issue' });
+        if (page !== location.href) return;
+        if (link.hasAttribute('data-sidebar-github-issue')) return selectIssue(issueId);
+        navigateWorkspace({ issue: issueId, chat: 'issue' });
         return;
       }
       const { result } = await readFlowSnapshot(issueId);
@@ -6327,6 +6342,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const play = event.target.closest('[data-sidebar-issue-play]');
     if (play && !play.disabled)
       return void useSidebarIssueShortcut(play.parentElement.querySelector('[data-sidebar-issue-chat]'), play);
+    const githubLink = event.target.closest('[data-sidebar-github-issue]');
+    if (githubLink && view.isPlainClick(event)) {
+      event.preventDefault();
+      return void useSidebarIssueShortcut(githubLink);
+    }
     const link = event.target.closest('a[data-issue], a[data-folder]');
     if (link && view.isPlainClick(event)) {
       event.preventDefault();
@@ -7294,6 +7314,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('issue-search').addEventListener('input', (event) => {
     state.search = event.target.value;
     state.collapsedSearchFolders.clear();
+    state.collapsedSearchCollections.clear();
     renderSidebar();
   });
   const inboxFilters = $('issue-badge-controls');
@@ -7329,6 +7350,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (event.target.hasAttribute('data-issue-badge-filter')) {
       state.badgeFilter = event.target.value;
       state.collapsedSearchFolders.clear();
+      state.collapsedSearchCollections.clear();
     } else state.attentionFirst = event.target.checked;
     saveInboxFilters();
     renderSidebar();

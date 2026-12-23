@@ -12,6 +12,7 @@ export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
 const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
 const otherFolder = 'Second repository fixture';
+const otherRepository = 'fixture/second';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
 const secondLocalId = '20261208-second-github-transfer-fixture';
@@ -77,11 +78,11 @@ function issueFixture() {
   const comments = [{ id: 21, user: { login: 'octocat' }, body: 'Original comment' }];
   const calls = [];
   let refreshes = 0;
-  const other = { repository: 'fixture/second', issues: [] };
+  const other = { repository: otherRepository, issues: [] };
   const snapshots = () => ({ folders: { [folder]: view(), [otherFolder]: other } });
   const view = () => ({ repository, issues: [...issues.values()] });
   const commands = {
-    view,
+    view: (input) => (input.folder === otherFolder ? { repository: otherRepository, issues: [] } : view()),
     'open-workflow': ({ number }) => {
       assert.equal(number, 11);
       return { issueId: githubWorkflowId };
@@ -185,6 +186,7 @@ async function refreshIssues(page) {
   assert.equal(await sidebarIssue.isVisible(), false);
   await caret.click();
   await sidebarIssue.click();
+  await sidebar.locator('.issue-row[aria-current="page"]').filter({ hasText: '#11 Native parent' }).waitFor();
   await page
     .locator('#issue-heading')
     .getByRole('heading', { name: /Native parent/ })
@@ -769,7 +771,38 @@ async function dragLocalIssueGroup(page, calls, poll) {
   return { canceledSelection: ids, confirmedIssueIds: move.issueIds };
 }
 
-async function createIssueFolders(page, project) {
+async function checkRepository(page, name, repo, screenshot) {
+  const folderRow = page.locator(`#issue-list [data-issue-folder-drop="${name}"]`);
+  await folderRow.scrollIntoViewIfNeeded();
+  await folderRow.getByText(repo, { exact: true }).waitFor();
+  await folderRow.getByRole('img', { name: 'GitHub folder' }).waitFor();
+  await folderRow.getByRole('link', { name, exact: true }).click();
+  const workspace = page.locator('#folder-workspace');
+  const title = workspace.getByRole('heading', { name, exact: true });
+  const link = workspace.getByRole('link', { name: repo, exact: true });
+  await link.waitFor();
+  assert.equal((await workspace.innerText()).split(repo).length, 2);
+  const heading = await title.boundingBox();
+  assert.ok((await link.boundingBox()).y >= heading.y + heading.height);
+  await screenshot('repository-' + repo.split('/')[0]);
+  const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+  assert.equal(popup.url(), 'https://github.com/' + repo);
+  await popup.close();
+}
+
+async function checkFolderLinks(page, screenshot) {
+  const stop = await fixtureRoute(page.context(), 'https://github.com/**', (route) =>
+    route.fulfill({ body: 'Repository fixture', contentType: 'text/html' })
+  );
+  try {
+    await checkRepository(page, folder, repository, screenshot);
+    await checkRepository(page, otherFolder, otherRepository, screenshot);
+  } finally {
+    await stop();
+  }
+}
+
+async function createIssueFolders(page, project, screenshot) {
   await page.goto('/');
   const sidebar = page.locator('#issue-list');
   const folders = sidebar.locator('#open-issues > .issue-folder');
@@ -788,7 +821,7 @@ async function createIssueFolders(page, project) {
   assert.ok(box.width > 0 && box.x + box.width <= (await link.locator('.issue-folder-name').boundingBox()).x);
   await folders.getByText(repository, { exact: true }).waitFor();
   await sidebar.getByRole('button', { name: 'New GitHub folder' }).click();
-  await repositoryField.fill('fixture/second');
+  await repositoryField.fill(otherRepository);
   await dialog.getByLabel('Folder name').fill(otherFolder);
   await dialog.getByRole('button', { name: 'Create folder' }).click();
   await folders.getByRole('link', { name: otherFolder, exact: true }).waitFor();
@@ -802,6 +835,10 @@ async function createIssueFolders(page, project) {
   await localLink.waitFor();
   assert.equal(await localLink.getByRole('img', { name: 'GitHub folder' }).count(), 0);
   assert.equal(await link.isVisible(), true);
+  await checkFolderLinks(page, screenshot);
+  await localLink.click();
+  await page.getByRole('heading', { name: localFolder, exact: true }).waitFor();
+  assert.equal(await page.locator('#github-issue-repository').isVisible(), false);
   const settings = readIssueFolderSettings(project);
   assert.equal(settings.find(({ name }) => name === folder).githubRepository, repository);
   assert.match(readFileSync(join(project, 'user', folder, 'folder.md'), 'utf8'), /Issues in this folder come from/);
@@ -846,7 +883,7 @@ export async function gitHubIssuesBrowserChecks({
   const githubIssueFolders = service.githubIssueFolders;
   service.githubIssueFolders = { client: () => run.client };
   try {
-    const folderId = await createIssueFolders(page, project);
+    const folderId = await createIssueFolders(page, project, screenshot);
     await importBrowserIssue(
       project,
       localId,

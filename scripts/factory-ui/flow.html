@@ -261,6 +261,8 @@
     <script src="/project-night-ui.js" defer></script>
     <script src="/project-telemetry-ui.js" defer></script>
     <link rel="stylesheet" href="/project-telemetry.css" data-issue-secondary-style />
+    <script src="/tutorial-guide.js" defer></script>
+    <script src="/design-tutorial.js" defer></script>
     <script src="/closure-review-ui.js" defer></script>
     <script src="/project-publish-ui.js" defer></script>
     <script src="/app-chat-connection.js" defer></script>
@@ -293,8 +295,18 @@
       .sidebar-folder-row .issue-folder-name {
         overflow-wrap: anywhere;
       }
-      .sidebar-github-repository {
-        max-width: 46%;
+      .sidebar-content {
+        overflow-anchor: none;
+      }
+      #github-issue-repository {
+        font-size: 1rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      #folder-workspace-title:not([data-github-backed]) + #github-issue-repository {
+        display: none;
+      }
+      .folder-toggle em.issue-folder-name {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1502,7 +1514,10 @@
         </div>
         <section id="folder-workspace" class="folder-workspace" aria-labelledby="folder-workspace-title" hidden>
           <div class="folder-landing-heading">
-            <h1 id="folder-workspace-title"></h1>
+            <div>
+              <h1 id="folder-workspace-title"></h1>
+              <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
+            </div>
             <div class="folder-landing-actions">
               <button
                 id="folder-discuss-toggle"
@@ -1559,7 +1574,6 @@
               <section id="github-issue-folder" class="folder-details" aria-label="GitHub issues" hidden>
                 <a id="github-issue-back" class="small-button" hidden>Back to folder</a>
                 <div id="github-folder-toolbar" class="folder-controls">
-                  <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
                   <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
                   <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
                 </div>

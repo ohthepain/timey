@@ -8,7 +8,7 @@ import { bossRunQueue } from './boss-run-queue.mjs';
 import { killBossBatch } from './boss-batch-kill.mjs';
 import { changeBossBatchMembership } from './boss-batch-membership.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
-import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
+import { closureReviewDays, closureReviewEntry, markClosureReviewed, updateTutorial } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { createBossAutoRestart } from './boss-auto-restart.mjs';
@@ -603,7 +603,7 @@ const localActions = new Map([
   ],
   ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
-  ['/api/closure-review', ['review', 'reopen']],
+  ['/api/closure-review', ['review', 'reopen', 'tutorial']],
 ]);
 
 function activeFlowControl(service, path, value) {
@@ -1454,8 +1454,9 @@ function readClosureReview(service) {
   );
 }
 
-async function closureReviewAction(service, { id, action, comment }) {
+async function closureReviewAction(service, { id, action, comment, tutorial }) {
   service.ownServer();
+  if (action === 'tutorial') return updateTutorial(service.root, id, tutorial);
   if (action === 'review') return markClosureReviewed(service.root, id);
   requireThat(action === 'reopen', 'Choose Mark reviewed or Reopen.');
   const { issueId } = closureReviewEntry(service.root, id);
@@ -1637,6 +1638,8 @@ function readResource(service, request, response, owner) {
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/app-chat-connection.js': 'app-chat-connection.js',
     '/project-home-ui.js': 'project-home-ui.js',
+    '/tutorial-guide.js': 'tutorial-guide.js',
+    '/design-tutorial.js': 'design-tutorial.js',
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',

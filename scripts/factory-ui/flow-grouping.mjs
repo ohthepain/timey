@@ -1,4 +1,4 @@
-import { prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
+import { childTutorials, prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
@@ -84,13 +84,21 @@ function acceptedChildChecks(master, child, issue) {
   });
 }
 
-function childReviewArtifact({ outstandingProof, requirements = [], repairObservation, verdict } = {}) {
+function childReviewArtifact(
+  root,
+  parentReview,
+  { outstandingProof, requirements = [], repairObservation, verdict } = {}
+) {
   const live = requirements
     .filter(({ status }) => status === 'satisfied')
     .flatMap(({ observations }) => observations.map(({ observed }) => observed));
   if (outstandingProof !== null || requirements.length) return { reviewBehaviors: live };
   const supported = [repairObservation, verdict].find((result) => result?.status === 'passed' && !result.nextAction);
-  return { reviewBehaviors: supported ? [supported.observation] : [] };
+  if (!supported) return { reviewBehaviors: [] };
+  return {
+    reviewBehaviors: [supported.observation],
+    tutorials: childTutorials(root, parentReview, supported.focusedTests),
+  };
 }
 
 function childClosureResolution(master) {
@@ -114,13 +122,13 @@ function childClosureResolution(master) {
   };
 }
 
-function fixedChildReview(master, child, issue, closing) {
+function fixedChildReview(root, master, child, issue, closing) {
   const childProof = closing?.childProof?.find((entry) => entry.id === issue.id);
   const proof = childProof ?? closing?.groupProof?.children.find((entry) => entry.id === issue.id);
   return {
     proofMetadata: childProof && { proof: childProof },
     humanChecks: acceptedChildChecks(master, child, issue),
-    artifact: childReviewArtifact(proof),
+    artifact: childReviewArtifact(root, master.closure.review_id, proof),
   };
 }
 
@@ -1160,7 +1168,7 @@ export class FlowGrouping {
     const { at } = master.closure;
     const { proofMetadata, humanChecks, artifact } =
       reason === 'fixed-by'
-        ? fixedChildReview(master, child, issue, this.flows.read(master).closing)
+        ? fixedChildReview(root, master, child, issue, this.flows.read(master).closing)
         : { humanChecks: issue.human_checks };
     const state = closedIssueState(root);
     const closure = {

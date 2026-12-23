@@ -565,11 +565,11 @@ checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks the mixed folder list,
-GitHub icons before repository folder names,
-status indicators before GitHub issue titles, and the GitHub logo after the
-title. It compares approval and pause indicators on both issue types. It expands an
-indented GitHub folder, opens the full Factory issue page with Flow, Chat,
-Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
+GitHub icons before repository folder names, the repository link below each
+GitHub folder title, status indicators before GitHub issue titles, and the
+GitHub logo after the title. It compares approval and pause indicators on both
+issue types. It expands an indented GitHub folder, opens the full Factory issue
+page with Flow, Chat, Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
 responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
 and Resume. It verifies hover reveals sidebar shortcuts, then hovers the row
@@ -1374,7 +1374,10 @@ The browser assertions name the scenario that produced an unexpected error, and
 `browser.log.json` retains the shard's browser events. Run
 `node --test scripts/flow-browser-attribution.check.mjs` to replay the sequence
 with an unexpected Discuss response, a Local Notes style change, and a Local
-Notes console error in separate fixture runs. On macOS, each run uses
+Notes console error in separate fixture runs. Each fault run waits for the first
+Discuss reply before injecting the response error or continuing to sidebar labels.
+The PR repair check then runs the full sequence once without faults, including
+Discuss screenshots and Boss chat navigation. On macOS, each fault run uses
 `caffeinate -is` to keep the host awake while Chromium observes the live stream.
 Include `--project-night` to check the note link and issue header against the
 number assigned by the shared store after Work All Night creates numbered issues.

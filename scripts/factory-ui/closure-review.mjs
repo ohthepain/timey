@@ -1,3 +1,4 @@
+import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -28,12 +29,6 @@ function recordedObservations(issue) {
   return [...human, ...automated].filter(({ text }) => typeof text === 'string' && text.trim());
 }
 
-export function closureBrowserBehaviors(replay) {
-  return (replay?.scenarios ?? [])
-    .filter(({ passed, name }) => passed === true && typeof name === 'string' && name.trim())
-    .map(({ name }) => `The browser check “${name.trim()}” passed.`);
-}
-
 function earlierObservations(root, issue, closure) {
   if (closure.reason === 'fixed') return [];
   const previous = issue.closure_history?.at(-1)?.review_id;
@@ -59,10 +54,18 @@ function isBossBatch(root, issueId) {
   return existsSync(path) && Boolean(readJson(path).bossBatch);
 }
 
-export function prepareClosureReview(root, issue, closure, artifact) {
-  if (!closure || isBossBatch(root, issue.id)) return;
-  const id = randomUUID();
-  const entry = {
+export function childTutorials(root, parentReview, checks = []) {
+  const parent = findReviewEntry(root, parentReview);
+  const names = new Set(
+    checks
+      .filter((command) => command[1] === 'scripts/flow-browser.mjs')
+      .flatMap((command) => command.slice(2).map((flag) => flowBrowserScenarioNames[flag]))
+  );
+  return parent?.tutorials?.filter((guide) => names.has(guide.name)).map(({ verdict: _verdict, ...guide }) => guide);
+}
+
+function pendingClosureReview(root, issue, closure, artifact, id) {
+  return {
     id,
     issueId: issue.id,
     title: issue.title,
@@ -72,9 +75,15 @@ export function prepareClosureReview(root, issue, closure, artifact) {
     reason: closure.reason,
     reviewedAt: null,
     ...reviewObservations(root, issue, closure, artifact),
+    tutorials: artifact?.tutorials,
   };
+}
+
+export function prepareClosureReview(root, issue, closure, artifact) {
+  if (!closure || isBossBatch(root, issue.id)) return;
+  const id = randomUUID();
   mkdirSync(directory(root), { recursive: true });
-  writeJson(entryPath(root, id, '.pending'), entry);
+  writeJson(entryPath(root, id, '.pending'), pendingClosureReview(root, issue, closure, artifact, id));
   closure.review_id = id;
 }
 
@@ -194,4 +203,32 @@ export function closureReviewDays(root, findIssue, canReopen) {
     entries: groupReviews(records.map((entry) => reviewView(entry, original(entry.issueId), canReopen))),
   }));
   return { days };
+}
+
+export function updateTutorial(root, id, change) {
+  const entry = closureReviewEntry(root, id);
+  const behavior = entry.tutorials?.find((item) => item.id === change?.behavior);
+  requireThat(behavior, 'Choose a behavior on this closure.');
+  if (change.verdict !== undefined) {
+    requireThat(
+      behavior.question && ['Clear', 'Unclear', 'Deferred'].includes(change.verdict),
+      'Choose a valid verdict.'
+    );
+    behavior.verdict = change.verdict;
+    writeJson(entryPath(root, id), entry);
+    return { verdict: behavior.verdict };
+  }
+  return saveDesignComment(root, entry, behavior, change);
+}
+
+function saveDesignComment(root, entry, behavior, change) {
+  const { id } = entry;
+  requireThat(behavior.id === 'design-comment' && change.target === id, 'Select this closure’s title.');
+  requireThat(typeof change.text === 'string', 'Enter comment text.');
+  const text = change.text.trim();
+  requireThat(text && text.length <= 4000, 'Write a comment of up to 4000 characters.');
+  const saved = { target: id, text };
+  (entry.designComments ??= []).push(saved);
+  writeJson(entryPath(root, id), entry);
+  return closureReviewEntry(root, id).designComments.at(-1);
 }
