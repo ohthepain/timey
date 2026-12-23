@@ -1,3 +1,4 @@
+import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
 import { reorderedBlocks } from './flow-order.mjs';
 import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
@@ -868,6 +869,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const key = id ? JSON.stringify([id, fixer]) : null;
     $('issue-discuss-panel').hidden = !id;
     $('reopen-feedback').hidden = !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixer);
+    renderDecisions($('issue-decisions'), id && !fixer ? state.view : null, action, escape);
     if (key === discussIssue) return;
     destroyIssueDiscuss();
     $('issue-fixer-title').hidden = true;
