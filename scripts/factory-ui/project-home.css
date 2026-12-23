@@ -560,3 +560,12 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 .home-report-day {
   text-align: left;
 }
+[data-close-page] {
+  justify-self: start;
+}
+.home-menu {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.home-menu .home-operation {
+  grid-template-rows: auto auto 1fr auto;
+}

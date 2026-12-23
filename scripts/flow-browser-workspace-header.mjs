@@ -105,7 +105,8 @@ export async function workspaceHeaderBrowserChecks({
   try {
     await writeBrowserIssue(project, { id: issueId, title: issueTitle, body: 'Observe the saved issue.' });
     await observeTabs(page, capture);
-    await page.getByRole('tab', { name: 'Reports', exact: true }).click();
+    await page.locator('#project-tab-home').click();
+    await page.getByRole('link', { name: 'View reports', exact: true }).click();
     await page.locator('[data-report-open]').filter({ hasText: 'Workspace header report' }).click();
     await page.locator('.report-reading').waitFor();
     await capture('report-detail', '#project-home');

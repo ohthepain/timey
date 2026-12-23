@@ -118,8 +118,13 @@ one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
 
+On Project home, choose **View reports**, **Open Tests** or **Open Metrics**.
+Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
+and Automate me, **Close** returns to the previous workspace. If you opened
+the page directly, **Close** returns to Project home.
+
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
+immediately after **Night Run**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
 appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
@@ -626,8 +631,8 @@ Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
 A GitHub icon precedes each GitHub folder name. Choose **New folder** or
 **New GitHub folder** above the list to create a folder and its `folder.md`.
-For GitHub folders, confirm the repository in the creation dialog. Factory
-shows that repository beside the folder name. Use **＋** beside a GitHub
+For GitHub folders, confirm the repository in the creation dialog. Hover over
+a truncated name to see the full folder name. Use **＋** beside a GitHub
 folder to draft a new issue for its repository. Open the folder to find the
 GitHub link below its title.
 

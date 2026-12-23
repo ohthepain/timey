@@ -78,8 +78,9 @@ The default Flow page opens **Project home** when no issue or folder is selected
 `scripts/factory-ui/project-home.mjs` composes project statistics, investigations,
 and Automate me behind the authenticated project-home routes in `http.mjs`.
 `project-home-ui.js` owns the home page, create-only investigation dialog, and
-Automate me tab and dialog. Its tab controller also handles the sidebar Home,
-Issues, Discuss, and Reports links. `project-investigations.mjs` owns reusable inquiry settings
+Automate me page and dialog. The Home cards open Reports, Tests and Metrics
+using the existing projectTab URLs. Reports links back to Home. Close on Tests,
+Metrics and Automate me returns to the previous workspace or Home for a direct link. `project-investigations.mjs` owns reusable inquiry settings
 and runs. `flow-ui.js` renders the ordinary investigation workspace;
 `investigation-flow-controls-ui.js` supplies its reusable settings and direct
 archive controls above the graph region. The controls attach before
@@ -102,7 +103,7 @@ and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
 identities; Factory verification writes failure observations through telemetry.
 The verifier collects structured Node, app test, and browser results so the
 stored test identity does not depend on console formatting or shard membership.
-The Tests tab keeps GitHub Actions and Local failures as separate views. See the
+The Tests page keeps GitHub Actions and Local failures as separate views. See the
 [telemetry guide](../plans/factory-telemetry.md) for rollout and CI artifacts.
 
 `project-automate-me.mjs` owns saved sessions and reviewed skill application.

@@ -3812,7 +3812,7 @@ try {
       await dialog.locator('#confirm-issue-closure').click();
       await entered.promise;
       await dialog.waitFor({ state: 'hidden', timeout: 2500 });
-      await page.locator('#project-tab-reports').click({ trial: true, timeout: 2500 });
+      await page.locator('#project-tab-review').click({ trial: true, timeout: 2500 });
       assert.equal(service.flows.selected(closureIssueId).location, 'open');
     } finally {
       release.resolve();
