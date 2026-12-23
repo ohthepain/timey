@@ -554,8 +554,12 @@ async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
     if (chat === 'boss') {
       const log = page.locator('#boss-messages');
       assert.equal(await log.getByRole('link', { name: 'Coordination outcome', exact: true }).count(), 0);
-      assert.equal(await log.locator('.assistant [data-chat-sender] strong:not(.visually-hidden)').count(), 0);
-      assert.equal(await log.locator('.user [data-chat-sender] strong.visually-hidden').count(), 0);
+      const authors = log.locator('[data-chat-sender] strong');
+      assert.ok(
+        await authors.evaluateAll(
+          (nodes) => nodes.length > 0 && nodes.every((node) => node.offsetWidth > 1 && node.offsetHeight > 1)
+        )
+      );
     }
     headerVisibility[chat] = await assertChatHeaderHidden(page);
     await screenshot('boss-conversation-' + chat);

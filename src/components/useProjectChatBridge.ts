@@ -139,9 +139,10 @@ export type ChatView = {
   }[];
   mode: string;
   draft: { text: string; attachments: Attachment[] };
-  messages: { id: string; text: string; role: string }[];
-  queue: { id: string; text: string; role: string }[];
+  messages: { id: string; text: string; role: string; createdAt?: string }[];
+  queue: { id: string; text: string; role: string; createdAt?: string }[];
   status: string;
+  response?: string;
 };
 
 function expired(seen: number) {

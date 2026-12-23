@@ -34,7 +34,7 @@ export async function assertUserMessageBox(messages, text, backgroundColor = 'rg
       backgroundColor,
       borderRadius: '9px',
       borderStyle: 'none',
-      padding: '18px',
+      padding: '10px',
       rightAligned: true,
     },
     text

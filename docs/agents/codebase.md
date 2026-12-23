@@ -965,7 +965,11 @@ Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
 `app-chat-connection.js` connects an operator-selected Timey tab to a Project
 Chat. `chat-bridge-ui.js` forwards its conversation operations to the existing
-Project Discuss API. Timey mounts `TimeyProjectChat` in the app shell and keeps
+Project Discuss API. The floating chat shows Thinking immediately on send,
+then follows the selected conversation’s progress, requests for input and final reply
+even while collapsed. Issue work has its own activity indicator.
+Factory chats share the message renderer in `issue-chat-ui.js` and compact bubble
+styles in `project-discuss.css`. Timey mounts `TimeyProjectChat` in the app shell and keeps
 window placement on the device. `screenCapture.ts` builds the sanitized viewport image and component metadata.
 `ScreenComposer.tsx` holds previews and numbered references locally until submission. See [Connect Project Chat to
 Timey](../plans/project-discuss.md#connect-project-chat-to-timey) for setup.

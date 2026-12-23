@@ -22,7 +22,7 @@ function initialPlacement(): Placement {
 
 function fit(value: Placement) {
   const collapsed = value.state === 'collapsed';
-  const width = Math.min(innerWidth, collapsed ? 215 : Math.max(minWidth, value.width));
+  const width = Math.min(innerWidth, collapsed ? 320 : Math.max(minWidth, value.width));
   const height = Math.min(innerHeight, collapsed ? 52 : Math.max(minHeight, value.height));
   return {
     width,
@@ -46,6 +46,7 @@ export function ProjectChatWindow({
   disconnect: () => void;
 }) {
   const [placement, setPlacement] = useState(initialPlacement);
+  const previous = useRef<Placement['state']>('compact');
   const [details, setDetails] = useState(false);
   const [hidden, setHidden] = useState(false);
   const drag = useRef<{ startX: number; startY: number; resize: boolean; placement: Placement } | null>(null);
@@ -140,7 +141,7 @@ export function ProjectChatWindow({
           </button>
         )}
         {collapsed ? (
-          <button onClick={() => setPlacement({ ...placement, state: 'compact' })}>Factory Chat</button>
+          <button onClick={() => setPlacement({ ...placement, state: previous.current })}>Factory Chat</button>
         ) : (
           <>
             <strong className="chat-brand">Factory</strong>
@@ -165,7 +166,10 @@ export function ProjectChatWindow({
             <button
               title="Collapse"
               aria-label="Collapse"
-              onClick={() => setPlacement({ ...placement, state: 'collapsed' })}
+              onClick={() => {
+                previous.current = placement.state;
+                setPlacement({ ...placement, state: 'collapsed' });
+              }}
             >
               −
             </button>
@@ -178,7 +182,7 @@ export function ProjectChatWindow({
       <small hidden={collapsed || !details} className="chat-details">
         {label}
       </small>
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+      <div className="chat-content" style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
         {children(placement.state === 'expanded', collapsed)}
       </div>
     </aside>

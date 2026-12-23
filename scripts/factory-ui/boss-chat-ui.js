@@ -314,7 +314,6 @@
             user: message.role === 'user',
             label: message.identity.name,
             speakerHref: message.issueId ? '/?issue=' + encodeURIComponent(message.issueId) : undefined,
-            compact: message.role === 'assistant',
             icon: message.identity.icon,
             content: window.timeyChatMarkdown(message.text),
           })
