@@ -598,7 +598,11 @@ async function followCoordinationOutcome(page, poll, routes, exchange) {
   assert.ok((await title.boundingBox()).y < (await page.locator('#project-boss').boundingBox()).y);
   const timestamp = await target.locator('time').boundingBox();
   const body = await target.locator('[data-chat-body]').boundingBox();
-  assert.ok(timestamp.x >= body.x + body.width && timestamp.y < body.y + body.height);
+  const author = await target.locator('[data-chat-sender] strong').boundingBox();
+  assert.equal(timestamp.y, author.y);
+  assert.equal(timestamp.height, 20);
+  assert.ok(timestamp.x >= author.x + author.width);
+  assert.ok(timestamp.y + timestamp.height <= body.y);
   return { chat, url: url.pathname + url.search + url.hash, text: await target.innerText(), visible };
 }
 

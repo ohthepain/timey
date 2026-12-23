@@ -21,6 +21,8 @@ export async function assertUserMessageBox(messages, text, backgroundColor = 'rg
       parent.clientWidth -
       parseFloat(getComputedStyle(parent).paddingRight);
     return {
+      headerHeight: node.querySelector('.discuss-message-heading').offsetHeight,
+      bodyFont: getComputedStyle(node.querySelector('[data-chat-body]')).fontSize,
       backgroundColor,
       borderRadius,
       borderStyle,
@@ -32,6 +34,8 @@ export async function assertUserMessageBox(messages, text, backgroundColor = 'rg
     style,
     {
       backgroundColor,
+      headerHeight: 20,
+      bodyFont: '14px',
       borderRadius: '9px',
       borderStyle: 'none',
       padding: '10px',
