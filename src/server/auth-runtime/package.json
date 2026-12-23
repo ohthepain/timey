@@ -4,8 +4,8 @@
   "type": "module",
   "version": "0.0.0",
   "dependencies": {
-    "@better-auth/drizzle-adapter": "1.7.12",
-    "better-auth": "1.7.12",
+    "@better-auth/drizzle-adapter": "1.7.31",
+    "better-auth": "1.7.31",
     "drizzle-orm": "1.0.0-rc.5",
     "nodemailer": "10.2.1",
     "pg": "8.16.3",

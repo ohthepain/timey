@@ -16,7 +16,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 DEVELOPER_SESSION = "--developer-session" in sys.argv
 FACTORY_ACCOUNT = "--factory-account" in sys.argv or DEVELOPER_SESSION
-EVIDENCE = ROOT / ".issues" / "evidence" if FACTORY_ACCOUNT else Path("/private/tmp")
+LOCAL_EVIDENCE = FACTORY_ACCOUNT or "--browser" in sys.argv
+EVIDENCE = ROOT / ".issues" / "evidence" if LOCAL_EVIDENCE else Path("/private/tmp")
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 OUT = Path(tempfile.mkdtemp(prefix="timey-auth-foundation-", dir=EVIDENCE))
 COMMANDS = []
@@ -264,7 +265,7 @@ started = False
 print(f"Authentication fixture evidence: {OUT}", flush=True)
 try:
     run("initdb", ["initdb", "-D", str(OUT / "pgdata"), "-A", "trust", "-U", "fixture"])
-    socket_directory = "''" if FACTORY_ACCOUNT else str(OUT)
+    socket_directory = "''" if LOCAL_EVIDENCE else str(OUT)
     run("pg-start", ["pg_ctl", "-D", str(OUT / "pgdata"), "-l", str(OUT / "postgres.log"),
                      "-o", f"-h 127.0.0.1 -p {PG_PORT} -k {socket_directory}", "-w", "start"])
     started = True
