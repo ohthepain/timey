@@ -878,10 +878,10 @@ async function checkNotePromptContext(page) {
   await page.locator('#discuss-send').click();
   await suggestions.filter({ hasText: 'Clarify save behavior' }).waitFor();
   const userBox = await assertUserMessageBox(page.locator('#discuss-messages'), 'How can I clarify this note?');
-  assert.deepEqual(await suggestions.allTextContents(), ['Clarify save behavior']);
+  assert.deepEqual(await suggestions.allTextContents(), ['Clarify save behavior', 'Catch up']);
   await suggestions.first().click();
   await page.getByText('Let’s discuss this note.', { exact: true }).waitFor();
-  assert.equal(await suggestions.count(), 0);
+  assert.deepEqual(await suggestions.allTextContents(), ['Catch up']);
   assert.ok(await page.locator('#discuss-note-actions').getByRole('button').count());
-  return { whenOpen: ['Clarify save behavior'], whenFinished: [], userBox };
+  return { whenOpen: ['Clarify save behavior', 'Catch up'], whenFinished: ['Catch up'], userBox };
 }

@@ -1,3 +1,4 @@
+import { reviewGuide } from './review-walkthrough.mjs';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,6 +55,13 @@ function isBossBatch(root, issueId) {
   return existsSync(path) && Boolean(readJson(path).bossBatch);
 }
 
+export function childWalkthroughs(root, parentReview, issueId, checks = []) {
+  const commands = new Set(checks.map((command) => JSON.stringify(command)));
+  return savedScreens(root, parentReview).filter(
+    (item) => item.issueId === issueId && commands.has(JSON.stringify(item.command))
+  );
+}
+
 export function childTutorials(root, parentReview, checks = []) {
   const parent = findReviewEntry(root, parentReview);
   const names = new Set(
@@ -64,7 +72,26 @@ export function childTutorials(root, parentReview, checks = []) {
   return parent?.tutorials?.filter((guide) => names.has(guide.name)).map(({ verdict: _verdict, ...guide }) => guide);
 }
 
+function savedScreens(root, id) {
+  const file = entryPath(root, id, '.screens');
+  return validId(id) && existsSync(file) ? readJson(file) : [];
+}
+
+export function reviewScreens(root, id) {
+  const entry = closureReviewEntry(root, id);
+  return savedScreens(root, id).filter(
+    (item) => !item.issueId || item.issueId === entry.issueId || !entry.masterIssueId
+  );
+}
+
+function saveScreens(root, id, screens) {
+  if (screens?.length) writeJson(entryPath(root, id, '.screens'), screens);
+}
+
 function pendingClosureReview(root, issue, closure, artifact, id) {
+  const observations = reviewObservations(root, issue, closure, artifact);
+  const { walkthroughs: screens = [], tutorials } = artifact || {};
+
   return {
     id,
     issueId: issue.id,
@@ -74,8 +101,9 @@ function pendingClosureReview(root, issue, closure, artifact, id) {
     masterIssueId: closure.fixed_by ?? closure.closed_by,
     reason: closure.reason,
     reviewedAt: null,
-    ...reviewObservations(root, issue, closure, artifact),
-    tutorials: artifact?.tutorials,
+    ...observations,
+    guide: reviewGuide(observations.behaviors, artifact, screens),
+    tutorials,
   };
 }
 
@@ -83,6 +111,7 @@ export function prepareClosureReview(root, issue, closure, artifact) {
   if (!closure || isBossBatch(root, issue.id)) return;
   const id = randomUUID();
   mkdirSync(directory(root), { recursive: true });
+  saveScreens(root, id, artifact?.walkthroughs);
   writeJson(entryPath(root, id, '.pending'), pendingClosureReview(root, issue, closure, artifact, id));
   closure.review_id = id;
 }
