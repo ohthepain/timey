@@ -900,6 +900,15 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 
 ## Persistent issue conversation
 
+Chats shows Needs input for unresolved product decisions on blocked attempts,
+including older summaries. Open the flag to review the question in its owning
+issue. For conflicting sub-issues, reply once in the master chat. Select an
+option or type an answer. Prototype opens a comparison in another tab and keeps
+its preview and refinements in this browser. A prototype selection drafts an
+answer. Only Reply and continue records it against the current flow revision.
+Eligible retries use normal Continue checks. Plan and candidate approvals still
+require their own controls.
+
 The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
 chats. The recent list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
