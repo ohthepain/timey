@@ -361,7 +361,10 @@ recorded duration of zero displays as **0 ms**.
 Discussion suggestions come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
-controls remain available in the note's action row.
+controls remain available in the note's action row. Note and issue chats always
+offer **Catch up**, even when the last reply has no suggestions. One click sends
+`$catch-up` with the full Factory skill in the current thread. The shortcut
+leaves approvals and Factory ownership unchanged.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list
@@ -901,6 +904,10 @@ The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
 chats. The recent list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
+
+Choose **Needs input** to jump to a pending question, approval or decision.
+Reading the chat keeps the flag. Answer the remaining requests to return the
+chat to its usual place in the list. Project Discussion and The Boss stay pinned.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens the discussion for an
@@ -1593,6 +1600,14 @@ The report uses saved passing observations, verified checklist criteria and
 passing browser scenarios from the accepted result. A report with no recorded
 behavior evidence says so. Factory starts recording at its first new closure
 and skips Boss batch issues.
+
+Choose **Review** on any closure to practice on recorded Factory or Timey
+screens. Click the highlighted control and compare the captured result with
+the expected change. Practice runs locally on disposable examples. Without
+a recording, inspect the saved observations and passing checks. A missing
+outcome is shown explicitly. **Review later**, exiting and finishing leave
+the review status unchanged. **Reopen with feedback** saves your explanation
+on an eligible issue.
 
 When a passing delivery check includes a tutorial, **Show me** walks through
 the verified steps. **Verify this** asks for a separate human judgment after

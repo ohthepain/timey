@@ -47,6 +47,17 @@ changed by formatting or hooks. Preserve unrelated changes; if they prevent a
 clean result, report the concrete blocker. A no-change result may reuse HEAD.
 Factory checks formatting, Fallow, and checkout cleanliness after the response.
 
+For interactive Factory and Timey changes, capture the verified controls for
+Daily review in a focused Node browser check with `captureTutorial` from
+`scripts/capture-tutorial.mjs`. Pass the surface ('Factory' or 'Timey'), an
+array of {screen, control, instruction, expected, act} and the child issue ID
+for a group. Use Playwright locators on disposable examples only. Keep personal
+data and secrets out of the capture. In act, click the control and assert the
+expected outcome. The focused replay saves the screens automatically. For
+checks satisfied by Work alone, include the returned recordings in the JSON
+proof file under walkthroughs, adding the matching focused command array as
+command on each recording.
+
 In the final `flow-result` JSON, include a top-level `focusedTests` array
 with the passing focused commands that verified the requested behavior. Use argument
 arrays without shell syntax or environment assignments. Supported commands

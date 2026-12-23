@@ -120,10 +120,14 @@
     result.querySelector('button').focus();
   }
 
-  window.openDesignTutorial = ({ button, entry, post, refresh, escape }) => {
+  function useProjectData(section, review) {
+    return !review && section.querySelector('input').checked;
+  }
+
+  window.openDesignTutorial = ({ button, entry, post, refresh, escape, review }) => {
     const section = button.closest('[data-tutorial]');
     const behavior = entry.tutorials.find((item) => item.id === section.dataset.tutorial);
-    const project = section.querySelector('input').checked;
+    const project = useProjectData(section, review);
     const dialog = document.createElement('dialog');
     dialog.className = 'design-tutorial';
     dialog.dataset.outcome = 'initial';
@@ -149,6 +153,7 @@
       perform: designActions(dialog, project ? entry.id : 'practice', project ? update : practice),
       complete() {
         sessionStorage.setItem(completionKey(entry.id, behavior.id), 'complete');
+        if (review) return review(dialog);
         showResult(dialog, button.dataset.start === 'verify', behavior, update, escape);
       },
     });

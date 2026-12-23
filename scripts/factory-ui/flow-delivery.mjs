@@ -11,6 +11,7 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
+import { verifiedChecks, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -1050,6 +1051,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     delivered: identity,
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
+    verifiedChecks: verifiedChecks(featureProof?.current),
+    walkthroughs: verifiedWalkthroughs(read, featureProof?.current),
     ...deliveryBehaviors(browser ? retainedBrowserReplay(read, browser) : verifiedFeatures(featureProof)),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };

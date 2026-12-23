@@ -45,7 +45,7 @@ function offersProjectSuggestions(session, message) {
 
 function recommendationInstructions(session, message) {
   const instructions =
-    'Append a fenced timey-recommendations JSON object with a recommendations array. For note discussion include grillingComplete: true once the selected grilling work is finished.';
+    'Append a fenced timey-recommendations JSON object with a recommendations array. Include needsInput as a boolean. Set it true only when waiting for the user to answer a question, grant approval or make a decision. For note discussion include grillingComplete: true once the selected grilling work is finished.';
   return offersProjectSuggestions(session, message) ? instructions + ' ' + projectSuggestionInstructions : instructions;
 }
 
@@ -822,6 +822,7 @@ function parseRecommendations(body, capabilities) {
       recommendations: capabilities.projectSuggestions
         ? projectDiscussionSuggestions(value, recommendations)
         : recommendations,
+      needsInput: value.needsInput,
       grillingComplete: value.grillingComplete === true,
       ...connectedDesignResult(capabilities, value),
     };

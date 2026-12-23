@@ -169,7 +169,10 @@ async function projectComment(ctx) {
   assert.equal(saved.reviewedAt, null);
   await screenshot('design-project-comment');
   await button(dialog, 'Return to review').click();
-  await button(entry, 'Mark reviewed').click();
+  await entry.getByLabel('Use project data').check();
+  await walkthrough(ctx, 'Review', 'Disposable review comment');
+  assert.deepEqual(read(), saved);
+  await button(dialog, 'Mark reviewed').click();
   await entry.getByText('Reviewed', { exact: true }).waitFor();
   assert.ok(read().reviewedAt);
   assert.deepEqual(read().tutorials, saved.tutorials);
