@@ -92,6 +92,7 @@ test('Remote ChatGPT tests the selected Responses provider without native accoun
   assert.equal((await checkCodexProjectConnection(root, profile)).ready, true);
   assert.equal((await readCodexQuota({ root, profile })).status, 'unavailable');
   const auth = await runtimeAuthentication(root, profile);
+  assert.ok(auth.args.includes('agents.enabled=false'), 'Subscription sharing rejects agent_message items');
   assert.doesNotMatch(JSON.stringify(auth), /test-plan-token/);
   await action('plan-disconnect');
   assert.throws(() => auth.verify(), /connection changed/);
