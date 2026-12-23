@@ -1085,7 +1085,11 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
       : session
   );
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
-  const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
+  const pages = {
+    '/decision-prototype': 'decision-prototype.html',
+    '/native-chat': 'native-chat.html',
+    '/project-issues': 'project-issues.html',
+  };
   const name = pages[url.pathname] ?? 'flow.html';
   if (name === 'flow.html') {
     const policy = response.getHeader('Content-Security-Policy');
@@ -1513,7 +1517,9 @@ function issueResponse(service, owner, id) {
 function isPage(request) {
   return (
     request.method === 'GET' &&
-    ['/', '/flow', '/native-chat', '/project-issues', '/factory/reports'].includes(request.url.split('?')[0])
+    ['/', '/flow', '/decision-prototype', '/native-chat', '/project-issues', '/factory/reports'].includes(
+      request.url.split('?')[0]
+    )
   );
 }
 
@@ -1639,6 +1645,7 @@ function readResource(service, request, response, owner) {
     '/skill-select.js': 'skill-select.js',
     '/project-discuss.css': 'project-discuss.css',
     '/chat-progress.css': 'chat-progress.css',
+    '/decision-ui.js': 'decision-ui.js',
     '/flow-ui.js': 'flow-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
     '/merge-repair-history-ui.mjs': 'merge-repair-history-ui.mjs',

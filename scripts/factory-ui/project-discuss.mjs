@@ -325,8 +325,21 @@ async function collectChatIndex(discuss, index) {
 async function inboxChats(discuss, index) {
   await refreshBossInput(discuss.service.projectStores?.coordination, index);
   const chats = recentConversations(index.summaries);
+  addDecisionChats(chats, discuss.options);
   if (index.bossInput) chats.push({ kind: 'boss', input: index.bossInput });
   return chats.sort((a, b) => Number(Boolean(b.input)) - Number(Boolean(a.input)));
+}
+
+function addDecisionChats(chats, options) {
+  const entries = options.flows?.()?.decisionChats?.() ?? [];
+  for (const entry of entries) {
+    attachDecision(chats, entry);
+  }
+}
+function attachDecision(chats, entry) {
+  const current = chats.find((chat) => chat.kind === 'issue' && chat.owner === entry.owner);
+  if (current) Object.assign(current, entry);
+  else chats.push({ ...entry, kind: 'issue', id: 'issue-' + entry.owner });
 }
 
 function recentConversations(summaries) {
@@ -340,7 +353,7 @@ function recentConversations(summaries) {
   return recent
     .map(({ chat }) => {
       if (chat.kind === 'fixer' && replies.get(chat.owner) > chat.input?.at) return { ...chat, input: undefined };
-      return chat;
+      return { ...chat };
     })
     .filter((chat) => chat.kind !== 'project' || chat.input);
 }

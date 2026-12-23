@@ -1,3 +1,4 @@
+import { requireStackDecision } from './flow-decisions.mjs';
 import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -558,6 +559,7 @@ class StackedWork {
     const checkout = { ...workspace, base };
     const result = await this.flows.runStackChild(this.ctx.issue.id, child.id, checkout, failure, this.ctx.signal);
     this.retainAttemptLiveProof(result);
+    requireStackDecision(child, result, this.ctx.issue);
     assertSettledChild(result, child.title, this.nightRun);
     const deferred = nightInput(this.nightRun, child, result);
     if (deferred) return deferred;
