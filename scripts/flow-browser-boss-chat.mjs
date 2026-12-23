@@ -554,8 +554,12 @@ async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
     if (chat === 'boss') {
       const log = page.locator('#boss-messages');
       assert.equal(await log.getByRole('link', { name: 'Coordination outcome', exact: true }).count(), 0);
-      assert.equal(await log.locator('.assistant [data-chat-sender] strong:not(.visually-hidden)').count(), 0);
-      assert.equal(await log.locator('.user [data-chat-sender] strong.visually-hidden').count(), 0);
+      const authors = log.locator('[data-chat-sender] strong');
+      assert.ok(
+        await authors.evaluateAll(
+          (nodes) => nodes.length > 0 && nodes.every((node) => node.offsetWidth > 1 && node.offsetHeight > 1)
+        )
+      );
     }
     headerVisibility[chat] = await assertChatHeaderHidden(page);
     await screenshot('boss-conversation-' + chat);
@@ -594,7 +598,11 @@ async function followCoordinationOutcome(page, poll, routes, exchange) {
   assert.ok((await title.boundingBox()).y < (await page.locator('#project-boss').boundingBox()).y);
   const timestamp = await target.locator('time').boundingBox();
   const body = await target.locator('[data-chat-body]').boundingBox();
-  assert.ok(timestamp.x >= body.x + body.width && timestamp.y < body.y + body.height);
+  const author = await target.locator('[data-chat-sender] strong').boundingBox();
+  assert.equal(timestamp.y, author.y);
+  assert.equal(timestamp.height, 20);
+  assert.ok(timestamp.x >= author.x + author.width);
+  assert.ok(timestamp.y + timestamp.height <= body.y);
   return { chat, url: url.pathname + url.search + url.hash, text: await target.innerText(), visible };
 }
 

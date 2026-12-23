@@ -407,6 +407,7 @@ function publicEvent(event) {
 }
 
 function exposeAssistant(message) {
+  message.needsInput ??= requestsAnswer(message);
   message.identity ??= assistantIdentity(message.settings);
   message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
