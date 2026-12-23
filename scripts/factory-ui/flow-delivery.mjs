@@ -29,9 +29,9 @@ import {
   startingPoint,
   upstreamBlocks,
 } from './flow-block-data.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
@@ -208,6 +208,7 @@ export function publicationCommitAvailable(workspace, revision) {
 }
 
 async function publicationTargetBlocker(workspace, target, revision, repository, connection) {
+  if (!revision) return 'The destination commit is unavailable. Refresh Destination and retry Publish.';
   if (publicationCommitAvailable(workspace, revision)) return null;
   assertFlowRemote(workspace, target.remote, repository, 'fetch');
   try {
@@ -345,7 +346,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     status: pr && !changes.push && !changes.rename ? 'current' : 'confirm',
     token: digest(JSON.stringify(changes)),
   };
-  return { preview, candidate, provider, pr, remote, identity, connection };
+  return { preview, candidate, provider, pr, remote, identity, connection, destinationRevision: branches.get(target) };
 }
 
 async function preparePublicationAttempt(service, ctx, workspace, options) {
@@ -418,6 +419,18 @@ function publishedPR(prepared, published) {
   };
 }
 
+// Only replace the original dev-only hook. Leave custom hooks and repository settings intact.
+function publicationEnvironment(checkout, revision) {
+  const environment = { TIMEY_FACTORY_DESTINATION: revision ?? '' };
+  const hook = resolve(checkout, git(checkout, 'rev-parse', '--git-path', 'hooks/pre-push'));
+  if (hook !== resolve(checkout, '.githooks/pre-push') || !existsSync(hook)) return environment;
+  if (digest(readFileSync(hook)) !== 'edc6281d0d5b6858f9fc33a449adde6bc4dec4c242b1aa324fbbb59bd42ce9a3')
+    return environment;
+  const hooks = resolve(import.meta.dirname, '../../.githooks');
+  accessSync(join(hooks, 'pre-push'), constants.X_OK);
+  return { ...environment, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
+}
+
 async function pushPublication(ctx, workspace, options, prepared, log) {
   const { preview, candidate, provider, remote, connection } = prepared;
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
@@ -431,6 +444,8 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
         command,
         args,
         cwd: workspace.checkout,
+        environment:
+          args[0] === 'push' ? publicationEnvironment(workspace.checkout, prepared.destinationRevision) : undefined,
         log,
         signal: ctx.signal,
         onProgress: ctx.onProgress,

@@ -1553,10 +1553,23 @@ its literal whitespace.
 
 The pre-push hook checks each outgoing branch commit against its previous remote
 tip, including fast-forward updates. Fetch first if the tip is missing locally.
-For a new branch it compares with the merge base of the remote's local dev
-tracking ref, falling back to the root commit. A later PR may target a different
-base. The hook ignores tags and deletions. The verifier keeps full Fallow JSON
-in the evidence directory and prints a short failure summary.
+For a new branch, Factory Publish PR passes the selected remote's verified
+Destination commit to Git as `TIMEY_FACTORY_DESTINATION`. The hook compares
+the outgoing commit with its merge base with that commit. A pinned Destination
+takes precedence over the starting point. If the destination is unavailable or
+has no common ancestor, refresh Destination and retry Publish after restoring
+the missing history. Ordinary new branches still use the remote's local dev
+tracking ref and fall back to the root commit. The hook ignores tags and
+deletions. The verifier keeps full Fallow JSON in the evidence directory and
+prints a short failure summary.
+
+For an existing issue checkout with the original dev-only hook, restart Factory
+on the corrected revision and retry Publish PR through the usual confirmation
+flow. Factory recognizes that exact repository hook by its digest and selects
+the running version's hooks for that push only. This leaves the issue commit,
+working tree, Git settings and custom hooks intact. Check the base printed in
+the publication log. A changed candidate still needs its normal verification
+and approvals.
 
 Before a commit, the pre-commit hook formats staged issue reports and checks
 formatting on other staged files. It updates a working copy of a report only
