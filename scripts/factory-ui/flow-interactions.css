@@ -133,3 +133,19 @@ summary > [data-sidebar-list-toggle] {
 :where([data-sidebar-list-grip]):focus-visible {
   outline: 2px solid var(--blue);
 }
+
+[data-chat-input-row] {
+  display: flex;
+  align-items: center;
+  padding-inline-end: 8px;
+}
+[data-chat-input-row] > a {
+  flex: 1;
+  min-width: 0;
+}
+[data-chat-input-row] > button {
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  cursor: pointer;
+}

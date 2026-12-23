@@ -44,6 +44,7 @@
       </section>
       ${window.tutorialMarkup(entry, escape)}
       <div data-closure-actions>
+        <button type="button" class="small-button" data-review-guide>Review</button>
         ${originalMarkup(entry)}
         ${reviewedAt ? '' : '<button type="button" class="small-button" data-closure-review>Mark reviewed</button>'}
       </div>
@@ -116,7 +117,7 @@
     today.addEventListener('click', () => selectDate(utcDay(Date.now())));
 
     async function update(button, action, comment) {
-      if (pending) return;
+      if (pending) throw Error('Another decision is being saved.');
       const entry = button.closest('[data-closure-entry]');
       pending = true;
       calendar.disabled = today.disabled = button.disabled = true;
@@ -131,6 +132,7 @@
       } catch (failure) {
         status.textContent = '';
         error.textContent = failure.message;
+        if (button.hasAttribute('data-review-guide')) throw failure;
       } finally {
         calendar.disabled = today.disabled = button.disabled = false;
         pending = false;
@@ -138,6 +140,7 @@
     }
 
     function openOriginal(event, link) {
+      if (!link) return;
       if (
         [event.defaultPrevented, event.button, event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean)
       )
@@ -146,7 +149,32 @@
       navigateIssue(link.closest('[data-closure-entry]').dataset.issueId);
     }
 
+    async function review(button) {
+      const entry = entries.get(button.closest('[data-closure-entry]').dataset.closureEntry);
+      button.disabled = true;
+      try {
+        const screens = entry.guide?.surfaces.length
+          ? await request('/api/closure-review?screens=' + encodeURIComponent(entry.id))
+          : [];
+        if (button.isConnected)
+          window.openReviewGuide({
+            button,
+            entry,
+            screens,
+            refresh,
+            escape,
+            update: (action, comment) => update(button, action, comment),
+          });
+      } catch (failure) {
+        error.textContent = failure.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     list.addEventListener('click', (event) => {
+      const guide = event.target.closest('[data-review-guide]');
+      if (guide) return void review(guide);
       const start = event.target.closest('[data-start]');
       if (start)
         return window.openDesignTutorial({
@@ -158,8 +186,7 @@
         });
       const button = event.target.closest('[data-closure-review]');
       if (button) return void update(button, 'review');
-      const link = event.target.closest('[data-closure-original]');
-      if (link) openOriginal(event, link);
+      openOriginal(event, event.target.closest('[data-closure-original]'));
     });
 
     list.addEventListener('submit', (event) => {

@@ -9,7 +9,7 @@
     note: 'icon_chat_notepad.png',
   };
 
-  function chatLink({ kind, id, owner, title }) {
+  function chatLink({ kind, id, owner, title, input }) {
     const url = new URL(location.pathname, location.href);
     const routes = {
       project: { projectTab: 'discuss', conversation: 'project-discussion' },
@@ -29,7 +29,19 @@
     label.textContent = title;
     link.title = title;
     link.append(icon, label);
-    return link;
+    if (!input) return link;
+    if (kind === 'issue') url.searchParams.set('conversation', id);
+    url.searchParams.set(kind === 'boss' ? 'operation' : 'input', input.id);
+    const row = document.createElement('div');
+    row.dataset.chatInputRow = '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'environment-chip warning';
+    button.textContent = 'Needs input';
+    button.title = title;
+    button.onclick = () => location.assign(url.href);
+    row.append(link, button);
+    return row;
   }
 
   function showChats(request) {
@@ -44,7 +56,11 @@
       const next = JSON.stringify(entries);
       if (next === signature) return;
       signature = next;
-      nav.replaceChildren(...entries.map(chatLink));
+      const shortcuts = pinned.map((chat) =>
+        chatLink({ ...chat, input: entries.find((entry) => entry.kind === chat.kind)?.input })
+      );
+      byId('sidebar-chat-shortcuts').replaceChildren(...shortcuts);
+      nav.replaceChildren(...entries.filter((entry) => !['project', 'boss'].includes(entry.kind)).map(chatLink));
       window.sidebarListResize.updateList(nav);
     };
     let reading = false;

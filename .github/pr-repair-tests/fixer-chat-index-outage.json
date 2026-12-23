@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Boss restores both Fixers after one restart and leaves delivery waiting for the issue",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss restores both Fixers after one restart and leaves delivery waiting for the issue$",
+    "scripts/fixer.check.mjs"
+  ],
+  "expectedTests": ["Boss restores both Fixers after one restart and leaves delivery waiting for the issue"],
+  "environment": { "CI": "true" },
+  "source": {
+    "runId": "51387944434",
+    "jobId": "158775548394",
+    "checkout": "2333605205466f068dd2a94028510d775471a3a7",
+    "tree": "7878b27320c63a144e31185b6528dfada46fdc0d"
+  }
+}

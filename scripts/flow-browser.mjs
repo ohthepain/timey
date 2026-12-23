@@ -253,6 +253,7 @@ const assets = [
   'chat-bridge-ui.js',
   'project-home-ui.js',
   'tutorial-guide.js',
+  'review-guide.js',
   'design-tutorial.js',
   'closure-review-ui.js',
   'closure-review.css',
