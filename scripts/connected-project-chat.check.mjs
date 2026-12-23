@@ -322,7 +322,7 @@ test('connected prompt suggestions send the requested review, audience and desig
   assert.match(access.text, /mobile and desktop.*keyboard.*validation.*placeholder/);
   assert.equal(access.attachments.length, 0);
   assert.equal(sent.length, 5);
-  await app.getByRole('button', { name: 'Expand', exact: true }).click();
+  await app.getByLabel('Conversation history').waitFor();
   await app
     .getByLabel('Conversation history')
     .getByText(/Skill received/)
@@ -383,7 +383,7 @@ test('Factory header opens persistent floating chat with screen selection and bo
     received.push(message.settings.skills);
     return { text: 'Checked the page ' + received.length };
   });
-  reply.resolve();
+
   const page = await context.newPage();
   page.on('pageerror', (error) => console.error(error.message));
   page.setDefaultTimeout(12000);
@@ -402,14 +402,44 @@ test('Factory header opens persistent floating chat with screen selection and bo
   await page.keyboard.press('Escape');
   await page.reload();
   await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
-  await panel.getByRole('button', { name: 'Expand', exact: true }).click();
+  await panel.getByLabel('Select components').click();
+  const selection = page.locator('.factory-screen-dialog > svg');
+  await selection.waitFor();
+  const box = await selection.boundingBox();
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Add reference' }).click();
+  await panel
+    .getByLabel('Remove reference 1')
+    .filter({ hasText: /components/ })
+    .waitFor();
+  await panel.getByLabel('Project Chat message').fill('Describe this group');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  const history = panel.getByLabel('Conversation history');
+  await history.getByText(/Describe this group/).waitFor();
+  const waiting = panel.getByLabel('Waiting for response');
+  await waiting.waitFor();
+  const dots = waiting.locator('i');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.equal(await dots.evaluateAll((nodes) => nodes.filter((node) => node.getAnimations().length).length), 3);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await dots.first().evaluate((node) => getComputedStyle(node).animationName), 'none');
+  const prompts = await panel.getByLabel('Suggested prompts').boundingBox();
+  const input = await panel.locator('.chat-input').boundingBox();
+  assert.ok(Math.abs(input.y - prompts.y - prompts.height) <= 1);
+  reply.resolve();
+  await history.getByText(/Checked the page 1/).waitFor();
+  await waiting.waitFor({ state: 'hidden' });
+  await panel.getByRole('button', { name: 'Compact', exact: true }).click();
   for (const prefix of ['/', '$']) {
     await panel.getByLabel('Project Chat message').fill(prefix + 'audit');
     await panel.getByRole('button', { name: 'Audit', exact: true }).waitFor();
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
-    await panel.getByText('Checked the page ' + (prefix === '/' ? 1 : 2), { exact: false }).waitFor();
+    await panel.getByText('Checked the page ' + (prefix === '/' ? 2 : 3), { exact: false }).waitFor();
   }
-  assert.deepEqual(received, [['audit'], ['audit']]);
+  assert.deepEqual(received.slice(1), [['audit'], ['audit']]);
   await toggle.click();
   await panel.waitFor({ state: 'detached' });
 });

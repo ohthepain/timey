@@ -432,6 +432,10 @@ the numbered group. Adding an empty selection attaches the whole screen.
 **Cancel** discards the current selection. Click a reference chip to remove
 it. References keep their original page and number across navigation.
 
+Sending from compact chat automatically expands the window to show the
+conversation. Suggested prompts stay directly above the input. Three dots
+bounce while a response is pending and stay still with reduced motion.
+
 **Send** shares saved references or, when there are none, the current
 preview. Factory receives an image and a component description per screen.
 Timey reconstructs the layout, recognized labels, method and module titles
