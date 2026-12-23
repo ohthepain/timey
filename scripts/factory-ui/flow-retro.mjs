@@ -71,7 +71,7 @@ async function retroHistory(service, { issue, flow, signal }) {
     .filter((block) => block.kind !== 'retro')
     .flatMap((block) => block.attempts.map((attempt) => ({ block: block.label, kind: block.kind, ...attempt })))
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
-  const closeDelivery = closeDeliveryReference(report, attempts);
+  const closeDelivery = closeDeliveryReference(service.root, report, flow, attempts);
   const histories = await retroBatchContributions(service, issue.id, flow, closeDelivery);
   const contributions = histories
     .flatMap((entry) => [linkedMergeAttempt(entry), linkedMergeAttempt(entry.enclosing)])

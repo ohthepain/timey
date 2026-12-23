@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Close accepts a merged master through Flow and records proof on its child",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Close accepts a merged master through Flow and records proof on its child$",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "expectedTests": ["Close accepts a merged master through Flow and records proof on its child"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51221186896",
+    "jobId": "158212932228",
+    "checkout": "331c684fc20e0388c8a3cbafa5ce2ca16ea5f765",
+    "tree": "6c2d23ba71482bae383d64ef889a89c1777b00a5"
+  }
+}

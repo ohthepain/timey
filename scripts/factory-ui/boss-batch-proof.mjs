@@ -147,32 +147,34 @@ function childRequest({ requestedProof }, { nextAction, observation } = {}) {
 export function legacyBrowserProofRequirements({ requested, attempts = [], openBrowserReplays = [] }) {
   if (typeof requested !== 'string') return [];
   const sentences = requested.split(/(?<=[.!?])\s+/).flatMap(replayInstructions);
-  const historical = sentences.filter((check) =>
+  const historical = sentences.filter(({ check }) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
   const browser = workFocusedCommands(attempts).some(browserCommand) || openBrowserReplays.length;
   const behavior = sentences
-    .filter((check) => /\bbrowser\b/i.test(check) && !historical.includes(check))
-    .filter((check) => !browserReportingOnly(check))
-    .filter((check) => deliveryBrowserRequest(check) || (!browser && !fixtureBrowserInput(requested, check)));
+    .filter((row) => /\bbrowser\b/i.test(row.check) && !historical.includes(row))
+    .filter(({ check }) => !browserReportingOnly(check))
+    .filter(
+      ({ check, attached }) =>
+        deliveryBrowserRequest(check, attached) || (!browser && !fixtureBrowserInput(requested, check))
+    );
   return [
-    ...historical.map((check) => ({ check, source: 'historical-browser' })),
-    ...behavior.map((check) => ({ check, source: 'requested-browser' })),
+    ...historical.map(({ check }) => ({ check, source: 'historical-browser' })),
+    ...behavior.map(({ check }) => ({ check, source: 'requested-browser' })),
   ];
 }
 
-const replayClaims = [
-  /\bcreates? no (?:outstanding )?browser replay\b/i,
-  /\bhistorical replay (?:requirements?|requests?)\b.*\bremains? (?:enforced|visible)\b/i,
-  /\bbrowser (?:checks?|reruns?) requires? matching (?:delivery )?evidence\b/i,
-];
+const replayClaim =
+  /\b(?:creates? no (?:outstanding )?browser replay|historical replay (?:requirements?|requests?)\b.*?\bremains? (?:enforced|visible)|browser (?:checks?|reruns?) requires? matching (?:delivery )?evidence)\b/i;
 
 function replayInstructions(sentence) {
-  if (!/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(sentence)) return [sentence];
-  const [claim, ...actions] = sentence.split(
-    /(?:\s+(?:and|then)|[,;])\s+(?=(?:run|rerun|execute|replay|exercise|verify|confirm|test|observe|capture)\b)/i
-  );
-  return replayClaims.some((pattern) => pattern.test(claim)) ? actions : [sentence];
+  if (!/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(sentence)) return [{ check: sentence }];
+  const [, ...tails] = sentence.split(replayClaim);
+  if (!tails.length) return [{ check: sentence }];
+  return tails.map((tail) => ({
+    attached: true,
+    check: tail.replace(/^(?:[\s,:;\p{Dash_Punctuation}]|\b(?:and|then)\b)+/iu, ''),
+  }));
 }
 
 function browserCommand(command) {
@@ -193,13 +195,13 @@ function fixtureBrowserInput(requested, check) {
   return /\bfixture\b/i.test(requested) && !deliveryBrowserRequest(check);
 }
 
-function deliveryBrowserRequest(check) {
+function deliveryBrowserRequest(check, attached = false) {
   const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture)\b/i.test(check);
   const delivery =
     /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge)|post[- ]merge)\b/i.test(
       check
     );
-  return execution && delivery;
+  return (attached || execution) && delivery;
 }
 
 function commandRequirement(command) {

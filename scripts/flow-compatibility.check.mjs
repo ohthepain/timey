@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -287,4 +289,66 @@ test('Merge replays a recorded formatting and Fallow checkpoint', async (t) => {
       { command, passed: true },
     ]
   );
+});
+
+const adminCommands = {
+  'admin-typecheck': ['pnpm', 'run', 'typecheck'],
+  'admin-visibility': ['pnpm', 'exec', 'vp', 'test', 'run', 'src/components/AdminVisibility.test.tsx'],
+};
+
+function checkRepair(t, path, repair, supported) {
+  const fixture = gitFixture(t, 'timey-repair-command-');
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  let target = commit(fixture, registry, readFileSync(new URL('../' + registry, import.meta.url)));
+  if (repair.expectedTests) {
+    const title = JSON.stringify(repair.expectedTests[0]);
+    target = commit(
+      fixture,
+      'scripts/admin-repair.check.mjs',
+      `import { test } from 'node:test'; test(${title}, () => {});`
+    );
+  }
+  const head = commit(fixture, path, JSON.stringify(repair));
+  const runner = fileURLToPath(new URL('./pr-repair-tests.mjs', import.meta.url));
+  const work = spawnSync(process.execPath, [runner, '--affected', '--base', target], {
+    cwd: fixture.root,
+    encoding: 'utf8',
+  });
+  const merge = () => compatibilityChecks(fixture.root, head, { head, target });
+  t.diagnostic(`${repair.command.join(' ')} Work exit ${work.status} ${work.stderr.trim()}`);
+  if (supported) {
+    assert.equal(work.status, 0, work.stderr);
+    if (repair.expectedTests) assert.match(work.stdout, /PASS PR repair/);
+    assert.deepEqual(
+      merge().map((check) => check.command),
+      [repair.command]
+    );
+    return;
+  }
+  const guidance = /node --test .*--test-name-pattern=.*expectedTests/;
+  assert.equal(work.status, 1, work.stdout);
+  assert.match(work.stderr, guidance);
+  assert.throws(merge, guidance);
+}
+
+for (const [name, command] of Object.entries(adminCommands)) {
+  const path = directory + '/' + name + '.json';
+  const replacement = JSON.parse(readFileSync(new URL('../' + path, import.meta.url)));
+  test('Work and Merge reject the original ' + name + ' repair from 63d9f1ce', (t) => {
+    checkRepair(t, path, { ...replacement, command, expectedTests: undefined }, false);
+  });
+  test('Work and Merge accept the named ' + name + ' repair from 3b3298bf', (t) => {
+    checkRepair(t, path, replacement, true);
+  });
+}
+
+test('Work and Merge accept Flow browser repairs and Work checkpoints', (t) => {
+  const checkpoint = ['node', 'scripts/verify.mjs', '--work-checks', '--base', 'a'.repeat(40)];
+  for (const command of [
+    ['node', 'scripts/flow-browser.mjs', '--project-discuss'],
+    checkpoint,
+    [...checkpoint, '--checkpoint-only'],
+  ]) {
+    checkRepair(t, directory + '/supported.json', { ...record, command, expectedTests: undefined }, true);
+  }
 });

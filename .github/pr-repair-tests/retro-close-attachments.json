@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "name": "Close and Retro retain browser attachments from Work, Flow verification and Boss preflight",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Close and Retro retain browser attachments from Work, Flow verification and Boss preflight$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": [
+    "Close and Retro retain browser attachments from Work, Flow verification and Boss preflight",
+    "ordered Work with intact attachments",
+    "ordered Work with missing attachments",
+    "ordered Work with altered attachments",
+    "browser with intact attachments",
+    "browser with missing attachments",
+    "browser with altered attachments",
+    "boss-preflight-browser-inbox with intact attachments",
+    "boss-preflight-browser-inbox with missing attachments",
+    "boss-preflight-browser-inbox with altered attachments"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51221186896",
+    "jobId": "158212932069",
+    "checkout": "331c684fc20e0388c8a3cbafa5ce2ca16ea5f765",
+    "tree": "6c2d23ba71482bae383d64ef889a89c1777b00a5"
+  }
+}

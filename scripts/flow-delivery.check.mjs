@@ -2669,17 +2669,26 @@ for (const requested of [
   });
 }
 
-test('browser evidence reporting keeps a direct rerun alongside a classifier assertion', (t) => {
-  const { root } = gitFixture(t, 'mixed-proof-');
-  const candidate = { commit: 'mixed', tree: 'proof' };
-  const requested = 'Verify historical replay requirements remain enforced and rerun the browser check after merge.';
-  const workProof = { requested, attempts: [] };
-  const proof = deliveryFeatureProof(root, { candidate, workProof });
-  assert.deepEqual(
-    proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
-    [{ check: 'rerun the browser check after merge.', source: 'requested-browser' }]
-  );
-});
+for (const [separator, action] of [
+  [' and ', 'rerun the browser check after merge.'],
+  [' and ', 'open the browser after merge.'],
+  [' and ', 'after merge rerun the browser check.'],
+  [' — ', 'inspect the browser after merge.'],
+]) {
+  test('browser evidence reporting keeps the action after a classifier assertion: ' + action, (t) => {
+    const { root } = gitFixture(t, 'mixed-proof-');
+    const candidate = { commit: 'mixed', tree: 'proof' };
+    const requested = 'Verify historical replay requirements remain enforced' + separator + action;
+    const focusedTests = [['node', 'scripts/flow-browser.mjs', '--folder-chat']];
+    for (const attempts of [[], [{ focusedTests }]]) {
+      const proof = deliveryFeatureProof(root, { candidate, workProof: { requested, attempts } });
+      assert.deepEqual(
+        proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
+        [{ check: action, source: 'requested-browser' }]
+      );
+    }
+  });
+}
 
 test('browser evidence reporting preserves hosted gaps and missing Work documentation', (t) => {
   const { root } = gitFixture(t, 'screen-proof-');

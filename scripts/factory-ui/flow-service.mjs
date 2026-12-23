@@ -860,6 +860,16 @@ function matchingMergeConfirmation(receipt, owner, event) {
   ].every(Boolean);
 }
 
+function closeDeliveryEvidence(root, issue, flow) {
+  const ref = closeDeliveryReference(root, issue, flow);
+  if (ref) return { summary: 'Closure saved.', evidence: [{ ...ref, label: 'Close delivery evidence' }] };
+  const expected = issue.accepted_result && (issue.closure?.candidate || mergedDelivery(flow));
+  return {
+    summary: expected ? 'Closure saved. No matching Close delivery manifest was retained.' : 'Closure saved.',
+    evidence: [],
+  };
+}
+
 class IssueFlows {
   constructor(service, options) {
     this.service = service;
@@ -2567,7 +2577,6 @@ class IssueFlows {
     if (!latestForClosure(close)) {
       const { childProof } = closing;
       delete closing.childProof;
-      const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
       close.attempts.push({
         id: randomUUID(),
@@ -2575,8 +2584,7 @@ class IssueFlows {
         status: 'completed',
         startedAt: closing.startedAt,
         endedAt: issue.closure?.at ?? new Date().toISOString(),
-        summary: 'Closure saved.',
-        evidence: deliveryRecord ? [{ ...deliveryRecord, label: 'Close delivery evidence' }] : [],
+        ...closeDeliveryEvidence(this.service.root, issue, flow),
         ...(closing.groupProof && { result: { groupProof: closing.groupProof, childProof } }),
       });
       await this.store.save(flow, flow.revision);
