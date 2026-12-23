@@ -117,6 +117,9 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     .locator('.project-discuss-main .discuss-chat')
     .evaluate((chat) => getComputedStyle(chat).backgroundColor);
   assert.equal(chatBackground, 'rgb(23, 23, 23)');
+  const fault = process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT;
+  if (['discuss-response', 'notes-style', 'notes-console'].includes(fault))
+    return finishAttributionFixture(page, fault);
   await screenshot('project-discuss-user-message');
   assert.equal(calls.length, 1);
   assert.equal(await page.locator('#discuss-messages [data-discuss-copy-code]').count(), 1);
@@ -567,16 +570,18 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     output,
   });
   await bossChatBrowserChecks({ page, service, poll, output, screenshot, calls });
-  if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'discuss-response') {
-    const url = new URL('/api/project-discuss-action?fixture=attribution', page.url()).href;
-    const removeFault = await fixtureRoute(page, url, (route) =>
-      route.fulfill({ status: 400, json: { error: 'Injected Discuss response failure' } })
-    );
-    try {
-      await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), url);
-    } finally {
-      await removeFault();
-    }
+}
+
+async function finishAttributionFixture(page, fault) {
+  if (fault !== 'discuss-response') return;
+  const url = new URL('/api/project-discuss-action?fixture=attribution', page.url()).href;
+  const removeFault = await fixtureRoute(page, url, (route) =>
+    route.fulfill({ status: 400, json: { error: 'Injected Discuss response failure' } })
+  );
+  try {
+    await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), url);
+  } finally {
+    await removeFault();
   }
 }
 
