@@ -1,3 +1,5 @@
+import { designBehavior } from './factory-ui/tutorials.mjs';
+import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { test } from 'node:test';
@@ -795,6 +797,41 @@ function closureReplayFixture(f, children, verdicts, command) {
     },
   };
 }
+
+test('Close generates the design tutorial from the delivered browser result', async (t) => {
+  const f = fixture(t);
+  const command = ['node', 'scripts/flow-browser.mjs', '--design-tutorial'];
+  const { browser, retain } = closureReplayFixture(f, [], [], command);
+  const { head: commit, tree } = browser.candidate;
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({ ...(await inspect(number)), mergeCommit: commit });
+  browser.results = retain('design-result.json', {
+    passed: true,
+    candidate: { revision: commit, tree, clean: true },
+    results: [{ name: designBehavior.name, passed: true }],
+  });
+  const merge = f.ctx.flow.blocks.at(-1).attempts[0].result;
+  merge.deliveryReceipt = retain('design-receipt.json', {
+    candidate: { commit, tree },
+    delivered: { commit, tree },
+    browser,
+  });
+  await f.close();
+  const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const id = issue.closure.review_id;
+  const entry = closureReviewEntry(f.root, id);
+  assert.deepEqual(entry.tutorials, [designBehavior]);
+  assert.throws(
+    () => updateTutorial(f.root, id, { behavior: designBehavior.id, target: 'another', text: 'Wrong block' }),
+    /title/
+  );
+  assert.throws(() => updateTutorial(f.root, id, { behavior: designBehavior.id, target: id, text: '  ' }), /comment/);
+  assert.deepEqual(closureReviewEntry(f.root, id), entry);
+  updateTutorial(f.root, id, { behavior: designBehavior.id, verdict: 'Unclear' });
+  assert.deepEqual(childTutorials(f.root, id, [command]), [designBehavior]);
+  assert.deepEqual(childTutorials(f.root, id, [['node', 'scripts/flow-browser.mjs', '--sidebar-scroll']]), []);
+  t.diagnostic(JSON.stringify(entry));
+});
 
 test('Close retains exact delivery evidence when the local target checkout lags', async (t) => {
   const f = fixture(t);

@@ -626,8 +626,8 @@ Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists **GitHub Issues** above
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
-repository in the creation dialog. Factory shows that repository beside the
-folder name.
+repository in the creation dialog. Hover over the folder name to see the full
+owner and repository. Open the folder to find the GitHub link below its title.
 
 In Discuss, ask to create an issue in a named GitHub folder to publish directly
 to its configured repository. Discuss can look up the folder with `issues_list`.
@@ -1581,6 +1581,16 @@ passing browser scenarios from the accepted result. A report with no recorded
 behavior evidence says so. Factory starts recording at its first new closure
 and skips Boss batch issues.
 
+When a passing delivery check includes a tutorial, **Show me** walks through
+the verified steps. **Verify this** asks for a separate human judgment after
+the walkthrough. Choose **Clear**, **Unclear** or **Defer** to save that
+answer on the closure. Only **Mark reviewed** changes review status.
+
+The design walkthrough uses a disposable practice block by default. Exit to
+discard practice comments. The tab remembers completed walkthroughs for the
+session. Select **Use project data** to save a comment on the closure title
+instead. Project comments and explicit verdicts persist on the serving project.
+
 Choose **Open original issue** to open the saved issue. On the current eligible
 closure, choose **Reopen** and enter a comment to save with the decision. Factory
 keeps closure reports and review status under `.issues/closure-review/` on the
@@ -1589,6 +1599,11 @@ serving project. Archiving or deleting the issue preserves these records.
 Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
 disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
+
+### Sidebar selection
+
+While filtering, you can collapse a status section until the search or badge
+changes. Opening an issue keeps your scroll position and filters in place.
 
 ### GitHub issue refresh
 
