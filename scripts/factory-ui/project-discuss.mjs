@@ -2,6 +2,7 @@ import { connectedDesignSkills, designSuggestions, withDesignSkills } from './de
 import { DesignShares } from '../design-shares.mjs';
 import { DesignLibrary, galleryEntry } from '../design-library.mjs';
 import { readStoreConfig } from './stores/config.mjs';
+import { storeUnavailable } from './stores/availability.mjs';
 import { designApprovalAction } from '../design-approval.mjs';
 import { DesignSessions } from '../design-session.mjs';
 import { modelAgent } from './agent-models.mjs';
@@ -318,13 +319,13 @@ async function collectChatIndex(discuss, index) {
     if (summary) summaries.set(path, summary);
   }
   index.summaries = summaries;
-  return inboxChats(discuss, summaries);
+  return inboxChats(discuss, index);
 }
 
-async function inboxChats(discuss, summaries) {
-  const chats = recentConversations(summaries);
-  const input = await bossInput(discuss.service.projectStores?.coordination);
-  if (input) chats.push({ kind: 'boss', input });
+async function inboxChats(discuss, index) {
+  await refreshBossInput(discuss.service.projectStores?.coordination, index);
+  const chats = recentConversations(index.summaries);
+  if (index.bossInput) chats.push({ kind: 'boss', input: index.bossInput });
   return chats.sort((a, b) => Number(Boolean(b.input)) - Number(Boolean(a.input)));
 }
 
@@ -350,6 +351,14 @@ function bossThread(scope) {
 
 function unanswered(answered, thread, message) {
   return !answered.has(thread) && requestsAnswer(message);
+}
+
+async function refreshBossInput(store, index) {
+  try {
+    index.bossInput = await bossInput(store);
+  } catch (error) {
+    if (!storeUnavailable(error)) throw error;
+  }
 }
 
 async function bossInput(store) {

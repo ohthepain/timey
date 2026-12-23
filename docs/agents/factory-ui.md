@@ -908,6 +908,8 @@ Down arrow keys. The browser remembers the chosen height after you close and reo
 Choose **Needs input** to jump to a pending question, approval or decision.
 Reading the chat keeps the flag. Answer the remaining requests to return the
 chat to its usual place in the list. Project Discussion and The Boss stay pinned.
+If coordination storage goes offline, local chats remain visible. The sidebar
+keeps the last known Boss flag until it can check again.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens the discussion for an
