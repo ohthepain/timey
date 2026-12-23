@@ -1,3 +1,4 @@
+import { runRetro } from './factory-ui/flow-retro.mjs';
 import { designBehavior } from './factory-ui/tutorials.mjs';
 import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
@@ -639,6 +640,103 @@ test('Close keeps earlier Folder Chat replays outstanding until the delivered tr
   t.diagnostic(
     JSON.stringify({ work: { head, tree }, repairs: [first, second], delivered, evidence: exact.results.sha256 })
   );
+});
+
+function focusedRepairFixture(t) {
+  const f = fixture(t);
+  const { flow } = f.ctx;
+  const command = ['node', '--test', 'scripts/flow-delivery.check.mjs'];
+  const browser = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  const children = ['First', 'Second', 'Third', 'Bound', 'Live', 'Verify the browser after merge.'].map(
+    (title, index) => ({ id: 'child-' + index, title, requestedProof: title })
+  );
+  const verdicts = children.map(({ id }, index) => ({
+    id,
+    status: 'passed',
+    observation: 'Work ' + id,
+    focusedTests: index === 3 ? [command, browser] : [command],
+  }));
+  const merged = closureReplayFixture(f, children, verdicts, browser);
+  const { retain, work, issue } = merged;
+  flow.workspace = f.workspace;
+  const attempt = flow.blocks.at(-1).attempts[0];
+  attempt.id = 'merge-focused';
+  work.result.liveProofRequirements = reportedLiveProofRequirements(
+    { issue, attempt: work },
+    { liveProofRequirements: [{ id: children[4].id, check: 'Observe a live transition.' }] }
+  );
+  const { head, tree } = merged.browser.candidate;
+  const revision = { commit: head, tree };
+  const rows = children.map(({ id }) => ({ id, status: 'passed', observation: 'Repair ' + id }));
+  function close({ observations = rows, candidate = revision, alter } = {}) {
+    const file = { ...retain('artifact-subIssueProof-repair.json', observations), label: 'Stacked sub-issue proof' };
+    const log = { ...retain('command.log', command.join(' ') + ' passed'), label: 'Repair command log' };
+    const result = retain('result.json', {
+      status: 'committed',
+      candidate: head,
+      repairedRevision: revision,
+      evidence: [file, log],
+    });
+    const round = {
+      round: 1,
+      failure: { revision: { commit: work.result.head, tree: work.result.tree } },
+      repairedRevision: candidate,
+      result,
+    };
+    const index = retain('repair-index.json', { attemptId: attempt.id, attempts: [round] });
+    attempt.evidence = [{ ...index, label: 'Merge repair index' }];
+    if (alter) writeFileSync({ file, log, result, index }[alter].path, '{}');
+    return merged.snapshot({}).children;
+  }
+  return { f, issue, close, rows, revision };
+}
+
+test('focused Merge repair reaches Close and Retro while browser and live checks stay open', async (t) => {
+  const { f, issue, close } = focusedRepairFixture(t);
+  const children = close();
+  assert.deepEqual(
+    children.map((row) => Boolean(row.outstandingProof)),
+    [false, false, false, true, true, true]
+  );
+  await runRetro(f.service, { ...f.ctx, issue, definition: { prompt: 'Review the repair.' } }, () => ({
+    async begin() {},
+    async ask(input) {
+      const group = JSON.parse(readFileSync(JSON.parse(input).sections.groupClosure.path));
+      assert.deepEqual(group.children, JSON.parse(JSON.stringify(children)));
+      for (const row of group.children.slice(0, 3)) {
+        assert.equal(row.verdict.tree, 'earlier-tree');
+        assert.equal(row.verdict.observation, 'Work ' + row.id);
+        assert.equal(row.repairObservation.observation, 'Repair ' + row.id);
+      }
+      return JSON.stringify({ summary: 'Reviewed.', recommendations: [] });
+    },
+    close() {},
+  }));
+});
+
+test('focused Merge repair rejects stale or altered evidence and isolates incomplete children', (t) => {
+  const { close, rows, revision } = focusedRepairFixture(t);
+  for (const options of [
+    { candidate: { ...revision, commit: 'wrong' } },
+    { candidate: { ...revision, tree: 'wrong' } },
+    ...['file', 'log', 'result', 'index'].map((alter) => ({ alter })),
+  ]) {
+    assert.ok(
+      close(options).every((row) => row.outstandingProof),
+      JSON.stringify(options)
+    );
+  }
+  const [first, ...rest] = rows;
+  for (const observations of [
+    rest,
+    [{ ...first, id: 'unknown' }, ...rest],
+    [{ ...first, status: 'failed' }, ...rest],
+    [{ ...first, nextAction: 'Repeat.' }, ...rest],
+  ]) {
+    const children = close({ observations });
+    assert.ok(children[0].outstandingProof);
+    assert.equal(children[1].outstandingProof, null);
+  }
 });
 
 test('Inbox Close applies matching repair observations and keeps the narrow Action list replay visible', (t) => {
@@ -2669,22 +2767,32 @@ for (const requested of [
   });
 }
 
-for (const [separator, action] of [
-  [' and ', 'rerun the browser check after merge.'],
-  [' and ', 'open the browser after merge.'],
-  [' and ', 'after merge rerun the browser check.'],
-  [' — ', 'inspect the browser after merge.'],
+const replayAssertion = 'Verify historical replay requirements remain enforced';
+const beforeReplay = 'Verify the browser after merge';
+const afterReplay = 'rerun the browser check after merge.';
+const mixedReplay = 'Verify the browser after merge and confirm historical replay requirements remain enforced';
+
+for (const [requested, actions] of [
+  [replayAssertion, []],
+  [mixedReplay, [beforeReplay]],
+  [mixedReplay + ' and ' + afterReplay, [beforeReplay, afterReplay]],
+  [replayAssertion + ' and ' + afterReplay, [afterReplay]],
+  [replayAssertion + ' and open the browser after merge.', ['open the browser after merge.']],
+  [replayAssertion + ' and after merge rerun the browser check.', ['after merge rerun the browser check.']],
+  [replayAssertion + ' — inspect the browser after merge.', ['inspect the browser after merge.']],
 ]) {
-  test('browser evidence reporting keeps the action after a classifier assertion: ' + action, (t) => {
+  test('browser evidence reporting keeps execution instructions around a classifier assertion: ' + requested, (t) => {
     const { root } = gitFixture(t, 'mixed-proof-');
     const candidate = { commit: 'mixed', tree: 'proof' };
-    const requested = 'Verify historical replay requirements remain enforced' + separator + action;
     const focusedTests = [['node', 'scripts/flow-browser.mjs', '--folder-chat']];
     for (const attempts of [[], [{ focusedTests }]]) {
-      const proof = deliveryFeatureProof(root, { candidate, workProof: { requested, attempts } });
+      const proof = deliveryFeatureProof(root, {
+        candidate,
+        workProof: { requested, attempts, hostedProof: [{ check: 'Hosted capture' }] },
+      });
       assert.deepEqual(
         proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
-        [{ check: action, source: 'requested-browser' }]
+        actions.map((check) => ({ check, source: 'requested-browser' }))
       );
     }
   });
