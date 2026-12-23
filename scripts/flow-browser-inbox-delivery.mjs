@@ -1155,6 +1155,6 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
     observations.push({ entry, during, liveStatus, after: await page.locator('#recent-error-message').innerText() });
   }
   const chatPrompts = await page.locator('#issue-discuss-recommendations button').allTextContents();
-  assert.deepEqual(chatPrompts, ['Inspect the retry outcome']);
+  assert.deepEqual(chatPrompts, ['Inspect the retry outcome', 'Catch up']);
   return { issueTitle, unnamed, observations, chatPrompts };
 }

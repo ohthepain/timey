@@ -42,6 +42,7 @@
     };
     const size = new ResizeObserver(position);
     size.observe(panel);
+    panel.addEventListener('load', position, { capture: true, signal });
     panel.addEventListener('scroll', position, { signal });
     dialog.addEventListener(
       'close',
@@ -66,12 +67,17 @@
         complete();
         return;
       }
+      step.show?.();
       instruction.textContent = `Step ${index + 1} of ${steps.length} · ${step.instruction}`;
       current = dialog.querySelector(step.target);
       current.setAttribute('data-guide-target', '');
       current.scrollIntoView({ block: 'center', behavior: 'instant' });
       position();
-      if (step.event !== 'click' || !dialog.querySelector('textarea:focus')) current.focus({ preventScroll: true });
+      focusStep(current, step.event);
+    }
+
+    function focusStep(target, event) {
+      if (event !== 'click' || !dialog.querySelector('textarea:focus')) target.focus({ preventScroll: true });
     }
 
     async function observe(event) {

@@ -1,4 +1,4 @@
-import { childTutorials, prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
+import { childWalkthroughs, childTutorials, prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
@@ -87,6 +87,7 @@ function acceptedChildChecks(master, child, issue) {
 function childReviewArtifact(
   root,
   parentReview,
+  issueId,
   { outstandingProof, requirements = [], repairObservation, verdict } = {}
 ) {
   const live = requirements
@@ -97,6 +98,7 @@ function childReviewArtifact(
   if (!supported) return { reviewBehaviors: [] };
   return {
     reviewBehaviors: [supported.observation],
+    walkthroughs: childWalkthroughs(root, parentReview, issueId, supported.focusedTests),
     tutorials: childTutorials(root, parentReview, supported.focusedTests),
   };
 }
@@ -128,7 +130,7 @@ function fixedChildReview(root, master, child, issue, closing) {
   return {
     proofMetadata: childProof && { proof: childProof },
     humanChecks: acceptedChildChecks(master, child, issue),
-    artifact: childReviewArtifact(root, master.closure.review_id, proof),
+    artifact: childReviewArtifact(root, master.closure.review_id, issue.id, proof),
   };
 }
 

@@ -308,10 +308,22 @@
       options.conversationChanged?.(session());
       notifyComposer();
     }
+    const inputTarget = new URL(location.href).searchParams.get('input');
     function openHistory() {
       if (!openingScroll || !visible || !session()) return;
       openingScroll = false;
-      chatScroll.open();
+      focusInput();
+    }
+    function focusInput() {
+      const key = CSS.escape(inputTarget);
+      const target =
+        inputTarget &&
+        (byId('discuss-approvals').querySelector(`[data-view-key="${key}"]`) ||
+          log.querySelector(`[data-discuss-message="${key}"]`));
+      if (!target) return chatScroll.open();
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center' });
     }
     function openNoteDiscussion(id) {
       const url = new URL(location.href);
@@ -665,7 +677,7 @@
       renderPromptButtons('discuss-note-actions', prompts.filter(isNoteAction));
       renderPromptButtons('discuss-recommendations', [
         ...prompts.filter((entry) => !isNoteAction(entry)),
-        ...(prompts.length ? [] : designButtons()),
+        ...(prompts.some((entry) => entry.id !== 'context-catch-up') ? [] : designButtons()),
       ]);
     }
     function recommendationForEvent(event) {
@@ -689,7 +701,12 @@
         if (selectedId !== conversationId) return;
         const clientId = crypto.randomUUID();
         view.write('discuss-note-navigation:' + conversationId, clientId);
-        await action('send', { clientId, text: prompt, recommendationId: id, settings: settings() });
+        const selected = settings();
+        if (id === 'context-catch-up') {
+          selected.skills = ['catch-up'];
+          selected.clarificationSkill = 'none';
+        }
+        await action('send', { clientId, text: prompt, recommendationId: id, settings: selected });
         void saveDraft();
       });
     }

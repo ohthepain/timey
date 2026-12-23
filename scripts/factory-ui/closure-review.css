@@ -191,6 +191,7 @@
   scroll-margin: 42px;
 }
 [data-guide-arrow] {
+  z-index: 1;
   position: absolute;
   pointer-events: none;
   color: var(--accent);
@@ -211,4 +212,27 @@
   [data-guide-arrow] {
     animation: none;
   }
+}
+
+[data-review-frame] {
+  position: relative;
+  margin: 18px auto;
+}
+[data-review-frame] img {
+  display: block;
+  width: 100%;
+}
+[data-review-frame] button {
+  position: absolute;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.design-tutorial h2,
+.design-tutorial [data-guide-panel] {
+  overflow-wrap: anywhere;
+}
+[data-result] summary {
+  cursor: pointer;
 }

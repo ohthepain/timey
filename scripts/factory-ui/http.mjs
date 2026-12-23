@@ -8,7 +8,13 @@ import { bossRunQueue } from './boss-run-queue.mjs';
 import { killBossBatch } from './boss-batch-kill.mjs';
 import { changeBossBatchMembership } from './boss-batch-membership.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
-import { closureReviewDays, closureReviewEntry, markClosureReviewed, updateTutorial } from './closure-review.mjs';
+import {
+  reviewScreens,
+  closureReviewDays,
+  closureReviewEntry,
+  markClosureReviewed,
+  updateTutorial,
+} from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { createBossAutoRestart } from './boss-auto-restart.mjs';
@@ -1350,7 +1356,10 @@ async function read(service, request, response, owner) {
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
     '/api/issue': () => issueResponse(service, owner, issue(selectedIssue)),
-    '/api/closure-review': () => readClosureReview(service),
+    '/api/closure-review': () =>
+      url.searchParams.has('screens')
+        ? reviewScreens(service.root, url.searchParams.get('screens'))
+        : readClosureReview(service),
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
@@ -1639,6 +1648,7 @@ function readResource(service, request, response, owner) {
     '/app-chat-connection.js': 'app-chat-connection.js',
     '/project-home-ui.js': 'project-home-ui.js',
     '/tutorial-guide.js': 'tutorial-guide.js',
+    '/review-guide.js': 'review-guide.js',
     '/design-tutorial.js': 'design-tutorial.js',
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
