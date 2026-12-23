@@ -11,7 +11,7 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
-import { closureBrowserBehaviors } from './closure-review.mjs';
+import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { bossBatchTarget, contributionOrigin, directMaster } from './boss-batches.mjs';
@@ -1050,11 +1050,13 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     delivered: identity,
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
-    reviewBehaviors: closureBrowserBehaviors(
-      browser ?? (featureProof?.current?.status === 'passed' ? featureProof.current : null)
-    ),
+    ...deliveryBehaviors(browser ? retainedBrowserReplay(read, browser) : verifiedFeatures(featureProof)),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };
+}
+
+function verifiedFeatures(proof) {
+  if (proof?.current?.status === 'passed') return proof.current;
 }
 
 function closureBatchRecord(boss) {

@@ -41,6 +41,7 @@
         <h4>Verified behavior</h4>
         ${reportMarkup(behaviors, escape)}
       </section>
+      ${window.tutorialMarkup(entry, escape)}
       <div data-closure-actions>
         ${originalMarkup(entry)}
         ${reviewedAt ? '' : '<button type="button" class="small-button" data-closure-review>Mark reviewed</button>'}
@@ -64,12 +65,14 @@
     const list = document.getElementById('closure-review-days');
     const status = document.getElementById('closure-review-status');
     const error = document.getElementById('closure-review-error');
+    let entries;
     let loading;
     let pending = false;
 
     async function load() {
       try {
         const { days } = await request('/api/closure-review');
+        entries = new Map(days.flatMap((day) => day.entries.map((entry) => [entry.id, entry])));
         const markup = days.map((day) => dayMarkup(day, escape)).join('');
         window.timeyView.render(list, markup || '<p class="muted">No closures to review yet.</p>', 'closure-review');
         if (status.textContent === 'Loading closures…') status.textContent = '';
@@ -120,6 +123,15 @@
     }
 
     list.addEventListener('click', (event) => {
+      const start = event.target.closest('[data-start]');
+      if (start)
+        return window.openDesignTutorial({
+          button: start,
+          entry: entries.get(start.closest('[data-closure-entry]').dataset.closureEntry),
+          post,
+          refresh,
+          escape,
+        });
       const button = event.target.closest('[data-closure-review]');
       if (button) return void update(button, 'review');
       const link = event.target.closest('[data-closure-original]');
