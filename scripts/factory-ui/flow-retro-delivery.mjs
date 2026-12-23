@@ -322,7 +322,11 @@ function matchesAcceptedDelivery(record, { accepted_result, closure = {} }) {
 
 function matchesMerge(record, merged) {
   if (!merged) return true;
-  return record.number === merged.pr && record.head === merged.head && record.mergeCommit === merged.revision;
+  return [
+    record.number === merged.pr,
+    merged.head == null || record.head === merged.head,
+    record.mergeCommit === merged.revision,
+  ].every(Boolean);
 }
 
 function matchingCloseRecord(root, ref, merged, report = {}) {
@@ -425,11 +429,11 @@ export async function retroBatchContributions(service, issueId, flow, closeRef) 
 
 export function closeDeliveryReference(root, report, flow, attempts = []) {
   const merged = mergedDelivery(flow);
-  const evidence =
-    report.accepted_result?.evidence ??
-    attempts.filter(({ kind }) => kind === 'close').flatMap(({ evidence = [] }) => evidence);
+  const accepted = report.accepted_result?.evidence;
+  const evidence = accepted ?? attempts.filter(({ kind }) => kind === 'close').flatMap(({ evidence = [] }) => evidence);
+  const filename = accepted ? (ref) => ref.source ?? ref.path : (ref) => ref.path;
   return evidence.findLast((ref) => {
-    const file = ref.source ?? ref.path;
+    const file = filename(ref);
     return file && basename(file) === 'merged-delivery.json' && matchingCloseRecord(root, ref, merged, report);
   });
 }
