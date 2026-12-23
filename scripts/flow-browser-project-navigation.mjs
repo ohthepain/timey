@@ -291,6 +291,9 @@ async function checkHomePages(page, header, screenshot, suffix) {
   await card.locator('.home-operation-icon').waitFor();
   assert.match(await card.locator('p').innerText(), /investigations/);
   await card.locator('.primary-button').scrollIntoViewIfNeeded();
+  const bounds = await card.boundingBox();
+  const workspace = await page.locator('#project-home').boundingBox();
+  assert.ok(bounds.x >= workspace.x && bounds.x + bounds.width <= workspace.x + workspace.width);
   await screenshot('home-pages' + suffix);
   await home.getByRole('link', { name: 'View reports' }).click();
   await page.locator('.reports-heading h1').waitFor();

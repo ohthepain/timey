@@ -563,8 +563,14 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 [data-close-page] {
   justify-self: start;
 }
-.home-menu {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+.project-home-content {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 701px) {
+  .home-menu {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  }
 }
 .home-menu .home-operation {
   grid-template-rows: auto auto 1fr auto;
