@@ -58,6 +58,7 @@
     if (!progress) return text ? 'Working' : 'Thinking…';
     return progressStatus(progress);
   }
+
   function progressStatus(progress) {
     const { label, milestones, commands } = progress;
     const milestone = milestones.at(-1);
@@ -68,15 +69,17 @@
 
   function responseStatus({ messages, status, approvals, queue, paused }) {
     if (status === 'interrupted') return 'Interrupted';
-    if (approvals.length) return 'Waiting for input';
+    if (approvals?.length) return 'Waiting for input';
     const reply = messages.findLast((entry) => entry.role === 'assistant');
-    if (status === 'running') return runningStatus(reply);
-    return settledStatus(reply, status, queue, paused);
+    return turnStatus(reply, status, queue, paused);
   }
-  function settledStatus(reply, status, queue, paused) {
+
+  function turnStatus(reply, status, queue, paused) {
+    if (status === 'running') return runningStatus(reply);
     if (queue.length && !paused) return 'Thinking…';
     return replyStatus(reply, status);
   }
+
   function replyStatus(reply, status) {
     if (!reply) return status;
     const labels = {
