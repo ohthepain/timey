@@ -88,6 +88,8 @@ The workspace is an encrypted General Purpose EFS access point mounted at `/var/
 
 The load balancer authenticates browser requests to the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
 
+Hosted Factory checks human input using the versioned helper and manifest installed in the image under `/app/node_modules/@timey/local-issues`. It reads issue reports from the project checkout, so Work can check approvals before that checkout has installed dependencies. Local Factory continues to use the project’s helper.
+
 A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image and drains the running task through ECS Exec before promoting the environment tag. If an active service has no task to drain, the rollout can promote the image once it confirms the task is still absent. A service with desired count 0 stays parked. The rollout restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
 
 For a new environment, populate the Factory SecureString parameters after the
