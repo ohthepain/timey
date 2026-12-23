@@ -362,7 +362,9 @@ Discussion suggestions come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always
-offer **Catch up**, even when the last reply has no suggestions. One click sends
+offer **Catch up**, even when the last reply has no suggestions. It shares a row
+with the suggested prompts whenever they fit. On narrow screens, buttons wrap
+to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
 leaves approvals and Factory ownership unchanged.
 
