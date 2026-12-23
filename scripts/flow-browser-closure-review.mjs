@@ -9,6 +9,7 @@ import {
 } from './flow-browser-closure-review-fixture.mjs';
 import { removeBrowserIssue, submitClose } from './flow-browser-fixture.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
+import { prepareClosureReview, retainClosureReviews } from './factory-ui/closure-review.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const noEvidence = 'No verified behaviors were recorded for this closure.';
@@ -24,7 +25,7 @@ const original = (entry) => entry.getByRole('link', { name: 'Open original issue
 
 async function openReview(page) {
   await page.getByRole('tab', { name: 'Review', exact: true }).click();
-  await closurePanel(page).getByRole('heading', { name: 'Daily closure review' }).waitFor();
+  await page.locator('#closure-review-today').click();
 }
 
 async function checkOutstandingProof(dialog) {
@@ -100,6 +101,7 @@ async function firstReview(page) {
   await entry.getByRole('button', { name: 'Mark reviewed' }).click();
   await entry.getByText('Reviewed', { exact: true }).waitFor();
   await page.reload();
+  await page.locator('#closure-review-today').click();
   await entry.getByText('Reviewed', { exact: true }).waitFor();
   await readOriginal(page, entry, repeat);
   await page.locator('#closed-issue-indicator').waitFor();
@@ -168,10 +170,41 @@ async function reviewObservations(page) {
     }, fixtureIds);
 }
 
+async function checkGroupedReview(page, root, date, screenshot) {
+  const at = date + 'T10:00:00.000Z';
+  const save = (issue, closure) => {
+    prepareClosureReview(root, issue, closure);
+    retainClosureReviews(root, { ...issue, closure });
+    return closure.review_id;
+  };
+  const master = save(repeat, { reason: 'duplicate', at });
+  const child = save(earlier, { reason: 'duplicate', at, closed_by: repeat.id });
+  const later = save(repeat, { reason: 'duplicate', at: date + 'T11:00:00.000Z' });
+  await page.locator('#closure-review-date').fill(date);
+  const nested = page.locator(`[data-closure-parent="${master}"]`);
+  await nested.waitFor();
+  const rows = closurePanel(page).locator('[data-closure-entry]');
+  assert.deepEqual(await rows.evaluateAll((nodes) => nodes.map((node) => node.dataset.closureEntry)), [
+    later,
+    master,
+    child,
+  ]);
+  assert.ok((await nested.boundingBox()).x > (await rows.nth(1).boundingBox()).x);
+  await nested.getByRole('button', { name: 'Mark reviewed' }).click();
+  await nested.getByText('Reviewed', { exact: true }).waitFor();
+  assert.equal(await status(rows.nth(1)).innerText(), 'Unreviewed');
+  await screenshot('closure-review-group');
+  return [master, child, later];
+}
+
 async function exerciseReview({ page, service, output, candidate, runner, command, poll, screenshot }) {
   const { flows } = service;
   await page.goto('/');
-  await openReview(page);
+  await page.getByRole('link', { name: 'Daily closure review' }).click();
+  const calendar = page.locator('#closure-review-date');
+  const date = (ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+  await page.locator(`[data-closure-day="${date(1)}"]`).waitFor();
+  assert.equal(await calendar.inputValue(), date(1));
   const initial = await page.request.get('/api/closure-review');
   assert.equal(initial.status(), 200);
   assert.ok(
@@ -193,7 +226,24 @@ async function exerciseReview({ page, service, output, candidate, runner, comman
   await entries(page, repeat).nth(1).waitFor();
   assert.equal(await entries(page, historical).count(), 0);
   assert.equal(await entries(page, boss).count(), 0);
-  const grouped = await reviewObservations(page);
+  const current = await reviewObservations(page);
+  assert.deepEqual(
+    current.map((day) => day.date),
+    [date(0)]
+  );
+  await closurePanel(page)
+    .getByText(/Today so far/)
+    .waitFor();
+  const groupIds = await checkGroupedReview(page, service.root, date(2), screenshot);
+  await calendar.fill(date(5));
+  await closurePanel(page).getByText('No closures for this day.').waitFor();
+  assert.equal(await closurePanel(page).locator('[data-closure-entry]').count(), 0);
+  await calendar.fill(date(1));
+  await entries(page, earlier).waitFor();
+  assert.equal(await entries(page, repeat).count(), 0);
+  const grouped = [...current, ...(await reviewObservations(page))];
+  await page.locator('#closure-review-today').click();
+  await entries(page, repeat).nth(1).waitFor();
   assert.equal(grouped.length, 2);
   assert.ok(grouped[0].date > grouped[1].date);
   assert.deepEqual(
@@ -242,7 +292,7 @@ async function exerciseReview({ page, service, output, candidate, runner, comman
       2
     ) + '\n'
   );
-  return grouped.flatMap(({ entries }) => entries.map(({ id }) => id));
+  return groupIds.concat(grouped.flatMap(({ entries }) => entries.map(({ id }) => id)));
 }
 
 async function clearReviewFixture(project, closureIds) {

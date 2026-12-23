@@ -111,7 +111,14 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
     ),
     openIssue(repeat, 'open-filed'),
     ...closeSteps('first-close', 'duplicate', 'Duplicate'),
-    openReview('first-report', (root) => entries(root).length === 1),
+    openReview('first-report'),
+    action(
+      'today',
+      'Select Today.',
+      '#closure-review-today',
+      'Only today’s closures appear.',
+      (root) => entries(root).length === 1 && !find(root, row(earlier))
+    ),
     examine(
       'verified-report',
       'Read Verified behavior under this closure.',
@@ -159,14 +166,14 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
     openReview('second-report', (root) => entries(root).length === 2),
     examine(
       'order-status',
-      'Compare both closures and the previous-day closure.',
+      'Compare both closures from today.',
       panel,
-      'The newest day and closure are first. The new report is Unreviewed and the previous report is Reviewed.',
+      'The newest closure is first. The new report is Unreviewed and the previous report is Reviewed.',
       (root) => {
         const [newest, oldest] = entries(root);
         return (
           entries(root).length === 2 &&
-          [...root.querySelectorAll('[data-closure-day]')].at(-1)?.contains(find(root, row(earlier))) &&
+          !find(root, row(earlier)) &&
           text(newest, '[data-closure-status]') === 'Unreviewed' &&
           text(oldest, '[data-closure-status]') === 'Reviewed'
         );

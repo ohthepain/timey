@@ -504,6 +504,7 @@ test('Boss Merge rechecks the linked GitHub issue immediately before the merge w
   let state = 'open';
   const authorizeDelivery = t.mock.fn(async (issue) => {
     assert.equal(issue.id, pr.issue);
+    assert.deepEqual(issue.github_issue, githubIssue);
     assert.equal(state, 'open');
   });
   const merge = world.provider.merge;

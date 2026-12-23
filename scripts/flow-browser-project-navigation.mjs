@@ -72,6 +72,7 @@ async function checkHeaderPositions(page, header) {
         ...tab.getBoundingClientRect().toJSON(),
       })),
       revision: bounds('#factory-revision'),
+      chat: bounds('[aria-label="Floating Factory chat"]'),
       gear: bounds('#project-settings'),
       developer: bounds('#factory-developer'),
       appearance: bounds('.factory-theme'),
@@ -94,7 +95,8 @@ async function checkHeaderPositions(page, header) {
     'The project workspace tab list occupies the top row.'
   );
   assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
-  assert.ok(adjacent(revision, gear), 'The gear follows the Git hash.');
+  assert.ok(adjacent(revision, layout.chat), 'Chat follows the Git hash.');
+  assert.ok(adjacent(layout.chat, gear), 'The gear follows Chat.');
   assert.ok(adjacent(gear, developer), 'The developer account follows the gear.');
   assert.ok(adjacent(developer, appearance), 'The theme choices follow the developer account.');
   assert.ok(Math.abs(appearance.right + rightPadding - bounds.right) <= 1, 'The theme choices are at the right edge.');

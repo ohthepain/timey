@@ -389,7 +389,7 @@ function copyTimeyApp(root, project, url) {
 
 async function verifyTimeyApp({ page, project, output, root, service, url, poll }) {
   copyTimeyApp(root, project, url);
-  const title = 'Your intelligent meter management assistant';
+  const title = 'The groove trainer for drummers and musicians.';
   const changed = 'Timey Factory hot-reload proof';
   const path = join(project, 'src/routes/index.tsx');
   const source = readFileSync(path, 'utf8');

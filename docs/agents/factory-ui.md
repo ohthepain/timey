@@ -119,7 +119,7 @@ and returning to **Investigate** restores your selection. **Automate me** contai
 the session history and the control to start a conversation.
 
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash, Factory settings gear, developer account button, and theme choices
+immediately after **Automate me**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
 appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
@@ -623,11 +623,19 @@ and its GitHub issues remain on GitHub.
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
-store assignments on the issue reports. The sidebar lists **GitHub Issues** above
-**Factory Issues**. Each section remembers its collapsed state. Its **+** creates
-a folder and writes a description in `folder.md`. For GitHub folders, confirm the
-repository in the creation dialog. Hover over the folder name to see the full
-owner and repository. Open the folder to find the GitHub link below its title.
+store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
+A GitHub icon precedes each GitHub folder name. Choose **New folder** or
+**New GitHub folder** above the list to create a folder and its `folder.md`.
+For GitHub folders, confirm the repository in the creation dialog. Factory
+shows that repository beside the folder name. Use **＋** beside a GitHub
+folder to draft a new issue for its repository. Open the folder to find the
+GitHub link below its title.
+
+Open the folder to see **Open issues** by default. Choose **Closed issues** under
+**Show** to switch lists. **Select all** applies to the visible list and switching
+lists clears the selection. Start and master creation use the selected open
+issues’ Factory workflows. Choose a Factory folder for the master. **Delete
+selected** reviews deletion of Factory workflows only and keeps the GitHub issues.
 
 In Discuss, ask to create an issue in a named GitHub folder to publish directly
 to its configured repository. Discuss can look up the folder with `issues_list`.
@@ -963,7 +971,7 @@ note conversation offers actions based on the saved note and its neighbors.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
-In Project Discuss, click **New folder** beside **Factory Issues**, enter a
+In Project Discuss, click **New folder** above the issue folders, enter a
 folder name, and click **Create folder**. You can also ask in chat, for example,
 “Create an issue folder named Release planning.”
 Both methods create a top-level issue folder that inherits the project's folder
@@ -1350,6 +1358,7 @@ key. Claude and Gemini receive their native API-key variables. Restart Factory
 after rotating a provider key.
 
 The **AI providers** page has a tab for OpenAI, Anthropic, and Google. Switching tabs preserves unsaved model and quota changes.
+When **Allow work without quota monitoring** is enabled, unknown quota alone does not trigger a banner. Low allowance warnings and blocked models still appear.
 
 Under **Factory settings → AI providers → OpenAI**, **Use project API key when
 available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
@@ -1572,8 +1581,12 @@ numbers and titles when opened. A PR with an empty association shows
 
 ## Daily closure review
 
-Open the project's **Review** tab to see filed issue closures grouped by UTC
-date. Newer days and newer closures appear first. Each closure has its own
+On Project home, choose **Daily closure review** beside **Investigate**, or
+open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
+past date or choose **Today** for a partial review. Only closures from the
+selected UTC day appear, newest first. Empty days stay empty.
+Sub-issues closed by a master appear indented directly below its matching
+closure. A sub-issue stays visible on its own if that report is unavailable. Each closure has its own
 report and **Mark reviewed** control, even when the same issue closes twice.
 
 The report uses saved passing observations, verified checklist criteria and
@@ -1607,8 +1620,8 @@ changes. Opening an issue keeps your scroll position and filters in place.
 
 ### GitHub issue refresh
 
-The refresh icon beside **GitHub Issues** reloads every configured GitHub
-folder. The left column and the Issues page use the same confirmed snapshots.
+Click **↻** beside **＋** on any GitHub folder in the sidebar to refresh all
+GitHub folders, including collapsed ones. The left column and the Issues page use the same confirmed snapshots.
 Creating an issue adds its row as soon as GitHub confirms it and preserves the
 current selection. The GitHub and Factory rows identify their sources.
 

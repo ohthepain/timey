@@ -64,22 +64,26 @@ export function childTutorials(root, parentReview, checks = []) {
   return parent?.tutorials?.filter((guide) => names.has(guide.name)).map(({ verdict: _verdict, ...guide }) => guide);
 }
 
-export function prepareClosureReview(root, issue, closure, artifact) {
-  if (!closure || isBossBatch(root, issue.id)) return;
-  const id = randomUUID();
-  const entry = {
+function pendingClosureReview(root, issue, closure, artifact, id) {
+  return {
     id,
     issueId: issue.id,
     title: issue.title,
     issueNumber: reviewIssueNumber(root, issue),
     closedAt: closure.at,
+    masterIssueId: closure.fixed_by ?? closure.closed_by,
     reason: closure.reason,
     reviewedAt: null,
     ...reviewObservations(root, issue, closure, artifact),
     tutorials: artifact?.tutorials,
   };
+}
+
+export function prepareClosureReview(root, issue, closure, artifact) {
+  if (!closure || isBossBatch(root, issue.id)) return;
+  const id = randomUUID();
   mkdirSync(directory(root), { recursive: true });
-  writeJson(entryPath(root, id, '.pending'), entry);
+  writeJson(entryPath(root, id, '.pending'), pendingClosureReview(root, issue, closure, artifact, id));
   closure.review_id = id;
 }
 
@@ -95,8 +99,8 @@ function reviewIssueNumber(root, issue) {
 }
 
 export function retainClosureReviews(root, issue = {}) {
-  const { id: issueId, closure_history = [], closure = {} } = issue;
-  const closures = [...closure_history, closure].filter(Boolean);
+  const { id: issueId } = issue;
+  const closures = issueClosures(issue);
   const reviews = new Map(
     closures.filter(({ review_id }) => validId(review_id)).map(({ review_id, reason }) => [review_id, reason])
   );
@@ -153,9 +157,33 @@ function byDate(root) {
     .sort((a, b) => b.closedAt.localeCompare(a.closedAt) || b.id.localeCompare(a.id));
 }
 
+function issueClosures({ closure_history = [], closure } = {}) {
+  return [closure, ...closure_history].filter(Boolean);
+}
+
+function recordedMaster(issue, id) {
+  const closure = issueClosures(issue).find((item) => item.review_id === id);
+  return closure?.fixed_by ?? closure?.closed_by;
+}
+
+function groupReviews(entries) {
+  const masters = new Map();
+  for (const entry of entries) {
+    if (!entry.masterIssueId) masters.set(entry.issueId + '@' + entry.closedAt, entry.id);
+  }
+  const groups = Map.groupBy(entries, (entry) =>
+    entry.masterIssueId ? masters.get(entry.masterIssueId + '@' + entry.closedAt) : undefined
+  );
+  return (groups.get(undefined) ?? []).flatMap((entry) => [
+    entry,
+    ...(groups.get(entry.id) ?? []).map((child) => ({ ...child, masterReviewId: entry.id })),
+  ]);
+}
+
 function reviewView({ observations: _observations, ...entry }, issue, canReopen) {
   return {
     ...entry,
+    masterIssueId: entry.masterIssueId ?? recordedMaster(issue, entry.id),
     issueExists: Boolean(issue),
     canReopen: issue?.closure?.review_id === entry.id && canReopen(issue),
   };
@@ -172,7 +200,7 @@ export function closureReviewDays(root, findIssue, canReopen) {
   const groups = Map.groupBy(byDate(root), ({ closedAt }) => closedAt.slice(0, 10));
   const days = Array.from(groups, ([date, records]) => ({
     date,
-    entries: records.map((entry) => reviewView(entry, original(entry.issueId), canReopen)),
+    entries: groupReviews(records.map((entry) => reviewView(entry, original(entry.issueId), canReopen))),
   }));
   return { days };
 }

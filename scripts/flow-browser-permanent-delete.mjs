@@ -19,6 +19,7 @@ export async function confirmPermanentDelete(page, dialog) {
   ]);
   assert.ok(response.ok(), await response.text());
   await dialog.waitFor({ state: 'hidden' });
+  return response.json();
 }
 
 export async function permanentDeleteAction(page, target, status) {
@@ -31,7 +32,7 @@ export async function permanentDeleteAction(page, target, status) {
   try {
     await card.getByText(status + ' · project-issue-deletion', { exact: true }).waitFor({ timeout: 15_000 });
   } catch (error) {
-    const feedback = await dialog.locator('[data-actions-empty]').innerText();
+    const feedback = await card.allInnerTexts();
     throw new Error(`Actions did not show ${target} as ${status}. ${feedback}`, { cause: error });
   }
   return { card, close: () => dialog.getByRole('button', { name: 'Close action list' }).click() };

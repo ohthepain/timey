@@ -516,6 +516,35 @@ test('Detaching a sub-issue invalidates the master Request and dependent Work', 
   );
 });
 
+test('Older review records match the original master through closure history', (t) => {
+  const { root } = fixture(t);
+  const directory = join(root, '.issues/closure-review');
+  mkdirSync(directory, { recursive: true });
+  const save = (issueId, closedAt) => {
+    const id = randomUUID();
+    writeFileSync(join(directory, id + '.json'), JSON.stringify({ id, issueId, closedAt }));
+    return id;
+  };
+  const at = '2026-11-17T10:00:00.000Z';
+  const child = save('child', at);
+  const master = save('master', at);
+  const history = { closure_history: [{ review_id: child, fixed_by: 'master' }] };
+  const read = () =>
+    closureReviewDays(
+      root,
+      (id) => (id === 'child' ? history : undefined),
+      () => false
+    ).days[0].entries;
+  assert.deepEqual(
+    read().map((entry) => entry.id),
+    [master, child]
+  );
+  assert.equal(read()[1].masterReviewId, master);
+  unlinkSync(join(directory, master + '.json'));
+  assert.equal(read()[0].id, child);
+  assert.equal(read()[0].masterReviewId, undefined);
+});
+
 test('Fixed closure can reconcile after a restart and preserves linked child reports', async (t) => {
   const { root, newFlows } = fixture(t);
   const flows = newFlows();
@@ -541,6 +570,7 @@ test('Fixed closure can reconcile after a restart and preserves linked child rep
     (id) => restarted.selected(id),
     () => false
   );
+  assert.ok(days[0].entries.every((entry) => entry.masterIssueId === master.id && !entry.masterReviewId));
   const recorded = days.flatMap(({ entries }) => entries.map(({ issueId }) => issueId));
   assert.deepEqual(recorded.sort(), [...issueIds].sort());
 });

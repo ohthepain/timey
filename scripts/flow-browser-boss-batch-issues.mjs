@@ -225,7 +225,7 @@ async function checkIntegratedRemoval(page, boss) {
   assert.equal((await boss.contribution(detachable.id)).status, 'Integrated');
 }
 
-async function checkKillBatch(page, service, boss, screenshot) {
+async function checkKillBatch(page, service, boss, screenshot, poll) {
   const stores = service.projectStores;
   const attempt = 'interrupted-final-merge';
   const { flow } = await stores.readIssue(batch.id);
@@ -293,10 +293,10 @@ async function checkKillBatch(page, service, boss, screenshot) {
   assert.equal((await boss.contribution(regularIssue.id)).issue, carried.issue);
   await checkSuccessorWorkspace(service.root, carried, previous.tip);
   await checkHistoricalCarryoverRemoval(page, service, boss, carried);
-  await checkKilledBatchDeletion(page, service, boss);
+  await checkKilledBatchDeletion(page, service, boss, poll);
 }
 
-async function checkKilledBatchDeletion(page, service, boss) {
+async function checkKilledBatchDeletion(page, service, boss, poll) {
   const { root, flows, projectStores: stores } = service;
   const { id, branch, tip, included } = await boss.batch(batch.id);
   const checkout = join(root, '.issues/issue-work', batch.id);
@@ -335,7 +335,15 @@ async function checkKilledBatchDeletion(page, service, boss) {
 
   await page.goto('/?issue=' + batch.id);
   await cleanup.click();
-  await confirmPermanentDelete(page, dialog);
+  const { actionId, accepted, blocked } = await confirmPermanentDelete(page, dialog);
+  assert.deepEqual(accepted, [batch.id], JSON.stringify(blocked));
+  const result = await poll(
+    () => service.issueDeletionResults?.find((item) => item.id === actionId),
+    Boolean,
+    'Batch rewind and deletion did not finish for ' + actionId,
+    60_000
+  );
+  assert.equal(result.status, 'completed', result.summary);
   const action = await permanentDeleteAction(page, batch.title, 'completed');
   await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
   await action.close();
@@ -422,7 +430,7 @@ async function checkSuccessorWorkspace(root, successor, expectedTip) {
   assert.equal(git(workspace.checkout, 'branch', '--show-current'), successor.branch);
 }
 
-export async function bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot }) {
+export async function bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot, poll }) {
   await seedBatch(service, project);
   await page.goto('/?issue=' + batch.id);
   const heading = page.getByRole('heading', { name: 'Included issues', exact: true });
@@ -505,7 +513,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   assert.equal(await memberLink.getAttribute('aria-describedby'), `included-issue-status-${regularIssue.id}`);
   await checkBatchMembershipControls(page, service, boss);
   await checkIntegratedRemoval(page, boss);
-  await checkKillBatch(page, service, boss, screenshot);
+  await checkKillBatch(page, service, boss, screenshot, poll);
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
     JSON.stringify({ candidate, batch, directUrl, rendered, contributionPRs, opened }, null, 2) + '\n'

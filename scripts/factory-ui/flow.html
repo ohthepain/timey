@@ -280,12 +280,20 @@
       [data-github-issue-view] .folder-landing-heading,
       [data-github-issue-view] #folder-settings-panel,
       [data-github-issue-view] #github-folder-toolbar,
+      [data-github-issue-view] #github-folder-actions,
       [data-github-issue-view] #github-issue-move,
       [data-github-issue-view] #github-issue-list {
         display: none;
       }
-      .sidebar-folder-row .issue-source-toggle {
-        width: auto;
+      .issue-folder-actions {
+        flex-wrap: wrap;
+        margin-block: 6px;
+      }
+      .sidebar-folder-row .folder-toggle svg {
+        flex-shrink: 0;
+      }
+      .sidebar-folder-row .issue-folder-name {
+        overflow-wrap: anywhere;
       }
       .sidebar-content {
         overflow-anchor: none;
@@ -1569,6 +1577,7 @@
                   <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
                   <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
                 </div>
+                <div id="github-folder-actions"></div>
                 <p id="github-issue-status" class="muted" role="status"></p>
                 <p id="github-issue-error" class="inline-error" role="alert" hidden></p>
                 <form id="github-issue-move" class="folder-controls" hidden>
@@ -1595,37 +1604,45 @@
                   <button class="small-button" type="button" data-folder-command="recommend">Recommend issues</button>
                   <button class="small-button" type="button" id="copy-folder-strategy">Copy selection strategy</button>
                 </div>
-                <div class="folder-controls folder-issue-toolbar">
-                  <label for="folder-issue-view">Show</label>
-                  <select id="folder-issue-view">
-                    <option value="open">Open issues</option>
-                    <option value="closed">Closed issues</option>
-                  </select>
-                  <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
-                  <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
-                  <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
-                    Delete selected
-                  </button>
-                  <button
-                    class="small-button"
-                    type="button"
-                    data-folder-command="group"
-                    aria-describedby="folder-group-reason"
-                    disabled
-                  >
-                    Create master issue
-                  </button>
-                  <button
-                    class="icon-button chat-icon-button"
-                    type="button"
-                    data-folder-command="plan-night"
-                    aria-label="Plan Night Run"
-                    title="Plan Night Run"
-                  >
-                    <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
-                  </button>
+                <div id="local-folder-actions">
+                  <div id="folder-actions">
+                    <div class="folder-controls folder-issue-toolbar">
+                      <label for="folder-issue-view">Show</label>
+                      <select id="folder-issue-view">
+                        <option value="open">Open issues</option>
+                        <option value="closed">Closed issues</option>
+                      </select>
+                      <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
+                      <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
+                      <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
+                        Delete selected
+                      </button>
+                      <button
+                        class="small-button"
+                        type="button"
+                        data-folder-command="group"
+                        aria-describedby="folder-group-reason"
+                        disabled
+                      >
+                        Create master issue
+                      </button>
+                      <button
+                        class="icon-button chat-icon-button"
+                        type="button"
+                        data-folder-command="plan-night"
+                        aria-label="Plan Night Run"
+                        title="Plan Night Run"
+                      >
+                        <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
+                      </button>
+                    </div>
+                    <p id="folder-group-reason" class="muted" role="status" hidden></p>
+                    <label id="github-master-target" hidden
+                      >Master issue folder
+                      <select id="github-master-folder"></select
+                    ></label>
+                  </div>
                 </div>
-                <p id="folder-group-reason" class="muted" role="status" hidden></p>
                 <form id="folder-search-form" class="folder-controls" role="search">
                   <input
                     id="folder-search-query"
@@ -1773,6 +1790,14 @@
                 </div>
                 <div id="home-review-retros-error" class="home-error" role="alert"></div>
               </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">✓</span>
+                <h2>Review</h2>
+                <p>Review yesterday’s closed issues, choose an earlier day, or see today’s closures so far.</p>
+                <div class="home-controls">
+                  <a class="primary-button" href="/?projectTab=review">Daily closure review</a>
+                </div>
+              </article>
             </div>
             <section class="home-activity" aria-label="Project activity">
               <div class="home-section-title">
@@ -1876,6 +1901,10 @@
               <h1>Daily closure review</h1>
               <p>Dates and times are shown in UTC.</p>
             </header>
+            <div class="closure-review-controls">
+              <label>Closure date <input type="date" required id="closure-review-date" /></label>
+              <button type="button" class="small-button" id="closure-review-today">Today</button>
+            </div>
             <p id="closure-review-status" class="closure-review-feedback muted" role="status">Loading closures…</p>
             <p id="closure-review-error" class="home-error" role="alert"></p>
             <div id="closure-review-days" class="closure-review-days"></div>

@@ -2235,6 +2235,7 @@ test('Publish rechecks the linked GitHub issue before pushing and again before c
   let state = 'closed';
   const authorizeDelivery = t.mock.fn(async (issue) => {
     assert.equal(issue.id, f.ctx.issue.id);
+    assert.deepEqual(issue.github_issue, source);
     assert.equal(state, 'open');
   });
   f.service.flows = { githubClaims: { authorizeDelivery }, close: t.mock.fn() };

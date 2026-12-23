@@ -139,7 +139,7 @@
   function providerWarning(provider) {
     const reasons = new Set(
       provider.models
-        .filter((model) => model.enabled && model.availability.status !== 'available')
+        .filter((model) => model.enabled && !['available', 'unmonitored'].includes(model.availability.status))
         .map((model) => model.availability.reason)
     );
     return reasons.size ? `${provider.name}: ${[...reasons].join(' ')}` : '';

@@ -350,7 +350,11 @@ build metadata for the deployment label and revision. The build falls back to
 `GITHUB_SHA` or the current Git commit. Open **Connection details** to inspect
 the masked page path, environment and build revision.
 
-In an active Project Chat, choose **Open app with chat**. To use a tab you
+In an active Project Chat, choose **Open app with chat**. For a local app with
+a configured command, Factory checks readiness, starts the app if needed and
+waits for it before opening the page. Concurrent opens share a startup. Hosted
+apps and URL-only integrations open directly. Reconnecting to an existing tab
+never runs a command. To use a tab you
 already have open, choose **Connect Project Chat** in Timey, select the chat in
 Factory and choose **Connect existing Timey tab**. Keep the Factory tab open
 while working. Factory checks the configured app origin and authorizes the
@@ -413,6 +417,9 @@ Expand Factory to read the latest messages. Scroll up to pause following
 replies and choose **↓ Latest** to catch up. The composer stays available.
 Ask questions, request a prototype and review a delivery in one conversation.
 Use the prototype controls to compare versions and explicitly approve a handoff.
+
+Click the thumbnail beside **Screen awareness** in the floating Factory chat
+to inspect the current screen preview. Factory displays the PNG locally.
 
 Choose **Select** or press **Alt+S**. The window steps aside and the app
 remains visible under the selection outlines. Click a component or drag over

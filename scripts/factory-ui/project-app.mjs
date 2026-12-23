@@ -182,6 +182,7 @@ export function createProjectApp(service) {
         stop();
         return view();
       },
+      'open-chat': openChat,
       connect: () => ({ url: appUrl(view().settings.url).href }),
       start,
       detect: detect,
@@ -205,6 +206,29 @@ export function createProjectApp(service) {
     mkdirSync(dirname(file), { recursive: true });
     writeJson(file, settings);
     return view();
+  }
+
+  async function externalAppReady(settings) {
+    if ([startup, processGroup, settings.expected].some(Boolean)) return false;
+    const check = await readiness(appUrl(settings.checkUrl || settings.url), '');
+    return [check.ready, !processGroup, !startup].every(Boolean);
+  }
+
+  async function openChat() {
+    const { settings, revision } = view();
+    const url = appUrl(settings.url);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ([!local, service.hosted, process.env.FACTORY_HOSTED === '1', !settings.command].some(Boolean))
+      return { url: url.href };
+    const ready = await externalAppReady(settings);
+    requireThat(view().revision === revision, 'App settings changed. Open the app again.');
+    if (ready) return { url: url.href, managed: false };
+    const result = await start();
+    requireThat(
+      view().revision === revision && result.url === settings.url,
+      'App settings changed. Open the app again.'
+    );
+    return result;
   }
 
   async function start() {

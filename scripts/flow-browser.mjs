@@ -4401,7 +4401,7 @@ try {
   );
   await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () => {
     ensureFixtureLifecycle();
-    return bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot });
+    return bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot, poll });
   });
   if (process.argv.includes('--animation-frames')) {
     await check(flowBrowserScenarioNames['--animation-frames'], () =>

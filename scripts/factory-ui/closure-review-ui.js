@@ -29,6 +29,7 @@
   function entryMarkup(entry, escape) {
     const { id, issueId, title, closedAt, reviewedAt, behaviors, canReopen } = entry;
     return `<article data-closure-entry="${escape(id)}"
+      ${entry.masterReviewId ? `data-closure-parent="${escape(entry.masterReviewId)}"` : ''}
       data-view-key="${escape(id)}" data-issue-id="${escape(issueId)}">
       <header data-closure-heading>
         <div>
@@ -50,10 +51,10 @@
     </article>`;
   }
 
-  function dayMarkup({ date, entries }, escape) {
+  function dayMarkup(date, entries, partial, escape) {
     return `<section data-view-key="${escape(date)}" data-closure-day="${escape(date)}">
-      <h2><time datetime="${escape(date)}">${dateFormat.format(new Date(date))}</time></h2>
-      ${entries.map((entry) => entryMarkup(entry, escape)).join('')}
+      <h2><time datetime="${escape(date)}">${dateFormat.format(new Date(date))}</time>${partial ? ' · Today so far (partial)' : ''}</h2>
+      ${entries.map((entry) => entryMarkup(entry, escape)).join('') || '<p class="muted">No closures for this day.</p>'}
     </section>`;
   }
 
@@ -65,16 +66,28 @@
     const list = document.getElementById('closure-review-days');
     const status = document.getElementById('closure-review-status');
     const error = document.getElementById('closure-review-error');
+    const calendar = document.getElementById('closure-review-date');
+    const today = document.getElementById('closure-review-today');
+    const utcDay = (time) => new Date(time).toISOString().slice(0, 10);
+    let selected;
     let entries;
     let loading;
     let pending = false;
+
+    function renderDay(days) {
+      const now = Date.now();
+      calendar.max = utcDay(now);
+      calendar.value = selected ?? utcDay(now - 86_400_000);
+      const date = calendar.value;
+      const entries = days.find((day) => day.date === date)?.entries ?? [];
+      window.timeyView.render(list, dayMarkup(date, entries, date === calendar.max, escape), 'closure-review');
+    }
 
     async function load() {
       try {
         const { days } = await request('/api/closure-review');
         entries = new Map(days.flatMap((day) => day.entries.map((entry) => [entry.id, entry])));
-        const markup = days.map((day) => dayMarkup(day, escape)).join('');
-        window.timeyView.render(list, markup || '<p class="muted">No closures to review yet.</p>', 'closure-review');
+        renderDay(days);
         if (status.textContent === 'Loading closures…') status.textContent = '';
         error.textContent = '';
       } catch (failure) {
@@ -91,11 +104,22 @@
       return loading;
     }
 
+    function selectDate(date) {
+      selected = date;
+      calendar.value = date ?? '';
+      list.replaceChildren();
+      status.textContent = 'Loading closures…';
+      void refresh();
+    }
+
+    calendar.addEventListener('change', () => selectDate(calendar.validity.valid ? calendar.value : undefined));
+    today.addEventListener('click', () => selectDate(utcDay(Date.now())));
+
     async function update(button, action, comment) {
       if (pending) return;
       const entry = button.closest('[data-closure-entry]');
       pending = true;
-      button.disabled = true;
+      calendar.disabled = today.disabled = button.disabled = true;
       error.textContent = '';
       try {
         await loading;
@@ -108,7 +132,7 @@
         status.textContent = '';
         error.textContent = failure.message;
       } finally {
-        button.disabled = false;
+        calendar.disabled = today.disabled = button.disabled = false;
         pending = false;
       }
     }

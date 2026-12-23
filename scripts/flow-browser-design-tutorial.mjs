@@ -183,6 +183,7 @@ export async function designTutorialChecks(options) {
   try {
     await page.goto('/');
     await page.getByRole('tab', { name: 'Review', exact: true }).click();
+    await page.locator('#closure-review-today').click();
     const entry = page.locator('[data-closure-entry="' + id + '"]');
     const ctx = {
       ...options,
