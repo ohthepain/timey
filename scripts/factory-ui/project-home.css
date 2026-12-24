@@ -263,7 +263,7 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 }
 .home-messages {
   display: grid;
-  gap: 16px;
+  gap: 6px;
   max-height: 360px;
   overflow: auto;
   margin: 15px 0;
@@ -282,8 +282,8 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 }
 .home-messages [data-chat-body] {
   white-space: pre-wrap;
-  line-height: 1.65;
-  margin-top: 6px;
+  line-height: 21px;
+  margin-top: 0;
 }
 .home-run-status {
   color: var(--green);
@@ -574,4 +574,8 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 }
 .home-menu .home-operation {
   grid-template-rows: auto auto 1fr auto;
+}
+
+.home-messages [data-ai-controls] {
+  position: static;
 }

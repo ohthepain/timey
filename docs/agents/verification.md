@@ -364,13 +364,19 @@ its outstanding check when a passing replay matches the delivered commit and
 tree and covers the child's declared commands. Shared and partial checks keep
 the uncovered requirement visible. A verified repair artifact can include
 `subIssueProof` observations by child ID. Use `nextAction` to identify the
-behavior a partial observation leaves outstanding. A passing fixture run with a
+behavior a partial observation leaves outstanding.
+
+Close and Retro also use a focused Merge repair without a browser replay.
+Factory checks the repair commit and tree, verifies the retained repair
+index, result, child proof and command logs, and matches observations by
+child ID. The original Work verdict stays visible. Focused observations
+leave independent browser and live checks open. A passing fixture run with a
 dirty parent checkout stays in the repair history with that qualification.
 
 Close skips instructions to record browser evidence or test how Factory
 classifies replay requests. A direct request to run a browser check after
 merge or verify a historical replay still requires matching evidence, even
-when the request follows a classification assertion in the same sentence.
+when it comes before or after a classification assertion in the same sentence.
 
 The dependency queue browser check saves screenshots
 in `.issues/evidence/dependency-queue` when run alone. During focused replay it
@@ -694,8 +700,9 @@ guard preserves alternate-index semantics. These tests start no production work.
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
 with an injected executor, expires the page session, and opens the actions menu.
 The menu renews its session and shows both open rows and their Flow output links.
-The header counts only granted slots, and the menu shows the checkpoint reason
-for the action that released its slot. The check verifies the Boss batch name
+The check compares the header and the Boss Run queue while idle, active and full.
+Only the queue shows Run capacity, including unlimited capacity. The menu
+shows the checkpoint reason for the action that released its slot. The check verifies the Boss batch name
 fits on one line, elapsed time
 refreshes in place, the six icon buttons have accessible names, and keyboard
 focus is visible. The open menu removes completed work. The disposable fixture
@@ -1347,7 +1354,10 @@ candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
 A conflict repair stays visible when no focused replay was required. A browser
 replay provided as input to an automated receipt fixture is covered by the
-fixture command. A browser replay explicitly requested on the delivered
+fixture command. A focused Node browser regression uses the recorded command
+and its passing replay log on the delivered tree. Suites that produce browser
+archives also require their verified results and archive. A separate replay
+explicitly requested on the delivered
 candidate stays outstanding until matching evidence is retained.
 The receipt, Close, and Retro show the commit and tree each result actually
 tested. Close identifies the contribution merge, batch candidate, delivered
@@ -1547,10 +1557,23 @@ its literal whitespace.
 
 The pre-push hook checks each outgoing branch commit against its previous remote
 tip, including fast-forward updates. Fetch first if the tip is missing locally.
-For a new branch it compares with the merge base of the remote's local dev
-tracking ref, falling back to the root commit. A later PR may target a different
-base. The hook ignores tags and deletions. The verifier keeps full Fallow JSON
-in the evidence directory and prints a short failure summary.
+For a new branch, Factory Publish PR passes the selected remote's verified
+Destination commit to Git as `TIMEY_FACTORY_DESTINATION`. The hook compares
+the outgoing commit with its merge base with that commit. A pinned Destination
+takes precedence over the starting point. If the destination is unavailable or
+has no common ancestor, refresh Destination and retry Publish after restoring
+the missing history. Ordinary new branches still use the remote's local dev
+tracking ref and fall back to the root commit. The hook ignores tags and
+deletions. The verifier keeps full Fallow JSON in the evidence directory and
+prints a short failure summary.
+
+For an existing issue checkout with the original dev-only hook, restart Factory
+on the corrected revision and retry Publish PR through the usual confirmation
+flow. Factory recognizes that exact repository hook by its digest and selects
+the running version's hooks for that push only. This leaves the issue commit,
+working tree, Git settings and custom hooks intact. Check the base printed in
+the publication log. A changed candidate still needs its normal verification
+and approvals.
 
 Before a commit, the pre-commit hook formats staged issue reports and checks
 formatting on other staged files. It updates a working copy of a report only
@@ -1775,6 +1798,11 @@ whether the tests assert the intended policy. Queue-wide freshness is not a defa
 for an issue-local decision.
 
 ## Persistent issue chat checks
+
+Run `node --test scripts/flow-decisions-browser.check.mjs` to compare a workspace
+tab with an editor button and check all three dashboard placements. The browser
+checks that refinements stay with the chosen option and that only Reply and
+continue records the answer.
 
 Run `pnpm run test:chat` for shared issue history, stable event identities,
 source attribution, native identity reuse, FIFO queue persistence, selected skills,
@@ -2668,3 +2696,46 @@ Receipt or attachment gaps retain
 the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.
+
+### Read-only auth investigations
+
+For inspected snapshots with the Timey auth fixture, Investigate can call
+`factory_auth_runtime` with `{}`. Factory accepts no command, environment,
+path or revision from the model. It checks the commit against the running
+Factory checkout's Git history before executing project code. A revision
+outside that history returns an unverified result. The model stays read-only.
+
+[The runner](../../scripts/factory-ui/investigation-runtime.mjs) checks the
+detached clone's commit and tree, installs the frozen workspace without package
+scripts, checks the nested auth dependency and launches Chrome through the
+locked Playwright installation. The fixture uses loopback PostgreSQL, mail
+capture and a local application. The tool returns once per attempt and shares
+the result across repeated calls. Factory retains the observations with
+the other investigation reads. Raw fixture files stay in disposable storage.
+
+Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
+The linking probe substitutes Google responses at the provider boundary.
+The session probe ages database sessions and persistent cookies, compares
+`/api/session` with `/api/auth/get-session`, and replays the pre-action cookies
+against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
+`-1` means session-only. A missing cookie or row has a null expiry.
+Older fixtures without these probes can verify the browser flow alone.
+
+### Historical Fallow investigations
+
+Call `factory_fallow_runtime` with `candidate` and `base` commit IDs from
+the saved investigation text. To use a verified linked report as the source,
+include its `reportId`. Supply `candidateTree`, `baseTree` and `fileCount` when
+recorded. Both commits must resolve uniquely in the running Factory history
+and the base must be an ancestor of the candidate. Missing evidence leaves
+the comparison unverified. The worker stays read-only.
+
+Each call creates a fresh detached clone, verifies both revisions, installs
+the candidate's frozen workspace without package scripts and uses its Fallow
+binary for both audits. For the baseline inventory, Factory stages the verified
+baseline tree against the candidate in a separate disposable worktree and
+runs `--gate all`. This avoids an empty merge-base diff. Only the forward comparison determines the strict decision.
+A completed replay can still fail the gate. Factory retains the reports,
+configuration, source paths and decisions with the investigation reads.
+Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
+to replay the 61-file case and the disposable control.

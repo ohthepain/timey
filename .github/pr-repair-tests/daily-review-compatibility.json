@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Daily tutorial replay and historical closure grouping",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Merge runs focused compatibility checks on the combined candidate before pushing it|Older review records match the original master through closure history)$",
+    "scripts/flow-executor.check.mjs",
+    "scripts/flow-grouping.check.mjs"
+  ],
+  "expectedTests": [
+    "Merge runs focused compatibility checks on the combined candidate before pushing it",
+    "Older review records match the original master through closure history"
+  ],
+  "source": {
+    "runId": "51615372505",
+    "jobId": "159538142412",
+    "checkout": "90a2632edaf4b379ba92333e894959d32d53beae",
+    "tree": "b7a31f45582afd929e14fc341b1415ec9e9fa380"
+  }
+}

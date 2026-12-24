@@ -51,12 +51,13 @@ async function reconcileSubmission(request: Request, key: string) {
   return next;
 }
 
-function useChatDraft(request: Request, conversation: string) {
+function useChatDraft(request: Request, conversation: string, expand: () => void = () => {}) {
   const key = 'timey.projectChat.draft.' + conversation;
   const [view, setView] = useState<ChatView | null>(null);
   const [text, setText] = useState(() => localStorage.getItem(key) || '');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<'send' | 'switch' | null>(null);
+  const busy = operation !== null;
   const dirty = useRef(localStorage.getItem(key) !== null);
   const sequence = useRef(Promise.resolve());
   const generation = useRef(0);
@@ -103,7 +104,8 @@ function useChatDraft(request: Request, conversation: string) {
   async function send(value: string, screen: ScreenComposer, ids: string[], page: string) {
     const draft = resolvedView(view).draft;
     if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
-    setBusy(true);
+    expand();
+    setOperation('send');
     generation.current++;
     try {
       const captures = screen.attachments();
@@ -124,6 +126,7 @@ function useChatDraft(request: Request, conversation: string) {
       };
       localStorage.setItem(pending, JSON.stringify(payload));
       const next = await request('send', payload);
+      generation.current++;
       localStorage.removeItem(pending);
       setView(next);
       screen.clear();
@@ -134,11 +137,11 @@ function useChatDraft(request: Request, conversation: string) {
     } catch (reason) {
       setError(String(reason));
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   }
   async function switchConversation(id?: string) {
-    setBusy(true);
+    setOperation('switch');
     try {
       await sequence.current;
       if (dirty.current) throw new Error('Save your draft before switching.');
@@ -147,10 +150,10 @@ function useChatDraft(request: Request, conversation: string) {
     } catch (reason) {
       setError(String(reason));
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   }
-  return { view, setView, text, setError, busy, error, save, send, switchConversation };
+  return { view, setView, text, setError, busy, sending: operation === 'send', error, save, send, switchConversation };
 }
 const paths = {
   mic: 'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
@@ -174,9 +177,10 @@ function Icon({ name }: { name: keyof typeof paths }) {
     </svg>
   );
 }
-function Transcript({ view }: { view: ChatView }) {
+type ReadingPosition = { position: { current: number | null } };
+function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
   const list = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  const following = useRef(position.current === null);
   const [unread, setUnread] = useState(false);
   const entries = [...view.messages, ...view.queue];
   const { id, text } = entries.at(-1) ?? { id: '', text: '' };
@@ -184,8 +188,12 @@ function Transcript({ view }: { view: ChatView }) {
     const el = list.current!;
     el.scrollTop = el.scrollHeight;
     following.current = true;
+    position.current = null;
     setUnread(false);
   }
+  useLayoutEffect(() => {
+    if (position.current !== null) list.current!.scrollTop = position.current;
+  }, []);
   useLayoutEffect(() => {
     if (following.current) latest();
     else setUnread(true);
@@ -207,12 +215,20 @@ function Transcript({ view }: { view: ChatView }) {
         onScroll={(event) => {
           const el = event.currentTarget;
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+          position.current = following.current ? null : el.scrollTop;
           if (following.current) setUnread(false);
         }}
       >
-        {entries.map(({ id, role, text }) => (
+        {entries.map(({ id, role, text, createdAt }) => (
           <p key={id} data-role={role}>
-            <strong data-role={role}>{role === 'user' ? 'You' : 'Factory'}</strong>
+            <strong data-role={role}>
+              {role === 'user' ? 'You' : 'Factory'}
+              {createdAt && (
+                <time dateTime={createdAt}>
+                  {new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </time>
+              )}
+            </strong>
             {text}
           </p>
         ))}
@@ -235,11 +251,12 @@ function pageName(page: string) {
   return route.charAt(0).toUpperCase() + route.slice(1).replaceAll('-', ' ');
 }
 function History({
+  position,
   view,
   conversation,
   busy,
   switchConversation,
-}: {
+}: ReadingPosition & {
   view: ChatView;
   conversation: string;
   busy: boolean;
@@ -280,7 +297,7 @@ function History({
             </button>
           ))}
       </div>
-      <Transcript view={view} />
+      <Transcript view={view} position={position} />
     </>
   );
 }
@@ -328,15 +345,31 @@ function SkillStatus({ view }: { view: ChatView | null }) {
   if (!view || view.designSkills) return null;
   return <small role="status">Design skills unavailable. Update or restart Factory and reconnect.</small>;
 }
+function ResponseStatus({ view, sending }: { view: ChatView; sending: boolean }) {
+  const response = sending ? 'Thinking…' : (view.response ?? view.status);
+  return (
+    <small className="chat-response" role="status" title={response}>
+      {response === 'Thinking…' ? (
+        <>
+          Thinking<span>…</span>
+        </>
+      ) : (
+        response
+      )}
+    </small>
+  );
+}
 function Composer({
   request,
   conversation,
   expanded,
+  expand,
   collapsed = false,
   screen,
   shortcut,
   page,
 }: {
+  expand?: () => void;
   collapsed?: boolean;
   screen: ScreenComposer;
   shortcut: string;
@@ -351,11 +384,12 @@ function Composer({
     text,
     setError,
     busy,
+    sending,
     error,
     save,
     send,
     switchConversation,
-  } = useChatDraft(request, conversation);
+  } = useChatDraft(request, conversation, expand);
   const view = resolvedView(current);
   const selectionKey = 'timey.design.review.' + conversation;
   const [ids, setIds] = useState<string[]>(() => JSON.parse(localStorage.getItem(selectionKey) ?? '[]'));
@@ -372,22 +406,28 @@ function Composer({
     else save(value);
   });
   const notifications = useReadyNotifications(current, conversation);
+  const position = useRef<number | null>(null);
+  const indicator = <ResponseStatus view={view} sending={sending} />;
   if (collapsed)
     return (
       <>
         {notifications}
         <div hidden>{screen.controls}</div>
         <Microphone mic={mic} />
-        <span role="status" title={view.status} aria-label={view.status}>
-          ●
-        </span>
+        {indicator}
       </>
     );
   return (
     <section className="chat-composer">
       {notifications}
       {expanded && (
-        <History view={view} conversation={conversation} busy={busy} switchConversation={switchConversation} />
+        <History
+          position={position}
+          view={view}
+          conversation={conversation}
+          busy={busy}
+          switchConversation={switchConversation}
+        />
       )}
       <div className="chat-context">
         <DesignPanel
@@ -417,48 +457,50 @@ function Composer({
         </p>
       </div>
       <SkillStatus view={current} />
-      <ChatSuggestions
-        skills={view.designSkills}
-        prototype={Boolean(ids.length)}
-        target={suggestionTarget(screen, ids)}
-        selected={screen.selected}
-        attachments={view.draft.attachments}
-        disabled={sendDisabled}
-        text={text}
-        submit={submit}
-      />
-      <div className="chat-input">
-        <textarea
-          aria-label="Project Chat message"
-          placeholder="Describe a change…"
-          disabled={busy}
-          value={text}
-          onChange={(event) => save(event.target.value)}
+      <div className="chat-entry">
+        <ChatSuggestions
+          skills={view.designSkills}
+          prototype={Boolean(ids.length)}
+          target={suggestionTarget(screen, ids)}
+          selected={screen.selected}
+          attachments={view.draft.attachments}
+          disabled={sendDisabled}
+          text={text}
+          submit={submit}
         />
-        <div className="chat-tools">
-          {screen.aware && (
+        <div className="chat-input">
+          <textarea
+            aria-label="Project Chat message"
+            placeholder="Describe a change…"
+            disabled={busy}
+            value={text}
+            onChange={(event) => save(event.target.value)}
+          />
+          <div className="chat-tools">
+            {screen.aware && (
+              <button
+                aria-label="Select components"
+                title="Select components (Alt+S)"
+                disabled={busy}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={screen.open}
+              >
+                ⌖ Select
+              </button>
+            )}
+            <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
+            <Microphone mic={mic} />
+            {indicator}
             <button
-              aria-label="Select components"
-              title="Select components (Alt+S)"
-              disabled={busy}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={screen.open}
+              aria-label="Send"
+              title="Send"
+              className="chat-send"
+              disabled={sendDisabled}
+              onClick={() => void submit(text)}
             >
-              ⌖ Select
+              <Icon name="send" />
             </button>
-          )}
-          <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
-          <Microphone mic={mic} />
-          <small>{view.status}</small>
-          <button
-            aria-label="Send"
-            title="Send"
-            className="chat-send"
-            disabled={sendDisabled}
-            onClick={() => void submit(text)}
-          >
-            <Icon name="send" />
-          </button>
+          </div>
         </div>
       </div>
     </section>
@@ -672,7 +714,7 @@ export function ConnectedChat({
         }}
         popOut={popOut}
       >
-        {(expanded, collapsed) => (
+        {(expanded, collapsed, expand) => (
           <Composer
             page={page}
             screen={screen}
@@ -681,6 +723,7 @@ export function ConnectedChat({
             request={request}
             conversation={conversation}
             collapsed={collapsed}
+            expand={expand}
             expanded={expanded}
           />
         )}

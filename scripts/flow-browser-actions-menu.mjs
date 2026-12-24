@@ -1,4 +1,5 @@
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { cleanProjectAssetUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
@@ -11,6 +12,40 @@ function actionCardsWithoutDeletionHistory(dialog) {
   return dialog.locator('.server-action-card').filter({
     hasNot: dialog.page().getByText(/^(completed|failed) · project-issue-deletion$/),
   });
+}
+
+async function checkCapacity(page, capacity, limit, expected, actions) {
+  await capacity.configure(limit);
+  await page.goto('/?projectTab=boss');
+  const queue = page.locator('#boss-run-queue').getByText(expected, { exact: true });
+  await queue.waitFor({ timeout: 5000 });
+  const header = page.locator('.factory-header');
+  const count = header.getByRole('button', { name: actions + ' open actions', exact: true });
+  await count.waitFor();
+  const toggle = header.locator('[data-server-toggle]');
+  await toggle.waitFor();
+  const row = await header.locator('.project-actions-row').innerText();
+  assert.doesNotMatch(await header.innerText(), /Run slots? in use|No limit/i);
+  const box = await count.boundingBox();
+  const gap = (await toggle.boundingBox()).x - box.x - box.width;
+  assert.equal(gap, 8, 'Only the normal button spacing remains');
+  return { row, gap, queue: await queue.innerText() };
+}
+
+async function captureActions(page, control, dialog) {
+  return captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Select the open actions count beside the Factory playback button.',
+      expected: 'The Action list opens. Run capacity stays in the Boss Run queue.',
+      async act() {
+        await control.click();
+        await dialog.waitFor();
+        await dialog.getByText('Waiting for the Boss Merge slot.').waitFor();
+      },
+    },
+  ]);
 }
 
 export async function actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output }) {
@@ -44,7 +79,10 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     close() {},
   };
   try {
-    await capacity.configure(3);
+    const readings = [
+      await checkCapacity(page, capacity, null, '0 running · No limit', 0),
+      await checkCapacity(page, capacity, 3, '0 of 3 Run slots granted', 0),
+    ];
     for (const [index, id] of ids.entries()) {
       await importBrowserIssue(
         project,
@@ -73,20 +111,22 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
       (state) => state === 'waiting',
       'Merge releases its Run slot while waiting'
     );
+    readings.push(
+      await checkCapacity(page, capacity, null, '1 running · No limit', 2),
+      await checkCapacity(page, capacity, 1, '1 of 1 Run slots granted', 2),
+      await checkCapacity(page, capacity, 3, '1 of 3 Run slots granted', 2)
+    );
     await page.route(actionList, enablePause);
     await page.goto('/');
-    const granted = page.getByText('1 of 3 Run slots in use', { exact: true });
-    await granted.waitFor({ timeout: 5000 });
     const actions = page.getByRole('button', { name: '2 open actions', exact: true });
     await actions.waitFor();
     await page.context().clearCookies({ name: /^timey_factory_/ });
     const expired = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/api/server-actions' && response.status() === 400
     );
-    await actions.click();
-    assert.match((await (await expired).json()).error, /session expired/);
     const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
-    await dialog.waitFor();
+    const tutorial = await captureActions(page, actions, dialog);
+    assert.match((await (await expired).json()).error, /session expired/);
     await screenshot('actions-menu-open');
     await poll(
       () => actionCardsWithoutDeletionHistory(dialog).count(),
@@ -99,7 +139,7 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     const waiting = dialog.getByText(waitingReason, { exact: true });
     await waiting.waitFor();
     const capacityEvidence = {
-      granted: await granted.innerText(),
+      readings,
       actions: await actions.innerText(),
       waiting: await waiting.innerText(),
     };
@@ -122,7 +162,18 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     const navigation = await followActionLinks(page, dialog, other);
     writeFileSync(
       join(output, 'actions-menu-proof.json'),
-      JSON.stringify({ example, other, layout, navigation, capacity: capacityEvidence }, null, 2)
+      JSON.stringify(
+        {
+          example,
+          other,
+          layout,
+          navigation,
+          capacity: capacityEvidence,
+          walkthroughs: [{ ...tutorial, command: ['node', 'scripts/flow-browser.mjs', '--actions-menu'] }],
+        },
+        null,
+        2
+      )
     );
   } finally {
     await page.unroute(actionList, enablePause);

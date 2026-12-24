@@ -1,7 +1,7 @@
 import {
   browserReplayBelongs,
   deliveryBrowserReplay,
-  isFocusedBrowserReplay,
+  requiresFocusedBrowserArchive,
   proofJson,
   readProofAttachment,
   receiptBrowserSources,
@@ -17,7 +17,7 @@ import { redactValue } from './activity.mjs';
 import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
-import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
+import { browserCommand, flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 
 function readEvidence(root, file) {
@@ -87,11 +87,15 @@ export function previousRepairRevisions(root, attempts) {
     .flatMap((attempt) => attemptRepairRevisions(root, attempt));
 }
 
-function attemptRepairRevisions(root, attempt) {
+function repairHistory(root, attempt) {
   const file = repairIndexes([attempt]).at(-1);
   const history = readEvidence(root, file);
-  if (!history || history.attemptId !== attempt.id) return [];
-  return history.attempts.flatMap((repair) =>
+  return { file, rounds: history && history.attemptId === attempt.id ? history.attempts : [] };
+}
+
+function attemptRepairRevisions(root, attempt) {
+  const { file, rounds } = repairHistory(root, attempt);
+  return rounds.flatMap((repair) =>
     repairRevision(attempt.id, repair, file).map((revision) => ({
       ...revision,
       browserFixture: repairRoundBrowserFixture(root, attempt.id, repair),
@@ -226,6 +230,43 @@ function parseRepairChildren(rows) {
   const parsed = repairChildRows.safeParse(rows);
   if (parsed.success && new Set(parsed.data.map(({ id }) => id)).size === parsed.data.length) return parsed.data;
   return [];
+}
+
+export function focusedRepairChildren(root, { blocks, retiredBlocks = [] }, { head, tree }) {
+  const attempts = mergeAttempts({ blocks: [...retiredBlocks, ...blocks] });
+  for (const attempt of attempts.reverse()) {
+    if (attempt.invalidatedAt) continue;
+    const { rounds } = repairHistory(root, attempt);
+    const match = rounds.findLast(({ repairedRevision }) => receiptMatches(repairedRevision, head, tree));
+    if (match) return focusedRoundChildren(root, attempt.id, match, head, tree);
+  }
+  return new Map();
+}
+
+function committedRepairEvidence(root, result, head, tree) {
+  const { candidate, repairedRevision, status, evidence = [] } = readEvidence(root, result) ?? {};
+  const matches = [
+    status === 'committed',
+    candidate === head,
+    receiptMatches(repairedRevision, head, tree),
+    Array.isArray(evidence),
+  ];
+  if (matches.every(Boolean)) return evidence;
+  return [];
+}
+
+function focusedRoundChildren(root, attemptId, { round, result }, head, tree) {
+  const evidence = committedRepairEvidence(root, result, head, tree);
+  const file = evidence.find(({ path = '' }) => basename(path).startsWith('artifact-subIssueProof-'));
+  const logs = evidence.filter(({ label }) => label === 'Repair command log');
+  if (!logs.length || !logs.every((log) => retainedProofFile(root, log))) return new Map();
+  const source = { sourceCommit: head, sourceTree: tree, attemptId, round, file, logs };
+  return new Map(parseRepairChildren(readEvidence(root, file)).map(({ id, ...row }) => [id, { ...row, ...source }]));
+}
+
+export function needsChildBrowserProof({ requestedProof }, verdict, observation) {
+  const commands = workFocusedCommands([verdict, observation]);
+  return commands.some(browserCommand) || legacyBrowserProofRequirements({ requested: requestedProof }).length > 0;
 }
 
 export function receiptFeatureProof(
@@ -399,7 +440,7 @@ function bossFocusedCheck(root, command, replays, work, policy) {
 }
 
 function passingFocusedWork(command, work) {
-  if ([flowBrowserCommand(command), isFocusedBrowserReplay({ command })].some(Boolean)) return;
+  if (browserCommand(command)) return;
   return passingCommandWork(command, work);
 }
 
@@ -417,7 +458,7 @@ function legacyBossCoverage(command, observed) {
 function bossReplayStatus(root, candidate, replay, command, policy) {
   if (!retainedProofFile(root, replay.log)) return 'missing';
   if (flowBrowserCommand(command)) return bossBrowserStatus(root, candidate, replay, command, policy);
-  if (isFocusedBrowserReplay(replay)) return focusedProofStatus(root, replay);
+  if (requiresFocusedBrowserArchive(replay)) return focusedProofStatus(root, replay);
   return bossCommandStatus(replay);
 }
 
@@ -592,8 +633,8 @@ function focusedCheck(root, candidate, replays, repair, command, work) {
 
 function existingCommandProof(check, work) {
   const { replay = check } = check;
-  if (check.status !== 'missing' || isFocusedBrowserReplay(replay)) return check;
-  return passingCommandWork(check.command, work) ?? check;
+  if (check.status !== 'missing' || replay.focusedBrowser) return check;
+  return passingFocusedWork(check.command, work) ?? check;
 }
 
 function passingCommandWork(command, work) {
@@ -666,7 +707,7 @@ function replayStatus(root, candidate, replay, command) {
 }
 
 function focusedReplayStatus(root, replay) {
-  return isFocusedBrowserReplay(replay) ? focusedProofStatus(root, replay) : commandExitStatus(replay);
+  return requiresFocusedBrowserArchive(replay) ? focusedProofStatus(root, replay) : commandExitStatus(replay);
 }
 
 function focusedProofStatus(root, replay) {

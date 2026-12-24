@@ -256,11 +256,62 @@ function requestsAnswer({ role, status, text = '', needsInput } = {}) {
   );
 }
 
-function pendingInput({ approvals = [], messages }) {
+function endsQuestion(message = {}) {
+  return (
+    message.role === 'user' ||
+    (message.role === 'assistant' && message.status === 'completed' && message.needsInput === false)
+  );
+}
+
+function inputBlock(message) {
+  if (typeof message.inputBlock === 'string') return message.inputBlock.toLowerCase();
+  const text = discussionPreview(message.text);
+  if (/\bapprove (?:this |the )?issue\b/i.test(text)) return 'issue-approval';
+  return /\b(?:resume|retry|restart|rerun|approve)\s+(?:the )?[`*_]*(merge|work|request|verify|publish|plan|review)\b/i
+    .exec(text)?.[1]
+    .toLowerCase();
+}
+
+function pendingInputs({ approvals = [], messages }) {
   const [request] = approvals;
-  if (request) return { id: request.requestId ?? request.id };
-  const last = messages.findLast((message) => message.role === 'user' || requestsAnswer(message));
-  if (requestsAnswer(last)) return { id: last.id, at: last.createdAt };
+  if (request) return [{ id: request.requestId ?? request.id }];
+  const lastAnswer = messages.findLastIndex(endsQuestion);
+  return messages
+    .filter(
+      (message, index) => requestsAnswer(message) && (index > lastAnswer || inputBlock(message) === 'issue-approval')
+    )
+    .reverse()
+    .map((message) => ({ id: message.id, at: message.createdAt, block: inputBlock(message) }));
+}
+
+function resolvedAfter(attempt, at) {
+  const completed = attempt.status === 'completed' && attempt.endedAt;
+  const dates = [attempt.decisionAnswer?.answeredAt, attempt.invalidatedAt, completed];
+  return dates.some((date) => date && (!at || Date.parse(date) >= Date.parse(at)));
+}
+
+function workflowPending(flows, owner, { block, at }) {
+  const issue = flows.issues(owner)[0];
+  if (!issue || issue.closed) return false;
+  if (block === 'issue-approval') return issue.state === 'needs-approval';
+  return blockPending(flows.read(issue), block, at);
+}
+
+function blockPending(flow, block, at) {
+  const exact = flow.blocks.find((item) => item.id.toLowerCase() === block);
+  const matches = exact ? [exact] : flow.blocks.filter((item) => item.kind === block);
+  if (matches.length !== 1) return true;
+  return !matches[0].attempts.some((attempt) => resolvedAfter(attempt, at));
+}
+
+function currentChat({ inputs, ...chat }, flows) {
+  const linked = chat.owner && flows?.issues;
+  const pending = inputs.find((input) => !(linked && input.block) || workflowPending(flows, chat.owner, input));
+  if (pending) {
+    const { block, ...input } = pending;
+    chat.input = input;
+  }
+  return chat;
 }
 
 function recentChat(session) {
@@ -271,7 +322,7 @@ function recentChat(session) {
     id,
     updatedAt,
     kind,
-    input: pendingInput(session),
+    inputs: pendingInputs(session),
     owner: ownership.issueId,
     title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
   };
@@ -324,7 +375,7 @@ async function collectChatIndex(discuss, index) {
 
 async function inboxChats(discuss, index) {
   await refreshBossInput(discuss.service.projectStores?.coordination, index);
-  const chats = recentConversations(index.summaries);
+  const chats = recentConversations(index.summaries, discuss.options.flows?.());
   addDecisionChats(chats, discuss.options);
   if (index.bossInput) chats.push({ kind: 'boss', input: index.bossInput });
   return chats.sort((a, b) => Number(Boolean(b.input)) - Number(Boolean(a.input)));
@@ -342,7 +393,7 @@ function attachDecision(chats, entry) {
   else chats.push({ ...entry, kind: 'issue', id: 'issue-' + entry.owner });
 }
 
-function recentConversations(summaries) {
+function recentConversations(summaries, flows) {
   const recent = [...summaries.values()].filter(({ chat }) => chat).sort(chatSummaryOrder);
   const replies = new Map(
     recent
@@ -351,7 +402,8 @@ function recentConversations(summaries) {
       .map(({ chat, lastReply }) => [chat.owner, lastReply])
   );
   return recent
-    .map(({ chat }) => {
+    .map(({ chat: summary }) => {
+      const chat = currentChat(summary, flows);
       if (chat.kind === 'fixer' && replies.get(chat.owner) > chat.input?.at) return { ...chat, input: undefined };
       return { ...chat };
     })
@@ -374,11 +426,15 @@ async function refreshBossInput(store, index) {
   }
 }
 
+function answersThread(type, message) {
+  return type === 'status-request' || endsQuestion(message);
+}
+
 async function bossInput(store) {
   const answered = new Set();
   for (const { type, scope, message } of (await bossMessages(store)).reverse()) {
     const thread = bossThread(scope);
-    if (type === 'status-request') answered.add(thread);
+    if (answersThread(type, message)) answered.add(thread);
     if (unanswered(answered, thread, message)) return { id: message.id };
   }
 }
@@ -407,6 +463,7 @@ function publicEvent(event) {
 }
 
 function exposeAssistant(message) {
+  message.needsInput ??= requestsAnswer(message);
   message.identity ??= assistantIdentity(message.settings);
   message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
@@ -473,6 +530,7 @@ function setCompletedPreview(response, { item }) {
 
 function retainRecommendations(session, response, result) {
   response.needsInput = result.needsInput;
+  response.inputBlock = result.inputBlock;
   response.recommendations = result.recommendations ?? [];
   if (session.noteContext && result.grillingComplete === true) session.noteContext.grilled = true;
 }

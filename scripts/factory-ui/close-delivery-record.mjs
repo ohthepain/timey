@@ -119,6 +119,12 @@ function referenceDigests(value) {
   return fields.length === 1 ? { [fields[0]]: sha256 } : {};
 }
 
+function attachmentFields(value, key) {
+  const fields = Object.entries(value);
+  const sourceInventory = key === 'css_analytics' || [value.baseline, value.comparison].some((report) => report?.audit);
+  return sourceInventory ? fields.filter(([field]) => field !== 'files') : fields;
+}
+
 function readJson(body, path) {
   if (extname(path) !== '.json') return;
   try {
@@ -300,7 +306,7 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
     if (typeof value !== 'object') return;
     const child = childContext(value, context, key);
     const digests = referenceDigests(value);
-    for (const [field, item] of Object.entries(value)) visit(item, child, field, digests[field]);
+    for (const [field, item] of attachmentFields(value, key)) visit(item, child, field, digests[field]);
   }
   visit({ ...record, proofRevisions: undefined }, { expected: base, parent, output, workProof });
   const unique = new Map(attachments.map((entry) => [archivedAttachmentKey(entry), entry]));

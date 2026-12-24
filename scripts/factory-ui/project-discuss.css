@@ -261,16 +261,15 @@
 }
 .discuss-message {
   position: relative;
-  max-width: 82%;
-  padding: 20px 0;
-  border-bottom: none;
-  margin: 10px 0;
+  width: fit-content;
+  max-width: 88%;
+  padding: 10px;
+  margin: 6px 0;
 }
 .discuss-message.user {
   background: light-dark(#f1f1f1, #232525);
   border-radius: 9px;
-  padding: 18px;
-  margin: 12px 0 12px auto;
+  margin-left: auto;
 }
 .discuss-message.assistant {
   margin-right: auto;
@@ -278,18 +277,19 @@
 .discuss-message-heading {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 8px;
+  height: 20px;
+  line-height: 20px;
   font-size: 12px;
 }
 .discuss-message-body {
   font-size: 14px;
-  line-height: 1.75;
+  line-height: 21px;
   overflow-wrap: anywhere;
 }
 .discuss-message-body p,
 .discuss-message-body ul {
-  margin: 10px 0;
+  margin-block: 4px;
 }
 .discuss-message-body a,
 .discuss-attachment a {
@@ -318,9 +318,9 @@
 }
 .discuss-message-actions {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   flex: none;
-  flex-wrap: wrap;
+  align-items: center;
   max-width: 100%;
   margin: 0;
   opacity: 0;
@@ -335,9 +335,9 @@
 .discuss-icon-button {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
   color: light-dark(#3b3b3b, #bbb);
   background: light-dark(#e1e3e3, #303333);
   border: 1px solid light-dark(#c2c5c5, #4b4f4f);
@@ -569,12 +569,6 @@
     flex: 1 1 125px;
     min-width: 0;
   }
-  .discuss-message-heading {
-    gap: 8px;
-  }
-  .discuss-message {
-    max-width: 94%;
-  }
 }
 
 .discuss-chat {
@@ -604,6 +598,15 @@
   flex-wrap: wrap;
   gap: 6px;
   padding-bottom: 6px;
+}
+[data-discuss-catch-up-pair] {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: inherit;
+}
+[data-discuss-recommendations] button {
+  overflow-wrap: anywhere;
 }
 
 .project-discuss-main {
@@ -819,26 +822,6 @@
 :where(#boss-messages).discuss-messages {
   overflow: visible;
 }
-[data-compact-chat] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
-}
-[data-compact-chat] .discuss-message-heading {
-  grid-area: 1 / 2;
-  margin: 0;
-  padding-block-start: 3px;
-}
-[data-compact-chat] .discuss-message-body {
-  grid-area: 1 / 1;
-}
-[data-compact-chat] p:first-child {
-  margin-block-start: 0;
-}
-[data-compact-chat] p:last-child {
-  margin-block-end: 0;
-}
 :where(#boss-settings) form {
   margin-block: 12px;
   display: grid;
@@ -854,7 +837,6 @@
 .discuss-message.assistant[data-speaker] {
   --speech-bubble: light-dark(#edefef, #252828);
   background: var(--speech-bubble);
-  padding: 12px 16px;
   border: 0;
   border-radius: 10px;
 }
@@ -887,16 +869,42 @@
   left: auto;
 }
 
+@media (hover: none) {
+  .discuss-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.discuss-message-actions .small-button {
+  padding: 2px 6px;
+}
 .discuss-message-heading {
-  align-items: flex-start;
+  align-items: center;
+}
+.discuss-message-body ol {
+  margin-block: 4px;
+}
+.discuss-message-body > :first-child,
+[data-chat-body] p:first-child {
+  margin-block-start: 0;
+}
+.discuss-message-body > :last-child {
+  margin-block-end: 0;
 }
 [data-chat-sender] {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 4px 8px;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+}
+[data-chat-sender] strong,
+[data-chat-sender] .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-chat-sender] > .muted {
+  flex-shrink: 8;
 }
 .user [data-chat-sender] {
   justify-content: flex-end;
@@ -925,8 +933,12 @@
   flex: 1;
   border-top: 1px solid var(--line);
 }
-[data-chat-history] {
+[data-chat-history].timeline {
+  gap: 6px;
   padding-inline: 38px;
+}
+[data-chat-history] .discuss-message {
+  margin-block: 0;
 }
 
 [data-chat-message-menu] {

@@ -657,7 +657,6 @@
           >
             0 open actions
           </button>
-          <small class="muted" id="project-run-capacity" hidden></small>
           <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
             Factory
           </button>
@@ -694,6 +693,7 @@
     <div id="auto-restart-banner" class="auto-restart-banner" hidden>
       <p data-auto-restart-message role="status"></p>
       <button class="small-button" type="button" data-auto-restart-retry hidden>Retry restart</button>
+      <button class="small-button" type="button" data-approve-push hidden>Approve push</button>
       <small data-auto-restart-error role="alert"></small>
       <ul
         class="auto-restart-deliveries"
@@ -2556,6 +2556,17 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal" id="restart-server-dialog" aria-labelledby="restart-server-title">
+      <div class="modal-heading"><h2 id="restart-server-title">Restart server</h2></div>
+      <p>Factory pauses new work and waits for active work to finish.</p>
+      <p>
+        <label><input type="checkbox" name="pull" checked /> Pull latest changes</label>
+      </p>
+      <form method="dialog" class="modal-footer">
+        <button type="button" data-restart-cancel>Cancel</button>
+        <button type="submit" class="primary">Restart</button>
+      </form>
+    </dialog>
     <dialog class="modal" id="developer-login" aria-labelledby="developer-login-title">
       <form method="dialog">
         <div class="modal-heading"><h2 id="developer-login-title">Factory developer login</h2></div>

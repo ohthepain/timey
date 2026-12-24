@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { issueDependencyWait } from './flow-issue-dependencies.mjs';
-import { isWorkBlock } from './flow-store.mjs';
+import { requiresIssueDependencies } from './flow-store.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { assertStoreState } from './stores/coordination.mjs';
 import { redactValue } from './activity.mjs';
@@ -253,7 +253,7 @@ export class FlowRunCapacity {
 
 function checksDependencies(ticket, flow) {
   const block = flow.blocks.find(({ id }) => id === ticket.blockId);
-  return ticket.kind === 'route' || (block && isWorkBlock(block));
+  return ticket.kind === 'route' || (block && requiresIssueDependencies(block));
 }
 
 function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }, runner) {

@@ -99,7 +99,7 @@ function showPreview(host, key) {
   preview.setAttribute('sandbox', '');
   preview.title = model.question;
   const layout = comparisonLayout(document, model);
-  preview.srcdoc = `<!doctype html><link rel="stylesheet" href="/flow.css"><link rel="stylesheet" href="/project-home.css"><main class="project-home" style="zoom:.4;min-width:1024px">${layout.outerHTML}</main>`;
+  preview.srcdoc = `<!doctype html><link rel="stylesheet" href="/flow.css"><link rel="stylesheet" href="/project-discuss.css"><link rel="stylesheet" href="/project-home.css"><main class="project-home" style="zoom:.4;min-width:1024px">${layout.outerHTML}</main>`;
   host.append(link, preview);
 }
 
@@ -140,37 +140,50 @@ function updatePreview(form, event) {
   form.oncomparison(model, model.selection !== JSON.parse(event.oldValue)?.selection);
 }
 
+function editorOption(question, option) {
+  return /\beditor\b/i.test(option) || (/\beditor\b/i.test(question) && /\bbutton\b/i.test(option));
+}
+
+function previewLocation(model, option) {
+  if (/\btab\b/i.test(option)) return 'navigation';
+  if (editorOption(model.question, option)) return 'editor';
+  if (/\bdashboard\b/i.test([model.question, ...model.options].join(' '))) return 'dashboard';
+  return 'standalone';
+}
+
 function design(model) {
   const option = model.options[model.index];
   const changes = model.notes[model.index] ?? [];
-  const spec = { name: model.subject || option, option, card: true, box: false };
+  const spec = { name: model.subject || option, option, location: previewLocation(model, option) };
   for (const instruction of [option, ...changes]) refine(spec, instruction);
   return spec;
 }
 
 function refine(spec, instruction) {
   const rename = instruction.match(/(?:rename|call|label|title)(?: it)?(?: to)?\s+["“]?(.+?)["”]?$/i);
-  if (rename) spec.name = rename[1];
+  if (rename) {
+    spec.name = rename[1];
+    return;
+  }
+  refineSize(spec, instruction);
+  if (spec.location !== 'navigation') refineControl(spec, instruction);
+  if (spec.location === 'dashboard') refinePlacement(spec, instruction);
+}
+function refineSize(spec, instruction) {
   if (/compact|smaller/i.test(instruction)) spec.compact = true;
   if (/roomy|larger|spacious/i.test(instruction)) spec.compact = false;
-  refineControl(spec, instruction);
-  refinePlacement(spec, instruction);
 }
+
 function refineControl(spec, instruction) {
-  if (/link/i.test(instruction)) spec.control = 'link';
-  if (/button/i.test(instruction)) spec.control = 'button';
-  if (/toggle|switch/i.test(instruction)) spec.control = 'toggle';
+  const target = instruction.split(/\b(?:to|into)\b/i).at(-1);
+  const control = target.match(/\b(link|button|toggle|switch)\b/i)?.[0].toLowerCase();
+  if (control) spec.control = control === 'switch' ? 'toggle' : control;
 }
 
 function refinePlacement(spec, instruction) {
-  if (/\bboth\b/i.test(instruction)) spec.card = spec.box = true;
-  else if (/box|below|bottom/i.test(instruction)) {
-    spec.card = false;
-    spec.box = true;
-  } else if (/card|alongside/i.test(instruction)) {
-    spec.card = true;
-    spec.box = false;
-  }
+  if (/\bboth\b/i.test(instruction)) spec.placement = 'both';
+  else if (/box|below|bottom/i.test(instruction)) spec.placement = 'box';
+  else if (/card|alongside/i.test(instruction)) spec.placement = 'card';
 }
 
 function placement(spec, location) {
@@ -198,10 +211,13 @@ function exampleControl(spec, article) {
     label.append(input, spec.name);
     return label;
   }
-  const control = button(spec.name, () => {
-    article.querySelector('p').textContent = 'Preview only. No work has started.';
-  });
-  control.className = 'primary-button';
+  const control = button(spec.name, null);
+  if (article) {
+    control.className = 'primary-button';
+    control.onclick = () => {
+      article.querySelector('p').textContent = 'Preview only. No work has started.';
+    };
+  }
   if (spec.control === 'link') {
     control.className = 'link-button';
     control.setAttribute('role', 'link');
@@ -210,17 +226,60 @@ function exampleControl(spec, article) {
 }
 
 function comparisonLayout(source, model) {
-  const root = source.querySelector('#project-home-content');
   const layout = document.createElement('section');
   layout.className = 'decision-layout';
+  const spec = design(model);
+  if (spec.location === 'navigation') layout.append(navigationPreview(source, spec));
+  else if (spec.location === 'editor') layout.append(editorPreview(source, spec));
+  else if (spec.location === 'standalone') {
+    const description = document.createElement('p');
+    description.textContent = spec.option;
+    layout.append(description, exampleControl(spec, layout));
+  } else dashboardPreview(source, layout, spec);
+  return layout;
+}
+
+function navigationPreview(source, spec) {
+  const tabs = source.querySelector('.project-workspace-tabs').cloneNode(true);
+  for (const tab of tabs.querySelectorAll('a')) {
+    tab.removeAttribute('href');
+    tab.setAttribute('aria-selected', 'false');
+  }
+  const proposed = document.createElement('a');
+  proposed.setAttribute('role', 'tab');
+  proposed.setAttribute('aria-selected', 'true');
+  proposed.textContent = spec.name;
+  if (spec.compact) proposed.style.padding = '4px';
+  tabs.append(proposed);
+  return tabs;
+}
+
+function editorPreview(source, spec) {
+  const editor = document.createElement('section');
+  editor.className = 'markdown-editor';
+  const heading = source.querySelector('.markdown-editor-heading').cloneNode(true);
+  heading.querySelector('h1').textContent = 'Example.md';
+  heading.querySelector('details').remove();
+  const field = source.querySelector('#markdown-source').cloneNode(false);
+  field.value = field.textContent = '# Example document';
+  field.readOnly = true;
+  field.rows = 8;
+  const action = exampleControl(spec);
+  if (spec.compact) action.style.padding = '4px';
+  heading.querySelector('#markdown-save').before(action);
+  for (const control of heading.querySelectorAll('button, input')) control.disabled = true;
+  editor.append(heading, field);
+  return editor;
+}
+
+function dashboardPreview(source, layout, spec) {
+  const root = source.querySelector('#project-home-content');
   const operations = root.querySelector('.home-operations').cloneNode(true);
   const dashboard = root.querySelector('.home-activity').cloneNode(true);
   layout.append(operations, dashboard);
   isolateDashboard(layout, dashboard);
-  const spec = design(model);
-  if (spec.card) operations.append(placement(spec, 'card'));
-  if (spec.box) layout.append(placement(spec, 'box'));
-  return layout;
+  if (spec.placement !== 'box') operations.append(placement(spec, 'card'));
+  if (['box', 'both'].includes(spec.placement)) layout.append(placement(spec, 'box'));
 }
 
 function isolateDashboard(layout, dashboard) {
@@ -232,11 +291,10 @@ function isolateDashboard(layout, dashboard) {
   }
 }
 function refinementReply(before, after) {
-  const placement = after.card ? (after.box ? 'in both places' : 'alongside the other actions') : 'below the dashboard';
-  return;
-  JSON.stringify(before) === JSON.stringify(after)
-    ? 'I saved that as a note. Try a new label, size, control or placement to update the preview.'
-    : 'The preview now shows “' + after.name + '” ' + placement + '.';
+  if (JSON.stringify(before) === JSON.stringify(after))
+    return 'I cannot preview that change. I saved your request as a note.';
+  if (before.control !== after.control) return 'The preview now shows “' + after.name + '” as a ' + after.control + '.';
+  return 'The preview now shows “' + after.name + '”.';
 }
 function renderConversation(model) {
   const host = document.getElementById('refinements');

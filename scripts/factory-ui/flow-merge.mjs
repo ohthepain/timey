@@ -1,3 +1,4 @@
+import { requiresTutorial, requireReviewTutorial, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { correctedBrowserParser, refreshRepairChecks } from './flow-same-candidate.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
@@ -1157,6 +1158,34 @@ function acknowledgePRHead(state, pr) {
   state.acknowledged = head;
 }
 
+function candidateReview(ctx, workspace, state, candidate, root) {
+  const { head, tree } = candidate;
+  const base = state.comparisonTarget ?? workspace.base;
+  const files = ctx.flow.bossBatch
+    ? []
+    : git(workspace.checkout, 'diff', '--name-only', base + '...' + head).split('\n');
+  const workProof = deliveryWorkProof(ctx, candidate);
+  const interactive = requiresTutorial(files, workFocusedCommands(workProof.attempts));
+  return {
+    interactive,
+    verify() {
+      if (!interactive) return;
+      const proof = deliveryFeatureProof(root, {
+        candidate: { commit: head, tree },
+        workProof,
+        orderedBrowserReplays: state.orderedBrowserReplays,
+        ...receiptReplays(state, head),
+      });
+      requireReviewTutorial(
+        ctx.issue,
+        workProof,
+        files,
+        verifiedWalkthroughs((file) => readProofAttachment(root, file), proof?.current)
+      );
+    },
+  };
+}
+
 async function prepareFocusedEvidence(service, ctx, workspace, head, options, state) {
   const candidate = { head, tree: treeOf(workspace) };
   const repairs = state.repairHistory.revisions();
@@ -1169,9 +1198,21 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
   const directory = join(state.folder, 'browser-' + head);
   mkdirSync(directory, { recursive: true });
   try {
-    await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin, service.root);
+    const review = candidateReview(ctx, workspace, state, candidate, service.root);
+    await prepareCommandEvidence(
+      ctx,
+      workspace,
+      directory,
+      candidate,
+      options,
+      state,
+      origin,
+      service.root,
+      review.interactive
+    );
     await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state, { identity, origin });
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state, identity);
+    review.verify();
   } finally {
     const browsers = state.browser.get(head) ?? [];
     browsers.forEach((browser) => bindReplayOrigin(browser, origin));
@@ -1293,9 +1334,10 @@ async function prepareCommandEvidence(
   { execute, readFocusedPasses },
   state,
   repair,
-  root
+  root,
+  interactive
 ) {
-  const { failed, plans } = repairReplayPlan(ctx, workspace, candidate, repair, root);
+  const { failed, plans } = repairReplayPlan(ctx, workspace, candidate, repair, root, interactive);
   const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, plans);
   if (!pending.length) return;
   reportFailedReplayFallback(ctx, repair, failed);
@@ -1322,10 +1364,10 @@ function pendingFocusedReplays(state, ctx, candidate, failed, plans) {
   return { replays, pending: plans.filter(([plan]) => !completed.has(focusedReplayKey(plan))) };
 }
 
-function repairReplayPlan(ctx, workspace, candidate, repair, root) {
+function repairReplayPlan(ctx, workspace, candidate, repair, root, interactive) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const failed = failedTestReplays(root, repair?.failedChecks ?? [], policy, workspace.checkout);
-  const planned = focusedReplayCommands(ctx, workspace, candidate, repair);
+  const planned = focusedReplayCommands(ctx, workspace, candidate, repair || interactive);
   const commands = new Set(failed.map(({ command }) => JSON.stringify(command)));
   const extra = planned.filter((command) => !commands.has(JSON.stringify(command))).map((command) => ({ command }));
   return {

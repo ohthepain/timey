@@ -3269,6 +3269,14 @@ li[data-github-issue-row] {
   display: grid;
   gap: 24px;
 }
+.decision-layout [role='link'] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .decision-layout .home-operations {
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   max-width: none;

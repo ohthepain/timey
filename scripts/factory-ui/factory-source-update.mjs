@@ -16,7 +16,7 @@ export function containsFactoryRevision(checkout, revision, head) {
   }
 }
 
-function upstream(checkout) {
+export function upstream(checkout) {
   const branch = git(checkout, 'branch', '--show-current');
   requireThat(branch, 'Check out a Factory branch with an upstream to use Update.');
   const ref = `refs/heads/${branch}`;
@@ -34,18 +34,22 @@ function upstream(checkout) {
   return { branch, remote, remoteRef, tracking };
 }
 
-function requireClean(checkout) {
+export function requireIdleGit(checkout) {
   requireThat(
     !operations.some((name) => existsSync(git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', name))),
     'Finish the Git operation in the Factory checkout before updating.'
   );
+}
+
+function requireClean(checkout) {
+  requireIdleGit(checkout);
   requireThat(
     !git(checkout, 'status', '--porcelain', '--untracked-files=all'),
     'Preserve local changes in the Factory checkout before updating.'
   );
 }
 
-export async function fetchFactoryUpdate({ checkout, revision: running }) {
+export async function fetchUpstream(checkout) {
   const source = upstream(checkout);
   const head = git(checkout, 'rev-parse', 'HEAD');
   const { remote, remoteRef, tracking } = source;
@@ -68,6 +72,12 @@ export async function fetchFactoryUpdate({ checkout, revision: running }) {
     }
   );
   const revision = git(checkout, 'rev-parse', '--verify', tracking + '^{commit}');
+  return { ...source, head, revision };
+}
+
+export async function fetchFactoryUpdate({ checkout, revision: running }) {
+  const candidate = await fetchUpstream(checkout);
+  const { revision, head } = candidate;
   if (revision === running) return null;
   if (upstreamBehind(checkout, revision, head)) return null;
   requireThat(
@@ -75,7 +85,7 @@ export async function fetchFactoryUpdate({ checkout, revision: running }) {
     'The Factory checkout and its upstream have diverged. Reconcile them before updating.'
   );
   requireClean(checkout);
-  return { ...source, head, revision };
+  return candidate;
 }
 
 function upstreamBehind(checkout, revision, head) {
@@ -98,6 +108,7 @@ export function applyFactoryUpdate(checkout, candidate) {
       'submodule.recurse=false',
       'merge',
       '--ff-only',
+      '--no-overwrite-ignore',
       '--no-edit',
       '--no-autostash',
       '--',

@@ -602,7 +602,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!response.ok) {
       throw Object.assign(new Error(result.error || result.message || `The request failed (${response.status}).`), {
         status: response.status,
-        groupingReset: result.groupingReset,
       });
     }
     return result;
@@ -1149,7 +1148,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds, runCapacity } =
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds } =
         await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
@@ -1163,7 +1162,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
       state.index.queuedIssueIds = queuedIssueIds;
-      state.index.runCapacity = runCapacity;
       render();
     } catch {
       return;
@@ -1290,6 +1288,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const selected = state.issueId;
     const revision = actionRevision(options);
+    if (['folder-attach', 'folder-group-create'].includes(name) && !confirmGrouping(name, fields)) return null;
     if (!options.global && (!selected || revision == null)) {
       showError('Choose a loaded issue before changing its flow.');
       return null;
@@ -1299,7 +1298,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.loading = false;
     recentSelections.delete(selected);
     state.pending = true;
-    let groupingReset;
     try {
       state.error = '';
       renderErrors();
@@ -1317,7 +1315,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         $('branch-repair-dialog').close();
       return result;
     } catch (error) {
-      groupingReset = error.groupingReset;
       const timedOut = error.name === 'TimeoutError';
       const message = timedOut
         ? options.timeoutMessage ||
@@ -1333,7 +1330,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     } finally {
       state.pending = false;
       setBusy(false);
-      if (groupingReset) await offerGroupingReset(groupingReset);
     }
   }
 
@@ -1703,7 +1699,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderQueueHeader() {
-    serverControlUI.updateRunCapacity(state.index.runCapacity);
     const queued = new Set(state.index.queuedIssueIds);
     const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
     const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(
@@ -7262,12 +7257,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
-  async function offerGroupingReset({ issueId, revision, title }) {
-    if (!confirmRewind(title, 'This issue has already started and cannot join the master.\n\n')) return;
-    const result = await action('discard-work', { issueId, revision, confirmed: true }, { global: true });
-    if (!result) return;
-    await load(true);
-    toast('Issue rewound. You can try adding it to the master again.');
+  function confirmGrouping(name, fields) {
+    const rewinds =
+      name === 'folder-group-create'
+        ? folderSelection.group?.rewinds
+        : [state.index.issues.find((issue) => issue.id === fields.subIssueId)?.groupingConfirmation].filter(Boolean);
+    if (!rewinds?.length) return true;
+    if (!rewinds.every(({ title }) => confirmRewind(title, 'Attaching this issue requires a rewind.\n\n')))
+      return false;
+    fields.confirmedRewinds = rewinds;
+    return true;
   }
 
   $('discard-issue-work').addEventListener('click', () => {

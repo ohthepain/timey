@@ -4,6 +4,7 @@ import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { requestData, latestCurrentAttempt, mergeAttempts } from './flow-block-data.mjs';
 import { browserReplayCoverage, coversFocusedCommands, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import {
+  browserCommand,
   flowBrowserCommand,
   focusedTestEvidence,
   focusedTestOutput,
@@ -18,7 +19,6 @@ import { mergedDelivery } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import {
   browserReplayBelongs,
-  isFocusedBrowserReplay,
   proofJson,
   readProofAttachment,
   receiptBrowserReplays,
@@ -150,13 +150,16 @@ export function legacyBrowserProofRequirements({ requested, attempts = [], openB
   const historical = sentences.filter(({ check }) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
-  const browser = workFocusedCommands(attempts).some(browserCommand) || openBrowserReplays.length;
+  const commands = [...workFocusedCommands(attempts), ...openBrowserReplays.map((row) => row.command)].filter(
+    browserCommand
+  );
   const behavior = sentences
     .filter((row) => /\bbrowser\b/i.test(row.check) && !historical.includes(row))
     .filter(({ check }) => !browserReportingOnly(check))
     .filter(
       ({ check, attached }) =>
-        deliveryBrowserRequest(check, attached) || (!browser && !fixtureBrowserInput(requested, check))
+        deliveryBrowserRequest(check, attached) ||
+        (!coversBrowserRequest(commands, check) && !fixtureBrowserInput(requested, check))
     );
   return [
     ...historical.map(({ check }) => ({ check, source: 'historical-browser' })),
@@ -168,17 +171,26 @@ const replayClaim =
   /\b(?:creates? no (?:outstanding )?browser replay|historical replay (?:requirements?|requests?)\b.*?\bremains? (?:enforced|visible)|browser (?:checks?|reruns?) requires? matching (?:delivery )?evidence)\b/i;
 
 function replayInstructions(sentence) {
-  if (!/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(sentence)) return [{ check: sentence }];
-  const [, ...tails] = sentence.split(replayClaim);
-  if (!tails.length) return [{ check: sentence }];
+  if (!replayClaim.test(sentence)) return [{ check: sentence }];
+  const clauses = sentence.split(
+    /(?:\s*[,;:\p{Dash_Punctuation}]|\s+(?:and|then))\s+(?=(?:verify|confirm|assert|test|check|that|historical replay)\b)/iu
+  );
+  return clauses.flatMap((clause) => replayClause(clause, clauses.length > 1));
+}
+
+function replayClause(check, attached) {
+  if (!attached && !/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(check)) return [{ check }];
+  const [, ...tails] = check.split(replayClaim);
+  if (!tails.length) return [{ check, attached }];
   return tails.map((tail) => ({
     attached: true,
     check: tail.replace(/^(?:[\s,:;\p{Dash_Punctuation}]|\b(?:and|then)\b)+/iu, ''),
   }));
 }
 
-function browserCommand(command) {
-  return flowBrowserCommand(command) || isFocusedBrowserReplay({ command });
+function coversBrowserRequest(commands, check) {
+  const suites = check.match(/scripts\/[\w-]+-browser(?:\.check)?\.mjs\b/g) ?? [];
+  return commands.length > 0 && suites.every((suite) => commands.some((command) => command.includes(suite)));
 }
 
 function browserReportingOnly(check) {
@@ -198,7 +210,7 @@ function fixtureBrowserInput(requested, check) {
 function deliveryBrowserRequest(check, attached = false) {
   const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture)\b/i.test(check);
   const delivery =
-    /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge)|post[- ]merge)\b/i.test(
+    /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge|deployment)|post[- ](?:merge|delivery|deployment))\b/i.test(
       check
     );
   return (attached || execution) && delivery;
@@ -415,7 +427,7 @@ function focusedRecord(replay) {
     ...replay,
     candidate: { commit, tree },
     valid: true,
-    evidence: [log, ...files],
+    evidence: [log ?? {}, ...files],
     requiredEvidence: recoveredAttachments(replay.recoveredFrom),
   };
 }
@@ -600,17 +612,17 @@ function missingCheckReason(records, candidate, source) {
 }
 
 function contributionChecks(child, requirements) {
+  const focusedTests = requirements.map(({ command }) => command).filter(Boolean);
   const legacy = legacyBrowserProofRequirements({
     requested: child.requestedProof,
-    attempts: [{ focusedTests: requirements.map(({ command }) => command).filter(Boolean) }],
+    attempts: [{ focusedTests }],
   });
-  const retained = requirements.filter(
-    ({ check, source, command }) =>
-      source !== 'requested-browser' ||
-      command ||
-      !fixtureBrowserInput(child.requestedProof, check) ||
-      !child.requestedProof.split(/(?<=[.!?])\s+/).includes(check)
-  );
+  const sentences = new Set(child.requestedProof?.split(/(?<=[.!?])\s+/));
+  const covered = focusedTests.filter(browserCommand);
+  const retained = requirements.filter(({ check, source, command }) => {
+    if ([source !== 'requested-browser', command, !sentences.has(check)].some(Boolean)) return true;
+    return !fixtureBrowserInput(child.requestedProof, check) && !coversBrowserRequest(covered, check);
+  });
   const rows = distinctRequirements([...retained, ...legacy]);
   if (!rows.length && child.requestedProof) return [{ check: child.requestedProof }];
   return rows;
