@@ -999,7 +999,7 @@ class IssueFlows {
       for (const path of paths) {
         const id = basename(path, '.md');
         const home = homes?.get(id);
-        if (homes && home?.location !== location) continue;
+        if (homes && (!home || (home.location && home.location !== location))) continue;
         const { content, value: metadata } = display
           ? this.displayReports.read(path)
           : this.reportHeaders.readWithContent(path);
