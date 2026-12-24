@@ -564,6 +564,25 @@ function routeBlockComplete(issue, flow, block) {
   return completedBlock(block, flow);
 }
 
+function nextRouteBlock(issue, flow) {
+  return flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
+}
+
+function needsRetry(attempt) {
+  return ['failed', 'blocked', 'stopped'].includes(attempt?.status);
+}
+
+function playRetry(issue, flow) {
+  const block = nextRouteBlock(issue, flow);
+  const attempt = block && latestCurrentAttempt(block);
+  if (needsRetry(attempt)) return { blockId: block.id, attemptId: attempt.id };
+}
+
+function retryChanged(retry, block, attempt) {
+  if (!retry || (block.kind === 'update-branch' && block.suggested && !attempt)) return false;
+  return retry.blockId !== block.id || retry.attemptId !== attempt?.id || !needsRetry(attempt);
+}
+
 function delegatedBatchPublish(flow, block) {
   return Boolean(flow.bossContribution && block.kind === 'publish' && !latestCurrentAttempt(block));
 }
@@ -874,6 +893,9 @@ function closeDeliveryEvidence(root, issue, flow) {
 
 function hasPossibleDecision(block) {
   return ['running', 'stopping', 'blocked'].includes(block.attempts.at(-1)?.status);
+}
+function retryScope(issue, attempt) {
+  return stackedMaster(issue) || sequentialMaster(issue) ? undefined : attempt?.workIssueIds;
 }
 function readyDecision(block, flow) {
   const attempt = latestCurrentAttempt(block);
@@ -2465,7 +2487,7 @@ class IssueFlows {
     requireThat(saved?.id === id, 'The original Factory blocker has been replaced or invalidated.');
     this.service.serverControl?.allow('/api/flow-action', { issueId, action: 'continue' });
     this.service.ownServer();
-    const workIssueIds = stackedMaster(issue) || sequentialMaster(issue) ? undefined : failed.workIssueIds;
+    const workIssueIds = retryScope(issue, failed);
     return this.start(
       issue,
       flow,
@@ -2742,9 +2764,10 @@ class IssueFlows {
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }
   }
-  async advanceAutoplay(issueId, retry = false, admitted = false) {
+  async advanceAutoplay(issueId, admitted = false) {
     let blockedBlock;
-    if (this.autoplay.get(issueId)?.mode !== 'playing' || this.active.has(issueId)) return;
+    const playback = this.autoplay.get(issueId);
+    if (playback?.mode !== 'playing' || this.active.has(issueId)) return;
     try {
       this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId });
       this.service.ownServer();
@@ -2771,43 +2794,60 @@ class IssueFlows {
       );
       const next = await this.nextAutoplayBlock(issue, flow, catalog);
       blockedBlock = next;
-      if (this.autoplay.get(issueId)?.mode !== 'playing') return;
+      if (this.autoplay.get(issueId) !== playback) return;
       if (!next) return await this.finishGitHubRoute(issue, 'Flow complete');
       if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
-      const status = latestCurrentAttempt(next)?.status;
-      const needsRetry = ['failed', 'blocked', 'stopped'].includes(status);
-      if (needsRetry && !retry)
-        return this.pause(issueId, flowHumanInput(flow)?.message || `${next.label} needs a retry.`);
-      if (confirmationBlocks.has(next.kind) || mergeApprovalRequired(next, catalog)) {
-        this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: next.id });
-        return;
-      }
-      if (await this.checkDefinition(issue, flow, next.id, catalog)) return;
-      if (!admitted && this.runCapacity.queue()) {
-        const { runId } = this.autoplay.get(issueId);
-        const ticket = {
-          kind: 'route',
-          ...this.connectionForTicket(issue, flow, next.id),
-          issueId,
-          issueNumber: issue.issueNumber,
-          title: issue.title,
-          blockId: next.id,
-          batchTarget: this.batchRunTarget(issue, flow, next.id),
-          revision: flow.revision,
-          runId,
-          retry,
-        };
-        await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: true });
-        return;
-      }
-      if (next.kind === 'request') {
-        await this.refreshRequest(issue, flow, next.data.wording, catalog, { keepPlaying: true });
-        return;
-      }
-      await this.start(issue, flow, { blockId: next.id, action: needsRetry ? 'continue' : 'start' }, catalog, 'play');
+      await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
       await this.handleAutoplayFailure(issueId, blockedBlock, admitted, error);
     }
+  }
+  async dispatchAutoplay(issue, flow, catalog, next, playback, admitted) {
+    const issueId = issue.id;
+    const attempt = latestCurrentAttempt(next);
+    const retry = playback.retry;
+    if (retryChanged(retry, next, attempt)) return this.pause(issueId, 'The attempt changed. Refresh before retrying.');
+    if (needsRetry(attempt) && !retry && !readyDecision(next, flow))
+      return this.pause(issueId, flowHumanInput(flow)?.message || `${next.label} needs a retry.`);
+    if (confirmationBlocks.has(next.kind) || mergeApprovalRequired(next, catalog)) {
+      this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: next.id });
+      return;
+    }
+    if (await this.checkDefinition(issue, flow, next.id, catalog)) return;
+    if (this.autoplay.get(issueId) !== playback) return;
+    if (!admitted && this.runCapacity.queue()) {
+      const { runId } = this.autoplay.get(issueId);
+      const ticket = {
+        kind: 'route',
+        ...this.connectionForTicket(issue, flow, next.id),
+        issueId,
+        issueNumber: issue.issueNumber,
+        title: issue.title,
+        blockId: next.id,
+        batchTarget: this.batchRunTarget(issue, flow, next.id),
+        revision: flow.revision,
+        runId,
+        retry,
+      };
+      await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: true });
+      return;
+    }
+    if (retry?.blockId === next.id) delete playback.retry;
+    if (next.kind === 'request') {
+      await this.refreshRequest(issue, flow, next.data.wording, catalog, { keepPlaying: true });
+      return;
+    }
+    await this.start(
+      issue,
+      flow,
+      {
+        blockId: next.id,
+        action: needsRetry(attempt) ? 'continue' : 'start',
+        workIssueIds: retryScope(issue, attempt),
+      },
+      catalog,
+      'play'
+    );
   }
   async handleAutoplayFailure(issueId, blockedBlock, admitted, error) {
     if (error.dependencyWait) throw error;
@@ -2828,7 +2868,7 @@ class IssueFlows {
     this.pause(issue.id, reason);
   }
   async nextAutoplayBlock(issue, flow, catalog) {
-    const next = flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
+    const next = nextRouteBlock(issue, flow);
     return (await this.checkSuggestedWorkUpdate(flow, next, catalog, { recoverBeforePublish: true })) || next;
   }
   async checkSuggestedWorkUpdate(flow, block, catalog, { recoverBeforePublish = false } = {}) {
@@ -2876,7 +2916,7 @@ class IssueFlows {
   fixerRouteState(issue, flow, blocker, basis, state) {
     if (issue.closed || mergedDelivery(flow))
       return state('finished', 'The issue reached its saved finish line.', basis);
-    const next = flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
+    const next = nextRouteBlock(issue, flow);
     if (!next || ['close', 'retro', 'cleanup'].includes(next.kind))
       return state('finished', 'The approved execution route is complete.', basis);
     const { entries: catalog } = this.catalog.read();
@@ -3039,7 +3079,8 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async resumeDecision(issue) {
-    if (this.active.has(issue.id) || this.autoplay.get(issue.id)?.mode === 'playing') return;
+    const playback = this.autoplay.get(issue.id);
+    if (this.active.has(issue.id) || playback?.userPaused || ['playing', 'waiting'].includes(playback?.mode)) return;
     const flow = this.read(issue);
     const block = flow.blocks.find((item) => readyDecision(item, flow));
     if (!block || mergeApprovalRequired(block, this.catalog.read().entries)) return;
@@ -3051,8 +3092,7 @@ class IssueFlows {
         issueId: issue.id,
         revision: flow.revision,
         blockId: block.id,
-        workIssueIds:
-          stackedMaster(issue) || sequentialMaster(issue) ? undefined : latestCurrentAttempt(block).workIssueIds,
+        workIssueIds: retryScope(issue, latestCurrentAttempt(block)),
       });
     } catch (error) {
       this.pause(issue.id, redactValue(error.message));
@@ -3315,8 +3355,8 @@ class IssueFlows {
       if (interrupted.stopRequested) await this.githubClaims.release(issue, claim);
       return;
     }
-    this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId });
-    return this.advanceAutoplay(issue.id, ticket.retry, true);
+    this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId, retry: ticket.retry });
+    return this.advanceAutoplay(issue.id, true);
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
@@ -3371,8 +3411,9 @@ class IssueFlows {
   async playRoute(issue, flow, input) {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
-    await this.githubSync.context(issue);
     const assignment = input[recoveryPlayback];
+    if (!assignment && input.revision !== undefined) this.requireActionRevision(input, flow);
+    await this.githubSync.context(issue);
     if (assignment) {
       requireThat(input.revision === flow.revision, 'The saved route changed before Fixer could resume it.');
       requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
@@ -3384,9 +3425,9 @@ class IssueFlows {
       const current = this.autoplay.get(issue.id);
       if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
-      this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId });
-      if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
-      else void this.advanceAutoplay(issue.id, true);
+      this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
+      if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id);
+      else void this.advanceAutoplay(issue.id);
     }
     return this.view(issue.id);
   }
@@ -3441,6 +3482,9 @@ class IssueFlows {
       return this.reviewPublication(issue, flow, input, catalog);
     if (input.action === 'play') return this.playRoute(issue, flow, input);
     this.requireActionRevision(input, flow);
+    return this.dispatchRevisionAction(issue, flow, input, catalog);
+  }
+  async dispatchRevisionAction(issue, flow, input, catalog) {
     if (input.action === 'answer-decision') return this.answerDecision(issue, flow, input);
     if (['decide-live-verification', 'live-proof-authorize', 'live-proof-attach'].includes(input.action))
       return this.liveProofAction(issue, flow, input, catalog);
@@ -4851,6 +4895,13 @@ class IssueFlows {
     if (!this.executionProfile(issue, block, undefined, flow))
       await assertBlockModelAvailable(this.service, issue, flow, block);
   }
+  requirePlayback(issueId, publication, originalPlayback) {
+    if (publication === 'play')
+      requireThat(
+        this.autoplay.get(issueId) === originalPlayback && originalPlayback?.mode === 'playing',
+        'Playback paused before dispatch.'
+      );
+  }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
@@ -4933,6 +4984,7 @@ class IssueFlows {
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
     if (isWorkBlock(block) && !stacked) await this.requireWorkDependencies(issue, flow);
+    this.requirePlayback(issue.id, publication, originalPlayback);
     block.suggested = false;
     const controller = new AbortController();
     const admitted = await this.admitAttempt(
@@ -5549,8 +5601,9 @@ class IssueFlows {
     } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
       await this.autoClose(issue.id);
     } else {
+      const playing = this.autoplay.get(issue.id)?.mode === 'playing';
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
-      if (outcome?.status === 'completed' && !this.autoplay.get(issue.id)?.userPaused) await this.resumeDecision(issue);
+      if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
     }
   }
   releaseActiveBlock(issueId, attemptId) {

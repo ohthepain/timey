@@ -64,6 +64,7 @@ async function setup(t, behind) {
   flow.workspace = { checkout: root, branch: 'fixture' };
   const saved = await flows.store.save(flow, flow.revision);
   const play = { issueId, revision: saved.revision, action: 'play' };
+  await assert.rejects(flows.action({ ...play, revision: 0 }), /flow changed/);
   await flows.action(play);
   await started.promise;
   async function finish() {
@@ -104,3 +105,40 @@ for (const behind of [false, true])
       assert.equal(attempts[1].id, dispatches.at(-1).attempt);
     }
   );
+
+for (const gate of ['replacement', 'pause', 'owner'])
+  test('Play rechecks ' + gate + ' after Update Branch', { timeout: 10000 }, async (t) => {
+    const { flows, read, finish, dispatches, service } = await setup(t, true);
+    const flow = read();
+    if (gate === 'replacement') {
+      const attempts = flow.blocks.at(-1).attempts;
+      attempts.push({ ...attempts[0], id: 'replacement' });
+      await flows.store.save(flow, flow.revision);
+    } else if (gate === 'pause') await flows.action({ issueId, action: 'pause', revision: flow.revision });
+    else service.lifecycleTasks.set(issueId, true);
+    const attempts = await finish();
+    assert.deepEqual(
+      dispatches.map((d) => d.block),
+      ['target-base']
+    );
+    assert.equal(attempts.at(-1).id, gate === 'replacement' ? 'replacement' : 'original');
+    assert.equal(read().blocks[1].attempts.at(-1).status, 'completed');
+  });
+
+test(
+  'replaying a route saved during Update Branch cannot retry the subsequent failure',
+  { timeout: 10000 },
+  async (t) => {
+    const { flows, finish, dispatches, read } = await setup(t, true);
+    const snapshot = structuredClone(flows.restartPlaybacks());
+    assert.equal(snapshot.length, 1);
+    await finish();
+    await flows.resumeRestartPlaybacks(snapshot);
+    await flows.active.get(issueId)?.task;
+    assert.deepEqual(
+      dispatches.map((d) => d.block),
+      ['target-base', 'work']
+    );
+    assert.equal(read().blocks.at(-1).attempts.length, 2);
+  }
+);
