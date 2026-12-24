@@ -1,15 +1,85 @@
 import assert from 'node:assert/strict';
+import { captureTutorial } from './capture-tutorial.mjs';
 import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+
+export async function checkErrorDismissal(page, control, instruction, running) {
+  const banner = page.locator('#most-recent-error');
+  await banner.waitFor();
+  const message = await page.locator('#recent-error-message').textContent();
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction,
+      expected: running
+        ? 'The block starts and the previous error disappears.'
+        : 'The banner disappears. Errors keeps the failure.',
+      async act() {
+        await control.click();
+        await banner.waitFor({ state: 'hidden' });
+        if (running)
+          await page
+            .locator('#issue-subtitle-summary')
+            .filter({ hasText: running + ' running' })
+            .waitFor();
+      },
+    },
+  ]);
+  const url = page.url();
+  for (const reopen of [false, true]) {
+    if (reopen) {
+      await page.goto('/');
+      await page.goto(url);
+    } else await page.reload();
+    await page.locator('#issue-tab-errors').click();
+    await page.locator('#issue-error-list li').filter({ hasText: message }).first().waitFor();
+    assert.equal(await banner.isVisible(), false);
+    await page.locator('#issue-tab-flow').click();
+  }
+}
+
+async function checkBanner(banner, wrapped) {
+  assert.equal(await banner.getByRole('heading').count(), 0);
+  const button = await banner.getByRole('button').boundingBox();
+  const label = await banner.getByText('Error:', { exact: true }).boundingBox();
+  const lines = await banner.locator('p').evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const starts = new Map();
+    for (const { x, y } of range.getClientRects()) {
+      if (!starts.has(y)) starts.set(y, { x, y });
+    }
+    return [...starts.values()];
+  });
+  assert.equal(lines.length > 1, wrapped);
+  assert.ok(button.x < label.x && label.x < lines[0].x);
+  assert.ok(Math.abs(button.y - lines[0].y) < 5 && Math.abs(label.y - lines[0].y) < 5);
+  assert.ok(lines.every((line) => line.x === lines[0].x));
+}
+
+async function rejectResume(page) {
+  await page.route('**/api/flow-action', (route) => route.fulfill({ json: { error: 'Fixture refused to resume.' } }), {
+    times: 1,
+  });
+  await page.locator('#issue-playback[data-playback-mode="resume"]').click();
+  await page.locator('#error-banner').getByText('Fixture refused to resume.').waitFor();
+  await page.locator('#most-recent-error').waitFor();
+  await page.locator('#dismiss-error').click();
+}
 
 export async function recentErrorBrowserChecks({ page, project, service, screenshot }) {
   const id = '20261217-recent-error';
   const message = 'The fixture Work check failed.';
   await writeBrowserIssue(project, { id, title: 'Review a Work error', body: message });
   try {
-    const flow = service.flows.read(service.flows.selected(id));
-    const work = flow.blocks.find(({ kind }) => kind === 'work');
-    work.attempts.push({ id: 'failed-work', startedAt: new Date().toISOString(), status: 'failed', summary: message });
-    await service.flows.store.save(flow, flow.revision);
+    const issue = service.flows.selected(id);
+    const addFailure = async (key, summary) => {
+      const flow = service.flows.read(issue);
+      const work = flow.blocks.find(({ kind }) => kind === 'work');
+      work.attempts.push({ id: key, startedAt: new Date().toISOString(), status: 'failed', summary });
+      await service.flows.store.save(flow, flow.revision);
+    };
+    await addFailure('failed-work', message);
     await page.goto('/?issue=' + id + '&block=request&tab=details');
     const banner = page.getByRole('region', { name: 'Most recent error' });
     await banner.getByText(message).click();
@@ -19,16 +89,27 @@ export async function recentErrorBrowserChecks({ page, project, service, screens
       ['Dismiss most recent error']
     );
     assert.equal(await page.locator('.block-card[data-block="request"]').getAttribute('aria-pressed'), 'true');
+    await checkBanner(banner, false);
     await screenshot('recent-error-message');
+    await rejectResume(page);
+    await checkErrorDismissal(page, banner.getByRole('button'), 'Dismiss the Work error with ×.');
+    await addFailure('repeat-work', message);
+    await page.reload();
+    await banner.getByText(message).waitFor();
     await page.locator('#issue-tab-errors').click();
-    await page
-      .locator('#issue-error-list li')
-      .filter({ hasText: message })
-      .getByRole('button', { name: 'Open block details' })
-      .click();
+    const failures = page.locator('#issue-error-list li').filter({ hasText: message });
+    await failures.nth(1).waitFor();
+    assert.equal(await failures.count(), 2);
+    await failures.first().getByRole('button', { name: 'Open block details' }).click();
     assert.equal(await page.locator('.block-card[data-block="work"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#tab-details').getAttribute('aria-selected'), 'true');
     await screenshot('error-history-opens-work');
+    const long = message.repeat(14);
+    await addFailure('wrapped-work', long);
+    await page.reload();
+    await banner.getByText(long).waitFor();
+    await checkBanner(banner, true);
+    await screenshot('wrapped-error-message');
   } finally {
     await page.goto('/');
     await removeBrowserIssue(project, id);
