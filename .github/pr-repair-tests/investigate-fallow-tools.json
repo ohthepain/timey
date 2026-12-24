@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "Investigate exposes Fallow alongside Actions and local evidence tools",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Investigate continues its read-only turn after Factory recovers an Actions read$|^Investigate reads linked report evidence and S3 counters without a sandbox network request$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": [
+    "Investigate continues its read-only turn after Factory recovers an Actions read",
+    "Investigate reads linked report evidence and S3 counters without a sandbox network request"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51594912437",
+    "jobId": "159469725605",
+    "checkout": "3a2a71e76203ace1d98b7bea098e6579ea1b0c6c",
+    "tree": "2870e8c92effd2f2bece77684e8758b39bf8a884"
+  }
+}

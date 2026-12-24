@@ -58,47 +58,60 @@ function stop(pid, signal) {
   }
 }
 
-async function runtimeCommand(cwd, signal, command, args, { timeoutMs, store = false } = {}) {
+export async function runtimeCommand(cwd, signal, command, args, options = {}) {
+  const { stderr = 'ignore', output = 'ignore', timeoutMs, tmpdir = cwd, accept = [0] } = options;
   signal.throwIfAborted();
-  const child = spawnRuntime(cwd, command, args, store);
-  let output = '';
-  child.stdout?.setEncoding('utf8').on('data', (chunk) => {
-    if (output.length <= 4096) output += chunk;
-  });
-  await waitForExit(child, signal, timeoutMs);
-  if (output.length > 4096) throw Error('Invalid store path');
-  return output.trim();
-}
-
-function spawnRuntime(cwd, command, args, store) {
-  return spawn(command, args, {
-    cwd: store ? process.cwd() : cwd,
-    env: store ? { ...process.env, TMPDIR: cwd } : environment(cwd),
+  const child = spawn(command, args, {
+    cwd,
+    env: { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: options.trace },
     detached: true,
-    stdio: ['ignore', store ? 'pipe' : 'ignore', 'ignore'],
+    stdio: ['ignore', output, stderr],
   });
+  return waitForExit(child, signal, timeoutMs, accept);
 }
 
-async function waitForExit(child, signal, timeoutMs) {
+function monitorChild(child, signal, timeoutMs) {
   let timer;
+  let timedOut = false;
   const cancel = () => {
-    if (!child.pid) return;
+    if (timer || !child.pid) return;
     stop(child.pid, 'SIGTERM');
     timer = setTimeout(() => stop(child.pid, 'SIGKILL'), timeoutMs === undefined ? 30000 : 1000);
   };
-  const interrupted = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs ?? 15 * 60_000)]);
-  interrupted.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(
+    () => {
+      timedOut = true;
+      cancel();
+    },
+    timeoutMs ?? 15 * 60_000
+  );
+  signal.addEventListener('abort', cancel, { once: true });
+  return {
+    check() {
+      signal.throwIfAborted();
+      if (timedOut) throw Object.assign(Error('Process timed out'), { name: 'TimeoutError', code: 'ETIMEDOUT' });
+    },
+    dispose() {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+      clearTimeout(timer);
+      if (child.pid) stop(child.pid, 'SIGKILL');
+    },
+  };
+}
+
+async function waitForExit(child, signal, timeoutMs, accept = [0]) {
+  const monitor = monitorChild(child, signal, timeoutMs);
   try {
     const exit = await new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('close', resolve);
     });
-    interrupted.throwIfAborted();
-    if (exit !== 0) throw Object.assign(Error('Process failed'), { exit });
+    monitor.check();
+    if (!accept.includes(exit)) throw Object.assign(Error('Process failed'), { exit });
+    return exit;
   } finally {
-    interrupted.removeEventListener('abort', cancel);
-    clearTimeout(timer);
-    if (child.pid) stop(child.pid, 'SIGKILL');
+    monitor.dispose();
   }
 }
 
@@ -112,7 +125,23 @@ async function prerequisites(cwd, signal, result, timeoutMs) {
     await runtimeCommand(cwd, signal, tool, ['--version'], { timeoutMs });
   }
   result.stage = 'pnpm store path';
-  const store = await runtimeCommand(cwd, signal, 'pnpm', ['store', 'path'], { timeoutMs, store: true });
+  return storeDirectory(cwd, signal, timeoutMs);
+}
+
+async function storeDirectory(tmpdir, signal, timeoutMs) {
+  signal.throwIfAborted();
+  const child = spawn('pnpm', ['store', 'path'], {
+    env: { ...process.env, TMPDIR: tmpdir },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    if (output.length <= 4096) output += chunk;
+  });
+  await waitForExit(child, signal, timeoutMs);
+  if (output.length > 4096) throw Error('Invalid store path');
+  const store = output.trim();
   if (!store.startsWith('/') || store.includes('\n')) throw Error('Invalid store path');
   return dirname(store);
 }
@@ -160,17 +189,25 @@ async function runFixture(cwd, signal, result) {
   result.stage = 'complete';
 }
 
+export async function installFrozen(cwd, signal, tmpdir = cwd) {
+  const storeDir = await storeDirectory(tmpdir, signal, 30_000);
+  await installWorkspace(cwd, signal, tmpdir, storeDir);
+}
+
+async function installWorkspace(cwd, signal, tmpdir, storeDir) {
+  await runtimeCommand(
+    cwd,
+    signal,
+    'pnpm',
+    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', storeDir],
+    { tmpdir }
+  );
+}
+
 async function prepare(cwd, signal, result, timeoutMs) {
   const storeDir = await prerequisites(cwd, signal, result, timeoutMs);
   result.stage = 'pnpm install --frozen-lockfile';
-  await runtimeCommand(cwd, signal, 'pnpm', [
-    'install',
-    '--frozen-lockfile',
-    '--ignore-scripts',
-    '--package-import-method=copy',
-    '--store-dir',
-    storeDir,
-  ]);
+  await installWorkspace(cwd, signal, cwd, storeDir);
   result.stage = 'nested auth runtime missing better-auth';
   accessSync(join(cwd, 'src/server/auth-runtime/node_modules/better-auth/package.json'));
   result.frozenWorkspaceInstalled = true;

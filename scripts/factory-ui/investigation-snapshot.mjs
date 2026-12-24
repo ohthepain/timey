@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git, requireThat } from './common.mjs';
 
-export function investigationSnapshot(root, commit) {
+export function investigationSnapshot(root, commit, parent = tmpdir()) {
   requireThat(/^[a-f0-9]{40}$/.test(commit || ''), 'Choose a committed revision for this investigation.');
   git(root, 'cat-file', '-e', commit + '^{commit}');
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), 'timey-investigation-')));
+  const checkout = realpathSync(mkdtempSync(join(parent, 'timey-investigation-')));
   try {
     git(root, 'clone', '--quiet', '--shared', '--no-checkout', '--', root, checkout);
     git(checkout, 'checkout', '--quiet', '--detach', commit);
