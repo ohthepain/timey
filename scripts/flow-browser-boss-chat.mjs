@@ -54,11 +54,20 @@ async function prepareChats(service) {
       id: 'boss-browser-note-' + index,
       text: 'Older note ' + index,
     });
+    service.projectDiscuss.change(selected.id, (session) => {
+      session.messages.push({
+        id: randomUUID(),
+        role: 'assistant',
+        status: 'completed',
+        text: 'Continue?',
+        createdAt: new Date().toISOString(),
+      });
+    });
     noteIds.push(selected.id);
     await setImmediate();
   }
   const note = await service.projectDiscuss.prepareNote({ id: 'boss-browser-note', text: 'Boss browser note.' });
-  noteIds.push(note.selected.id);
+
   return { ...owners, note: note.selected.id, noteIds };
 }
 
@@ -270,16 +279,15 @@ async function issueMirror(page, fixture, wake) {
   await page.goto('/?issue=' + encodeURIComponent(fixture.issue.id) + '&chat=issue');
   const awake = await wake(() => send(page, 'issue-', '@boss status from the issue'));
   const issue = page.locator('#issue-discuss-messages');
-  await issue.getByRole('link', { name: 'Coordination outcome' }).waitFor();
-  const issueOutcome = await issue.getByRole('link', { name: 'Coordination outcome' }).getAttribute('href');
+  await issue.getByRole('link', { name: 'The Boss', exact: true }).waitFor();
+  const issueOutcome = await issue.getByRole('link', { name: 'The Boss', exact: true }).getAttribute('href');
   const query = new URLSearchParams({ issue: fixture.issue.id, chat: 'issue' });
   const issueLink = page.locator(`#sidebar-chat-list a[href$="?${query}"]`);
-  await issueLink.waitFor();
-  assert.equal(await issueLink.textContent(), 'Issue Discuss');
+  assert.equal(await issueLink.count(), 0);
   await page.goto('/?' + new URLSearchParams({ projectTab: 'night', run: fixture.runId, nightChat: fixture.night }));
   const night = page.locator('#night-discuss-messages');
-  await night.getByRole('link', { name: 'Coordination outcome' }).waitFor();
-  assert.equal(await night.getByRole('link', { name: 'Coordination outcome' }).getAttribute('href'), issueOutcome);
+  await night.getByRole('link', { name: 'The Boss', exact: true }).waitFor();
+  assert.equal(await night.getByRole('link', { name: 'The Boss', exact: true }).getAttribute('href'), issueOutcome);
   await page.reload();
   await night.getByText('@boss status from the issue', { exact: true }).waitFor();
   return { issueOutcome, awake };
@@ -397,7 +405,7 @@ export async function bossQueueMessageBrowserChecks({
       [216, queued.issueId],
     ]) {
       const link = messages.getByRole('link', { name: 'Issue #' + number, exact: true });
-      assert.equal(await link.getAttribute('href'), '/?issue=' + id);
+      assert.equal(await link.getAttribute('href'), '/?issue=' + id + (number === 214 ? '' : '&block=merge'));
     }
     const replies = [];
     for (const [status, message] of [
@@ -426,13 +434,19 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
   const fixture = await prepareChats(service);
   const before = calls.length;
   const recent = await preparedChatIndex(service.projectDiscuss, fixture.noteIds, poll);
-  await sidebarDisclosure(page, poll, screenshot, recent);
+  await sidebarDisclosure(
+    page,
+    poll,
+    screenshot,
+    recent.filter(({ input, kind }) => input && kind !== 'project' && kind !== 'boss')
+  );
   await browserLinkActions(page);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
   assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
   assert.equal(await page.locator('#boss-messages textarea').count(), 0);
-  await sidebarChat(page, 'Note: Boss browser note.').click();
+  assert.equal(await sidebarChat(page, 'Note: Boss browser note.').count(), 0);
+  await page.goto('/?projectTab=discuss&conversation=' + fixture.note);
   await page.locator('#discuss-draft').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('conversation'), fixture.note);
 
@@ -450,7 +464,7 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
   await watcher.goto('/?projectTab=boss');
   const wake = (submit) => observeBossWake(service.projectStores.coordination, watcher, submit);
   const projectAwake = await wake(() => send(page, '', '@boss status from Project Discussion'));
-  await page.locator('#discuss-messages').getByRole('link', { name: 'Coordination outcome' }).waitFor();
+  await page.locator('#discuss-messages').getByRole('link', { name: 'The Boss', exact: true }).waitFor();
   const { issueOutcome, awake: issueAwake } = await issueMirror(page, fixture, wake);
   await watcher.close();
   assert.equal(
@@ -572,7 +586,8 @@ async function followCoordinationOutcome(page, poll, routes, exchange) {
   await page.goto(routes[chat]);
   const [, mirroredReply] = await displayedExchange(page, poll, chat, exchange);
   const reply = page.locator(transcriptSelector(chat)).locator(`[data-discuss-message="${mirroredReply.id}"]`);
-  const link = reply.getByRole('link', { name: 'Coordination outcome', exact: true });
+  assert.equal(await reply.getByRole('link', { name: /Coordination (outcome|results)/ }).count(), 0);
+  const link = reply.getByRole('link', { name: 'The Boss', exact: true });
   await link.click();
   await page.waitForURL((url) => url.searchParams.get('projectTab') === 'boss');
   const url = new URL(page.url());

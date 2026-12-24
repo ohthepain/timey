@@ -15,10 +15,9 @@ function visible(record, scope) {
   return key && scope[key] === record.scope[key];
 }
 
-function coordinationOutcomeLink({ id, type }, includeOutcomeLink) {
-  if (!includeOutcomeLink || type === 'fixer-completion') return '';
-  const anchor = encodeURIComponent(confirmationId(id));
-  return `\n\n[Coordination outcome](/?projectTab=boss&operation=${anchor}#${anchor})`;
+function bossHref(id) {
+  const anchor = encodeURIComponent(id);
+  return `/?projectTab=boss&operation=${anchor}#${anchor}`;
 }
 
 function confirmationId(id) {
@@ -45,25 +44,44 @@ function bossReplyText({ type, outcome: { summary, batchBranch } }, salutation) 
   return salutation + body + batch;
 }
 
-function withIssueSender({ message, scope }) {
-  return scope.kind === 'issue' && message.role === 'user' ? { ...message, issueId: scope.issueId } : message;
+function issueRequest(record) {
+  const { text } = record.message;
+  if (record.type === 'run-slot-request') {
+    const footer = /\n\n\[Issue flow\]\(\/\?([^)]*)\)$/.exec(text);
+    if (footer) return { text: text.slice(0, footer.index), block: new URLSearchParams(footer[1]).get('block') };
+  }
+  if (record.type === 'merge-slot-request') {
+    return { text, block: new URLSearchParams(record.outcome.operation.split('?')[1]).get('block') };
+  }
+  return { text, block: record.scope.blockId };
 }
 
-export function bossExchange(record, projectName = 'Project', { includeOutcomeLink = false } = {}) {
+function withIssueSender(record) {
+  const { message, scope } = record;
+  if (scope.kind !== 'issue' || message.role !== 'user') return message;
+  const { text, block } = issueRequest(record);
+  const params = new URLSearchParams({ issue: scope.issueId });
+  if (block) params.set('block', block);
+  return { ...message, text, issueId: scope.issueId, speakerHref: '/?' + params };
+}
+
+export function bossExchange(record, projectName = 'Project') {
   const { message, outcome } = record;
   const salutation = shouldGreet(record) ? greeting(record, projectName) : '';
-  if (announcements.has(record.type)) return [{ ...message, text: salutation + message.text }];
-  const { id, completedAt } = record;
+  if (announcements.has(record.type))
+    return [{ ...message, speakerHref: bossHref(message.id), text: salutation + message.text }];
   const request = withIssueSender(record);
   if (!outcome) return [request];
+  const id = confirmationId(record.id);
   return [
     request,
     {
-      id: confirmationId(id),
+      id,
       role: 'assistant',
       identity: sender,
-      text: bossReplyText(record, salutation) + coordinationOutcomeLink(record, includeOutcomeLink),
-      createdAt: completedAt,
+      speakerHref: bossHref(id),
+      text: bossReplyText(record, salutation),
+      createdAt: record.completedAt,
       status: 'completed',
     },
   ];
@@ -142,8 +160,6 @@ export function runRequestKey(ticket) {
 
 export function runRequestMessage(ticket, createdAt) {
   const { issueId, issueNumber, blockId, kind, runId } = ticket;
-  const params = new URLSearchParams({ issue: issueId });
-  if (blockId) params.set('block', blockId);
   const key = runRequestKey(ticket);
   const id = key.slice(prefix.length);
   return {
@@ -151,12 +167,12 @@ export function runRequestMessage(ticket, createdAt) {
     value: {
       id,
       type: 'run-slot-request',
-      scope: { kind: 'issue', issueId, issueNumber, ...(kind === 'night' && { runId }) },
+      scope: { kind: 'issue', issueId, issueNumber, ...(blockId && { blockId }), ...(kind === 'night' && { runId }) },
       message: {
         id,
         role: 'user',
         identity: runIssueIdentity(ticket),
-        text: 'May I start?\n\n[Issue flow](/?' + params + ')',
+        text: 'May I start?',
         createdAt,
         status: 'sent',
       },
@@ -232,7 +248,7 @@ export async function mirroredBossMessages(store, session, projectName) {
   if (session.fixerAssignmentId) return [];
   const scope = session.ownership || { kind: 'project', conversation: session.id };
   const records = await bossMessages(store, scope);
-  return records.flatMap((record) => bossExchange(record, projectName, { includeOutcomeLink: true }));
+  return records.flatMap((record) => bossExchange(record, projectName));
 }
 
 export async function bossReplyWrites(store, { key, value }, revision = null) {
