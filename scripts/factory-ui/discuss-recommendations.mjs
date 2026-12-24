@@ -1,170 +1,168 @@
+import { distinctSuggestions } from './chat-recommendations.mjs';
 import { LocalNotes } from './local-notes.mjs';
-
-function recommendation(id, label, prompt) {
-  return { id, label, prompt };
-}
-
-const prototypeSuggestion = 'context-prototype';
-const yesToAllSuggestion = 'context-yes-to-all';
-const prototypeLabel = 'Prototype';
-const yesToAllLabel = 'Yes to all';
-
-export const projectSuggestionInstructions =
-  'In the timey-recommendations object, include prototypePrompt only when the conversation defines a specific UI change clearly enough to prototype and a prototype is a useful next step. Write the prompt as a request to build that prototype now. Name the affected UI and include the agreed behavior and constraints. Omit prototypePrompt when the change is still unclear or a prototype is no longer needed. Include yesToAll: true only when your reply asks at least two unresolved questions and answering yes to every question is meaningful. Omit yesToAll for a single question, open-ended questions, or mutually exclusive choices. Use these fields for Prototype and Yes to all instead of adding them to the recommendations array. Suggestions are chat prompts and never replace required approvals.';
-
-export function projectDiscussionSuggestions({ prototypePrompt, yesToAll }, recommendations) {
-  const prompt = typeof prototypePrompt === 'string' ? prototypePrompt.trim().slice(0, 2000) : '';
-  return [
-    ...(prompt ? [recommendation(prototypeSuggestion, prototypeLabel, prompt)] : []),
-    ...(yesToAll === true ? [recommendation(yesToAllSuggestion, yesToAllLabel, yesToAllLabel)] : []),
-    ...recommendations.filter(
-      ({ label }) => ![prototypeLabel.toLowerCase(), yesToAllLabel.toLowerCase()].includes(label.toLowerCase())
-    ),
-  ];
-}
+import { requireThat } from './common.mjs';
 
 export function isProjectDiscussionSuggestion(id) {
-  return id === prototypeSuggestion || id === yesToAllSuggestion;
+  return id === 'context-prototype' || id === 'context-yes-to-all';
 }
 
-const createPrompt =
-  'Create the issue from the wording and scope agreed in this conversation. Use the issue creation tool and report its result.';
-
-function navigationPrompt(id, label, target) {
-  if (!target) return [];
-  return [
-    {
-      ...recommendation(id, label, `Open the discussion of local note ${target.id} using its current text.`),
-      targetId: target.id,
-    },
-  ];
+function noteState(root, session, skills) {
+  if (!session?.noteContext || session.closedAt) return;
+  return liveNote(root, session, skills);
 }
 
-function creationPrompts(note, next) {
-  if (note.issueId) return [];
-  const create = recommendation('create', 'Create issue', createPrompt);
-  if (!next) return [create];
-  return [
-    create,
-    {
-      ...recommendation(
-        'create-delete-next',
-        'Create, delete & next',
-        `${createPrompt} After issue creation succeeds, Factory should delete source local note ${note.id} and open the discussion of note ${next.id}. If issue creation fails, keep the source note and stay here.`
-      ),
-      targetId: next.id,
-    },
-  ];
+function clarificationSkill(session, skills) {
+  if (session.noteContext.grilled) return;
+  return skills.find(({ skill, name }) => skill && name === session.settings.clarificationSkill);
 }
 
-function noteRecommendations(root, session, skills) {
-  const { notes } = new LocalNotes(root).view();
+function liveNote(root, session, skills) {
+  const notes = new LocalNotes(root).read();
   const index = notes.findIndex(({ id }) => id === session.noteContext.id);
-  if (index < 0) return [];
-  const note = notes[index];
-  const next = notes[index + 1];
-  return [
-    ...creationPrompts(note, next),
-    recommendation('delete', 'Delete note', `Delete only the source local note ${note.id}.`),
-    ...(!session.closedAt && note.text === session.noteContext.text
-      ? [
-          {
-            ...recommendation('dnextnote', 'Delete & next', '/dnextnote'),
-            targetId: next?.id,
-          },
-        ]
-      : []),
-    ...navigationPrompt('next', 'Next', next),
-    ...navigationPrompt('prev', 'Prev', notes[index - 1]),
-    ...grillingRecommendation(session, skills),
-  ].map((entry) => ({ ...entry, noteId: note.id }));
+  if (index < 0) return;
+  const source = notes[index];
+  const available = { next: notes[index + 1], prev: notes[index - 1] };
+  if (source.text === session.noteContext.text) {
+    available.create = !source.issueId;
+    available.delete = true;
+    available.grill = clarificationSkill(session, skills);
+  }
+  return { source, available };
 }
 
-function grillingRecommendation(session, skills) {
-  const selected = skills.filter(({ skill }) => skill).find(({ name }) => name === session.settings.clarificationSkill);
-  if (!selected || session.noteContext.grilled) return [];
-  const label = { 'grill-with-docs': 'Grill with docs' }[selected.name] ?? 'Grill';
-  return [
-    recommendation(
-      'grill',
-      label,
-      `Use the ${selected.name} skill to grill me on turning this note into an issue. Ask the next unresolved question and wait for my answer.`
-    ),
-  ];
+export function noteCapabilities(root, session, skills) {
+  const { available = {} } = noteState(root, session, skills) ?? {};
+  return Object.keys(available).filter((step) => available[step]);
 }
 
-function baseRecommendations(root, session, skills) {
-  if (session.noteContext) return noteRecommendations(root, session, skills);
-  return [];
-}
-
-function contextualPrompts({ messages }) {
-  const { role, status, recommendations = [] } = messages.at(-1) || {};
-  return role === 'assistant' && status === 'completed' ? recommendations : [];
-}
-
-function showConversationControls(session) {
-  return session.noteContext || !session.messages.some(({ status }) => status === 'completed');
-}
-
-export function discussionRecommendations(root, session, skills) {
-  const controls = showConversationControls(session) ? baseRecommendations(root, session, skills) : [];
-  return [...threadPrompts(session), ...controls];
-}
-
-function threadPrompts(session) {
-  const prompts = contextualPrompts(session);
-  if (!session.noteContext && session.ownership?.kind !== 'issue') return prompts;
-  const catchUp = recommendation('context-catch-up', 'Catch up', '$catch-up');
-  const suggestions = prompts.filter(
-    ({ label, prompt }) => label.toLowerCase() !== 'catch up' && prompt !== catchUp.prompt
+function actionLabel(steps) {
+  const labels = steps.map(
+    (step) =>
+      ({
+        create: steps.includes('delete') ? 'create' : 'create issue',
+        delete: steps.length === 1 ? 'delete note' : 'delete',
+        next: 'next',
+        prev: 'prev',
+      })[step]
   );
-  return [...suggestions, catchUp];
+  const last = labels.pop();
+  const label = labels.length ? labels.join(', ') + ' & ' + last : last;
+  return label[0].toUpperCase() + label.slice(1);
 }
 
-function noteDirection(id) {
-  return id === 'prev' ? -1 : 1;
+function validSteps(steps, available) {
+  if (!/^(?:grill|(?:create-)?(?:delete-)?(?:next|prev)|create(?:-delete)?|delete)$/.test(steps.join('-')))
+    return false;
+  return steps.every((step) => typeof step === 'string' && available?.[step]);
 }
 
-function currentTarget(notes, index, { id, targetId }) {
-  if (!targetId && id !== 'dnextnote') return undefined;
-  const target = notes[index + noteDirection(id)];
-  if (target?.id !== targetId) throw Error('The local note order changed. Choose a current prompt.');
-  return target;
+function noteActionId(key) {
+  return key === 'delete-next' ? 'dnextnote' : key;
 }
 
-export function currentNoteRecommendation(root, { recommendation: operation }) {
-  const notes = new LocalNotes(root);
-  const state = notes.view();
-  const index = state.notes.findIndex(({ id }) => id === operation.noteId);
-  if (index < 0) throw Error('This local note no longer exists.');
+function noteAction(state, steps) {
+  if (!validSteps(steps, state?.available)) return;
+  const key = steps.join('-');
+  const id = noteActionId(key);
+  const details = key === 'grill' ? grillPrompt(state.available.grill) : operationPrompt(state, steps);
+  return { id, steps, noteId: state.source.id, ...details };
+}
+
+function grillPrompt({ name }) {
   return {
-    operation,
-    notes,
-    basis: state.basis,
-    source: state.notes[index],
-    target: currentTarget(state.notes, index, operation),
+    label: name === 'grill-with-docs' ? 'Grill with docs' : 'Grill',
+    prompt: `Use the ${name} skill to grill me on turning this note into an issue. Ask the next unresolved question and wait for my answer.`,
   };
 }
 
-export async function executeNoteRecommendation(root, message, visit, noteContext) {
-  if (!['delete', 'dnextnote', 'next', 'prev'].includes(message.recommendation?.id)) return null;
-  const { operation, notes, basis, source, target } = currentNoteRecommendation(root, message);
-  if (operation.id === 'dnextnote') {
-    if (source.id !== noteContext?.id || source.text !== noteContext.text)
-      throw Error('Open the current note again before deleting it.');
-    const remove = () => notes.action({ action: 'delete', id: source.id, basis });
-    if (!target) {
-      remove();
-      return { text: 'Deleted the current note. There is no next note.' };
-    }
-    await visit(target, remove);
-    return { text: 'Deleted the current note and opened the next note discussion.' };
-  }
-  if (operation.id === 'delete') {
-    notes.action({ action: 'delete', id: source.id, basis });
-    return { text: 'Deleted the source note.' };
-  }
-  await visit(target);
-  return { text: 'Opened the discussion for the selected note.' };
+function operationPrompt({ source, available: { next, prev } }, steps) {
+  const { id: targetId } = { next, prev }[steps.at(-1)] || {};
+  const label = actionLabel(steps);
+  return { label, prompt: operationText(source, steps, targetId), targetId };
+}
+
+function operationText(source, steps, targetId) {
+  return [
+    steps.includes('create') &&
+      'Create the issue from the wording and scope agreed in this conversation. Use the issue creation tool and report its result. Factory handles any follow-up only on success. Do not modify notes yourself.',
+    steps.includes('delete') && 'Factory will delete source local note ' + source.id + '.',
+    targetId && 'Factory will open the discussion of local note ' + targetId + '.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function deleteAndAdvance(root, session) {
+  return noteAction(noteState(root, session, []), ['delete', 'next']);
+}
+
+function contextualPrompts({ messages }) {
+  const { role, status, recommendations = [] } = messages.findLast((message) => !message.localNoteId) || {};
+  return role === 'assistant' && status === 'completed' ? recommendations : [];
+}
+
+function resolveSuggestion(state, entry) {
+  if (entry.steps) return noteAction(state, entry.steps);
+  if (
+    /^(?:(?:create(?: issue)?|delete(?: note)?)(?:, delete)?(?: & (?:next|prev|delete))?|next|prev)$/i.test(entry.label)
+  )
+    return;
+  return entry;
+}
+
+export function discussionRecommendations(root, session, skills) {
+  const prompts = contextualPrompts(session);
+  if (!session.noteContext) return prompts.filter((entry) => !entry.steps);
+  const state = noteState(root, session, skills);
+  const entries = [...prompts, { steps: ['next'] }, { steps: ['prev'] }];
+  return distinctSuggestions(entries.map((entry) => resolveSuggestion(state, entry)));
+}
+
+function currentTarget(notes, index, operation) {
+  if (!operation.targetId) return;
+  const target = notes[index + (operation.steps.includes('prev') ? -1 : 1)];
+  requireThat(target?.id === operation.targetId, 'The local note order changed. Choose a current prompt.');
+  return target;
+}
+
+function validateSource(source, context, steps) {
+  requireThat(source && source.id === context.id, 'This local note no longer exists.');
+  if (steps.some((step) => ['create', 'delete'].includes(step)))
+    requireThat(source.text === context.text, 'Open the current note again before changing it.');
+}
+
+export function currentNoteRecommendation(root, { recommendation: operation }, context, checkTarget = true) {
+  const notes = new LocalNotes(root);
+  const state = notes.view();
+  const index = state.notes.findIndex(({ id }) => id === operation.noteId);
+  const source = state.notes[index];
+  validateSource(source, context, operation.steps);
+  const target = checkTarget ? currentTarget(state.notes, index, operation) : undefined;
+  return { operation, notes, basis: state.basis, source, target };
+}
+
+function needsProvider(steps, issueId) {
+  if (!steps || steps.includes('grill')) return true;
+  return steps.includes('create') && !issueId;
+}
+
+export async function executeNoteRecommendation(root, message, visit, noteContext, issueId) {
+  const steps = message.recommendation?.steps;
+  if (needsProvider(steps, issueId)) return null;
+  const { notes, basis, source, target } = currentNoteRecommendation(root, message, noteContext);
+  if (issueId) requireThat(source.issueId === issueId, 'The linked issue changed.');
+  const finish = () => {
+    requireThat(notes.view().basis === basis, 'Local notes changed. Choose a current prompt.');
+    if (steps.includes('delete')) notes.action({ action: 'delete', id: source.id, basis });
+  };
+  if (target) await visit(target, finish);
+  else finish();
+  return {
+    text: [
+      steps.includes('delete') && 'Deleted the source note.',
+      target && 'Opened the discussion for the selected note.',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  };
 }

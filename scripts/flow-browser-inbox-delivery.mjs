@@ -1016,6 +1016,7 @@ function installRetryChat(service, issueId) {
         text: 'Work retry started.',
         recommendations: [
           { id: 'context-0', label: 'Inspect the retry outcome', prompt: 'Review the current Work outcome.' },
+          { id: 'context-catch-up', label: 'Catch up', prompt: '$catch-up' },
         ],
       };
     },

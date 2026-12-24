@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeChatRecommendations } from './factory-ui/chat-recommendations.mjs';
+import { captureTutorial } from './capture-tutorial.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
@@ -10,7 +12,31 @@ import { removeBrowserIssue, revealInboxRow, writeBrowserIssue } from './flow-br
 const uiChange = 'Add an Undo button above Archived issues that restores only the last archived issue.';
 const prototypePrompt = `Build a prototype of this change. ${uiChange}`;
 const yesQuestions = 'Should Undo restore only the last archived issue? Should it appear above Archived issues?';
+const agreed = 'The scope is agreed. What can I do next?';
+const resolved = 'This duplicates a resolved issue.';
 const noteReplies = new Map([
+  [
+    agreed,
+    {
+      text: 'The note is ready to file.',
+      recommendations: normalizeChatRecommendations(
+        [
+          { steps: ['create'] },
+          { label: 'Review scope', prompt: 'Summarize the scope.' },
+          { steps: ['create', 'next'] },
+          { steps: ['create', 'delete', 'next'] },
+          { steps: ['create', 'delete'] },
+          { catchUp: true },
+        ],
+        { skills: ['catch-up'], tools: [], projectSuggestions: true, noteSteps: ['create', 'delete', 'next', 'prev'] }
+      ),
+    },
+  ],
+  [
+    resolved,
+    { text: 'You can remove the duplicate.', recommendations: [{ steps: ['delete'] }, { steps: ['delete', 'next'] }] },
+  ],
+
   [
     uiChange,
     {
@@ -235,20 +261,24 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   assert.equal(turns.length, 0);
   assert.match(await page.locator('#discuss-messages').innerText(), /Edited second thought/);
   const draft = page.locator('#discuss-draft');
-  await draft.fill('My own question about this note');
+  assert.equal(
+    await page.locator('#discuss-recommendations').getByRole('button', { name: 'Create issue', exact: true }).count(),
+    0
+  );
+  await draft.fill(agreed);
   await page.locator('#discuss-send').click();
   await poll(
     () => turns.length,
     (value) => value === 1,
     'Only explicit Send starts a reply'
   );
-  await page.getByText('Let’s discuss this note.', { exact: true }).waitFor();
-  await page.locator('#discuss-note-actions').getByRole('button', { name: 'Create issue', exact: true }).click();
-  await page.locator('[data-discuss-delete-note]').waitFor();
+  await page.getByText('The note is ready to file.', { exact: true }).waitFor();
+  await page.locator('#discuss-recommendations').getByRole('button', { name: 'Create issue', exact: true }).click();
   const link = page.locator('#discuss-messages').getByRole('link', { name: 'the new issue', exact: true });
+  await link.waitFor();
   assert.match(await link.getAttribute('href'), /\?issue=/);
   assert.ok(notes.get(second.id).issueId);
-  const createdPrompts = page.locator('#discuss-note-actions');
+  const createdPrompts = page.locator('#discuss-recommendations');
   await createdPrompts.locator('[data-prompt-id="delete"]').waitFor();
   assert.equal(await createdPrompts.locator('[data-prompt-id="create"]').count(), 0);
   assert.equal(await createdPrompts.locator('[data-prompt-id="create-delete-next"]').count(), 0);
@@ -311,13 +341,13 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     ) + '\n'
   );
   await page.goto(conversationUrl);
-  await clickNoteDelete(page.getByRole('button', { name: 'Delete original note', exact: true }));
+  await clickNoteDelete(createdPrompts.getByRole('button', { name: 'Delete note', exact: true }));
   await poll(
     () => notes.view().notes.length,
     (value) => value === 1,
     'Explicit original note deletion'
   );
-  await page.getByText('Original note deleted.', { exact: true }).waitFor();
+  await page.getByText('Deleted the source note.', { exact: true }).waitFor();
   assert.equal(turns.length, 2);
   await quick.click();
   await field.fill('Draft survives reload');
@@ -347,6 +377,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   }
   await screenshot('local-notes-first-sentences');
   await checkNoteRecommendations({ page, notes, turns, poll, screenshot, output });
+  await checkOnlyNote(page, notes, issueId, turns);
   return [
     'The hidden inline editor opens and receives focus from + Note and Alt+N',
     'Create, edit in place, cancel, and stale edit protection preserve the intended saved text',
@@ -358,6 +389,32 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'Unsaved capture draft survives reload',
     'Multi-sentence notes show only their first sentence and retain the full text in the editor',
   ];
+}
+
+async function checkOnlyNote(page, notes, issueId, turns) {
+  const [only] = notes.view().notes;
+  assert.equal(notes.view().notes.length, 1);
+  const prompts = page.locator('#discuss-recommendations');
+  const create = prompts.getByRole('button', { name: 'Create issue', exact: true });
+  const prev = prompts.getByRole('button', { name: 'Prev', exact: true });
+  await create.waitFor();
+  const before = turns.length;
+  const original = page.url();
+  const [neighbor] = notes.action({ action: 'create', text: 'Temporary neighbour.' }).notes;
+  await prev.waitFor();
+  notes.action({ action: 'delete', id: neighbor.id, basis: notes.view().basis });
+  await prev.waitFor({ state: 'detached' });
+  assert.deepEqual(await prompts.getByRole('button').allTextContents(), [
+    'Create issue',
+    'Review scope',
+    'Create & delete',
+    'Catch up',
+  ]);
+  notes.link(only.id, issueId, notes.view().basis);
+  await create.waitFor({ state: 'detached' });
+  assert.deepEqual(await prompts.getByRole('button').allTextContents(), ['Review scope', 'Catch up']);
+  assert.equal(page.url(), original);
+  assert.equal(turns.length, before);
 }
 
 async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
@@ -683,7 +740,7 @@ async function fixtureCreateNoteIssue(service, context) {
   });
   const { issue } = await service.flows.action(input);
   await context.issueCreated(issue.id);
-  return { text: 'Fixture issue created.' };
+  return { text: 'Fixture issue created.', recommendations: [{ steps: ['delete'] }] };
 }
 
 async function fixtureCreateAndAdvance(service, session, context) {
@@ -705,10 +762,37 @@ async function openNoteFromSidebar(page, id) {
   await row.getByRole('button', { name: 'Discuss note' }).click();
 }
 
+async function askAboutNote(page, text) {
+  await page.locator('#discuss-draft').fill(text);
+  await page.locator('#discuss-send').click();
+  await page.locator('#discuss-messages').getByText(noteReplies.get(text).text, { exact: true }).last().waitFor();
+}
+
+async function captureCombinedAction(page, notes, second, third, secondUrl, combined) {
+  const tutorial = await captureTutorial('Factory', [
+    {
+      screen: page.locator('#discuss-form').locator('..'),
+      control: combined,
+      instruction: 'Select Create, delete & next after agreeing on the scope.',
+      expected: 'Factory creates the issue, removes the source note and opens the next discussion.',
+      async act() {
+        await clickNoteDelete(combined);
+        await page.waitForURL((url) => url.href !== secondUrl);
+        await page.locator('#discuss-messages').getByText(third.text, { exact: false }).first().waitFor();
+        assert.equal(
+          notes.view().notes.some(({ id }) => id === second.id),
+          false
+        );
+      },
+    },
+  ]);
+  return { ...tutorial, command: ['node', 'scripts/flow-browser.mjs', '--local-notes'] };
+}
+
 async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, output }) {
   const currentNotes = notes.view().notes;
   const [first, second, third] = currentNotes;
-  const prompts = page.locator('#discuss-note-actions');
+  const prompts = page.locator('#discuss-recommendations');
   const names = () => prompts.getByRole('button').allTextContents();
   await openNoteFromSidebar(page, first.id);
   await prompts.locator('[data-prompt-id="next"]').waitFor();
@@ -727,33 +811,49 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
   });
   assert.equal(above, true);
   await screenshot('note-recommendations');
+  notes.action({ action: 'move', id: first.id, direction: 'down', basis: notes.view().basis });
+  await prompts.locator('[data-prompt-id="prev"]').waitFor();
+  assert.equal(page.url(), firstUrl);
+  notes.action({ action: 'move', id: first.id, direction: 'up', basis: notes.view().basis });
+  await prompts.locator('[data-prompt-id="prev"]').waitFor({ state: 'detached' });
   await openNoteFromSidebar(page, currentNotes.at(-1).id);
   await prompts.locator('[data-prompt-id="prev"]').waitFor();
+  await askAboutNote(page, agreed);
   const last = await names();
+  assert.ok(last.includes('Create & delete'));
+  assert.ok(last.every((label) => !/next/i.test(label)));
   assert.ok(!last.includes('Next'));
   await page.goto(firstUrl);
   await prompts.locator('[data-prompt-id="next"]').click();
   await page.waitForURL((url) => url.href !== firstUrl);
   const secondUrl = page.url();
   await prompts.locator('[data-prompt-id="prev"]').waitFor();
+  assert.ok((await names()).includes('Next'));
   await prompts.locator('[data-prompt-id="prev"]').click();
   await page.waitForURL(firstUrl);
   await page.goto(secondUrl);
+  await askAboutNote(page, agreed);
   const combined = prompts.getByRole('button', { name: 'Create, delete & next', exact: true });
+  assert.deepEqual(await names(), [
+    'Create issue',
+    'Review scope',
+    'Create issue & next',
+    'Create, delete & next',
+    'Create & delete',
+    'Catch up',
+    'Next',
+    'Prev',
+  ]);
   await clickNoteDelete(combined);
   await page.getByText('Fixture issue creation failed.', { exact: true }).waitFor();
   assert.equal(page.url(), secondUrl);
   assert.equal(notes.get(second.id).issueId, undefined);
   const sent = turns.at(-1).text;
-  assert.match(sent, /After issue creation succeeds, Factory should delete source local note/);
-  assert.match(sent, new RegExp(third.id));
-  await combined.click();
-  await page.waitForURL((url) => url.href !== secondUrl);
-  await page.getByText(third.text, { exact: false }).first().waitFor();
-  assert.equal(
-    notes.view().notes.some(({ id }) => id === second.id),
-    false
-  );
+  assert.equal(turns.at(-1).recommendation.targetId, third.id);
+  await askAboutNote(page, agreed);
+  await combined.waitFor();
+  const walkthrough = await captureCombinedAction(page, notes, second, third, secondUrl, combined);
+  await askAboutNote(page, resolved);
   await clickNoteDelete(prompts.getByRole('button', { name: 'Delete note', exact: true }));
   await page.getByText('Deleted the source note.', { exact: true }).waitFor();
   assert.equal(
@@ -785,6 +885,7 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
     join(output, 'note-recommendations.json'),
     JSON.stringify(
       {
+        walkthroughs: [walkthrough],
         aboveComposer: above,
         noteTabTitle,
         contextual,
@@ -858,8 +959,9 @@ async function checkContextualActions(page, turns, screenshot) {
 async function checkNoteAdvanceButton(page, notes, turns) {
   const [, next, ...later] = notes.view().notes;
   const previousUrl = page.url();
+  await askAboutNote(page, resolved);
   const before = turns.length;
-  const prompts = page.locator('#discuss-note-actions');
+  const prompts = page.locator('#discuss-recommendations');
   await clickNoteDelete(prompts.getByRole('button', { name: 'Delete & next', exact: true }));
   await page.waitForURL((url) => url.href !== previousUrl);
   await page.getByText(next.text, { exact: false }).first().waitFor();
@@ -878,10 +980,10 @@ async function checkNotePromptContext(page) {
   await page.locator('#discuss-send').click();
   await suggestions.filter({ hasText: 'Clarify save behavior' }).waitFor();
   const userBox = await assertUserMessageBox(page.locator('#discuss-messages'), 'How can I clarify this note?');
-  assert.deepEqual(await suggestions.allTextContents(), ['Clarify save behavior', 'Catch up']);
+  assert.deepEqual(await suggestions.allTextContents(), ['Clarify save behavior', 'Next']);
   await suggestions.first().click();
   await page.getByText('Let’s discuss this note.', { exact: true }).waitFor();
-  assert.deepEqual(await suggestions.allTextContents(), ['Catch up']);
-  assert.ok(await page.locator('#discuss-note-actions').getByRole('button').count());
-  return { whenOpen: ['Clarify save behavior', 'Catch up'], whenFinished: ['Catch up'], userBox };
+  assert.deepEqual(await suggestions.allTextContents(), ['Next']);
+  assert.ok(await page.locator('#discuss-recommendations').getByRole('button').count());
+  return { whenOpen: ['Clarify save behavior', 'Next'], whenFinished: ['Next'], userBox };
 }

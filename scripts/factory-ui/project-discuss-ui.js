@@ -10,7 +10,6 @@
   const running = (status) => ['running', 'starting', 'stopping', 'dispatching'].includes(status);
   const noteDeleteIcon =
     '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg>';
-  const noteDeleteRecommendations = new Set(['delete', 'dnextnote', 'create-delete-next']);
   function safeLink(value) {
     try {
       const url = new URL(value, location.href);
@@ -150,7 +149,7 @@
     const composerBusy = () => Boolean(pending || creating || submission);
     const noteTitle = () => (session()?.noteContext ? session().title : '');
 
-    const canDeleteAndAdvance = () => session()?.recommendations?.some(({ id }) => id === 'dnextnote');
+    const canDeleteAndAdvance = () => Boolean(session()?.canDeleteAndAdvance);
     let setup = null;
     async function discoverSkills() {
       const query = new URLSearchParams({ model: byId('discuss-model').value });
@@ -595,18 +594,10 @@
     function renderHistory(current, scope) {
       const { messages = [], queue = [], approvals = [], status } = current || {};
       const renderMessage = window.createChatMessageRenderer();
-      const html = messages.map((message) => historyEntry(message, renderMessage)).join('') || emptyConversation();
+      const html = messages.map((message) => messageHtml(message, renderMessage)).join('') || emptyConversation();
       view.render(log, html + responseMarkup(running(status)), scope);
       renderQueue(queue, status);
       renderApprovals(approvals);
-    }
-    function historyEntry(message, renderMessage) {
-      const markup = messageHtml(message, renderMessage);
-      if (!message.localNoteId) return markup;
-      const note = message.localNoteDeleted
-        ? 'Original note deleted.'
-        : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">${noteDeleteIcon}Delete original note</button>`;
-      return markup + `<div class="discuss-note-offer">${note}</div>`;
     }
     function renderQueue(queue, status) {
       const html = queue
@@ -629,35 +620,30 @@
         'discuss-attachments:' + selectedId
       );
     }
-    function isNoteAction({ id }) {
-      return Boolean(session()?.noteContext && !id.startsWith('context-'));
-    }
-    function renderPromptButtons(id, prompts) {
-      const noteActions = id === 'discuss-note-actions';
-      const buttons = prompts.map(
-        ({ id, label }) =>
-          `<button type="button" class="small-button" data-prompt-id="${escape(id)}">${noteActions && noteDeleteRecommendations.has(id) ? noteDeleteIcon : ''}${escape(label)}</button>`
-      );
-      if (buttons.length > 2 && prompts.at(-1).id === 'context-catch-up') {
-        const pair = buttons.splice(-2).join('');
-        buttons.push(`<span data-discuss-catch-up-pair>${pair}</span>`);
-      }
-      view.render(byId(id), buttons.join(''), id + ':' + selectedId);
+    function promptButton(entry) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'small-button';
+      button.dataset.promptId = entry.id;
+      button.dataset.viewKey = JSON.stringify([entry.id, entry.targetId, entry.prompt]);
+      if (entry.steps?.includes('delete')) button.innerHTML = noteDeleteIcon;
+      button.append(entry.label);
+      const conversationId = selectedId;
+      button.onclick = () => {
+        if (conversationId !== selectedId) return;
+        if (entry.id.startsWith('design/')) invokeDesign(entry.id.slice(7));
+        else void sendRecommendation(entry);
+      };
+      return button;
     }
     function designChoices() {
       return session()?.designSkills ?? [];
     }
-    function designConversation(current) {
-      if (!current) return false;
-      if (!current.messages.length || current.design) return true;
-      const last = current.messages.findLast((m) => m.role === 'user');
-      return designChoices().some((skill) => last?.settings?.skills?.includes(skill.name));
-    }
     function designButtons() {
-      if ([!projectChat, draft.value, editId, !designConversation(session())].some(Boolean)) return [];
+      const current = session();
+      if ([!projectChat, draft.value, editId, current?.noteContext, current?.messages.length].some(Boolean)) return [];
       return designChoices()
         .filter((skill) => ['page', 'always'].includes(skill.context))
-        .slice(0, 4)
         .map((skill) => ({ id: 'design/' + skill.name, label: skill.label }));
     }
     function invokeDesign(name) {
@@ -672,27 +658,22 @@
         draft.setSelectionRange(draft.value.length, draft.value.length);
       }
     }
+    function promptButtons(prompts) {
+      const buttons = (prompts.length ? prompts : designButtons()).map(promptButton);
+      if (prompts.length > 2 && prompts.at(-1).id === 'context-catch-up') {
+        const pair = document.createElement('span');
+        pair.dataset.discussCatchUpPair = '';
+        pair.append(...buttons.splice(-2));
+        buttons.push(pair);
+      }
+      return buttons;
+    }
     function renderRecommendations() {
-      const prompts = session()?.recommendations || [];
-      renderPromptButtons('discuss-note-actions', prompts.filter(isNoteAction));
-      renderPromptButtons('discuss-recommendations', [
-        ...prompts.filter((entry) => !isNoteAction(entry)),
-        ...(prompts.some((entry) => entry.id !== 'context-catch-up') ? [] : designButtons()),
-      ]);
+      const buttons = promptButtons(session()?.recommendations || []);
+      const content = document.createDocumentFragment();
+      content.append(...buttons);
+      view.render(byId('discuss-recommendations'), content, 'discuss-recommendations:' + selectedId);
     }
-    function recommendationForEvent(event) {
-      const clicked = event.target.closest('[data-prompt-id]')?.dataset.promptId;
-      return session()?.recommendations?.find(({ id }) => id === clicked);
-    }
-    function chooseRecommendation(event) {
-      const id = event.target.closest('[data-prompt-id]')?.dataset.promptId;
-      if (id?.startsWith('design/')) return invokeDesign(id.slice(7));
-      const recommendation = recommendationForEvent(event);
-      if (recommendation) void sendRecommendation(recommendation);
-    }
-    ['discuss-note-actions', 'discuss-recommendations'].forEach((id) =>
-      byId(id).addEventListener('click', chooseRecommendation)
-    );
 
     function sendRecommendation({ id, prompt }) {
       const conversationId = selectedId;
@@ -1053,11 +1034,6 @@
     root.addEventListener('click', async (event) => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.dataset.discussDeleteNote) {
-        await action('delete-note', { noteId: button.dataset.discussDeleteNote });
-        void window.localNotesUI?.refresh();
-        return;
-      }
       const messages = session()?.messages || [];
       if (button.hasAttribute('data-discuss-copy-code')) {
         await navigator.clipboard.writeText(button.parentElement.querySelector('code').textContent);
