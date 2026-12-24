@@ -912,7 +912,7 @@ export function createFactoryServer(service, options = {}) {
     } catch (error) {
       response.statusCode = 400;
       response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify({ error: error.message, groupingReset: error.groupingReset }));
+      response.end(JSON.stringify({ error: error.message }));
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
