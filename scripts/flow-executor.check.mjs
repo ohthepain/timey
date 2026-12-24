@@ -1135,6 +1135,34 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.equal(reads, 2);
 });
 
+test('Investigate admits revisions from source history supplied by reference', async (t) => {
+  const candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+  const f = fixture(t, {
+    async respond(prompt) {
+      const { evidence } = JSON.parse(prompt).sourceIssue;
+      const bytes = readFileSync(evidence.path);
+      assert.equal(digest(bytes), evidence.sha256);
+      assert.equal(JSON.parse(bytes).attempts[0].result.candidate, candidate);
+      const result = await f.connection.blockTools.invoke('factory_fallow_runtime', { candidate, base: candidate });
+      assert.equal(result.candidate?.commit, candidate, result.stage);
+      assert.equal(result.base?.commit, candidate);
+      assert.equal(result.status, 'unverified');
+      assert.deepEqual(result.files, []);
+      return 'Verified rejection of an empty comparison.';
+    },
+  });
+  writeFileSync(join(f.root, '.git/objects/info/alternates'), objects);
+  f.flow.routeType = 'investigation';
+  f.issue.source_issue = 'history';
+  const folder = join(f.root, '.issues/flows/history');
+  mkdirSync(folder, { recursive: true });
+  const attempt = { id: 'saved', summary: 'x'.repeat(65000), result: { candidate } };
+  writeFileSync(join(folder, 'flow.json'), JSON.stringify({ blocks: [{ kind: 'work', attempts: [attempt] }] }));
+  const result = await f.run('investigate');
+  assert.match(result.output, /Verified rejection/);
+});
+
 void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
   const reportId = 'a'.repeat(64);
   const content = '<article><h1>Checkpoint traffic</h1><p>Measure before changing publication.</p></article>';

@@ -28,7 +28,7 @@ function state() {
     git(root, 'config', '--local', '--list'),
   ];
 }
-function fixture(t) {
+function fixture(t, sourceText) {
   mkdirSync(folder, { recursive: true });
   const dir = mkdtempSync(join(folder, 'replay-'));
   const before = state();
@@ -48,17 +48,21 @@ function fixture(t) {
   const controller = new AbortController();
   const ctx = {
     snapshot: { checkout: root, base: git(root, 'rev-parse', 'HEAD') },
-    issue: { content: '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40) },
+    issue: {
+      content: sourceText
+        ? 'Replay the source comparison.'
+        : '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40),
+    },
     attempt: { id: 'historical' },
     block: {},
     signal: controller.signal,
   };
-  const tools = investigationLocalEvidence({ root }, ctx);
+  const tools = investigationLocalEvidence({ root }, ctx, { sourceText });
   return { dir, controller, tools, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
 }
 
 test('historical #385 comparison retains two independent strict decisions', async (t) => {
-  const { tools, invoke, dir } = fixture(t);
+  const { tools, invoke, dir } = fixture(t, JSON.stringify({ attempts: [{ result: input }] }));
   for (let i = 0; i < 2; i++) {
     const result = await invoke();
     console.log(result.stage, result.attribution, result.passed, result.reasons);
