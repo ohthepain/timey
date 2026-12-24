@@ -197,14 +197,9 @@ void test('dnextnote is available only in live note discussions and deletes befo
   assert.equal(next.noteContext.id, following.id);
   assert.equal(await hasSkill(note.id), undefined);
   await assert.rejects(() => send(note.id, 'stale', '/dnextnote'), /Open a current local note/);
-  await send(next.id, 'last', '', { skills: ['dnextnote'] });
-  const last = await until(
-    () => discuss.view(next.id).selected,
-    ({ status }) => status === 'idle'
-  );
-  assert.match(last.messages.at(-1).text, /There is no next note/);
-  assert.equal(last.noteNavigation, undefined);
-  assert.deepEqual(notes.view().notes, []);
+  assert.equal(await hasSkill(next.id), undefined);
+  await assert.rejects(() => send(next.id, 'last', '', { skills: ['dnextnote'] }), /Open a current local note/);
+  assert.deepEqual(notes.view().notes, [following]);
   assert.equal(calls.length, 0);
 });
 
@@ -442,4 +437,131 @@ test('a queued OpenAI discussion keeps its operator, machine and billing after a
     assert.equal(calls[2].message.executionConnection.machine, 'local');
     assert.equal(calls[2].message.executionConnection.method, 'chatgpt');
   });
+});
+
+async function suggestedNote(t, create) {
+  const { root, discuss } = fixture(t, async (_session, message, controls) => {
+    if (message.recommendation) return create(controls);
+    return {
+      text: 'Agreed',
+      recommendations: [
+        'create',
+        'create-next',
+        'create-delete-next',
+        'create-delete',
+        'delete-next',
+        'delete-prev',
+      ].map((key) => ({ steps: key.split('-') })),
+    };
+  });
+  const notes = new LocalNotes(root);
+  for (const text of ['Last', 'Middle', 'First']) notes.action({ action: 'create', text });
+  const [first, middle, last] = notes.read();
+  const open = async (source) => {
+    const {
+      selected: { id },
+    } = await discuss.prepareNote(source);
+    const view = () => discuss.view(id).selected;
+    const send = (text, recommendationId) =>
+      discuss.action({ action: 'send', conversationId: id, text, recommendationId });
+    assert.ok(view().recommendations.every((option) => ['next', 'prev'].includes(option.id)));
+    const idle = () => until(view, (s) => s.status === 'idle');
+    await send('Scope agreed');
+    const { recommendations } = await idle();
+    const choose = (key) => {
+      const option = recommendations.find((entry) => entry.id === key);
+      assert.ok(option, key);
+      return send(option.prompt, option.id);
+    };
+    return { view, choose, idle };
+  };
+  return { notes, discuss, first, middle, last, open };
+}
+
+for (const [action, retain, destination] of [
+  ['create', true],
+  ['create-next', true, 'Last'],
+  ['create-delete-next', false, 'Last'],
+  ['create-delete', false],
+  ['dnextnote', false, 'Last'],
+  ['delete-prev', false, 'First'],
+]) {
+  test('note sequence ' + action, async (t) => {
+    const issues = [];
+    const { notes, discuss, middle, last, open } = await suggestedNote(t, async (controls) => {
+      const input = controls.prepareIssueCreation({ description: 'Agreed scope' });
+      issues.push(input.requestId);
+      await controls.issueCreated('created-issue');
+      return { text: 'Created' };
+    });
+    const source = action === 'create-delete' ? last : middle;
+    const { choose, idle } = await open(source);
+    assert.deepEqual(issues, []);
+    await choose(action);
+    const selected = await idle();
+    assert.equal(issues.length, Number(action.startsWith('create')));
+    assert.equal(
+      notes.read().some((n) => n.id === source.id),
+      retain
+    );
+    if (retain) assert.equal(notes.get(source.id).issueId, 'created-issue');
+    assert.equal(
+      selected.recommendations.some((option) => option.steps?.includes('create')),
+      false
+    );
+    const target = selected.noteNavigation?.id;
+    assert.equal(target && discuss.read(target).noteContext.text, destination);
+    assert.equal(selected.noteContext.id, source.id);
+  });
+}
+
+test('note sequence rejects stale navigation, deletion and creation after changes elsewhere', async (t) => {
+  const { notes, middle, first, last, open } = await suggestedNote(t);
+  const { choose, view } = await open(middle);
+  notes.action({ action: 'move', id: first.id, targetId: middle.id, basis: notes.view().basis });
+  for (const id of ['next', 'dnextnote', 'create-next'])
+    await assert.rejects(() => choose(id), /recommendation changed/);
+  assert.equal(view().recommendations.find((r) => r.id === 'next').targetId, first.id);
+  notes.action({ action: 'move', id: first.id, targetId: middle.id, basis: notes.view().basis });
+  notes.action({ action: 'move', id: last.id, targetId: middle.id, basis: notes.view().basis });
+  assert.ok(!view().recommendations.some((r) => r.steps.includes('next')));
+  notes.link(middle.id, 'external', notes.view().basis);
+  await assert.rejects(() => choose('create'), /recommendation changed/);
+  assert.equal(notes.get(middle.id).issueId, 'external');
+  assert.equal(view().noteNavigation, undefined);
+});
+
+test('note sequence stops after Cancel on a required decision', async (t) => {
+  const { notes, discuss, middle, open } = await suggestedNote(t, async (controls) => {
+    const confirmed = await controls.confirmIssueDeletion({ title: 'Disposable proposal' });
+    if (confirmed) await controls.issueCreated('unexpected');
+    return { text: confirmed ? 'Created' : 'Cancelled' };
+  });
+  const { view, choose, idle } = await open(middle);
+  await choose('create-delete-next');
+  const pending = await until(view, (s) => s.approvals.length);
+  await discuss.action({
+    action: 'answer',
+    conversationId: pending.id,
+    requestId: pending.approvals[0].requestId,
+    response: { decision: 'cancel' },
+  });
+  const result = await idle();
+  assert.equal(result.messages.at(-1).text, 'Cancelled');
+  assert.equal(result.noteNavigation, undefined);
+  assert.deepEqual(notes.get(middle.id), middle);
+});
+
+test('note sequence keeps the created link but stops dependent steps on a mid-turn reorder', async (t) => {
+  const { notes, middle, last, open } = await suggestedNote(t, async (controls) => {
+    controls.prepareIssueCreation({});
+    notes.action({ action: 'move', id: last.id, direction: 'up', basis: notes.view().basis });
+    await controls.issueCreated('created');
+    return { text: 'unexpected' };
+  });
+  const { view, choose } = await open(middle);
+  await choose('create-delete-next');
+  const result = await until(view, (s) => s.messages.some((m) => m.error?.includes('order changed')));
+  assert.equal(result.noteNavigation, undefined);
+  assert.equal(notes.get(middle.id).issueId, 'created');
 });

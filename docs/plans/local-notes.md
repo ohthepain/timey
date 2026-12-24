@@ -58,16 +58,19 @@ the note context when the person sends a prompt. Reopening a note reuses its
 conversation; edited note text refreshes the retained context.
 
 Send `/dnextnote` or choose **Delete & next** in a note discussion to delete its
-note and open the next discussion in sidebar order. When there is no next
-note, Discuss confirms the deletion in the current conversation. The command
+note and open the next discussion in sidebar order. Both options require a next note.
+Factory stops if the destination changes before navigation. The command
 works only while discussing a current note and leaves any linked issue in place.
 
 For an unlinked note, open its discussion and choose **Create issue** after
 agreeing on the wording and scope. Creation uses the ordinary issue flow.
+**Create issue & next** keeps the linked note and opens its neighbour.
+Only combinations that say **delete** remove the note. Creation must succeed
+before either deletion or navigation. If the order changes during creation,
+Factory keeps the link and stops before moving to a different neighbour.
 After creation, the note's
-project conversation contains a response linking to the issue and offering
-**Delete original note**. The note remains until that action is chosen, and a
-retained note shows the display number beside its issue icon. Click the icon
+project conversation contains a response linking to the issue. When the note
+is redundant, look for **Delete note** among the suggested prompts. A retained note shows the display number beside its issue icon. Click the icon
 or number to open the linked issue.
 Notes keep the stable issue ID as their stored link.
 

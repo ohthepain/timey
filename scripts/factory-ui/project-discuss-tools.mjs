@@ -499,7 +499,7 @@ async function openIssueList(service, issueId, flows) {
 
 async function issueCreationReceipt({ deleted, issue, ...result } = {}, created) {
   requireThat(!deleted, 'This issue creation was removed. Use a new request to create it again.');
-  if (issue) await created?.(issue.id);
+  if (issue && !result.error) await created?.(issue.id);
   return receipt({ ...result, issue }, 'created');
 }
 

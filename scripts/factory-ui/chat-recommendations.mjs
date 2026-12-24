@@ -1,7 +1,17 @@
-const maximumPrompts = 4;
-
 export const nextPromptInstructions =
-  'After the reply, suggest the next prompts that would help with this conversation. Use the latest outcome, decisions already made, unresolved questions and available actions or skills. Offer one clear next step, up to four genuinely distinct options, or an empty list when nothing remains. Give each a concise label and a self-contained prompt the person can choose to send. Never suggest an action the person ruled out or an action or skill unavailable here. Name any required tool in tool, any required skill in skill, and include issueId and action when invoking issue_control. Preserve required confirmation and approval.';
+  'After the reply, suggest distinct next prompts in decreasing order of relevance. Use the latest outcome, decisions already made, unresolved questions and available actions or skills. Return all useful suggestions or an empty list when nothing remains. Give each a concise label and a self-contained prompt the person can choose to send. Never suggest an action the person ruled out or an action or skill unavailable here. Name any required tool in tool, any required skill in skill, and include issueId and action when invoking issue_control. Suggestions grant no authority. Preserve required confirmation and approval.';
+
+export function projectSuggestionInstructions(noteSteps) {
+  const common =
+    'Rank special suggestions alongside ordinary prompts in the same recommendations array. Use {"catchUp":true} only when the catch-up skill is available and revisiting a stale discussion would help. Use {"prototypePrompt":"..."} only when the conversation defines a specific UI change clearly enough to prototype and a prototype is a useful next step. Request that prototype now, naming the UI, agreed behavior and constraints. Use {"yesToAll":true} only for at least two unresolved questions where yes to each is meaningful. Never use it for approvals, open-ended questions or mutually exclusive choices.';
+  if (!noteSteps) return common;
+  return (
+    common +
+    '\nAvailable note steps: ' +
+    JSON.stringify(noteSteps) +
+    '. For note controls use {"steps":["create","delete","next"]} with only useful available steps in that order. Any subset is possible. Replace next with prev for the previous note. Offer grill alone for unresolved scope. Include standalone create once scope is sufficiently defined, never earlier. Proactively suggest delete for redundant or resolved notes. Only explicit delete removes the note. Rank available next and prev too. Never perform a suggested step unless requested.'
+  );
+}
 
 function promptText(value, length) {
   return typeof value === 'string' ? value.trim().slice(0, length) : '';
@@ -13,21 +23,50 @@ function available(entry, { skills, tools, allowsIssueAction }) {
   return entry.tool !== 'issue_control' || allowsIssueAction(entry);
 }
 
-function distinct(options, label, prompt) {
-  return label && prompt && !options.some((option) => option.label === label || option.prompt === prompt);
+function specialSuggestion(entry, skills) {
+  if ([entry.catchUp === true, skills.includes('catch-up')].every(Boolean))
+    return { id: 'context-catch-up', label: 'Catch up', prompt: '$catch-up' };
+  if (entry.yesToAll === true) return { id: 'context-yes-to-all', label: 'Yes to all', prompt: 'Yes to all' };
+  const prompt = promptText(entry.prototypePrompt, 2000);
+  if (prompt) return { id: 'context-prototype', label: 'Prototype', prompt };
 }
 
-function matchingEntries(value, capabilities) {
-  return Array.isArray(value) ? value.filter(Boolean).filter((entry) => available(entry, capabilities)) : [];
+function promptSuggestion(entry, index) {
+  const label = promptText(entry.label, 40);
+  const prompt = promptText(entry.prompt, 2000);
+  if (!label || !prompt) return;
+  if (/^(prototype|yes to all|catch up)$/i.test(label)) return;
+  return { id: 'context-' + index, label, prompt };
+}
+
+function noteSuggestion(steps, availableSteps = []) {
+  if (!Array.isArray(steps) || !steps.length) return;
+  if (steps.every((step) => availableSteps.includes(step))) return { steps };
+}
+
+function suggestion(entry, capabilities, index) {
+  if (entry.steps !== undefined) return noteSuggestion(entry.steps, capabilities.noteSteps);
+  const special = capabilities.projectSuggestions && specialSuggestion(entry, capabilities.skills);
+  return special || promptSuggestion(entry, index);
+}
+
+function suggestionKeys(option) {
+  if (option.steps) return ['steps:' + option.steps.join('-')];
+  return [option.label.toLowerCase(), option.prompt.toLowerCase()];
+}
+
+export function distinctSuggestions(options) {
+  const seen = new Set();
+  return options.filter(Boolean).filter((option) => {
+    const keys = suggestionKeys(option);
+    if (keys.some((key) => seen.has(key))) return false;
+    keys.forEach((key) => seen.add(key));
+    return true;
+  });
 }
 
 export function normalizeChatRecommendations(value, capabilities = { skills: [], tools: [] }) {
-  const options = [];
-  for (const entry of matchingEntries(value, capabilities)) {
-    const label = promptText(entry.label, 40);
-    const prompt = promptText(entry.prompt, 2000);
-    if (distinct(options, label, prompt)) options.push({ id: 'context-' + options.length, label, prompt });
-    if (options.length === maximumPrompts) break;
-  }
-  return options;
+  if (!Array.isArray(value)) return [];
+  const entries = value.filter(Boolean).filter((entry) => available(entry, capabilities));
+  return distinctSuggestions(entries.map((entry, index) => suggestion(entry, capabilities, index)));
 }

@@ -374,16 +374,14 @@ A new run after a pause keeps the earlier report and counts only worker attempts
 it starts. **Unknown** means the run has insufficient timing evidence. A
 recorded duration of zero displays as **0 ms**.
 
-Discussion suggestions come from the latest completed reply. They can propose
-one next prompt, several distinct prompts, or none. Sending a suggestion uses
-the conversation's normal actions and approvals. Note navigation and capture
-controls remain available in the note's action row. Note and issue chats always
-offer **Catch up**, even when the last reply has no suggestions. It shares a row
-with the suggested prompts whenever they fit. When a row fills, the last suggestion
-and **Catch up** move together if they fit on the next row. Narrower buttons wrap
-to the next row and long labels can break within a button. One click sends
-`$catch-up` with the full Factory skill in the current thread. The shortcut
-leaves approvals and Factory ownership unchanged.
+The latest completed reply can suggest any number of distinct prompts and
+actions in order of relevance, including none. Catch up and Prototype appear
+when useful. Selecting Catch up sends `$catch-up` with the full skill in the
+current thread. Suggestions grant no approvals.
+
+[Note discussions](../plans/local-notes.md#discussion-and-issue-creation)
+include Next and Prev in the same list whenever those neighbours exist.
+Factory checks the note and destination again before acting.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list

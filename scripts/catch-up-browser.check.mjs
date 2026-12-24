@@ -12,6 +12,21 @@ const skill = readFileSync(new URL('../factory/system/skills/catch-up/SKILL.md',
 const followUp = 'Start the follow-up bug';
 const label = 'RECOMMENDATION_RENDERING_CONFIGURATION';
 
+const reviewLabels = [
+  'Inspect logs',
+  'Compare the changes',
+  'Review tests',
+  'Explain the failure',
+  'Summarize findings',
+  'Check the fix',
+];
+function suggestedReplies(turn) {
+  if (turn % 3 === 0) return reviewLabels.map((label) => ({ label, prompt: label + '.' }));
+  const suggestion = { label: 'Inspect status', prompt: 'Inspect the current status.' };
+  if (turn % 3 === 2) return [suggestion, { label: followUp, prompt: followUp }, { catchUp: true }];
+  return [{ label, prompt: 'Show the configuration.' }, suggestion, { catchUp: true }];
+}
+
 function recordTurns(service, turns) {
   let thread = 0;
   const connection = {
@@ -29,17 +44,13 @@ function recordTurns(service, turns) {
     async turn(id, cwd, prompt, schema, inputs, settings, receipt) {
       turns.push({ id, prompt, inputs, settings });
       receipt.accepted({ turnId: 'turn-' + turns.length });
-      const suggestion = { label: 'Inspect status', prompt: 'Inspect the current status.' };
       return (
         'Recorded turn ' +
         turns.length +
         '\n\n```timey-recommendations\n' +
         JSON.stringify({
           needsInput: true,
-          recommendations:
-            turns.length % 3 === 2
-              ? [suggestion, { label: followUp, prompt: followUp }]
-              : [{ label, prompt: 'Show the configuration.' }, suggestion],
+          recommendations: suggestedReplies(turns.length),
         }) +
         '\n```'
       );
@@ -110,12 +121,6 @@ async function checkLayout(form, chat, narrow) {
     assert.equal(config.top, status.top);
     assert.ok(config.right <= status.left);
   }
-  if (chat === 'note') {
-    const actions = form.getByLabel('Note actions');
-    await actions.getByRole('button', { name: 'Create issue' }).waitFor();
-    const box = await actions.boundingBox();
-    assert.ok(box.y + box.height <= config.top);
-  }
   for (const box of boxes) {
     assert.ok(box.left >= frame.x && box.right <= frame.x + frame.width, 'Prompt extends outside composer');
     assert.equal(box.overflow, false);
@@ -127,6 +132,18 @@ async function exercise(page, discuss, id, turns, chat) {
   const start = turns.length;
   const form = page.locator('.discuss-composer:visible');
   const shortcut = form.getByRole('button', { name: 'Catch up', exact: true });
+  assert.equal(await shortcut.count(), 0);
+  discuss.change(id, (s) =>
+    s.messages.push({
+      id: 'earlier',
+      role: 'assistant',
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+      text: 'Earlier discussion',
+      recommendations: [{ id: 'context-catch-up', label: 'Catch up', prompt: '$catch-up' }],
+    })
+  );
+  await page.reload();
   await shortcut.waitFor();
   assert.deepEqual(await form.getByLabel('Recommended prompts').getByRole('button').allTextContents(), ['Catch up']);
   await inboxScreenshot(page, 'recent-' + start);
@@ -194,6 +211,17 @@ async function exercise(page, discuss, id, turns, chat) {
   }
   await other.click();
   await page.getByText('Recorded turn ' + (start + 3), { exact: true }).waitFor();
+  assert.deepEqual(
+    discuss
+      .read(id)
+      .messages.at(-1)
+      .recommendations.map((option) => option.label),
+    reviewLabels
+  );
+  await page.reload();
+  const buttons = form.getByLabel('Recommended prompts').getByRole('button');
+  await buttons.last().waitFor();
+  assert.deepEqual(await buttons.allTextContents(), reviewLabels);
   assert.equal(turns.at(-1).id, thread);
   assert.deepEqual(turns.at(-1).settings.skills, []);
   assert.deepEqual(

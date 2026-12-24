@@ -30,6 +30,7 @@ import { readModelSettings } from './model-settings.mjs';
 import { createProjectDiscussProvider } from './project-discuss-provider.mjs';
 import {
   currentNoteRecommendation,
+  deleteAndAdvance,
   discussionRecommendations,
   executeNoteRecommendation,
   isProjectDiscussionSuggestion,
@@ -172,11 +173,7 @@ function checkedSkills(skills) {
 
 export async function projectDiscussionSkills(discussions, model = discussions.choices().defaults.model, id) {
   const session = id ? discussions.readOwned(id, undefined) : null;
-  const noteDiscussion = Boolean(
-    session?.noteContext &&
-    !session.closedAt &&
-    discussions.recommendations(session).some(({ id }) => id === 'dnextnote')
-  );
+  const noteDiscussion = Boolean(deleteAndAdvance(discussions.service.root, session));
   if (discussions.options.skills)
     return withDesignSkills(discussions.service.root, await discussions.options.skills({ noteDiscussion }));
   return discussions.provider('_discovery').skills(model, { noteDiscussion });
@@ -536,12 +533,12 @@ function retainRecommendations(session, response, result) {
 }
 
 function isNoteCreation(message) {
-  return ['create', 'create-delete-next'].includes(message.recommendation?.id);
+  return message.recommendation?.steps?.includes('create');
 }
 
 function recommendationInput(input, recommendation) {
   if (isProjectDiscussionSuggestion(recommendation.id))
-    return { ...input, settings: { ...input.settings, skills: [] } };
+    return { ...input, recommendation: undefined, settings: { ...input.settings, skills: [] } };
   return { ...input, text: recommendation.prompt, recommendation };
 }
 
@@ -718,7 +715,11 @@ export class ProjectDiscuss {
   }
   presentation(session) {
     const title = session.noteContext ? noteDiscussionTitle(session.noteContext.text) : session.title;
-    return { title, recommendations: this.recommendations(session) };
+    return {
+      title,
+      canDeleteAndAdvance: Boolean(deleteAndAdvance(this.service.root, session)),
+      recommendations: this.recommendations(session),
+    };
   }
 
   retainPrototypeFiles(session, paths) {
@@ -770,8 +771,13 @@ export class ProjectDiscuss {
     return discussionRecommendations(this.service.root, session, readClarificationSkills(this.service.root));
   }
   recommendedMessage(session, input) {
+    if (input.recommendationId) {
+      const recommendation = this.recommendations(session).find(({ id }) => id === input.recommendationId);
+      requireThat(recommendation?.prompt === input.text, 'This recommendation changed. Choose a current prompt.');
+      return recommendationInput(input, recommendation);
+    }
     if (input.text?.trim() === '/dnextnote' || input.settings?.skills?.includes('dnextnote')) {
-      const recommendation = this.recommendations(session).find(({ id }) => id === 'dnextnote');
+      const recommendation = deleteAndAdvance(this.service.root, session);
       requireThat(recommendation && !session.closedAt, 'Open a current local note discussion to use /dnextnote.');
       requireThat(
         (!input.text?.trim() || input.text.trim() === '/dnextnote') &&
@@ -786,10 +792,7 @@ export class ProjectDiscuss {
         recommendation,
       };
     }
-    if (!input.recommendationId) return input;
-    const recommendation = this.recommendations(session).find(({ id }) => id === input.recommendationId);
-    requireThat(recommendation?.prompt === input.text, 'This recommendation changed. Choose a current prompt.');
-    return recommendationInput(input, recommendation);
+    return { ...input, recommendation: undefined };
   }
   readOwned(id, ownership) {
     const session = this.read(id);
@@ -882,7 +885,7 @@ export class ProjectDiscuss {
           text:
             'Created [the new issue](/?issue=' +
             encodeURIComponent(note.issueId) +
-            '). We can continue discussing it here. Would you like to delete the original note?',
+            '). We can continue discussing it here.',
           localNoteId: note.id,
         });
         session.noteContext.issueId = note.issueId;
@@ -1126,7 +1129,7 @@ export class ProjectDiscuss {
         this.recommendedMessage(session, {
           ...previous,
           ...input,
-          recommendation: previous.recommendation?.id === 'dnextnote' ? undefined : previous.recommendation,
+          recommendation: undefined,
           clientId: previous.id,
           reportContext: this.resolveReportContext(input, context, previous.reportContext),
         })
@@ -1190,7 +1193,7 @@ export class ProjectDiscuss {
       requireThat(this.active.has(id), 'There is no active response to steer.');
       const message = session.queue.find((m) => m.id === input.messageId);
       requireThat(message, 'Choose a queued message to steer.');
-      requireThat(message.recommendation?.id !== 'dnextnote', 'Send /dnextnote as a separate message.');
+      requireThat(!message.recommendation?.steps, 'Send note actions as separate messages.');
       await this.provider(id).steer(session, message);
       this.change(id, (s) => {
         s.queue = s.queue.filter((m) => m.id !== message.id);
@@ -1331,45 +1334,49 @@ export class ProjectDiscuss {
   }
   async visitNote(from, message, target, beforeNavigate) {
     const { selected } = await this.prepareNote(target);
+    this.active.get(from).controller.signal.throwIfAborted();
+    requireThat(!this.read(from).closedAt, 'This project conversation is closed.');
     beforeNavigate?.();
     this.change(from, (session) => {
       session.noteNavigation = { id: selected.id, messageId: message.id };
     });
   }
-  prepareNoteIssue(message, input) {
+  prepareNoteIssue(id, message, input) {
     if (!isNoteCreation(message)) return input;
-    this.requireUnconvertedNote(message);
+    this.requireUnconvertedNote(id, message);
     return { ...input, requestId: message.id };
   }
-  requireUnconvertedNote(message) {
-    const { source } = currentNoteRecommendation(this.service.root, message);
+  requireUnconvertedNote(id, message) {
+    this.active.get(id).controller.signal.throwIfAborted();
+    const session = this.read(id);
+    requireThat(!session.closedAt, 'This project conversation is closed.');
+    const { source } = currentNoteRecommendation(this.service.root, message, session.noteContext);
     requireThat(!source.issueId, 'The note is already linked to an issue.');
   }
-  async noteIssueCreated(id, message, issueId) {
+  async noteIssueCreated(id, message, issueId, visit) {
     if (!isNoteCreation(message)) return;
-    const { operation, notes, basis, source, target } = currentNoteRecommendation(this.service.root, message);
+    const { noteContext } = this.read(id);
+    const { notes, basis, source } = currentNoteRecommendation(this.service.root, message, noteContext, false);
     requireThat(!source.issueId, 'The note is already linked to an issue.');
-    if (operation.id === 'create-delete-next') {
-      notes.action({ action: 'delete', id: source.id, basis });
-      await this.visitNote(id, message, target);
-    } else {
-      notes.link(source.id, issueId, basis);
-      await this.prepareNote(notes.get(source.id));
-    }
+    notes.link(source.id, issueId, basis);
+    await this.prepareNote(notes.get(source.id));
+    this.active.get(id).controller.signal.throwIfAborted();
+    requireThat(!this.read(id).closedAt, 'This project conversation is closed.');
+    await executeNoteRecommendation(this.service.root, message, visit, noteContext, issueId);
   }
   runTurn(id, message, context) {
     const visit = (note, beforeNavigate) => this.visitNote(id, message, note, beforeNavigate);
     return executeNoteRecommendation(this.service.root, message, visit, this.read(id).noteContext).then((outcome) => {
       if (outcome) return outcome;
-      if (isNoteCreation(message)) this.requireUnconvertedNote(message);
+      if (isNoteCreation(message)) this.requireUnconvertedNote(id, message);
       const session = this.read(id);
       requireSavedOperatorConnection(this.service, session.executionConnection);
       return this.provider(id).turn(session, message, {
         ...context,
         nightPlanScope: (input) => this.nightPlanScope(id, input),
         nightPlanPropose: (input) => this.nightPlanPropose(id, input),
-        prepareIssueCreation: (input) => this.prepareNoteIssue(message, input),
-        issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId),
+        prepareIssueCreation: (input) => this.prepareNoteIssue(id, message, input),
+        issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId, visit),
         retainPrototypeFiles: (paths) => this.retainPrototypeFiles(session, paths),
         confirmIssueDeletion: (proposal) => this.confirmIssueDecision(id, 'factory/issueDeletion', proposal, context),
         confirmIssueClosure: (preview) => this.confirmIssueDecision(id, 'factory/issueClosure', preview, context),
