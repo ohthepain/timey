@@ -102,7 +102,7 @@ try:
       await fill('Username', 'screenfixture');
       await page.getByRole('button', {name:'Create your account', exact:true}).click();
       await visible('Signed in as');
-      check(await page.getByText('screenfixture', {exact:true}).isVisible(), 'initial display name');
+      check(await page.getByRole('main').getByText('screenfixture', {exact:true}).isVisible(), 'initial display name');
       check(!(await page.locator('main').innerText()).includes('screenfixture@example.test'), 'private email');
       const cookies = await page.context().cookies();
       const cookie = cookies.find(c => c.name.includes('session_token'));
@@ -128,6 +128,19 @@ try:
       });
       check(result.status === 200 && result.authId === result.profile.userId, 'trusted same-cookie profile recovery'); return result;
     ''')
+    sql('age-session', f"UPDATE auth.session SET expires_at=created_at + interval '1 hour' WHERE user_id='{check_id}'")
+    renewed = code('renew-session', '''
+      const context = page.context();
+      const cookie = (await context.cookies(base)).find(c => c.name.includes('session_token'));
+      const expires = Math.floor(Date.now()/1000) + 3600;
+      await context.addCookies([{...cookie, expires}]);
+      const userId = await page.evaluate(() => fetch('/api/auth/get-session').then(r => r.json()).then(s => s.user.id));
+      const refreshed = (await context.cookies(base)).find(c => c.name === cookie.name);
+      check(refreshed.httpOnly && refreshed.expires > expires, 'browser session renewed');
+      return {userId, expires, renewedUntil:refreshed.expires};
+    ''')
+    assert renewed['assertions']['userId'] == check_id
+    assert sql('renewed-session', f"SELECT expires_at > created_at + interval '1 hour' FROM auth.session WHERE user_id='{check_id}'") == 't'
     cli('open-b', 'open', BASE + '/auth/signup', session='b')
     cli('second-screen', 'snapshot', session='b')
     code('duplicate-signup', '''
@@ -212,11 +225,13 @@ try:
     ''')
     code('local-return-validation', '''
       await page.getByRole('button',{name:'Sign out',exact:true}).click();
+      await page.getByRole('heading', {name:'Sign in', exact:true}).waitFor();
       await page.goto(base + '/auth/login?returnTo=https%3A%2F%2Fother.example.test');
       await fill('Username or email','screenfixture'); await fill('Password',changed);
       await page.getByRole('button',{name:'Sign in',exact:true}).click(); await visible('Signed in as');
       check(new URL(page.url()).origin === base && new URL(page.url()).pathname === '/auth/session', 'unsafe return stays local');
       await page.getByRole('button',{name:'Sign out',exact:true}).click();
+      await page.getByRole('heading', {name:'Sign in', exact:true}).waitFor();
       await page.goto(base + '/auth/login?returnTo=%2Fmethods');
       await fill('Username or email','screenfixture'); await fill('Password',changed);
       await page.getByRole('button',{name:'Sign in',exact:true}).click(); await page.waitForURL(url => url.origin === base && url.pathname === '/methods');
