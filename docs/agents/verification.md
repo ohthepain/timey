@@ -1796,6 +1796,11 @@ for an issue-local decision.
 
 ## Persistent issue chat checks
 
+Run `node --test scripts/flow-decisions-browser.check.mjs` to compare a workspace
+tab with an editor button and check all three dashboard placements. The browser
+checks that refinements stay with the chosen option and that only Reply and
+continue records the answer.
+
 Run `pnpm run test:chat` for shared issue history, stable event identities,
 source attribution, native identity reuse, FIFO queue persistence, selected skills,
 edit/remove races, exact-turn steering, lost acknowledgements and interrupted
