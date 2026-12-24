@@ -166,7 +166,7 @@ function refine(spec, instruction) {
     return;
   }
   refineSize(spec, instruction);
-  refineControl(spec, instruction);
+  if (spec.location !== 'navigation') refineControl(spec, instruction);
   if (spec.location === 'dashboard') refinePlacement(spec, instruction);
 }
 function refineSize(spec, instruction) {
@@ -175,9 +175,9 @@ function refineSize(spec, instruction) {
 }
 
 function refineControl(spec, instruction) {
-  if (/link/i.test(instruction)) spec.control = 'link';
-  if (/button/i.test(instruction)) spec.control = 'button';
-  if (/toggle|switch/i.test(instruction)) spec.control = 'toggle';
+  const target = instruction.split(/\b(?:to|into)\b/i).at(-1);
+  const control = target.match(/\b(link|button|toggle|switch)\b/i)?.[0].toLowerCase();
+  if (control) spec.control = control === 'switch' ? 'toggle' : control;
 }
 
 function refinePlacement(spec, instruction) {
@@ -211,10 +211,13 @@ function exampleControl(spec, article) {
     label.append(input, spec.name);
     return label;
   }
-  const control = button(spec.name, () => {
-    article.querySelector('p').textContent = 'Preview only. No work has started.';
-  });
-  control.className = 'primary-button';
+  const control = button(spec.name, null);
+  if (article) {
+    control.className = 'primary-button';
+    control.onclick = () => {
+      article.querySelector('p').textContent = 'Preview only. No work has started.';
+    };
+  }
   if (spec.control === 'link') {
     control.className = 'link-button';
     control.setAttribute('role', 'link');
@@ -261,10 +264,10 @@ function editorPreview(source, spec) {
   field.value = field.textContent = '# Example document';
   field.readOnly = true;
   field.rows = 8;
-  const action = button(spec.name, null);
+  const action = exampleControl(spec);
   if (spec.compact) action.style.padding = '4px';
   heading.querySelector('#markdown-save').before(action);
-  for (const control of heading.querySelectorAll('button')) control.disabled = true;
+  for (const control of heading.querySelectorAll('button, input')) control.disabled = true;
   editor.append(heading, field);
   return editor;
 }
@@ -288,9 +291,10 @@ function isolateDashboard(layout, dashboard) {
   }
 }
 function refinementReply(before, after) {
-  return JSON.stringify(before) === JSON.stringify(after)
-    ? 'I saved that as a note. Try a new label, size, control or placement to update the preview.'
-    : 'The preview now shows “' + after.name + '”.';
+  if (JSON.stringify(before) === JSON.stringify(after))
+    return 'I cannot preview that change. I saved your request as a note.';
+  if (before.control !== after.control) return 'The preview now shows “' + after.name + '” as a ' + after.control + '.';
+  return 'The preview now shows “' + after.name + '”.';
 }
 function renderConversation(model) {
   const host = document.getElementById('refinements');

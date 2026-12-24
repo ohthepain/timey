@@ -139,7 +139,7 @@ function replayProof(read, replay, delivered) {
 
 function isBrowserReplay(replay) {
   const { command = [], results, file } = replay;
-  return [results, file, flowBrowserCommand(command), isFocusedBrowserReplay(replay)].some(Boolean);
+  return [results, file, flowBrowserCommand(command), requiresFocusedBrowserArchive(replay)].some(Boolean);
 }
 
 function focusedCommandReplay(read, replay) {
@@ -219,7 +219,7 @@ function namedBrowserFile({ path, issueId } = {}, name, sha256) {
   return {};
 }
 
-export function isFocusedBrowserReplay({ focusedBrowser, command: [tool, mode, ...args] = [] } = {}) {
+export function requiresFocusedBrowserArchive({ focusedBrowser, command: [tool, mode, ...args] = [] } = {}) {
   const browserTests = ['scripts/fixer-browser.check.mjs', 'scripts/flow-dependency-browser.check.mjs'];
   return focusedBrowser || (tool === 'node' && mode === '--test' && browserTests.some((path) => args.includes(path)));
 }
@@ -296,7 +296,7 @@ function browserStatus(read, replay, data, scenarios) {
 function passingBrowserStatus(read, replay, data) {
   const gap = browserLogGap(read, replay);
   if (gap) return gap;
-  if (isFocusedBrowserReplay(replay)) return focusedArchiveStatus(read, data, replay.files ?? []);
+  if (requiresFocusedBrowserArchive(replay)) return focusedArchiveStatus(read, data, replay.files ?? []);
   return 'passed';
 }
 

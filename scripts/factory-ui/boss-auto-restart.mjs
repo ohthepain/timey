@@ -8,6 +8,9 @@ import { recordAutoRestartAnnouncement } from './boss-chat.mjs';
 import { cleanEnvironment, git, readJson, requireThat, writeJson } from './common.mjs';
 import { applyFactoryUpdate, containsFactoryRevision, fetchFactoryUpdate } from './factory-source-update.mjs';
 import { readAutoRestartSetting, readUpdateSetting } from './project-settings.mjs';
+import { preparePull } from './factory-pull.mjs';
+import { installation, restartCheckouts } from './restart-checkout.mjs';
+import { awaitRestartReceipt, publishResolution } from './restart-supervisor.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
 
 const exec = promisify(execFile);
@@ -64,7 +67,8 @@ function readRestartResult(directory, id) {
 export function createBossAutoRestart(service, speak = speakOnHost) {
   const path = join(service.store.directory, 'boss-auto-restart.json');
   const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
-  const identity = service.runtimeIdentity;
+  const runtime = service.runtimeIdentity;
+  const identity = installation(runtime);
   let queue = saved.map((request) => restoreRequest(request, identity.revision));
   const recoveredDeliveries = new Map();
   let preparing = false;
@@ -89,7 +93,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function update(request, changes) {
-    const next = { ...request, ...changes };
+    const next = { ...queue.find((entry) => entry.id === request.id), ...changes };
     save(queue.map((entry) => (entry.id === request.id ? next : entry)));
     return next;
   }
@@ -115,7 +119,35 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     return update(request, drainState());
   }
 
-  function requestUser() {
+  function waitingForDelivery(revision) {
+    return queue.some(
+      (entry) => !['completed', 'cancelled'].includes(entry.phase) && entry.requiredRevisions?.includes(revision)
+    );
+  }
+
+  function requireDelivery(revision) {
+    if (service.hosted || waitingForDelivery(revision)) return;
+    requireThat(/^[a-f0-9]{40}$/.test(revision), 'A dependency restart needs a verified delivery commit.');
+    const existing = queue.find(
+      (entry) =>
+        entry.source === 'dependency' && (entry.phase === 'pending' || (entry.phase === 'draining' && !preparing))
+    );
+    if (existing) return update(existing, { requiredRevisions: [...existing.requiredRevisions, revision] });
+    save([
+      ...queue,
+      {
+        id: randomUUID(),
+        source: 'dependency',
+        branch: identity.branch,
+        pull: true,
+        requiredRevisions: [revision],
+        phase: 'pending',
+      },
+    ]);
+    poll();
+  }
+
+  function requestUser(pull = updateEnabled()) {
     const current = active() ?? {};
     if (current.phase === 'restarting') return;
     if (current.source === 'user') return retryUser(current);
@@ -123,7 +155,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
       id: randomUUID(),
       source: 'user',
       branch: identity.branch,
-      pull: updateEnabled(),
+      pull,
       ...drainState(),
     };
     save([...queue.map((entry) => yieldToManualRestart(entry, current)), request]);
@@ -173,28 +205,69 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function poll() {
-    if ([active(), restoring, service.deploymentDraining, !enabled()].some(Boolean)) return;
+    if ([active(), restoring, service.deploymentDraining].some(Boolean)) return;
+    const dependency = queue.find((entry) => entry.phase === 'pending' && entry.source === 'dependency');
+    if (dependency) return admit(dependency);
+    if (enabled()) pollMerged();
+  }
+  function pollMerged() {
     const request = queue.find((entry) => entry.phase === 'pending' && pulledRevision(identity, entry));
     if (request) admit(request);
   }
 
-  function retry() {
+  function retry(approvedRevision) {
     const request = active() ?? pending();
     requireThat(request?.phase === 'blocked', 'There is no blocked restart to retry.');
-    if (request.previousPid === process.pid) return admit(request);
-    requireThat(!request.previousPid, 'Restore the expected checkout and restart Factory from that revision.');
-    return update(request, { phase: 'pending', reason: null });
+    const push = approvedPush(request.push, approvedRevision);
+    return retryRequest(request, push);
+  }
+
+  function approvedPush(push, approvedRevision) {
+    if (push?.approvalRequired && !push.approved) {
+      requireThat(approvedRevision === push.revision, 'Review and approve the exact local commits before publishing.');
+      push = { ...push, approved: true };
+    }
+    return push;
+  }
+
+  function retryRequest(request, push) {
+    if ([request.verifiedPid === process.pid, push?.status === 'failed'].every(Boolean)) {
+      const pushing = update(request, {
+        phase: 'restarting',
+        stage: 'pushing',
+        reason: null,
+        push: { ...push, status: 'running' },
+      });
+      void retryPublication(pushing).catch((error) => fail(pushing, error));
+      return;
+    }
+    service.ownServer();
+    update(request, { ...drainState(), stage: null, push, playbacks: request.playbacks ?? currentPlaybacks(request) });
+  }
+
+  async function retryPublication(request) {
+    const push = await publishResolution(identity.checkout, request.push);
+    const saved = update(request, { push });
+    requireThat(push.status === 'completed', push.reason);
+    verifyCleanRuntime(saved);
+    completeReplacement(saved);
+    await resume();
+    service.wakeBossRunQueue?.();
   }
 
   function cancel() {
     const request = active();
     if (!request) return;
+    requireThat(
+      !preparing && !request.push && !request.requiredRevisions,
+      'Finish the required restart or retry the failed step.'
+    );
     update(request, { phase: 'cancelled' });
     return request.playbacks;
   }
 
   async function announce(request, phase, message) {
-    if (['user', 'update'].includes(request.source)) return;
+    if (['user', 'update', 'dependency'].includes(request.source)) return;
     try {
       const { coordination } = await ensureProjectStores(service, { display: true });
       await recordAutoRestartAnnouncement(coordination, request.id, phase, message);
@@ -227,14 +300,45 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   async function prepareRevision(request, readyToRestart) {
-    const candidate = request.pull ? await fetchFactoryUpdate(identity) : request.candidate;
+    const candidate = request.candidate;
     if (![isActive(request), readyToRestart()].every(Boolean)) return;
     const revision = candidate ? applyFactoryUpdate(identity.checkout, candidate) : revisionForRestart(request);
     await prepareDependencies(request, revision);
     return revision;
   }
 
+  async function pullAndRestart(request, restart, readyToRestart) {
+    const report = (changes) => update(request, changes);
+    const { revision, push } = await preparePull(identity, request, report);
+    const paths = await restartCheckouts(identity, runtime, revision);
+    requireThat(!push?.approvalRequired || push.approved, 'Approve publication of the local commits to continue.');
+    requireThat(
+      readyToRestart() && checkoutHead(identity) === revision,
+      'Factory activity or checkout changed. Retry when idle.'
+    );
+    report({
+      ...paths,
+      phase: 'restarting',
+      stage: 'restarting',
+      replacementRevision: revision,
+      push: startPush(push),
+      receipt: join(service.store.directory, 'restart-' + randomUUID() + '.json'),
+      playbacks: mergePlaybacks(request, currentPlaybacks(request)),
+    });
+    await restart();
+  }
+
+  function startPush(push) {
+    if (!push || push.status === 'completed') return push;
+    return { ...push, status: 'running' };
+  }
+
+  function mergePlaybacks(request, current) {
+    return [...new Map([...(request.playbacks ?? []), ...current])];
+  }
+
   async function handoff(request, restart, readyToRestart) {
+    if (request.pull) return pullAndRestart(request, restart, readyToRestart);
     const revision = await prepareRevision(request, readyToRestart);
     if (![revision, isActive(request), readyToRestart()].every(Boolean)) return;
     await announce(request, 'shutdown', 'The Boss here. Factory is restarting now.');
@@ -260,7 +364,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     if (!isActive(request)) return;
     const reason = failureReason(error);
     if (request.source !== 'update') {
-      update(request, { phase: 'blocked', reason });
+      update(request, { phase: 'blocked', stage: null, reason });
       return;
     }
     update(request, { phase: 'failed', reason });
@@ -299,13 +403,57 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     ].every(Boolean);
   }
 
-  function verifyReplacement() {
-    const request = active();
-    if (!request || request.previousPid === process.pid) return;
+  function verifyCleanRuntime(request) {
+    requireThat(
+      runtime.revision === request.replacementRevision && checkoutHead(runtime) === runtime.revision,
+      'The replacement is not running the expected Factory revision.'
+    );
+    requireThat(
+      !git(runtime.checkout, 'status', '--porcelain', '--untracked-files=all'),
+      'The running Factory checkout has edits. Retry from a clean revision.'
+    );
+    for (const revision of request.requiredRevisions ?? []) {
+      requireThat(
+        containsFactoryRevision(runtime.checkout, revision, runtime.revision),
+        'Replacement missing delivery ' + revision + '. Retry after updating upstream.'
+      );
+    }
+  }
+
+  async function confirmPull(request) {
+    update(request, { stage: 'verifying' });
+    const receipt = await awaitRestartReceipt(request.receipt);
+    requireThat(receipt.pid === process.pid, 'Unexpected replacement listener. Retry restart.');
+    if (!receipt.reason) {
+      verifyCleanRuntime(request);
+      update(request, { verifiedPid: process.pid });
+    }
+    const saved = await confirmPublication(request);
+    requireThat(!receipt.reason, receipt.reason);
+    requireThat(!saved.push || saved.push.status === 'completed', saved.push?.reason);
+    return saved;
+  }
+
+  async function confirmPublication(request) {
+    if (!request.push) return request;
+    update(request, { stage: 'pushing' });
+    const push = await awaitRestartReceipt(request.receipt + '.push');
+    requireThat(push.revision === request.push.revision, 'Unexpected push receipt. Check the remote and retry.');
+    return update(request, { push });
+  }
+
+  function needsVerification(request) {
+    return request && request.previousPid !== process.pid && request.phase !== 'blocked';
+  }
+  async function verifyReplacement() {
+    let request = active();
+    if (!needsVerification(request)) return;
     try {
-      requireThat(replacementMatches(request), 'The replacement is not running the expected Factory revision.');
+      requireThat(request.phase === 'restarting', 'Restart interrupted. Inspect local changes and retry.');
+      if (request.receipt) request = await confirmPull(request);
+      else requireThat(replacementMatches(request), 'The replacement is not running the expected Factory revision.');
     } catch (error) {
-      update(request, { phase: 'blocked', reason: failureReason(error) });
+      update(request, { phase: 'blocked', stage: null, reason: failureReason(error) });
       return;
     }
     completeReplacement(request);
@@ -313,12 +461,23 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     return true;
   }
 
+  function coveredByReplacement(entry) {
+    if (entry.phase !== 'pending') return false;
+    if (entry.source === 'dependency')
+      return (
+        !runtime.sourceChanged &&
+        entry.requiredRevisions.every((revision) =>
+          containsFactoryRevision(runtime.checkout, revision, runtime.revision)
+        )
+      );
+    return pulledRevision(identity, entry) === runtime.revision;
+  }
   function completeReplacement(request) {
     const completedAt = new Date().toISOString();
     save(
       queue.map((entry) => {
-        if (entry === request) return { ...entry, phase: 'completed', completedAt };
-        if (entry.phase !== 'pending' || pulledRevision(identity, entry) !== identity.revision) return entry;
+        if (entry.id === request.id) return { ...entry, phase: 'completed', stage: null, completedAt };
+        if (!coveredByReplacement(entry)) return entry;
         return { ...entry, phase: 'completed', replacementRevision: identity.revision, completedAt, playbacks: [] };
       })
     );
@@ -353,7 +512,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
 
   async function ready(restorePlaybacks) {
     resumePlaybacks = restorePlaybacks;
-    const replaced = verifyReplacement();
+    const replaced = await verifyReplacement();
     try {
       await resume();
     } finally {
@@ -363,12 +522,20 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
 
   function status() {
     const request = active() ?? pending();
-    if (!request || ['user', 'update'].includes(request.source)) return null;
+    if (!request) return null;
     const { branch, phase, reason } = request;
     const deliveries = queue
       .filter(({ source, phase }) => ['issue', 'batch'].includes(source) && !['completed', 'cancelled'].includes(phase))
       .map(restartDelivery);
-    return { branch, phase, reason, deliveries };
+    return {
+      branch,
+      phase,
+      reason,
+      deliveries,
+      stage: request.stage,
+      push: request.push,
+      requiredRevisions: request.requiredRevisions,
+    };
   }
 
   function restartDelivery(request) {
@@ -379,6 +546,8 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   return {
+    requireDelivery,
+    waitingForDelivery,
     enqueue,
     poll,
     requestUser,

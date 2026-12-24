@@ -28,15 +28,28 @@ them before choosing **Retry restart**.
 Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-deployed-factory-host)
 to verify protected merges and both announcements on a deployed candidate.
 
-**Restart server** pauses new Flow blocks immediately and restarts after active
-work finishes. Both restart paths preserve pending Run requests and continue
-playing routes from their saved Flow progress after verification.
+**Restart server** pauses new Flow blocks immediately and lets active work
+finish. **Pull latest changes** starts checked and remembers your last choice
+in this browser. Clear it to reload the installed checkout without fetching.
 
-**Update** is a saved General setting for a local Factory checkout. It starts
-off. When enabled, **Restart server** fetches the installed branch’s configured
-upstream and fast-forwards to it before restarting. A manual restart can still
-reload the current checkout when the upstream has no newer commit.
+Closing a verified prerequisite with **Require Factory restart after merge**
+schedules a local pull even if both Auto-restart and the manual checkbox are
+off. Factory combines pending deliveries and checks each commit on the new
+listener before continuing eligible saved routes. Hosted deployments still
+use the operator deployment path.
 
+Factory fetches the installed branch’s configured upstream. It stashes staged,
+unstaged and untracked edits during installation and reapplies them with their
+index. If restoration conflicts, recover the named stash and resolve conflicts
+before retrying. Factory uses a clean worktree when local edits are present.
+Codex proposes conflict resolutions in an isolated merge. If judgment is
+needed, resolve the merge in the installed checkout and retry. Review the listed
+local commits before choosing **Approve push**. A normal push runs alongside
+startup. A rejected push keeps work paused. After correcting permissions or
+reconciling the branch, choose **Retry restart**. A failed startup restores the
+previous revision and records diagnostics in `.issues/factory-ui/server-restart.log`.
+
+**Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
 It restarts automatically only to load a newer upstream commit. A dirty or
@@ -273,8 +286,11 @@ The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Attaching a proposal marked **Needs approval**
 by dragging or choosing **Approve and attach** approves it without starting Work.
-Factory keeps completed Request clarification. Other attempts, a checkout or a
-pull request still prevent attachment until the run is reset. Drop a sub-issue onto a sidebar folder
+Creating a master follows the same approval rules. Factory attaches unstarted
+issues directly and rewinds Request-only runs automatically. If an issue has
+progressed beyond Request, confirm its rewind separately. Cancel to keep the
+work and leave the issue unattached. Factory rejects running issues and leaves
+their runs alone. Standalone **Rewind** still asks for confirmation. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
 the Issue and Coordination stores to support the same transaction. On a combined
@@ -363,7 +379,8 @@ one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always
 offer **Catch up**, even when the last reply has no suggestions. It shares a row
-with the suggested prompts whenever they fit. On narrow screens, buttons wrap
+with the suggested prompts whenever they fit. When a row fills, the last suggestion
+and **Catch up** move together if they fit on the next row. Narrower buttons wrap
 to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
 leaves approvals and Factory ownership unchanged.
@@ -624,6 +641,10 @@ In a Factory chat, ask to remove a named folder to move it and its files to Tras
 The chat checks the same default-folder and assigned-issue rules as the sidebar.
 Removing a GitHub-backed folder removes its local configuration. The repository
 and its GitHub issues remain on GitHub.
+
+In local folders, **Open issues** and **Closed issues** follow the current
+catalog location for regular issues and Investigations. An older copy of a
+closed report in the open directory does not put it back on the open list.
 
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
@@ -904,6 +925,11 @@ verification, and the initial capability limits.
 Descriptions follow the current [OpenAI model-selection guidance](https://developers.openai.com/api/docs/guides/model-selection).
 
 ## Persistent issue conversation
+
+Reading a chat leaves **Needs input** unchanged. A reply or a completed
+response that explicitly clears the question removes the conversational flag.
+Optional suggestions alone do not set it. A successful retry clears the request
+for that step. Independent questions and pending approvals remain visible.
 
 Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
@@ -1612,21 +1638,30 @@ open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
 past date or choose **Today** for a partial review. Only closures from the
 selected UTC day appear, newest first. Empty days stay empty.
 Sub-issues closed by a master appear indented directly below its matching
-closure. A sub-issue stays visible on its own if that report is unavailable. Each closure has its own
-report and **Mark reviewed** control, even when the same issue closes twice.
+closure. A sub-issue stays visible on its own if that report is unavailable.
+Numbered group headings link to the original issue. Only standalone issues
+and children count toward the day's outstanding reviews. Each retains its
+own status and evidence, even when the same issue closes twice.
 
-The report uses saved passing observations, verified checklist criteria and
-passing browser scenarios from the accepted result. A report with no recorded
-behavior evidence says so. Factory starts recording at its first new closure
-and skips Boss batch issues.
-
-Choose **Review** on any closure to practice on recorded Factory or Timey
-screens. Click the highlighted control and compare the captured result with
-the expected change. Practice runs locally on disposable examples. Without
-a recording, inspect the saved observations and passing checks. A missing
-outcome is shown explicitly. **Review later**, exiting and finishing leave
-the review status unchanged. **Reopen with feedback** saves your explanation
+Choose **Show me** to practice a visible change on disposable Factory or
+Timey screens. Click the highlighted control and compare the result with
+the expected change. **Review later**, exiting and finishing leave the
+review status unchanged. **Reopen with feedback** saves your explanation
 on an eligible issue.
+
+Previously, Daily offered Review even when a check had never saved a
+recording. Reusing a passing Work check could skip capture, and a generic
+one-step exercise obscured the gap. Factory now checks changed interface
+files and focused checks during verification and Close. Capture the actual
+controls with `captureTutorial` in the focused check. For groups, pass
+the child issue ID. Missing required captures block delivery verification
+and closure until a passing check supplies them. Daily looks for older
+recordings in verified Close attachments and matching group recordings.
+If a known recording is unavailable, Daily identifies the gap.
+
+Choose **Open investigation report** to read published findings directly.
+Other changes show saved observations and passing checks inline. Missing
+behavior evidence is explicit. Boss batch issues stay out of Daily.
 
 When a passing delivery check includes a tutorial, **Show me** walks through
 the verified steps. **Verify this** asks for a separate human judgment after

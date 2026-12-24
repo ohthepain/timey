@@ -11,7 +11,7 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
-import { verifiedChecks, verifiedWalkthroughs } from './review-walkthrough.mjs';
+import { requireReviewTutorial, verifiedChecks, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -961,6 +961,17 @@ function closureDeliveryReceipt(ctx, candidate, delivered, boss) {
   });
 }
 
+function closureWalkthroughs(ctx, workspace, candidate, record, read) {
+  const recordings = verifiedWalkthroughs(read, record.featureProof?.current);
+  if (ctx.flow.bossBatch) return recordings;
+  const files =
+    record.batchDelivery || !record.changedFiles
+      ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
+      : record.changedFiles;
+  requireReviewTutorial(ctx.issue, deliveryWorkProof(ctx, candidate, record.delivered?.tree), files, recordings);
+  return recordings;
+}
+
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, replayBossProof) {
   const candidate = {
     head: delivered.head,
@@ -1054,6 +1065,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
+  const walkthroughs = closureWalkthroughs(ctx, workspace, candidate, record, read);
   const retained = closeReceiptProof(ctx, deliveryReceipt, read);
   const snapshot = { ...record, ...retained.recovered };
   const proofRevisions = deliveryProofRevisions(read, snapshot, retained.receipt);
@@ -1067,7 +1079,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
     verifiedChecks: verifiedChecks(featureProof?.current),
-    walkthroughs: verifiedWalkthroughs(read, featureProof?.current),
+    walkthroughs,
     ...deliveryBehaviors(browser ? retainedBrowserReplay(read, browser) : verifiedFeatures(featureProof)),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };
