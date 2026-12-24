@@ -1412,8 +1412,6 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
-  const inquiry = modelInvestigationReads(service, ctx, owned, options);
-  const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
   const sandbox =
     readOnlyBlocks.has(ctx.block.kind) && (!workspace.temporary || owned.readOnlyInquiry)
       ? 'read-only'
@@ -1428,6 +1426,11 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     !savedBlock?.startup || savedBlock.startup.status === 'ready',
     'Chat startup is uncertain. Reconcile the original connection before continuing.'
   );
+  const folder = modelEvidenceDirectory(service, ctx, options);
+  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
+  if (source) ctx = { ...ctx, sourceEvidence: source.promptValue, sourceIssueEvidence: source.evidence };
+  const inquiry = modelInvestigationReads(service, ctx, owned, options);
+  const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
   const basis = modelConversationBasis(ctx, tools);
   const { previous, recover, binding } = modelConversationBinding(service, ctx, state, savedBlock, basis);
   if (ctx.flow.discardedWork) binding.discardedWorkId = ctx.flow.discardedWork.id;
@@ -1437,9 +1440,6 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     'The original Merge repair conversation is no longer attached. Reconcile it before retrying.'
   );
   service.issueChats?.release(ctx.issue.id);
-  const folder = modelEvidenceDirectory(service, ctx, options);
-  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
-  if (source) ctx = { ...ctx, sourceEvidence: source.promptValue };
   const related = owned.readOnlyInquiry && (await retainInvestigationMergeEvidence(service, ctx, folder));
   if (related) ctx = { ...ctx, relatedMergeEvidence: related.promptValue };
   const outputPath = join(folder, 'output.txt');

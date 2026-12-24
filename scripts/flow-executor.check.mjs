@@ -1135,6 +1135,35 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.equal(reads, 2);
 });
 
+test('Investigate supplies the retained source issue to historical replay', async (t) => {
+  const candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const f = fixture(t, {
+    async respond() {
+      const result = await f.connection.blockTools.invoke('factory_fallow_runtime', {
+        candidate,
+        base: '0'.repeat(40),
+      });
+      assert.equal(result.candidate?.commit, candidate);
+      assert.equal(result.stage, 'missing, unrecorded or mismatched base');
+      return 'Verified source candidate.';
+    },
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.source_issue = 'original-issue';
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], {
+    encoding: 'utf8',
+  });
+  writeFileSync(join(f.root, '.git/objects/info/alternates'), objects);
+  const flow = join(f.root, '.issues/flows/original-issue');
+  mkdirSync(flow, { recursive: true });
+  writeFileSync(
+    join(flow, 'flow.json'),
+    JSON.stringify({ blocks: [{ kind: 'work', attempts: [{ output: candidate }] }] })
+  );
+  const result = await f.run('investigate');
+  assert.match(result.output, /Verified source candidate/);
+});
+
 void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
   const reportId = 'a'.repeat(64);
   const content = '<article><h1>Checkpoint traffic</h1><p>Measure before changing publication.</p></article>';
