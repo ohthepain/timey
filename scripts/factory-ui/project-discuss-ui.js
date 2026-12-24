@@ -507,6 +507,7 @@
         at: message.createdAt,
         user,
         ...message.identity,
+        speakerHref: message.speakerHref,
         meta: messageMetadata(message),
         content: markdown(messageText(message)),
         aiSource: messageText(message),

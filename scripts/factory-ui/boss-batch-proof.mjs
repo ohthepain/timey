@@ -208,7 +208,9 @@ function fixtureBrowserInput(requested, check) {
 }
 
 function deliveryBrowserRequest(check, attached = false) {
-  const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture)\b/i.test(check);
+  const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture|confirm|demonstrate)\b/i.test(
+    check
+  );
   const delivery =
     /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge|deployment)|post[- ](?:merge|delivery|deployment))\b/i.test(
       check

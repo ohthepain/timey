@@ -68,7 +68,9 @@
         chatLink({ ...chat, input: entries.find((entry) => entry.kind === chat.kind)?.input })
       );
       byId('sidebar-chat-shortcuts').replaceChildren(...shortcuts);
-      nav.replaceChildren(...entries.filter((entry) => !['project', 'boss'].includes(entry.kind)).map(chatLink));
+      nav.replaceChildren(
+        ...entries.filter(({ kind, input }) => input && !['project', 'boss'].includes(kind)).map(chatLink)
+      );
       window.sidebarListResize.updateList(nav);
     };
     let reading = false;
@@ -313,7 +315,7 @@
             at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
-            speakerHref: message.issueId ? '/?issue=' + encodeURIComponent(message.issueId) : undefined,
+            speakerHref: message.speakerHref,
             icon: message.identity.icon,
             content: window.timeyChatMarkdown(message.text),
           })

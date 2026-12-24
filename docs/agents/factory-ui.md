@@ -943,15 +943,17 @@ answer. Only Reply and continue records it against the current flow revision.
 Eligible retries use normal Continue checks. Plan and candidate approvals still
 require their own controls.
 
-The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
-chats. The recent list starts at five rows and scrolls independently. Drag its
+The sidebar keeps Project Discussion and The Boss pinned above chats that
+need input. The list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
-Reading the chat keeps the flag. Answer the remaining requests to return the
-chat to its usual place in the list. Project Discussion and The Boss stay pinned.
-If coordination storage goes offline, local chats remain visible. The sidebar
+Reading the chat keeps the flag. After the last answer, the sidebar removes
+the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
+note chats from the note’s notepad.
+If coordination storage goes offline, pending local chats remain visible.
+The issue’s **Chat** tab still links to local Fixer conversations. The sidebar
 keeps the last known Boss flag until it can check again.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
