@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "Boss Close renders child proof and preserves Work verdicts in the saved export",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss batch Close retains its one child with (missing|matching|reused|refreshed-replay) feature proof|Boss batch Close shows green CI alongside five sealed contributions with mixed proof|Close carries the five #454 Work verdicts through a repaired Boss batch and saved export)$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with matching feature proof",
+    "Boss batch Close retains its one child with reused feature proof",
+    "Boss batch Close retains its one child with refreshed-replay feature proof",
+    "Boss batch Close shows green CI alongside five sealed contributions with mixed proof",
+    "Close carries the five #454 Work verdicts through a repaired Boss batch and saved export"
+  ],
+  "source": {
+    "attemptId": "e2149e7c-541c-4d70-a0d4-04aa901cf119",
+    "checkout": "9835ae29bc0bfaa90fecd1976ebebedacdb5f6ad",
+    "tree": "6ded21bdcace02288bcded4f55f69e8683e82f39"
+  }
+}

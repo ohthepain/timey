@@ -9,6 +9,7 @@ import { LocalNotes } from './factory-ui/local-notes.mjs';
 
 const skill = readFileSync(new URL('../factory/system/skills/catch-up/SKILL.md', import.meta.url), 'utf8');
 
+const followUp = 'Start the follow-up bug';
 const label = 'RECOMMENDATION_RENDERING_CONFIGURATION';
 
 function recordTurns(service, turns) {
@@ -35,7 +36,10 @@ function recordTurns(service, turns) {
         '\n\n```timey-recommendations\n' +
         JSON.stringify({
           needsInput: true,
-          recommendations: [{ label, prompt: 'Show the configuration.' }, suggestion],
+          recommendations:
+            turns.length % 3 === 2
+              ? [suggestion, { label: followUp, prompt: followUp }]
+              : [{ label, prompt: 'Show the configuration.' }, suggestion],
         }) +
         '\n```'
       );
@@ -54,10 +58,8 @@ function recordTurns(service, turns) {
   return service.projectDiscuss;
 }
 
-async function checkLayout(form, chat, narrow) {
-  const prompts = form.getByLabel('Recommended prompts').getByRole('button');
-  assert.deepEqual(await prompts.allTextContents(), [label, 'Inspect status', 'Catch up']);
-  const boxes = await prompts.evaluateAll((buttons) =>
+async function buttonBoxes(prompts) {
+  return prompts.evaluateAll((buttons) =>
     buttons.map((button) => {
       const { top, bottom, left, right } = button.getBoundingClientRect();
       return {
@@ -69,6 +71,35 @@ async function checkLayout(form, chat, narrow) {
       };
     })
   );
+}
+
+async function checkFollowUp(form, chat, wrap) {
+  const row = form.getByLabel('Recommended prompts');
+  const buttons = row.getByRole('button');
+  assert.deepEqual(await buttons.allTextContents(), ['Inspect status', followUp, 'Catch up']);
+  const boxes = await buttonBoxes(buttons);
+  const frame = await row.boundingBox();
+  console.log(chat, {
+    composer: await form.boundingBox(),
+    frame,
+    boxes,
+    gap: await row.evaluate((node) => getComputedStyle(node).gap),
+  });
+  await inboxScreenshot(form.page(), chat + (wrap ? '-wrap' : '-pair'));
+  const [first, follow, shortcut] = boxes;
+  if (wrap) assert.ok(follow.bottom <= shortcut.top);
+  else {
+    assert.equal(follow.top, shortcut.top);
+    assert.ok(follow.right <= shortcut.left);
+  }
+  assert.ok(first.bottom <= follow.top);
+  for (const box of boxes) assert.ok(!box.overflow && box.left >= frame.x && box.right <= frame.x + frame.width);
+}
+
+async function checkLayout(form, chat, narrow) {
+  const prompts = form.getByLabel('Recommended prompts').getByRole('button');
+  assert.deepEqual(await prompts.allTextContents(), [label, 'Inspect status', 'Catch up']);
+  const boxes = await buttonBoxes(prompts);
   const [config, status, shortcut] = boxes;
   const frame = await form.boundingBox();
   console.log(chat, narrow ? 'narrow' : 'wide', boxes);
@@ -131,8 +162,27 @@ async function exercise(page, discuss, id, turns, chat) {
   await page.setViewportSize({ ...viewport, width: 375 });
   await inboxScreenshot(form, 'narrow-' + chat);
   await checkLayout(form, chat, true);
-  await shortcut.click();
-  await page.getByText('Recorded turn ' + (start + 2), { exact: true }).waitFor();
+  await page.setViewportSize({ ...viewport, width: 410 });
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: form,
+        control: shortcut,
+        instruction: 'Click Catch up to get follow-up suggestions in this ' + chat + ' chat.',
+        expected: 'Start the follow-up bug and Catch up share the next line below Inspect status.',
+        act: async () => {
+          await shortcut.click();
+          await page.getByText('Recorded turn ' + (start + 2), { exact: true }).waitFor();
+          assert.equal(turns.length, start + 2);
+          await checkFollowUp(form, chat, false);
+        },
+      },
+    ],
+    '20261224T143748010-49d33bfb3454899b'
+  );
+  await page.setViewportSize({ ...viewport, width: 340 });
+  await checkFollowUp(form, chat, true);
   await page.setViewportSize(viewport);
   assert.equal(turns.length, start + 2);
   for (const turn of turns.slice(start)) {

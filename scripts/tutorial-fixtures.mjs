@@ -39,6 +39,7 @@ async function disposable(page, run) {
     .context()
     .browser()
     .newPage({ viewport: { width: 600, height: 700 } });
+  example.setDefaultTimeout(7500);
   try {
     return await run(example);
   } finally {

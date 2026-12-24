@@ -94,7 +94,9 @@ function childReviewArtifact(
   const live = requirements
     .filter(({ status }) => status === 'satisfied')
     .flatMap(({ observations }) => observations.map(({ observed }) => observed));
-  if (outstandingProof !== null || requirements.length) return { reviewBehaviors: live };
+  if (outstandingProof !== null) return { reviewBehaviors: live };
+  if (requirements.length)
+    return { reviewBehaviors: live, walkthroughs: childWalkthroughs(root, parentReview, issueId, null) };
   const supported = [repairObservation, verdict].find((result) => result?.status === 'passed' && !result.nextAction);
   if (!supported) return { reviewBehaviors: [] };
   return {

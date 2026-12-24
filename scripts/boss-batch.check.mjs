@@ -672,7 +672,7 @@ for (const conflict of [true, false]) {
       'export const flowBrowserScenarioNames = ' +
       JSON.stringify(Object.fromEntries(selectors.map((flag) => [flag, flowBrowserScenarioNames[flag]]))) +
       ';\n';
-    const paths = ['scripts/factory-ui/flow-merge.mjs', 'scripts/factory-ui/issue-closure-ui.js'];
+    const paths = ['scripts/factory-ui/flow-merge.mjs', 'scripts/factory-ui/flow-closure.mjs'];
     mkdirSync(join(f.root, 'scripts/factory-ui'), { recursive: true });
     addChange(f.root, registry, registerScenarios([workSelector, omitted.at(-1)]));
     for (const path of paths) addChange(f.root, path, '// common base\n');

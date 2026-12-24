@@ -599,7 +599,13 @@
   gap: 6px;
   padding-bottom: 6px;
 }
-[data-discuss-recommendations] > button {
+[data-discuss-catch-up-pair] {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: inherit;
+}
+[data-discuss-recommendations] button {
   overflow-wrap: anywhere;
 }
 
