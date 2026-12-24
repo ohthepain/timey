@@ -91,6 +91,7 @@ export function retainSourceIssueEvidence(root, id, folder, attemptId) {
   const evidence = { key: 'sourceIssue', path, label: 'Source issue and attempt evidence', sha256: digest(text) };
   return {
     value,
+    text,
     promptValue: sourcePromptValue(value, text, id, attemptId, evidence),
     evidence,
   };
