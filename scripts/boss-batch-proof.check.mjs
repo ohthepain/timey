@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -38,9 +38,10 @@ const observedCandidate = ({ commit, tree }) => ({ revision: commit, tree, clean
 function proofFixture(t, id, title, commands) {
   const root = mkdtempSync(join(tmpdir(), 'boss-proof-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));
+  mkdirSync(join(root, '.issues'));
   let index = 0;
   function retain(content, label) {
-    const path = join(root, String(index++));
+    const path = join(root, '.issues', String(index++));
     writeFileSync(path, content);
     return { path, sha256: digest(content), label };
   }
@@ -110,7 +111,19 @@ test('Boss Close links #127 Float note browser evidence to its sealed contributi
   replay.files = [retain('Float note observations', 'float-note-proof.json')];
   const matching = close({ browserReplays: [replay] });
   assert.deepEqual(coverage(matching.children), ['satisfied', 'satisfied']);
-  assert.deepEqual(matching.children[0].requirements[0].evidence, [replay.log, replay.results, ...replay.files]);
+  const byPath = (a, b) => a.path.localeCompare(b.path);
+  assert.deepEqual(
+    matching.children[0].requirements[0].evidence.toSorted(byPath),
+    [replay.log, replay.results, ...replay.files].toSorted(byPath)
+  );
+  writeFileSync(replay.files[0].path, 'Altered observations');
+  const altered = close({ browserReplays: [replay] }).children[0].requirements[0];
+  assert.equal(altered.status, 'unresolved');
+  assert.match(altered.reason, /hash does not match/);
+  rmSync(replay.files[0].path);
+  const missing = close({ browserReplays: [replay] }).children[0].requirements[0];
+  assert.equal(missing.status, 'unresolved');
+  assert.match(missing.reason, /file is missing/);
   const wrongTree = close({ browserReplays: [browserReplay(retain, command, { ...candidate, tree: 'earlier-tree' })] });
   assert.match(wrongTree.children[0].requirements[0].reason, /different candidate commit or tree/);
   const noScenarios = browserReplay(retain, command);
@@ -122,10 +135,9 @@ test('Boss Close links #127 Float note browser evidence to its sealed contributi
       results: [],
     })
   );
-  assert.match(
-    close({ browserReplays: [noScenarios] }).children[0].requirements[0].reason,
-    /no valid retained evidence/
-  );
+  const empty = close({ browserReplays: [noScenarios] }).children[0].requirements[0];
+  assert.equal(empty.status, 'unresolved');
+  assert.match(empty.reason, /retained evidence file is unavailable/);
   const inlineOnly = close({ browserReplays: [browserReplay(retain, inline)] });
   assert.deepEqual(coverage(inlineOnly.children), ['unresolved', 'satisfied']);
   assert.match(inlineOnly.children[0].requirements[0].reason, /did not cover/);
