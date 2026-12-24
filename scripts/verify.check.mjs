@@ -410,6 +410,8 @@ function copySourceSeparation(root) {
     'source-issue-separation.mjs',
     'shared-issue-config.mjs',
     'project-git-settings.mjs',
+    'folder-document.mjs',
+    'git-connection.mjs',
     'common.mjs',
     'project-env.mjs',
     'diagnostic-activity.mjs',
