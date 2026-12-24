@@ -1196,8 +1196,8 @@ heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
 The server controls reserve a stable space for the reading as its value changes.
 
-The header shows how many Boss Run slots are in use across runners and how many
-actions and temporary chats are open on this server. The Action list shows when
+The header counts open actions and temporary chats on this server.
+The Boss Run queue shows usage across runners and the configured limit. The Action list shows when
 a Flow action has released its Run slot while waiting, for example for a Merge
 slot or a check. Factory still tracks those actions until they finish. Select
 **Play Factory** to dispatch saved Boss Run requests as slots become available. **Pause Factory**
