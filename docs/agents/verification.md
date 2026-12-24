@@ -2688,3 +2688,27 @@ Receipt or attachment gaps retain
 the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.
+
+### Read-only auth investigations
+
+For inspected snapshots with the Timey auth fixture, Investigate can call
+`factory_auth_runtime` with `{}`. Factory accepts no command, environment,
+path or revision from the model. It checks the commit against the running
+Factory checkout's Git history before executing project code. A revision
+outside that history returns an unverified result. The model stays read-only.
+
+[The runner](../../scripts/factory-ui/investigation-runtime.mjs) checks the
+detached clone's commit and tree, installs the frozen workspace without package
+scripts, checks the nested auth dependency and launches Chrome through the
+locked Playwright installation. The fixture uses loopback PostgreSQL, mail
+capture and a local application. The tool returns once per attempt and shares
+the result across repeated calls. Factory retains the observations with
+the other investigation reads. Raw fixture files stay in disposable storage.
+
+Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
+The linking probe substitutes Google responses at the provider boundary.
+The session probe ages database sessions and persistent cookies, compares
+`/api/session` with `/api/auth/get-session`, and replays the pre-action cookies
+against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
+`-1` means session-only. A missing cookie or row has a null expiry.
+Older fixtures without these probes can verify the browser flow alone.
