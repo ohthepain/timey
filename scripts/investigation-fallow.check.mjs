@@ -17,6 +17,7 @@ const input = {
   baseTree: '42ba6bc3b8a98eeb3f989803573c5a309944b23f',
   fileCount: 61,
 };
+const sourceReport = { issueId: 'source-issue', report: 'Compare 5d02f79b with c8d19ca9' };
 const folder = join(root, '.issues/evidence');
 function state() {
   return [
@@ -28,7 +29,7 @@ function state() {
     git(root, 'config', '--local', '--list'),
   ];
 }
-function fixture(t) {
+function fixture(t, source) {
   mkdirSync(folder, { recursive: true });
   const dir = mkdtempSync(join(folder, 'replay-'));
   const before = state();
@@ -40,7 +41,7 @@ function fixture(t) {
     else delete process.env.TMPDIR;
     assert.deepEqual(state(), before);
     assert.deepEqual(
-      readdirSync(dir).filter((name) => name !== 'pnpm' && name !== 'pid'),
+      readdirSync(dir).filter((name) => name !== 'pnpm' && name !== 'pid' && name !== 'source-issue.json'),
       []
     );
     rmSync(dir, { recursive: true, force: true });
@@ -48,24 +49,52 @@ function fixture(t) {
   const controller = new AbortController();
   const ctx = {
     snapshot: { checkout: root, base: git(root, 'rev-parse', 'HEAD') },
-    issue: { content: '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40) },
+    issue: source
+      ? { source_issue: source.issueId, content: 'Repeat the comparison.' }
+      : { content: '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40) },
     attempt: { id: 'historical' },
     block: {},
     signal: controller.signal,
   };
+  if (source) {
+    const path = join(dir, 'source-issue.json');
+    const text = JSON.stringify(source);
+    writeFileSync(path, text);
+    ctx.sourceIssueEvidence = { path, sha256: digest(text), size: Buffer.byteLength(text) };
+  }
   const tools = investigationLocalEvidence({ root }, ctx);
   return { dir, controller, tools, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
 }
 
+test('historical replay admits only revisions in the verified source report', async (t) => {
+  const source = {
+    ...sourceReport,
+    attempts: [{ output: git(root, 'rev-parse', 'HEAD') }],
+  };
+  const { invoke, dir } = fixture(t, source);
+  const request = { ...input, fileCount: 60 };
+  for (const revisions of [{}, { candidate: '5d02f79b', base: 'c8d19ca9' }]) {
+    const result = await invoke({ ...request, ...revisions });
+    console.log(result.stage, result.files?.length);
+    assert.equal(result.stage, 'verify nonempty source scope and recorded file count');
+    assert.equal(result.files.length, 61);
+    assert.equal(result.status, 'unverified');
+  }
+  const history = await invoke({ candidate: source.attempts[0].output, base: input.base, fileCount: 1 });
+  assert.match(history.stage, /mismatched candidate/);
+  writeFileSync(join(dir, 'source-issue.json'), JSON.stringify(source).replace('Compare', 'Against'));
+  assert.match((await invoke(request)).stage, /mismatched candidate/);
+});
+
 test('historical #385 comparison retains two independent strict decisions', async (t) => {
-  const { tools, invoke, dir } = fixture(t);
+  const { tools, invoke, dir } = fixture(t, sourceReport);
   for (let i = 0; i < 2; i++) {
     const result = await invoke();
     console.log(result.stage, result.attribution, result.passed, result.reasons);
     assert.equal(result.status, 'completed', JSON.stringify(result));
     assert.equal(result.fallow, '3.35.0');
     assert.equal(result.files.length, 61);
-    assert.deepEqual(readdirSync(dir), []);
+    assert.deepEqual(readdirSync(dir), ['source-issue.json']);
   }
   const [record] = tools.retain(folder);
   const bytes = readFileSync(record.path);
