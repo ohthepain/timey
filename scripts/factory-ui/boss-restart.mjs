@@ -38,6 +38,7 @@ async function openRequests(store, controller) {
 
 async function advanceDelivery(store, record, operations, report) {
   const delivery = await operations.advanceRepair(record.value.input, report);
+  if (delivery?.waitingReview) return delivery;
   if (!delivery) return;
   requireThat(/^[a-f0-9]{40}$/.test(delivery.revision), 'The repair merge did not provide a confirmed commit.');
   await report('merged', 'GitHub confirmed the protected merge of Boss fix PR #' + delivery.pr + '.', delivery.url);
@@ -90,7 +91,7 @@ async function advanceRecovery(store, record, controller, operations, report) {
 async function advanceRequest(store, record, controller, operations) {
   const report = recoveryReporter(store, record.value.input);
   try {
-    await advanceRecovery(store, record, controller, operations, report);
+    return await advanceRecovery(store, record, controller, operations, report);
   } catch (error) {
     if ([error.code === 'STORE_CONFLICT', error.name === 'AbortError'].some(Boolean)) throw error;
     await failRecovery(store, record, report, error);
@@ -99,8 +100,9 @@ async function advanceRequest(store, record, controller, operations) {
 
 async function failRecovery(store, record, report, { message, evidence = [] }) {
   const error = redactValue(message);
-  await report('failed', 'Factory recovery stopped. ' + error, record.value.delivery?.url);
-  await store.updateOperation(record, { status: 'failed', error, evidence }, 'failed');
+  const stage = record.value.restoredReview ? 'failed-after-review' : 'failed';
+  await report(stage, 'Factory recovery stopped. ' + error, record.value.delivery?.url);
+  await store.updateOperation(record, { status: 'failed', error, evidence }, stage);
 }
 
 export async function processBossRestarts(store, controller, operations) {
@@ -114,6 +116,14 @@ export async function processBossRestarts(store, controller, operations) {
     )
       return record;
   });
-  const current = pending.find(({ value }) => value.job) ?? pending[0];
-  if (current) await advanceRequest(store, current, controller, operations);
+  const restarting = pending.find(({ value }) => value.job);
+  if (restarting) return advanceRequest(store, restarting, controller, operations);
+  return advanceUntilBusy(pending, store, controller, operations);
+}
+
+async function advanceUntilBusy(pending, store, controller, operations) {
+  for (const record of pending) {
+    const result = await advanceRequest(store, record, controller, operations);
+    if (!result?.waitingReview) return;
+  }
 }

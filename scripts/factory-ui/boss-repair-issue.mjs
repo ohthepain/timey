@@ -185,22 +185,83 @@ async function prepareRepairEvidence(service, issueId) {
   await hydrateProjectEvidence(service, issueId);
 }
 
-async function authorizedRequest(controller, id, repairIssueId) {
-  const { projectStores: stores } = controller.service;
-  const saved = await stores.coordination.get('operations/' + encodeURIComponent(id));
-  const { status, kind, input = {} } = saved?.value ?? {};
+const noRecovery = 'The linked repair has no matching pending Boss recovery operation.';
+const wrongRunner = 'Cannot verify the owning runner for this Boss repair. Retry Merge on the original runner.';
+const reviewFailure = 'Boss repair Merge was blocked. GitHub is waiting for a required review on this PR.';
+
+function waitingForReview({ status, terminalStatus, result } = {}) {
+  return [status === 'blocked', !terminalStatus, result?.humanInput?.kind === 'pr-review'].every(Boolean);
+}
+
+function reviewBeforeDenials(attempts) {
+  return attempts.findLast((entry) =>
+    [
+      entry.status !== 'blocked',
+      entry.terminalStatus,
+      entry.invalidatedAt,
+      entry.cancelledByEdit,
+      ![noRecovery, wrongRunner].includes(entry.summary),
+    ].some(Boolean)
+  );
+}
+
+function requireStrandedReview({ block, attempt }) {
+  requireThat([block?.kind === 'merge', attempt?.status === 'running'].every(Boolean), noRecovery);
+  requireThat(latestCurrentAttempt(block)?.id === attempt.id, noRecovery);
+  const prior = reviewBeforeDenials(block.attempts.slice(0, -1));
+  requireThat(waitingForReview(prior), noRecovery);
+  requireThat(![prior.invalidatedAt, prior.cancelledByEdit].some(Boolean), noRecovery);
+}
+
+function verifyWaitingReview({ flow, issue, block, attempt }) {
+  if (!block) return;
+  const history = block.attempts.filter((entry) => entry.id !== attempt?.id);
+  const prior = reviewBeforeDenials(history);
+  if (!waitingForReview(prior)) return;
+  const review = prior.result.humanInput;
+  const publish = latestCurrentAttempt(repairBlock(flow, 'publish'));
+  requireThat(publish?.status === 'completed', noRecovery);
+  const { pr, url } = repairPublication(publish, { title: issue.title, target: deliveryTarget(flow) });
   requireThat(
     [
-      kind === factoryRecoveryKind,
-      status === 'pending',
-      input.id === id,
-      input.repairIssueId === repairIssueId,
-      input.runnerId === stores.runnerId,
+      review.repository === flow.bossRepair.repository,
+      review.pr === pr,
+      review.url === url,
+      flow.destination.pr === pr,
+      flow.destination.url === url,
     ].every(Boolean),
-    'The linked repair has no matching pending Boss recovery operation.'
+    'The saved review does not match the published repair PR. Reconcile the repair destination before retrying Merge.'
+  );
+}
+
+async function restoreReview(coordination, saved, ctx) {
+  const { key, revision, value } = saved;
+  requireThat(value.status === 'failed' && value.error === reviewFailure && ctx, noRecovery);
+  requireStrandedReview(ctx);
+  const { error, evidence = [], ...operation } = value;
+  const pending = { ...operation, status: 'pending', restoredReview: { error, evidence } };
+  await coordination.commit(value.id + '/restore-review', [{ key, revision }], [{ key, value: pending }]);
+}
+
+async function authorizedRequest(controller, id, repairIssueId, ctx) {
+  const { projectStores: stores } = controller.service;
+  const saved = await stores.coordination.get('operations/' + encodeURIComponent(id));
+  requireThat(saved, noRecovery);
+  const { status, kind, input = {}, delivery, job, runnerId } = saved.value;
+  requireThat(
+    [kind === factoryRecoveryKind, input.id === id, input.repairIssueId === repairIssueId, !delivery, !job].every(
+      Boolean
+    ),
+    noRecovery
+  );
+  requireThat(
+    [stores.runnerId, input.runnerId === stores.runnerId, runnerId === stores.runnerId].every(Boolean),
+    wrongRunner
   );
   await stores.refresh({ issueIds: [input.issueId] });
   verifyRepairOrigin(controller, input);
+  if (ctx) requireRepairIssueLink(ctx.issue, ctx.flow, input);
+  if (status !== 'pending') await restoreReview(stores.coordination, saved, ctx);
   return input;
 }
 
@@ -214,7 +275,7 @@ function verifyRepairOrigin(controller, input) {
     [origin?.id === input.id, origin?.repairIssueId === input.repairIssueId, origin?.summary === input.summary].every(
       Boolean
     ),
-    'The original issue no longer has the saved Factory blocker.'
+    'The original Factory blocker was superseded or changed. Inspect the current attempt on the source issue and continue recovery there.'
   );
 }
 
@@ -249,9 +310,10 @@ export async function authorizeBossRepairMerge(service, ctx, provider) {
   const repair = ctx.flow.bossRepair;
   if (!repair) return false;
   requireThat(service.flows, 'The Boss repair must use its saved Flow controller.');
-  const request = await authorizedRequest(service.flows, repair.requestId, ctx.issue.id);
-  requireRepairIssueLink(ctx.issue, ctx.flow, request);
+  requireThat(!mergedDelivery(ctx.flow), 'This Boss repair has already merged. Check its restart status.');
   validateRepairDestination(service, ctx.flow, provider.config.repository);
+  verifyWaitingReview(ctx);
+  await authorizedRequest(service.flows, repair.requestId, ctx.issue.id, ctx);
   return true;
 }
 
@@ -317,6 +379,12 @@ export async function advanceBossRepair(controller, request, report = () => {}) 
   if (!preparations) return;
   const merged = mergedDelivery(flow);
   if (merged) return confirmedRepair(controller, flow, { title: issue.title, target, preparations, merged });
-  const merge = repairBlock(flow, 'merge');
-  return startRepairBlock(controller, scope, merge, latestCurrentAttempt(merge));
+  return advanceRepairMerge(controller, scope);
+}
+
+function advanceRepairMerge(controller, scope) {
+  const merge = repairBlock(scope.flow, 'merge');
+  const previous = latestCurrentAttempt(merge);
+  if (previous && waitingForReview(reviewBeforeDenials(merge.attempts))) return { waitingReview: true };
+  return startRepairBlock(controller, scope, merge, previous);
 }
