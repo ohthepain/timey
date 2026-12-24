@@ -1,7 +1,7 @@
 import {
   browserReplayBelongs,
   deliveryBrowserReplay,
-  isFocusedBrowserReplay,
+  requiresFocusedBrowserArchive,
   proofJson,
   readProofAttachment,
   receiptBrowserSources,
@@ -17,7 +17,7 @@ import { redactValue } from './activity.mjs';
 import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
-import { authBrowserCommand, flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
+import { browserCommand, flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 
 function readEvidence(root, file) {
@@ -266,10 +266,7 @@ function focusedRoundChildren(root, attemptId, { round, result }, head, tree) {
 
 export function needsChildBrowserProof({ requestedProof }, verdict, observation) {
   const commands = workFocusedCommands([verdict, observation]);
-  return (
-    commands.some((command) => flowBrowserCommand(command) || isFocusedBrowserReplay({ command })) ||
-    legacyBrowserProofRequirements({ requested: requestedProof }).length > 0
-  );
+  return commands.some(browserCommand) || legacyBrowserProofRequirements({ requested: requestedProof }).length > 0;
 }
 
 export function receiptFeatureProof(
@@ -443,7 +440,7 @@ function bossFocusedCheck(root, command, replays, work, policy) {
 }
 
 function passingFocusedWork(command, work) {
-  if ([flowBrowserCommand(command), isFocusedBrowserReplay({ command })].some(Boolean)) return;
+  if (browserCommand(command)) return;
   return passingCommandWork(command, work);
 }
 
@@ -461,7 +458,7 @@ function legacyBossCoverage(command, observed) {
 function bossReplayStatus(root, candidate, replay, command, policy) {
   if (!retainedProofFile(root, replay.log)) return 'missing';
   if (flowBrowserCommand(command)) return bossBrowserStatus(root, candidate, replay, command, policy);
-  if (isFocusedBrowserReplay(replay)) return focusedProofStatus(root, replay);
+  if (requiresFocusedBrowserArchive(replay)) return focusedProofStatus(root, replay);
   return bossCommandStatus(replay);
 }
 
@@ -636,12 +633,11 @@ function focusedCheck(root, candidate, replays, repair, command, work) {
 
 function existingCommandProof(check, work) {
   const { replay = check } = check;
-  if (check.status !== 'missing' || isFocusedBrowserReplay(replay)) return check;
-  return passingCommandWork(check.command, work) ?? check;
+  if (check.status !== 'missing' || replay.focusedBrowser) return check;
+  return passingFocusedWork(check.command, work) ?? check;
 }
 
 function passingCommandWork(command, work) {
-  if (authBrowserCommand(command)) return;
   const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
   if (workAttempt) return { command, status: 'passed', workAttempt };
 }
@@ -711,7 +707,7 @@ function replayStatus(root, candidate, replay, command) {
 }
 
 function focusedReplayStatus(root, replay) {
-  return isFocusedBrowserReplay(replay) ? focusedProofStatus(root, replay) : commandExitStatus(replay);
+  return requiresFocusedBrowserArchive(replay) ? focusedProofStatus(root, replay) : commandExitStatus(replay);
 }
 
 function focusedProofStatus(root, replay) {

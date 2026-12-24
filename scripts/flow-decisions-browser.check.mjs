@@ -88,7 +88,7 @@ ${wording}
   await flows.store.save(flow, flow.revision);
 }
 
-function recorder(walkthroughs) {
+function recorder(walkthroughs, issueId) {
   return async (control, instruction, expected, check) => {
     await control.scrollIntoViewIfNeeded();
     const step = {
@@ -101,7 +101,7 @@ function recorder(walkthroughs) {
         await check();
       },
     };
-    const tutorial = await captureTutorial('Factory', [step], '20261224T040411377-ebd5b5f371f4229d');
+    const tutorial = await captureTutorial('Factory', [step], issueId);
     walkthroughs.push({ ...tutorial, command: ['node', '--test', 'scripts/flow-decisions-browser.check.mjs'] });
   };
 }
@@ -199,7 +199,7 @@ test(
     await page.goto('http://127.0.0.1:' + app.server.address().port + '/?issue=' + home.id);
     page.setDefaultTimeout(8000);
     const walkthroughs = [];
-    const record = recorder(walkthroughs);
+    const record = recorder(walkthroughs, '20261224T040411377-ebd5b5f371f4229d');
     const flag = page
       .locator('#sidebar-chat-list [data-chat-input-row]')
       .filter({ hasText: 'Group Inbox' })
@@ -297,6 +297,34 @@ test(
   }
 );
 
+async function refineEditor(tab, form, record, choices, toolbar) {
+  const requests = [
+    ['Change the button to a link', 'link', /Revise.*link/i, 'The editor shows a Revise link.'],
+    ['Change the link to a toggle', 'switch', /Revise.*toggle/i, 'The editor shows a Revise toggle.'],
+    [
+      'Use a dropdown instead',
+      'switch',
+      /cannot preview/i,
+      'The toggle stays visible and the reply explains the limitation.',
+    ],
+  ];
+  for (const [request, role, response, expected] of requests) {
+    await tab.getByLabel('Refine this option').fill(request);
+    const control = toolbar.getByRole(role, { name: 'Revise' });
+    await record(tab.getByRole('button', { name: 'Refine', exact: true }), request + '.', expected, async () => {
+      assert.match(await tab.locator('#refinements p').last().innerText(), response);
+      await control.waitFor();
+      await form.frameLocator('iframe').locator('.markdown-editor').getByRole(role, { name: 'Revise' }).waitFor();
+      assert.equal(await form.locator('textarea').inputValue(), '');
+    });
+    await choices.getByText('Tab', { exact: true }).click();
+    await tab.getByRole('tab', { name: 'Edit', exact: true }).waitFor();
+    await choices.getByText('Button', { exact: true }).click();
+    await control.waitFor();
+  }
+  return requests.map(([request]) => request);
+}
+
 test('Edit previews a navigation tab or an editor button and drafts only the refined choice', async (t) => {
   const app = await flowChromeFixture(t);
   const { service } = app;
@@ -319,7 +347,7 @@ test('Edit previews a navigation tab or an editor button and drafts only the ref
   const tab = await opened;
   tab.setDefaultTimeout(6000);
   const walkthroughs = [];
-  const record = recorder(walkthroughs);
+  const record = recorder(walkthroughs, '20261224T142341338-a666b9ac02e1971a');
   const preview = tab.locator('.decision-layout');
   const navigation = preview.getByRole('tablist');
   const editor = preview.locator('.markdown-editor');
@@ -361,13 +389,11 @@ test('Edit previews a navigation tab or an editor button and drafts only the ref
       await form.frameLocator('iframe').locator('.markdown-editor').getByRole('button', { name: 'Revise' }).waitFor();
     }
   );
-  await choices.getByText('Tab', { exact: true }).click();
-  await navigation.getByRole('tab', { name: 'Edit', exact: true }).waitFor();
-  await choices.getByText('Button', { exact: true }).click();
-  await toolbar.getByRole('button', { name: 'Revise' }).waitFor();
+  const changes = await refineEditor(tab, form, record, choices, toolbar);
+  const draft = ['Button', rename, ...changes].join('\n');
   await record(
     tab.getByRole('button', { name: 'Use this option' }),
-    'Use the refined button.',
+    'Use the refined option.',
     'The choice goes to chat as a draft.',
     async () => {
       await tab.getByText(/Draft sent/).waitFor();
@@ -375,7 +401,7 @@ test('Edit previews a navigation tab or an editor button and drafts only the ref
   );
   await page.bringToFront();
   await page.waitForFunction(() => document.querySelector('[data-decision-id] textarea').value.includes('Revise'));
-  assert.equal(await form.locator('textarea').inputValue(), 'Button\n' + rename);
+  assert.equal(await form.locator('textarea').inputValue(), draft);
   assert.equal(service.flows.decisionChats().length, 1);
   assert.deepEqual(app.executions, []);
   await confirm(form, record);
@@ -384,6 +410,6 @@ test('Edit previews a navigation tab or an editor button and drafts only the ref
   mkdirSync('.issues/evidence', { recursive: true });
   const saved = service.flows.read(service.flows.selected(master));
   const answer = saved.blocks[1].attempts[0].decisionAnswer;
-  assert.equal(answer.answer, 'Button\n' + rename);
+  assert.equal(answer.answer, draft);
   writeFileSync('.issues/evidence/editor-decision.json', JSON.stringify({ answer, walkthroughs }));
 });
