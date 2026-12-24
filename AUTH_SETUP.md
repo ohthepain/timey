@@ -189,7 +189,8 @@ run `pnpm run test:auth -- --pause-for-browser`. After the HTTP/provisioning ass
 the runner prints the loopback URL and waits for Enter before stopping its processes.
 Use the printed target; do not point writes at an existing database.
 
-The runner creates a unique `/private/tmp/timey-auth-foundation-*` cluster and selects
+The runner creates a unique `timey-auth-foundation-*` cluster under `.issues/evidence/`
+for `--browser` or under `/private/tmp/` for the default check. It selects
 free loopback ports. It creates fixture-only owners and three fresh databases;
 it accepts no external database target and never resets a pre-existing database.
 It starts the actual app, exercises HTTP cookies/sessions and database persistence,
@@ -212,7 +213,8 @@ The optional `--browser` check requires the Playwright CLI skill wrapper (overri
 its path with `PWCLI` if needed), installed Chrome and local process/IPC permission.
 It uses two isolated browser sessions and the actual forms, not mocked auth or
 API-only login/reset. Evidence includes field validation, private account display,
-username/email login, persistent/session cookie attributes and reload, logout,
+username/email login, persistent/session cookie attributes and reload,
+renewal of a near-expiry session in both Chrome and PostgreSQL, logout,
 captured SMTP reset links, expired/reused link and submitted-token rejection,
 old-password rejection, new-password login and all prior session revocation.
 Database assertions and same-cookie profile failure/recovery supplement those
