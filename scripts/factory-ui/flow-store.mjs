@@ -695,6 +695,10 @@ export function isWorkBlock(block) {
   return ['work', 'tdd', 'edit'].includes(block.kind);
 }
 
+export function requiresIssueDependencies(block) {
+  return block.kind === 'merge' || isWorkBlock(block);
+}
+
 function defaultInsertionIndex(blocks, kind) {
   return kind === 'update-branch'
     ? updateBranchIndex(blocks)

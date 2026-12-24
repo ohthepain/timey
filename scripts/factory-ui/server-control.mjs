@@ -124,6 +124,7 @@ export function serverControl(service, restart) {
       mode,
       restartPhase: restartPhase(),
       error: restartError(),
+      hosted: Boolean(service.hosted),
       supported: Boolean(restart) && service.reviewMode !== 'preview',
       pauseSupported: canChangeMode(),
       pid: process.pid,
@@ -172,12 +173,13 @@ export function serverControl(service, restart) {
     service.flowChanges?.notify('actions');
     if (currentPhase() === 'idle') service.wakeBossRunQueue?.();
   }
-  function request() {
+  function request(pull) {
+    requireThat(pull === undefined || typeof pull === 'boolean', 'Choose whether to pull before restarting.');
     if (service.hosted) return requestOperatorDeployment();
     requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
     service.ownServer();
     if (service.autoRestart?.requestUser) {
-      service.autoRestart.requestUser();
+      service.autoRestart.requestUser(pull);
       localPhase = 'idle';
       return status();
     }

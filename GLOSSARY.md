@@ -281,7 +281,9 @@ preserves holds. Permanent Delete names the holders that must be cleared.
 A retaining annotation from a dependent issue to a prerequisite. Both issue
 pages show the relationship. **Require Factory restart after merge** also
 requires the running Factory to include the prerequisite’s delivery commit
-before Work can start.
+before Work or Merge can start. Closing a verified prerequisite schedules a
+local pull and restart when needed. Its dependents wait for verification and
+any required publication.
 
 **Retains for review**:
 A retaining annotation that keeps an issue available for review. Its note

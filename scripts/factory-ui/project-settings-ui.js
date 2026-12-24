@@ -342,12 +342,12 @@
         <label class="field">Project name<input type="text" name="projectName" maxlength="100" placeholder="${esc(data.folderName)}" value="${esc(data.projectName)}" aria-describedby="project-name-help"></label>
         <p id="project-name-help">Leave blank to use the project folder name.</p>
         <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
-        <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch.</p>
+        <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch. Dependencies that require a restart always trigger a pull and restart, even when this setting is off.</p>
         ${
           data.updateSupported === false
             ? ''
             : `<label data-settings-switch><input name="update" type="checkbox" role="switch" aria-describedby="update-help"${data.update ? ' checked' : ''} /> Update</label>
-        <p id="update-help">Restart server pulls from the installed branch’s upstream. Factory also checks for updates when no work can start and restarts when a newer commit is available.</p>`
+        <p id="update-help">Factory checks for updates when no work can start and restarts when a newer commit is available.</p>`
         }
         ${renderRunCapacity()}
         ${saveButton}

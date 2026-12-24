@@ -820,10 +820,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
     '/api/server-play': () => service.serverControl.play(),
-    '/api/server-restart': () => service.serverControl.request(),
-    '/api/server-auto-restart-retry': () => {
+    '/api/server-restart': () => service.serverControl.request(value.pull),
+    '/api/server-auto-restart-retry': async () => {
       requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
-      service.autoRestart.retry();
+      await service.autoRestart.retry(value.approvedRevision);
       return service.serverControl.status();
     },
     '/api/server-cancel-restart': () => service.serverControl.cancel(),
