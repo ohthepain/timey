@@ -55,7 +55,13 @@ import { execFile } from 'node:child_process';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { issueStorageDirectory, migrateClosedIssues, storedIssuePath } from './issue-report-storage.mjs';
-import { listIssueStorage, moveIssueStorage, readIssueStorageReport, storedIssueId } from './issue-storage-actions.mjs';
+import {
+  displayNumbers,
+  listIssueStorage,
+  moveIssueStorage,
+  readIssueStorageReport,
+  storedIssueId,
+} from './issue-storage-actions.mjs';
 import { outputHistory } from './output-history.mjs';
 import { changePriority } from './issue-priority.mjs';
 import { changeImplementationOrder } from './implementation-order-route.mjs';
@@ -1119,9 +1125,15 @@ function pageHtml(service, name, params) {
     '<!-- factory-revision -->',
     revisionButton(service)
   );
-  if (name !== 'flow.html') return source;
+  if (!['flow.html', 'project-issues.html'].includes(name)) return source;
+  const numbers = JSON.stringify(displayNumbers(service.root)).replaceAll('<', '\\u003c');
+  const page = source.replace(
+    '</head>',
+    () => '<script type="application/json" id="factory-issue-numbers">' + numbers + '</script></head>'
+  );
+  if (name !== 'flow.html') return page;
   const initial = initialIssueScript(service, params);
-  const html = source.replace('<!-- factory-initial-issue -->', () => initial);
+  const html = page.replace('<!-- factory-initial-issue -->', () => initial);
   return initial ? html.replaceAll(' data-issue-secondary-style', ' data-issue-secondary-style media="print"') : html;
 }
 
@@ -1689,6 +1701,7 @@ function readResource(service, request, response, owner) {
     '/investigation-followups-ui.js': 'investigation-followups-ui.js',
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
+    '/issue-links.js': 'issue-links.js',
     '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',

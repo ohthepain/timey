@@ -245,7 +245,7 @@
   function currentIssueId() {
     const params = new URLSearchParams(location.search);
     if (params.get('projectTab') === 'investigate') return undefined;
-    return params.get('issue') || undefined;
+    return window.issueLinks.id(params.get('issue')) || undefined;
   }
   function openNewNote() {
     if (busy) return;

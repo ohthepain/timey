@@ -11,7 +11,7 @@ export async function observeFixerChats(page, url, issues, assignments, expected
     const href = await link.getAttribute('href');
     const { searchParams } = new URL(href, url);
     const assignmentId = assignments.find(({ issueId }) => issueId === id).id;
-    assert.equal(searchParams.get('issue'), id);
+    assert.equal(searchParams.get('issue'), String(number));
     assert.equal(searchParams.get('conversation'), 'fixer-' + assignmentId);
     await link.click();
     await page.waitForURL(href);

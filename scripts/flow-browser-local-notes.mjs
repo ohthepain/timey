@@ -269,7 +269,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const linkedIcon = sidebarLink.locator('img');
   assert.equal(await linkedIcon.isVisible(), true);
   const href = await sidebarLink.getAttribute('href');
-  assert.equal(href, '/?issue=' + encodeURIComponent(issueId));
+  assert.equal(href, '/?issue=' + issueNumber);
   await screenshot('local-note-issue-number');
   const [issueTab] = await Promise.all([page.context().waitForEvent('page'), linkedIcon.click({ button: 'middle' })]);
   try {
@@ -280,7 +280,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   }
   await linkedIcon.click();
   await page.locator('#issue-heading:not([hidden])').waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), String(issueNumber));
   assert.equal(await page.locator('#issue-number').textContent(), `#${issueNumber}`);
   assert.equal(await page.locator('#issue-title').innerText(), 'An issue from the quick note');
   writeFileSync(

@@ -294,7 +294,7 @@ async function checkManualRemoval(page, output, { master, children, titles }, se
   const removedFromMasterPage = await observeIndependentIssue(page, first, titles[first]);
 
   await page.locator('#open-issues [data-issue="' + second + '"]').click();
-  await page.waitForURL((url) => url.searchParams.get('issue') === second);
+  await page.waitForURL((url) => url.searchParams.get('issue') === String(service.flows.selected(second).issueNumber));
   const masterRow = page.getByRole('group', { name: 'Master issue', exact: true });
   const masterLink = masterRow.locator(`[data-open-folder-issue="${master}"]`);
   await masterLink.waitFor();

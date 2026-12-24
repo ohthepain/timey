@@ -40,7 +40,7 @@ test('external chat creation persists an idle issue and survives server replacem
   const create = (url) => runCommand(f.root, ['--', 'issue-create', path, '--url', url]);
   const receipt = await create(first.url);
   assert.equal(receipt.started, false);
-  assert.ok(receipt.url.endsWith('/?issue=' + receipt.issueId));
+  assert.ok(receipt.url.endsWith('/?issue=' + receipt.issueNumber));
   f.service.close();
   const replacement = new FactoryUI(f.root);
   t.after(() => replacement.close());

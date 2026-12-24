@@ -1,3 +1,4 @@
+import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
 import { reorderedBlocks } from './flow-order.mjs';
@@ -26,7 +27,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function readDestination() {
     const params = new URL(location.href).searchParams;
-    const issue = params.get('issue');
+    const issue = window.issueLinks.id(params.get('issue'));
     const root = params.get('fileRoot');
     const path = params.get('filePath') || '';
     return {
@@ -522,13 +523,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderErrors();
   }
 
+  function unavailableMessage() {
+    const reference = window.issueLinks.reference(state.issueId);
+    return /^\d+$/.test(reference)
+      ? 'Issue #' + reference + ' not found'
+      : 'This issue is unavailable. Use Back or choose a saved issue.';
+  }
+
   function renderErrors() {
     const waiting = serverControlUI.isWaitingForServer();
     const storage = state.index?.storeStatus || state.view?.storeStatus;
     const message = waiting
       ? 'Waiting for server…'
       : state.error ||
-        (state.issueUnavailable ? 'This issue is unavailable. Use Back or choose a saved issue.' : '') ||
+        (state.issueUnavailable ? unavailableMessage() : '') ||
         (missingFolder() ? 'This folder is unavailable. Use Back or choose a saved folder.' : '') ||
         state.connectionError ||
         (storeUnavailable() && storage?.phase !== 'refreshing'
@@ -604,6 +612,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         status: response.status,
       });
     }
+    if (result && url.startsWith('/api/flow')) window.issueLinks.observe(result);
     return result;
   }
 
@@ -1176,6 +1185,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   let knownCatalog;
   async function readFlowSnapshot(issue, refresh, signal) {
+    if (/^\d+$/.test(issue)) return { result: await json('/api/flow', { signal }), issueUnavailable: true };
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
     if (refresh) query.set('refresh', 'true');
@@ -1559,7 +1569,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
-      issue,
+      issue: window.issueLinks.reference(issue),
       block,
       folder,
       githubIssue: null,
@@ -4339,6 +4349,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     blockContents = new Map(
       event.detail.filter((entry) => entry.document).map((entry) => [entry.id.split('/').at(-1), entry])
     );
+    if ($('graph').dataset.issue !== state.issueId) return;
     for (const block of state.view?.flow?.blocks ?? []) {
       const key = block.definition ?? block.kind;
       const entry = blockContent(block);
@@ -6299,7 +6310,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function useSidebarIssueShortcut(link, playButton) {
     const destination = new URL(link.href).searchParams;
-    let issueId = destination.get('issue');
+    let issueId = window.issueLinks.id(destination.get('issue'));
     const page = location.href;
     if (playButton) {
       if (state.pending) return;
@@ -6957,7 +6968,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
     event.preventDefault();
     $('issue-report-dialog').close();
-    selectIssue(new URL(link.href).searchParams.get('issue'));
+    selectIssue(window.issueLinks.id(new URL(link.href).searchParams.get('issue')));
   });
 
   $('issue-archive-menu').addEventListener('change', async (event) => {

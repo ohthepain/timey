@@ -128,3 +128,7 @@ function readIssueNumbers(file, ids) {
 export function issueNumberLabel(issue) {
   return Number.isSafeInteger(issue.issueNumber) ? `#${issue.issueNumber}` : issue.id;
 }
+
+export function issueUrl(issue = {}, id = issue.id) {
+  return '/?issue=' + encodeURIComponent(issue.factoryIssueNumber ?? issue.issueNumber ?? id);
+}
