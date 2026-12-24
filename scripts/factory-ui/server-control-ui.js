@@ -125,12 +125,34 @@ const serverControlUI = (() => {
     const text = requestedPlayback?.pending ?? status;
     return `<svg width="12" height="12" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${actionIcons[action]}</svg> ${text}`;
   }
+  function restartLocked(restart = {}) {
+    if (!restart) return false;
+    return [restart.stage, restart.push, restart.requiredRevisions].some(Boolean);
+  }
   function configureRestart(button, request) {
     const cancel = ['draining', 'blocked'].includes(state.restartPhase);
     button.hidden = !state.supported;
-    button.disabled = [busy, !state.supported, ['restarting', 'deployment'].includes(state.restartPhase)].some(Boolean);
+    button.disabled = [
+      busy,
+      !state.supported,
+      restartLocked(state.autoRestart),
+      ['restarting', 'deployment'].includes(state.restartPhase),
+    ].some(Boolean);
     button.textContent = cancel ? 'Cancel restart' : 'Restart server';
-    button.onclick = () => void change(cancel ? 'server-cancel-restart' : 'server-restart', request);
+    button.onclick = () => (cancel ? change('server-cancel-restart', request) : openRestart(request));
+  }
+  function openRestart(request) {
+    const dialog = document.getElementById('restart-server-dialog');
+    if (!dialog || state.hosted) return change('server-restart', request);
+    const pull = dialog.querySelector('[name=pull]');
+    const key = 'factory.restart.pull';
+    pull.checked = localStorage.getItem(key) !== 'false';
+    pull.onchange = () => localStorage.setItem(key, String(pull.checked));
+    dialog.querySelector('[data-restart-cancel]').onclick = () => dialog.close();
+    dialog.querySelector('form').onsubmit = () => {
+      void change('server-restart', request, showProblem, { pull: pull.checked });
+    };
+    dialog.showModal();
   }
   function showAutoRestart(restart, request) {
     const banner = document.getElementById('auto-restart-banner');
@@ -141,7 +163,7 @@ const serverControlUI = (() => {
     const text = autoRestartMessage(restart);
     if (message.textContent !== text) message.textContent = text;
     showRestartDeliveries(banner, restart.deliveries);
-    configureAutoRestartRetry(banner, restart.phase === 'blocked', request);
+    configureAutoRestartRetry(banner, restart, request);
   }
   function showRestartDeliveries(banner, deliveries = []) {
     const list = banner.querySelector('[data-auto-restart-deliveries]');
@@ -172,26 +194,50 @@ const serverControlUI = (() => {
     link.rel = 'noopener';
     return link;
   }
-  function autoRestartMessage({ branch, phase, reason }) {
+  function autoRestartMessage({ branch, phase, stage, reason, push }) {
+    if (phase === 'blocked') return 'Factory restart blocked. ' + reason + approvalMessage(push);
+    return restartProgress(branch, phase, stage, reason, push?.status);
+  }
+  function restartProgress(branch, phase, stage, reason, status) {
     const messages = {
       pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the local Factory checkout to include the merge.'}`,
       draining: 'Waiting for running work to finish.',
-      blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
-      restarting: 'Restarting Factory after the confirmed merge.',
+      pulling: 'Pulling latest changes.',
+      resolving: 'Resolving merge conflicts with Codex.',
+      validating: 'Validating the update.',
+      pushing: 'Pushing the merge resolution.',
+      restarting: 'Restarting Factory.',
+      verifying: 'Verifying the replacement server and required deliveries.',
     };
-    return messages[phase];
+    const message = messages[stage] ?? messages[phase];
+    return [status === 'running', stage !== 'pushing'].every(Boolean) ? message + ' ' + messages.pushing : message;
   }
-  function configureAutoRestartRetry(banner, blocked, request) {
+  function approvalMessage(push) {
+    if (!push?.approvalRequired || push.approved) return '';
+    return ` Approving the push to ${push.remote} ${push.remoteRef} publishes ${push.revision} including local commits ${push.commits.join(', ')}.`;
+  }
+  function configureAutoRestartRetry(banner, { phase, push }, request) {
     const retry = banner.querySelector('[data-auto-restart-retry]');
     const error = banner.querySelector('[data-auto-restart-error]');
-    retry.hidden = !blocked;
-    retry.disabled = busy;
-    if (retry.hidden) error.textContent = '';
-    retry.onclick = () => {
+    const approve = banner.querySelector('[data-approve-push]');
+    const needsApproval = Boolean(approvalMessage(push));
+    approve.hidden = true;
+    retry.hidden = true;
+    const button = needsApproval ? approve : retry;
+    button.hidden = phase !== 'blocked';
+    button.disabled = busy;
+    if (button.hidden) error.textContent = '';
+    button.onclick = () => {
       error.textContent = '';
-      void change('server-auto-restart-retry', request, (problem) => {
-        error.textContent = problem;
-      });
+      const data = needsApproval ? { approvedRevision: push.revision } : {};
+      void change(
+        'server-auto-restart-retry',
+        request,
+        (problem) => {
+          error.textContent = problem;
+        },
+        data
+      );
     };
   }
   function refreshOpenActions(value, request, actionsChanged) {
@@ -427,8 +473,15 @@ const serverControlUI = (() => {
   function pausedMessage(value) {
     return value.actions ? 'Finishing current actions. New work is paused.' : 'No actions running. New work is paused.';
   }
+  function bannerHasMessage(restart) {
+    return restart?.stage || restart?.phase === 'blocked';
+  }
   function message(value) {
+    if (bannerHasMessage(value.autoRestart)) return '';
     if (value.error) return value.error;
+    return phaseMessage(value);
+  }
+  function phaseMessage(value) {
     if (value.phase === 'idle') return '';
     return value.restartPhase ? drainMessage(value) : pausedMessage(value);
   }
@@ -442,13 +495,13 @@ const serverControlUI = (() => {
       ? 'Restart is waiting for current actions to finish.'
       : 'Restarting the installed UI…';
   }
-  async function change(path, request, showFailure = showProblem) {
+  async function change(path, request, showFailure = showProblem, data = {}) {
     if (busy) return;
     busy = true;
     let problem = null;
     show(state, request);
     try {
-      state = await request(path, {});
+      state = await request(path, data);
     } catch (error) {
       problem = error.message;
     } finally {

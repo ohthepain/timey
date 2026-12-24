@@ -28,15 +28,28 @@ them before choosing **Retry restart**.
 Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-deployed-factory-host)
 to verify protected merges and both announcements on a deployed candidate.
 
-**Restart server** pauses new Flow blocks immediately and restarts after active
-work finishes. Both restart paths preserve pending Run requests and continue
-playing routes from their saved Flow progress after verification.
+**Restart server** pauses new Flow blocks immediately and lets active work
+finish. **Pull latest changes** starts checked and remembers your last choice
+in this browser. Clear it to reload the installed checkout without fetching.
 
-**Update** is a saved General setting for a local Factory checkout. It starts
-off. When enabled, **Restart server** fetches the installed branch’s configured
-upstream and fast-forwards to it before restarting. A manual restart can still
-reload the current checkout when the upstream has no newer commit.
+Closing a verified prerequisite with **Require Factory restart after merge**
+schedules a local pull even if both Auto-restart and the manual checkbox are
+off. Factory combines pending deliveries and checks each commit on the new
+listener before continuing eligible saved routes. Hosted deployments still
+use the operator deployment path.
 
+Factory fetches the installed branch’s configured upstream. It stashes staged,
+unstaged and untracked edits during installation and reapplies them with their
+index. If restoration conflicts, recover the named stash and resolve conflicts
+before retrying. Factory uses a clean worktree when local edits are present.
+Codex proposes conflict resolutions in an isolated merge. If judgment is
+needed, resolve the merge in the installed checkout and retry. Review the listed
+local commits before choosing **Approve push**. A normal push runs alongside
+startup. A rejected push keeps work paused. After correcting permissions or
+reconciling the branch, choose **Retry restart**. A failed startup restores the
+previous revision and records diagnostics in `.issues/factory-ui/server-restart.log`.
+
+**Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
 It restarts automatically only to load a newer upstream commit. A dirty or
