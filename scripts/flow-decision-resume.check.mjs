@@ -1,19 +1,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
-import { groupProofRequest } from './factory-ui/flow-group-proof.mjs';
+import { appendMessage } from './factory-ui/conversation-store.mjs';
+import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
+import { makeBlock } from './factory-ui/flow-store.mjs';
 
-test('new Work question survives Retry and restart and only its current owner can resume once', async (t) => {
+function project(t) {
   const { root, git } = gitFixture(t, 'decision-');
   mkdirSync(join(root, '.issues'));
   initializeFolderSettings(root);
+  writeFileSync(join(root, '.issues/triage-labels.md'), 'Fixture policy.');
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
   git('add', '.');
   git('commit', '-qm', 'original');
   git('branch', 'dev');
+  return {
+    root: realpathSync(root),
+    lifecycleRuns: {},
+    lifecycleTasks: new Map(),
+    store: { runs: [], connected: new Set(), event() {} },
+    issueChats: { active: new Map(), tasks: new Map(), release() {}, scheduler: { view: () => ({ entries: [] }) } },
+    issueCleanupTasks: new Map(),
+    guard() {},
+    ownServer() {},
+  };
+}
+
+test('new Work question survives Retry and restart and only its current owner can resume once', async (t) => {
+  const service = project(t);
+  const { root } = service;
   const id = '20261113-one';
   const other = '20261113-two';
   for (const key of [id, other])
@@ -21,14 +40,6 @@ test('new Work question survives Retry and restart and only its current owner ca
       join(root, '.issues', key + '.md'),
       `---\nid: ${key}\ntitle: Reports\nstate: backlog\n---\n\n## Original request\n\nReview reports.\n`
     );
-  const service = {
-    root,
-    lifecycleRuns: {},
-    lifecycleTasks: new Map(),
-    store: { runs: [], connected: new Set() },
-    issueChats: { active: new Map() },
-    ownServer() {},
-  };
   const runs = [];
   const start = () =>
     createIssueFlows(service, {
@@ -90,18 +101,165 @@ test('new Work question survives Retry and restart and only its current owner ca
   assert.equal(work(read()).attempts.at(-1).status, 'completed');
 });
 
-test('one master answer accompanies each affected child proof request', () => {
-  const children = ['359', '366', 'other'].map((id) => ({ id, title: id }));
-  const decisionAnswer = { answer: 'Both', children: children.slice(0, 2) };
-  const flow = { blocks: [{ attempts: [{ decisionAnswer }] }] };
-  const request = groupProofRequest({
-    issue: { issue_group: { children } },
-    flow,
-    block: { kind: 'work' },
-    attempt: {},
+const master = '20261223-master';
+const children = [
+  { id: '20261223-359', title: 'Box', wording: '#359 requests a separate box below the dashboard' },
+  { id: '20261223-366', title: 'Card', wording: '#366 requests a card alongside Investigate and Review' },
+  { id: '20261223-other', title: 'Export', wording: 'Export reports' },
+];
+const answer = 'One card alongside Investigate and Review. No separate box below the dashboard.';
+
+async function seedMaster(service, flows) {
+  for (const { id, title, wording } of [
+    ...children,
+    { id: master, title: 'Group Inbox', wording: 'Resolve dashboard placement' },
+  ]) {
+    const group = id === master ? 'issue_group: ' + JSON.stringify({ children }) + '\n' : '';
+    writeFileSync(
+      join(service.root, '.issues', id + '.md'),
+      `---\nid: ${id}\ntitle: ${title}\nstate: backlog\n${group}---\n\n## Original request\n\n${wording}\n`
+    );
+  }
+  const flow = flows.read(flows.selected(master));
+  const request = flow.blocks[0];
+  request.data.fields = { type: 'feature' };
+  const update = makeBlock('update-branch', [request.id]);
+  const work = makeBlock('work', [update.id]);
+  work.skill = null;
+  work.skillExplicit = true;
+  work.prompt = 'Resolve the placement.';
+  work.attempts.push({
+    id: 'placement',
+    startedAt: '2026-12-23T12:01:00Z',
+    endedAt: '2026-12-23T12:02:00Z',
+    status: 'blocked',
+    summary: 'Conflicting placement for Automate me. #359 and #366 disagree.',
+    decision: { childIds: children.slice(0, 2).map((c) => c.id) },
   });
-  assert.deepEqual(
-    request.attached.map((c) => c.decisions),
-    [[decisionAnswer], [decisionAnswer], undefined]
-  );
+  flow.blocks = [request, update, work];
+  await flows.store.save(flow, flow.revision);
+  appendMessage(service.root, master, { id: 'comment', kind: 'comment', body: answer });
+  return update;
+}
+
+function captureWork(service, inputs) {
+  const worker = createFlowExecutor(service, {
+    verifyWork: async () => ({ evidence: [] }),
+    createConnection: () => ({
+      async ready() {},
+      async start(_cwd, _sandbox, retain) {
+        retain({ status: 'ready', threadId: 'placement' });
+        return 'placement';
+      },
+      async turn(threadId, cwd, prompt, _schema, _skills, _settings, receipt) {
+        receipt.accepted({ threadId, turnId: 'reply' });
+        const { confirmedDecisions, subIssues } = JSON.parse(prompt);
+        inputs.push({ confirmedDecisions, attached: subIssues.attached });
+        const rows = children.map(({ id }) => ({ id, status: 'passed', observation: 'Fixture checked' }));
+        mkdirSync(join(cwd, '.issues'), { recursive: true });
+        writeFileSync(join(cwd, '.issues/verdicts.json'), JSON.stringify(rows));
+        return 'Done\n```flow-result\n{"files":{"subIssueProof":".issues/verdicts.json"}}\n```';
+      },
+      close() {},
+    }),
+  });
+  return {
+    close: () => worker.close(),
+    run(ctx) {
+      if (ctx.block.kind === 'update-branch') return { summary: 'Updated', artifacts: {} };
+      return worker.run(ctx);
+    },
+  };
+}
+
+for (const timing of ['before', 'after'])
+  test('master confirms placement ' + timing + ' Update Branch completes', async (t) => {
+    const service = project(t);
+    const inputs = [];
+    const start = () => createIssueFlows(service, { executor: captureWork(service, inputs) });
+    let flows = start();
+    t.after(() => flows.close());
+    const update = await seedMaster(service, flows);
+    const read = () => flows.read(flows.selected(master));
+    const view = await flows.view(master);
+    assert.equal(view.decisions.length, 1);
+    assert.deepEqual(view.answeredDecisions, []);
+    assert.deepEqual(view.agentApprovals, []);
+    const reply = { action: 'answer-decision', decisionId: view.decisions[0].id, answer };
+    async function send(input) {
+      await flows.action({ issueId: master, revision: read().revision, ...input });
+      await flows.active.get(master)?.task;
+    }
+    await assert.rejects(send({ ...reply, revision: read().revision - 1 }));
+    const prerequisite = { action: 'start', blockId: update.id };
+    await send(timing === 'before' ? reply : prerequisite);
+    assert.deepEqual(inputs, []);
+    flows.close();
+    flows = start();
+    await flows.view(master);
+    await send(timing === 'before' ? { action: 'play' } : reply);
+    await t.waitFor(() => !flows.active.has(master) && flows.autoplay.get(master)?.mode !== 'playing', {
+      timeout: 10000,
+    });
+    t.diagnostic(
+      JSON.stringify({
+        playback: (await flows.view(master)).autoplay,
+        blocks: read().blocks.map((b) => [b.kind, b.attempts.at(-1)?.summary]),
+      })
+    );
+    await assert.rejects(send(reply));
+    flows.close();
+    flows = start();
+    const refreshed = await flows.view(master);
+    const history = read().blocks.at(-1).attempts;
+    assert.deepEqual(
+      history.map((a) => a.status),
+      ['blocked', 'completed'],
+      history.at(-1).summary
+    );
+    assert.equal(history[0].decisionAnswer.answer, answer);
+    assert.deepEqual(refreshed.decisions, []);
+    assert.ok(!refreshed.humanInput);
+    assert.equal(flows.decisionChats().length, 0);
+    assert.equal(inputs.length, 1);
+    assert.deepEqual(inputs[0].confirmedDecisions, [history[0].decisionAnswer]);
+    assert.deepEqual(
+      inputs[0].attached.map((c) => [c.id, c.decisions?.map((d) => d.answer) ?? []]),
+      children.map((c, i) => [c.id, i < 2 ? [answer] : []])
+    );
+    t.diagnostic(JSON.stringify({ timing, inputs, revision: read().revision, attempts: history.map((a) => a.id) }));
+  });
+
+test('a confirmed placement answer cannot approve a protected prerequisite', async (t) => {
+  const service = project(t);
+  const runs = [];
+  const flows = createIssueFlows(service, {
+    executor: {
+      close() {},
+      async run({ block }) {
+        runs.push(block.kind);
+        return { summary: 'Unexpected launch' };
+      },
+    },
+  });
+  t.after(() => flows.close());
+  await seedMaster(service, flows);
+  const read = () => flows.read(flows.selected(master));
+  const flow = read();
+  const protectedBlock = makeBlock('delete-worktree', [flow.blocks[0].id]);
+  flow.blocks[1] = protectedBlock;
+  flow.blocks[2].after = [protectedBlock.id];
+  await flows.store.save(flow, flow.revision);
+  const [decision] = (await flows.view(master)).decisions;
+  await flows.action({
+    issueId: master,
+    revision: read().revision,
+    action: 'answer-decision',
+    decisionId: decision.id,
+    answer,
+  });
+  await flows.action({ issueId: master, revision: read().revision, action: 'play' });
+  await t.waitFor(() => flows.autoplay.get(master)?.mode === 'waiting');
+  assert.equal(flows.autoplay.get(master).blockId, protectedBlock.id);
+  assert.deepEqual(runs, []);
 });

@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "play-route-revisions",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(issue route Start runs|Flow notifies watchers when No new actions|Work All Night keeps dependency failures|stopping Work All Night|issue route Resume pauses|a suggested target update)",
+    "scripts/flow.check.mjs"
+  ],
+  "expectedTests": [
+    "issue route Start runs Update Branch without confirmation and Pause lets the active block finish",
+    "Flow notifies watchers when No new actions pauses a route after Work",
+    "Work All Night keeps dependency failures separate and records the normal automatic merge",
+    "stopping Work All Night cancels the owned block and leaves queued issues untouched",
+    "issue route Resume pauses on failure and Stop, retries once, and does not recover after restart",
+    "a suggested target update precedes Work in the graph and route execution"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "51492744122",
+    "jobId": "159132897322",
+    "checkout": "e06e4648d08a19adbad3efb196e01ec0ecebdb0a",
+    "tree": "61bf6d887d188e8e4287e215949a607fcff1f7fa"
+  }
+}

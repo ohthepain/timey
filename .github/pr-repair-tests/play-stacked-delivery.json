@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "name": "play-stacked-delivery",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Night Run measures|Night Run executes|Work All Night |Night Run repairs|Typed Night Run )",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": [
+    "Night Run measures standalone and master delivery, worker overlap, and retry costs",
+    "Night Run executes the chosen skill and retains its exact Markdown after edits",
+    "Work All Night integrates parallel child Work serially before the protected target merge",
+    "Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it",
+    "Night Run repairs a target conflict and verifies the stack on the new target",
+    "Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only",
+    "Work All Night verifies an attributable reversion and withholds a stack that cannot pass",
+    "Typed Night Run dependencies order Stacked Work and check the current destination before acceptance",
+    "Typed Night Run dependencies wait after stack detachment until independent delivery",
+    "Typed Night Run dependencies identify cycles before affected Work starts"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "51492744122",
+    "jobId": "159132897322",
+    "checkout": "e06e4648d08a19adbad3efb196e01ec0ecebdb0a",
+    "tree": "61bf6d887d188e8e4287e215949a607fcff1f7fa"
+  }
+}
