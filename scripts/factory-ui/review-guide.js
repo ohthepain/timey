@@ -40,27 +40,6 @@
     });
   }
 
-  function evidence(panel, entry, escape) {
-    const block = document.createElement('div');
-    const observations = entry.guide?.observations ?? entry.behaviors;
-    block.innerHTML = `<p>No interactive recording is available for this closure.</p>
-      <button class="small-button">Inspect saved result</button>
-      <div hidden><h3>Recorded outcome</h3>${
-        observations.map((result) => '<p>' + escape(result) + '</p>').join('') ||
-        '<p>No verified outcome was saved. The change cannot be confirmed here.</p>'
-      }</div>`;
-    panel.append(block);
-    return [
-      {
-        control: block.querySelector('button'),
-        instruction: 'Check the saved outcome against the issue title and expected behavior.',
-        act() {
-          block.lastElementChild.hidden = false;
-        },
-      },
-    ];
-  }
-
   function decisionMarkup(entry) {
     return `<button class="small-button" data-later>Review later</button>
       ${entry.reviewedAt ? 'Reviewed' : '<button class="small-button" data-mark>Mark reviewed</button>'}
@@ -105,6 +84,7 @@
         escape,
         review: (dialog) => decisions(dialog, entry, update),
       });
+    if (!screens.length) throw Error('The recording is unavailable. Repair the saved tutorial.');
     openRecordedGuide(entry, screens, escape, update);
   };
 
@@ -120,9 +100,7 @@
     document.body.append(dialog);
     dialog.querySelector('header button').onclick = () => dialog.close();
     const panel = dialog.querySelector('[data-guide-panel]');
-    const actions = screens.length
-      ? screens.flatMap((screen) => exercise(panel, screen, escape))
-      : evidence(panel, entry, escape);
+    const actions = screens.flatMap((screen) => exercise(panel, screen, escape));
     const steps = actions.map(({ control, instruction, show }, index) => {
       control.dataset.actionIndex = index;
       return { target: `[data-action-index="${index}"]`, event: 'click', instruction, show, outcome: 'observed' };

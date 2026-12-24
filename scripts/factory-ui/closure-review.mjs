@@ -1,4 +1,5 @@
-import { reviewGuide } from './review-walkthrough.mjs';
+import { acceptedReview, reviewReports } from './daily-evidence.mjs';
+import { reviewGuide, validRecording, requiresTutorial } from './review-walkthrough.mjs';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -56,9 +57,9 @@ function isBossBatch(root, issueId) {
 }
 
 export function childWalkthroughs(root, parentReview, issueId, checks = []) {
-  const commands = new Set(checks.map((command) => JSON.stringify(command)));
+  const commands = new Set(checks?.map((command) => JSON.stringify(command)));
   return savedScreens(root, parentReview).filter(
-    (item) => item.issueId === issueId && commands.has(JSON.stringify(item.command))
+    (item) => item.issueId === issueId && (checks === null || commands.has(JSON.stringify(item.command)))
   );
 }
 
@@ -72,20 +73,32 @@ export function childTutorials(root, parentReview, checks = []) {
   return parent?.tutorials?.filter((guide) => names.has(guide.name)).map(({ verdict: _verdict, ...guide }) => guide);
 }
 
+function readScreens(file) {
+  try {
+    const data = readJson(file);
+    return Array.isArray(data) ? data.filter(validRecording) : [];
+  } catch (error) {
+    if ([error.name, error.code].some((key) => ['SyntaxError', 'ENOENT'].includes(key))) return [];
+    throw error;
+  }
+}
+
 function savedScreens(root, id) {
-  const file = entryPath(root, id, '.screens');
-  return validId(id) && existsSync(file) ? readJson(file) : [];
+  if (!validId(id)) return [];
+  const original = readScreens(entryPath(root, id, '.screens'));
+  return original.length ? original : readScreens(entryPath(root, id, '.recovered'));
+}
+
+function ownScreens(entry, screens = []) {
+  return screens.filter((item) => (item.issueId ? item.issueId === entry.issueId : !entry.masterIssueId));
 }
 
 export function reviewScreens(root, id) {
-  const entry = closureReviewEntry(root, id);
-  return savedScreens(root, id).filter(
-    (item) => !item.issueId || item.issueId === entry.issueId || !entry.masterIssueId
-  );
+  return ownScreens(closureReviewEntry(root, id), savedScreens(root, id));
 }
 
-function saveScreens(root, id, screens) {
-  if (screens?.length) writeJson(entryPath(root, id, '.screens'), screens);
+function saveScreens(root, id, screens, suffix = '.screens') {
+  if (screens?.length) writeJson(entryPath(root, id, suffix), screens);
 }
 
 function pendingClosureReview(root, issue, closure, artifact, id) {
@@ -96,6 +109,9 @@ function pendingClosureReview(root, issue, closure, artifact, id) {
     id,
     issueId: issue.id,
     title: issue.title,
+    group: Boolean(issue.issue_group),
+    investigation: issue.request_type === 'investigation',
+    details: closure.details,
     issueNumber: reviewIssueNumber(root, issue),
     closedAt: closure.at,
     masterIssueId: closure.fixed_by ?? closure.closed_by,
@@ -107,11 +123,25 @@ function pendingClosureReview(root, issue, closure, artifact, id) {
   };
 }
 
+function checkRecording(issue, { changedFiles, focusedTests, tutorials = [] }, screens) {
+  const { delivery = {} } = issue;
+  if (issue.issue_group) return;
+  if (!requiresTutorial(changedFiles ?? delivery.files, focusedTests)) return;
+  requireThat(
+    ownScreens({ issueId: issue.id }, screens).length + tutorials.length,
+    'Record a tutorial for this UI change before closing.'
+  );
+}
+
 export function prepareClosureReview(root, issue, closure, artifact) {
   if (!closure || isBossBatch(root, issue.id)) return;
   const id = randomUUID();
   mkdirSync(directory(root), { recursive: true });
-  saveScreens(root, id, artifact?.walkthroughs);
+  const source = Object(artifact);
+  const { walkthroughs = [] } = source;
+  const screens = walkthroughs.filter(validRecording);
+  if (closure.reason === 'fixed') checkRecording(issue, source, screens);
+  saveScreens(root, id, screens);
   writeJson(entryPath(root, id, '.pending'), pendingClosureReview(root, issue, closure, artifact, id));
   closure.review_id = id;
 }
@@ -204,7 +234,7 @@ function groupReviews(entries) {
     entry.masterIssueId ? masters.get(entry.masterIssueId + '@' + entry.closedAt) : undefined
   );
   return (groups.get(undefined) ?? []).flatMap((entry) => [
-    entry,
+    { ...entry, group: entry.group || groups.has(entry.id) },
     ...(groups.get(entry.id) ?? []).map((child) => ({ ...child, masterReviewId: entry.id })),
   ]);
 }
@@ -218,6 +248,66 @@ function reviewView({ observations: _observations, ...entry }, issue, canReopen)
   };
 }
 
+function populateReview(entry, own, { checks, required }, reportUrl) {
+  const { guide = {}, behaviors } = entry;
+  const { observations = behaviors, surfaces = [] } = guide;
+  entry.guide = {
+    ...guide,
+    surfaces: own.map((item) => item.surface),
+    observations: [...new Set([...observations, ...checks])],
+  };
+  entry.reportUrl = reportUrl;
+  entry.reviewKind = reviewKind(entry, required || surfaces.length);
+}
+
+function reviewEvidence(root, entry, original) {
+  const screens = savedScreens(root, entry.id);
+  if (screens.length) return { screens, checks: [], saved: true };
+  return acceptedReview(root, original(entry.issueId), entry) ?? { screens, checks: [] };
+}
+
+function dailyEntries(root, entries, original, reportFor) {
+  const parents = new Map();
+  entries.forEach((entry) => {
+    const evidence = reviewEvidence(root, entry, original);
+    if (entry.group) {
+      parents.set(entry.id, evidence.screens);
+      return;
+    }
+    const source = evidence.screens.length ? evidence.screens : parents.get(entry.masterReviewId);
+    const own = ownScreens(entry, source);
+    if (!evidence.saved) saveScreens(root, entry.id, own, '.recovered');
+    populateReview(entry, own, evidence, reportFor(entry));
+  });
+  return entries;
+}
+
+function reviewKind({ guide, tutorials = [], reportUrl, investigation }, required) {
+  if (guide.surfaces.length + tutorials.length) return 'tutorial';
+  if (reportUrl) return 'report';
+  return [required, investigation].some(Boolean) ? 'missing' : 'summary';
+}
+
+function historicalDetails(entry, issue, number) {
+  const { details } = issueClosures(issue).find((item) => item.review_id === entry.id) ?? {};
+  entry.details ??= details;
+  entry.investigation ??= issue.request_type === 'investigation';
+  entry.issueNumber = number;
+}
+
+function reviewHistory(root, original) {
+  const history = byDate(root);
+  const numbers = savedIssueNumbers(
+    root,
+    history.map((item) => item.issueId)
+  );
+  history.forEach((entry) => {
+    const issue = original(entry.issueId) ?? {};
+    historicalDetails(entry, issue, entry.issueNumber ?? issue.issueNumber ?? numbers[entry.issueId]);
+  });
+  return history;
+}
+
 export function closureReviewDays(root, findIssue, canReopen) {
   if (!existsSync(directory(root))) return { days: [] };
   const issues = new Map();
@@ -226,10 +316,17 @@ export function closureReviewDays(root, findIssue, canReopen) {
     return issues.get(issueId);
   }
   for (const { issueId } of pendingReviews(root)) retainClosureReviews(root, original(issueId));
-  const groups = Map.groupBy(byDate(root), ({ closedAt }) => closedAt.slice(0, 10));
+  const history = reviewHistory(root, original);
+  const reportFor = reviewReports(root);
+  const groups = Map.groupBy(history, ({ closedAt }) => closedAt.slice(0, 10));
   const days = Array.from(groups, ([date, records]) => ({
     date,
-    entries: groupReviews(records.map((entry) => reviewView(entry, original(entry.issueId), canReopen))),
+    entries: dailyEntries(
+      root,
+      groupReviews(records.map((entry) => reviewView(entry, original(entry.issueId), canReopen))),
+      original,
+      reportFor
+    ),
   }));
   return { days };
 }

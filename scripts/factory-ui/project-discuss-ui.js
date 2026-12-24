@@ -633,16 +633,15 @@
     }
     function renderPromptButtons(id, prompts) {
       const noteActions = id === 'discuss-note-actions';
-      view.render(
-        byId(id),
-        prompts
-          .map(
-            ({ id, label }) =>
-              `<button type="button" class="small-button" data-prompt-id="${escape(id)}">${noteActions && noteDeleteRecommendations.has(id) ? noteDeleteIcon : ''}${escape(label)}</button>`
-          )
-          .join(''),
-        id + ':' + selectedId
+      const buttons = prompts.map(
+        ({ id, label }) =>
+          `<button type="button" class="small-button" data-prompt-id="${escape(id)}">${noteActions && noteDeleteRecommendations.has(id) ? noteDeleteIcon : ''}${escape(label)}</button>`
       );
+      if (buttons.length > 2 && prompts.at(-1).id === 'context-catch-up') {
+        const pair = buttons.splice(-2).join('');
+        buttons.push(`<span data-discuss-catch-up-pair>${pair}</span>`);
+      }
+      view.render(byId(id), buttons.join(''), id + ':' + selectedId);
     }
     function designChoices() {
       return session()?.designSkills ?? [];

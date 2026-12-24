@@ -363,7 +363,8 @@ one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always
 offer **Catch up**, even when the last reply has no suggestions. It shares a row
-with the suggested prompts whenever they fit. On narrow screens, buttons wrap
+with the suggested prompts whenever they fit. When a row fills, the last suggestion
+and **Catch up** move together if they fit on the next row. Narrower buttons wrap
 to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
 leaves approvals and Factory ownership unchanged.
@@ -1612,21 +1613,30 @@ open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
 past date or choose **Today** for a partial review. Only closures from the
 selected UTC day appear, newest first. Empty days stay empty.
 Sub-issues closed by a master appear indented directly below its matching
-closure. A sub-issue stays visible on its own if that report is unavailable. Each closure has its own
-report and **Mark reviewed** control, even when the same issue closes twice.
+closure. A sub-issue stays visible on its own if that report is unavailable.
+Numbered group headings link to the original issue. Only standalone issues
+and children count toward the day's outstanding reviews. Each retains its
+own status and evidence, even when the same issue closes twice.
 
-The report uses saved passing observations, verified checklist criteria and
-passing browser scenarios from the accepted result. A report with no recorded
-behavior evidence says so. Factory starts recording at its first new closure
-and skips Boss batch issues.
-
-Choose **Review** on any closure to practice on recorded Factory or Timey
-screens. Click the highlighted control and compare the captured result with
-the expected change. Practice runs locally on disposable examples. Without
-a recording, inspect the saved observations and passing checks. A missing
-outcome is shown explicitly. **Review later**, exiting and finishing leave
-the review status unchanged. **Reopen with feedback** saves your explanation
+Choose **Show me** to practice a visible change on disposable Factory or
+Timey screens. Click the highlighted control and compare the result with
+the expected change. **Review later**, exiting and finishing leave the
+review status unchanged. **Reopen with feedback** saves your explanation
 on an eligible issue.
+
+Previously, Daily offered Review even when a check had never saved a
+recording. Reusing a passing Work check could skip capture, and a generic
+one-step exercise obscured the gap. Factory now checks changed interface
+files and focused checks during verification and Close. Capture the actual
+controls with `captureTutorial` in the focused check. For groups, pass
+the child issue ID. Missing required captures block delivery verification
+and closure until a passing check supplies them. Daily looks for older
+recordings in verified Close attachments and matching group recordings.
+If a known recording is unavailable, Daily identifies the gap.
+
+Choose **Open investigation report** to read published findings directly.
+Other changes show saved observations and passing checks inline. Missing
+behavior evidence is explicit. Boss batch issues stay out of Daily.
 
 When a passing delivery check includes a tutorial, **Show me** walks through
 the verified steps. **Verify this** asks for a separate human judgment after
