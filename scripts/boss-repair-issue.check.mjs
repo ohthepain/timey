@@ -214,3 +214,105 @@ test('Boss stops before Publish without passing focused Work evidence', async (t
   );
   assert.deepEqual(f.providerCalls, []);
 });
+
+import { processBossRestarts } from './factory-ui/boss-restart.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { inspectReadiness } from './factory-ui/strategy-readiness.mjs';
+
+async function reviewFixture(t) {
+  const f = fixture(t, 'investigate');
+  const { controller, request, pr } = f;
+  const { service } = controller;
+  const records = await openFilesRecords({ id: 'coordination' }, { root: service.root, projectId: 'review' });
+  const store = createCoordination(recordStore(records, null), { runnerId: request.runnerId });
+  const record = await store.operation(request.id, factoryRecoveryKind, request);
+  await f.advance();
+  const { flow } = f.input();
+  const issue = controller.selected(request.repairIssueId);
+  await store
+    .operation('create-' + issue.id, 'create', f.input())
+    .then((saved) => store.updateOperation(saved, { status: 'confirmed' }, 'created'));
+  service.projectStores.coordination = store;
+  controller.pendingBossRestarts = () => [request];
+  controller.active.clear();
+  flow.workspace = f.workspace;
+  Object.assign(flow.destination, { pr: prNumber, url: prUrl });
+  Object.assign(pr, { title: issue.title, state: 'open', mergeable: true, merged_at: null });
+  attempt(flow, 'work', { head: f.head, focusedTests });
+  attempt(flow, 'publish', { pr: prNumber, url: prUrl, title: issue.title, target });
+  await f.advance();
+  controller.active.clear();
+  const merge = flow.blocks.find((b) => b.kind === 'merge');
+  const effects = [];
+  const operations = {
+    runnerId: request.runnerId,
+    canAdvance: () => true,
+    advanceRepair: f.advance,
+    prepareRestart: () => ({ revision: f.revision, previousPid: 1 }),
+    scheduleRestart: () => effects.push('restart'),
+    observeRestart: () => (effects.includes('restart') ? { status: 'draining' } : undefined),
+  };
+  async function poll() {
+    for (let i = 0; i < 5; i++) await processBossRestarts(store, controller, operations);
+    return (await store.get(record.key)).value;
+  }
+  const authorize = () =>
+    authorizeBossRepairMerge(service, { issue, flow, block: merge, attempt: merge.attempts.at(-1) }, f.provider);
+  return { ...f, store, flow, merge, effects, poll, authorize };
+}
+
+async function retryMerge(f, approvedHead) {
+  const { pr, merge, flow } = f;
+  const head = pr.head.sha;
+  const approved = approvedHead === head;
+  const check = { ...f.checks[0], __typename: 'CheckRun' };
+  const live = {
+    headRefOid: head,
+    baseRefName: target,
+    baseRefOid: 'base',
+    mergeStateStatus: approved ? 'CLEAN' : 'BLOCKED',
+    mergeable: 'MERGEABLE',
+    reviewDecision: approved ? 'APPROVED' : 'REVIEW_REQUIRED',
+    commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check] } } } }] },
+  };
+  const provider = { ...f.provider, gh: async () => JSON.stringify([{ data: { repository: { pullRequest: live } } }]) };
+  const current = { id: 'merge-' + merge.attempts.length, status: 'running' };
+  merge.attempts.push(current);
+  await f.authorize();
+  try {
+    await inspectReadiness(provider, pr, branch, head, undefined, true);
+  } catch (error) {
+    if (!error.humanInput) throw error;
+    Object.assign(current, {
+      status: 'blocked',
+      summary: error.message,
+      result: { humanInput: { ...error.humanInput, repository, pr: pr.number, url: pr.html_url, head } },
+    });
+    return 'waiting';
+  }
+  await f.authorize();
+  f.effects.push('merge');
+  pr.merged_at = f.request.createdAt;
+  Object.assign(current, {
+    status: 'completed',
+    result: { pr: flow.destination.pr, revision: f.revision, url: prUrl },
+  });
+  return 'merged';
+}
+
+test('Boss preserves review waits and schedules one restart after approval on the same PR', async (t) => {
+  const f = await reviewFixture(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  const saved = await f.poll();
+  t.diagnostic(JSON.stringify({ status: saved.status, error: saved.error }));
+  assert.equal(await retryMerge(f), 'waiting');
+  assert.equal(saved.status, 'pending');
+  assert.deepEqual(f.effects, []);
+  await f.poll();
+  assert.equal(await retryMerge(f, f.head), 'merged');
+  await f.poll();
+  await f.poll();
+  assert.deepEqual(f.effects, ['merge', 'restart']);
+});
