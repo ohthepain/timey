@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { inboxScreenshot } from './inbox-screenshot.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -10,7 +11,7 @@ function reply(id, text, role = 'assistant') {
   return { id, text, role, status: 'completed', createdAt: new Date().toISOString() };
 }
 
-async function prepare(service, answers) {
+async function prepare(service, answers, page, url) {
   const issue = await savedIssue(service, 'pending');
   const { coordination } = await ensureProjectStores(service);
   const discuss = new ProjectDiscuss(service, {
@@ -23,6 +24,9 @@ async function prepare(service, answers) {
     { action: 'create', requestId: 'issue-' + issue.id },
     { ownership: owner, title: 'Issue decision' }
   );
+  await page.goto(url);
+  await page.waitForResponse((response) => response.url().endsWith('/api/chat-index'));
+  await onlyPinned(page);
   discuss.change(selected.id, (s) =>
     s.messages.push({ ...reply('decision', 'A destination is needed.'), needsInput: true })
   );
@@ -50,7 +54,12 @@ async function prepare(service, answers) {
   );
   discuss.active.set(id, { controller: new AbortController(), issueDecisionRequests: new Map() });
   await discuss.prepareNote({ id: 'ordinary', text: 'Newest ordinary chat' });
-  return { discuss, coordination, issueId: selected.id };
+  return { discuss, coordination, issueId: selected.id, owner: issue.id, noteId: id };
+}
+
+async function onlyPinned(page) {
+  await page.locator('#sidebar-chat-list a').first().waitFor({ state: 'detached' });
+  assert.deepEqual(await page.locator('#sidebar-chats a').allTextContents(), ['Project Discussion', 'The Boss']);
 }
 
 async function sidebarLayout(page) {
@@ -80,7 +89,7 @@ async function sidebarLayout(page) {
     JSON.stringify(layout)
   );
   assert.ok(layout.some((row) => row.ellipsis));
-  assert.match(await page.locator('#sidebar-chat-list a').last().textContent(), /Newest ordinary/);
+  assert.equal(await page.locator('#sidebar-chat-list a').count(), 3);
   return layout;
 }
 
@@ -116,18 +125,37 @@ async function answerNote(page, answers) {
   assert.deepEqual(answers, ['question']);
   await page.reload();
   await note.waitFor();
-  await page.locator('[data-discuss-approval="permission"]').first().click();
-  await note.waitFor({ state: 'detached' });
+  const control = page.locator('[data-discuss-approval="permission"]').first();
+  await control.waitFor();
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Answer the last request in the local note.',
+      expected: 'The note disappears from Chats while the conversation stays open.',
+      async act() {
+        await control.click();
+        await note.waitFor({ state: 'detached' });
+        assert.equal(await page.locator('#sidebar-chat-list a').count(), 2);
+      },
+    },
+  ]);
   assert.deepEqual(answers, ['question', 'permission']);
 }
 
 test('Questions, approvals and decisions stay pinned or prioritized until answered', async (t) => {
   const { browser, server, service } = await flowChromeFixture(t);
   const answers = [];
-  const { discuss, coordination, issueId } = await prepare(service, answers);
+
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
-  await page.goto('http://127.0.0.1:' + server.address().port + '/?projectTab=boss');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const { discuss, coordination, issueId, owner, noteId } = await prepare(
+    service,
+    answers,
+    page,
+    origin + '/?projectTab=boss'
+  );
   t.diagnostic(JSON.stringify(await sidebarLayout(page)));
   await inboxScreenshot(page.locator('#sidebar-chats'), 'flagged');
   await visitFlags(page);
@@ -151,7 +179,16 @@ test('Questions, approvals and decisions stay pinned or prioritized until answer
       .sort()
       .reverse()
   );
-  await page.reload();
-  await page.locator('#sidebar-chat-list a').first().waitFor();
-  assert.equal(await page.locator('#sidebar-chats .warning').count(), 0);
+  await onlyPinned(page);
+  await page.locator('#sidebar-chats .warning').first().waitFor({ state: 'detached' });
+  await page.goto(origin + '/?issue=' + owner + '&chat=issue');
+  await page.locator('[data-discuss-message="answer"]').waitFor();
+  await page.getByRole('navigation', { name: 'Issue conversations' }).getByRole('link', { name: /Fixer/ }).click();
+  await page.locator('[data-discuss-message="fix"]').waitFor();
+  await page.goto(origin + '/?projectTab=discuss&conversation=' + noteId);
+  await page
+    .locator('#discuss-messages')
+    .getByText(/A very long title/)
+    .waitFor();
+  await onlyPinned(page);
 });
