@@ -1796,6 +1796,11 @@ for an issue-local decision.
 
 ## Persistent issue chat checks
 
+Run `node --test scripts/flow-decisions-browser.check.mjs` to compare a workspace
+tab with an editor button and check all three dashboard placements. The browser
+checks that refinements stay with the chosen option and that only Reply and
+continue records the answer.
+
 Run `pnpm run test:chat` for shared issue history, stable event identities,
 source attribution, native identity reuse, FIFO queue persistence, selected skills,
 edit/remove races, exact-turn steering, lost acknowledgements and interrupted
@@ -2712,3 +2717,22 @@ The session probe ages database sessions and persistent cookies, compares
 against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
 `-1` means session-only. A missing cookie or row has a null expiry.
 Older fixtures without these probes can verify the browser flow alone.
+
+### Historical Fallow investigations
+
+Call `factory_fallow_runtime` with `candidate` and `base` commit IDs from
+the saved investigation text. To use a verified linked report as the source,
+include its `reportId`. Supply `candidateTree`, `baseTree` and `fileCount` when
+recorded. Both commits must resolve uniquely in the running Factory history
+and the base must be an ancestor of the candidate. Missing evidence leaves
+the comparison unverified. The worker stays read-only.
+
+Each call creates a fresh detached clone, verifies both revisions, installs
+the candidate's frozen workspace without package scripts and uses its Fallow
+binary for both audits. For the baseline inventory, Factory stages the verified
+baseline tree against the candidate in a separate disposable worktree and
+runs `--gate all`. This avoids an empty merge-base diff. Only the forward comparison determines the strict decision.
+A completed replay can still fail the gate. Factory retains the reports,
+configuration, source paths and decisions with the investigation reads.
+Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
+to replay the 61-file case and the disposable control.

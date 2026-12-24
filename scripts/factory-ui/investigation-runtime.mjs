@@ -58,15 +58,30 @@ function stop(pid, signal) {
   }
 }
 
-async function runtimeCommand(cwd, signal, command, args) {
+export async function runtimeCommand(cwd, signal, command, args, options = {}) {
+  const { stderr = 'ignore', output = 'ignore', timeoutMs = 15 * 60_000, tmpdir = cwd, accept = [0] } = options;
   signal.throwIfAborted();
-  const child = spawn(command, args, { cwd, env: environment(cwd), detached: true, stdio: 'ignore' });
+  const child = spawn(command, args, {
+    cwd,
+    env: { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: options.trace },
+    detached: true,
+    stdio: ['ignore', output, stderr],
+  });
+  return waitForExit(child, signal, timeoutMs, accept);
+}
+
+async function waitForExit(child, signal, timeoutMs, accept) {
   let timer;
+  let timedOut = false;
   const cancel = () => {
+    if (timer || !child.pid) return;
     stop(child.pid, 'SIGTERM');
     timer = setTimeout(() => stop(child.pid, 'SIGKILL'), 30000);
   };
-  const timeout = setTimeout(cancel, 15 * 60_000);
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, timeoutMs);
   signal.addEventListener('abort', cancel, { once: true });
   try {
     const exit = await new Promise((resolve, reject) => {
@@ -74,7 +89,9 @@ async function runtimeCommand(cwd, signal, command, args) {
       child.once('exit', resolve);
     });
     signal.throwIfAborted();
-    if (exit !== 0) throw Object.assign(Error('Process failed'), { exit });
+    if (timedOut) throw Object.assign(Error('Process timed out'), { code: 'ETIMEDOUT' });
+    if (!accept.includes(exit)) throw Object.assign(Error('Process failed'), { exit });
+    return exit;
   } finally {
     signal.removeEventListener('abort', cancel);
     clearTimeout(timer);
@@ -140,6 +157,23 @@ async function runFixture(cwd, signal, result) {
   result.stage = 'complete';
 }
 
+export async function installFrozen(cwd, signal, tmpdir = cwd) {
+  signal.throwIfAborted();
+  const store = execFileSync('pnpm', ['store', 'path'], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, TMPDIR: tmpdir },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  await runtimeCommand(
+    cwd,
+    signal,
+    'pnpm',
+    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', dirname(store)],
+    { tmpdir }
+  );
+}
+
 async function prepare(cwd, signal, result) {
   const missing = prerequisites(cwd);
   if (missing) {
@@ -147,19 +181,7 @@ async function prepare(cwd, signal, result) {
     return;
   }
   result.stage = 'pnpm install --frozen-lockfile';
-  const store = execFileSync('pnpm', ['store', 'path'], {
-    encoding: 'utf8',
-    env: { ...process.env, TMPDIR: cwd },
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim();
-  await runtimeCommand(cwd, signal, 'pnpm', [
-    'install',
-    '--frozen-lockfile',
-    '--ignore-scripts',
-    '--package-import-method=copy',
-    '--store-dir',
-    dirname(store),
-  ]);
+  await installFrozen(cwd, signal);
   result.stage = 'nested auth runtime missing better-auth';
   accessSync(join(cwd, 'src/server/auth-runtime/node_modules/better-auth/package.json'));
   result.frozenWorkspaceInstalled = true;

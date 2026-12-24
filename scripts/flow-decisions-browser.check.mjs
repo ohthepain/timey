@@ -18,18 +18,24 @@ const children = [
 const placement = 'Conflicting placement for Automate me. ' + children.map((c) => c.wording).join(' and ') + '.';
 const policy = 'A product decision is required. Should we keep or archive prior reports?';
 
-async function seed({ root, flows }) {
-  const group = { id: master, title: 'Group Inbox', wording: placement };
+async function seed({ root, flows }, decision) {
+  const group = { id: master, title: 'Group Inbox', wording: decision?.question ?? placement };
+  const members = decision
+    ? children.map((child, index) => ({
+        ...child,
+        wording: index ? 'Put Edit in the editor toolbar.' : 'Add an Edit tab to navigation.',
+      }))
+    : children;
   await importBrowserIssues(
     root,
-    [...children, group].map(({ id, title, wording }) => ({
+    [...members, group].map(({ id, title, wording }) => ({
       id,
       report: `---
 id: ${id}
 title: ${title}
 state: backlog
 request_type: feature
-${id === master ? 'issue_group: ' + JSON.stringify({ children }) : ''}
+${id === master ? 'issue_group: ' + JSON.stringify({ children: members }) : ''}
 ---
 
 ## Original request
@@ -51,15 +57,17 @@ ${wording}
     startedAt: '2026-12-23T12:01:00Z',
     endedAt: '2026-12-23T12:02:00Z',
     status: 'blocked',
-    summary: placement,
+    summary: decision?.question ?? placement,
+    ...(decision && { blocker: 'human-input', decision }),
   });
-  verify.attempts.push({
-    id: 'reports',
-    startedAt: '2026-12-23T12:03:00Z',
-    endedAt: '2026-12-23T12:04:00Z',
-    status: 'blocked',
-    summary: policy,
-  });
+  if (!decision)
+    verify.attempts.push({
+      id: 'reports',
+      startedAt: '2026-12-23T12:03:00Z',
+      endedAt: '2026-12-23T12:04:00Z',
+      status: 'blocked',
+      summary: policy,
+    });
   await flows.store.save(flow, flow.revision);
 }
 
@@ -266,3 +274,94 @@ test(
     }
   }
 );
+
+test('Edit previews a navigation tab or an editor button and drafts only the refined choice', async (t) => {
+  const app = await flowChromeFixture(t);
+  const { service } = app;
+  const question = 'Which navigation control should open the editor?';
+  await seed(service, {
+    question,
+    subject: 'Edit',
+    recommendation: 'Use the button because it starts an action.',
+    options: ['Tab', 'Button'],
+    visual: true,
+    childIds: children.map((c) => c.id),
+  });
+  const page = await app.browser.newPage({ viewport: { width: 1440, height: 960 } });
+  page.setDefaultTimeout(8000);
+  await page.goto('http://127.0.0.1:' + app.server.address().port + '/?issue=' + master);
+  await page.locator('#sidebar-chat-list').getByRole('button', { name: 'Needs input' }).click();
+  const form = page.locator('[data-decision-id]').filter({ hasText: question });
+  const opened = page.context().waitForEvent('page');
+  await form.getByRole('button', { name: 'Prototype', exact: true }).click();
+  const tab = await opened;
+  tab.setDefaultTimeout(6000);
+  const walkthroughs = [];
+  const record = recorder(walkthroughs);
+  const preview = tab.locator('.decision-layout');
+  const navigation = preview.getByRole('tablist');
+  const editor = preview.locator('.markdown-editor');
+  const toolbar = editor.locator('.markdown-editor-heading');
+  const choices = tab.getByRole('navigation', { name: 'Compare alternatives' });
+  await record(
+    choices.getByText('Tab', { exact: true }),
+    'Choose Tab.',
+    'Edit appears beside the workspace tabs.',
+    async () => {
+      assert.equal(
+        await navigation.getByRole('tab', { name: 'Edit', exact: true }).isVisible(),
+        true,
+        await preview.innerText()
+      );
+      await navigation.getByRole('tab', { name: 'Home' }).waitFor();
+      assert.equal(await preview.locator('.home-operations').count(), 0);
+    }
+  );
+  await record(
+    choices.getByText('Button', { exact: true }),
+    'Choose Button.',
+    'Edit appears in the editor toolbar beside Save.',
+    async () => {
+      await toolbar.getByRole('button', { name: 'Edit', exact: true }).waitFor();
+      await toolbar.getByRole('button', { name: 'Save', exact: true }).waitFor();
+      await editor.getByLabel('Markdown source').waitFor();
+      assert.equal(await preview.locator('.home-operations').count(), 0);
+    }
+  );
+  const rename = 'Rename it to Revise';
+  await tab.getByLabel('Refine this option').fill(rename);
+  await record(
+    tab.getByRole('button', { name: 'Refine', exact: true }),
+    'Refine the button label.',
+    'The editor button reads Revise.',
+    async () => {
+      await toolbar.getByRole('button', { name: 'Revise' }).waitFor();
+      await form.frameLocator('iframe').locator('.markdown-editor').getByRole('button', { name: 'Revise' }).waitFor();
+    }
+  );
+  await choices.getByText('Tab', { exact: true }).click();
+  await navigation.getByRole('tab', { name: 'Edit', exact: true }).waitFor();
+  await choices.getByText('Button', { exact: true }).click();
+  await toolbar.getByRole('button', { name: 'Revise' }).waitFor();
+  await record(
+    tab.getByRole('button', { name: 'Use this option' }),
+    'Use the refined button.',
+    'The choice goes to chat as a draft.',
+    async () => {
+      await tab.getByText(/Draft sent/).waitFor();
+    }
+  );
+  await page.bringToFront();
+  await page.waitForFunction(() => document.querySelector('[data-decision-id] textarea').value.includes('Revise'));
+  assert.equal(await form.locator('textarea').inputValue(), 'Button\n' + rename);
+  assert.equal(service.flows.decisionChats().length, 1);
+  assert.deepEqual(app.executions, []);
+  await confirm(form, record);
+  assert.equal(service.flows.decisionChats().length, 0);
+  await service.flows.active.get(master)?.task;
+  mkdirSync('.issues/evidence', { recursive: true });
+  const saved = service.flows.read(service.flows.selected(master));
+  const answer = saved.blocks[1].attempts[0].decisionAnswer;
+  assert.equal(answer.answer, 'Button\n' + rename);
+  writeFileSync('.issues/evidence/editor-decision.json', JSON.stringify({ answer, walkthroughs }));
+});

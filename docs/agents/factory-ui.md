@@ -909,7 +909,10 @@ Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
 issue. For conflicting sub-issues, reply once in the master chat. Select an
 option or type an answer. Prototype opens a comparison in another tab and keeps
-its preview and refinements in this browser. A prototype selection drafts an
+its preview and refinements in this browser. When comparing how to open the
+editor, Tab appears in workspace navigation and Button appears beside Save in
+a sample Markdown editor. Dashboard placements show a card, a separate box or
+both. Refinements apply only to the displayed option. Use this option drafts an
 answer. Only Reply and continue records it against the current flow revision.
 Eligible retries use normal Continue checks. Plan and candidate approvals still
 require their own controls.
