@@ -708,6 +708,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('issue-chat-lock').hidden = fixer || !session?.flowLocked;
   }
 
+  async function showLocalFixerLinks(id, key) {
+    const chats = await json('/api/chat-index').catch(() => []);
+    if (discussIssue !== key) return;
+    const fixerChats = chats.filter((chat) => chat.kind === 'fixer' && chat.owner === id);
+    renderIssueChatLinks(id, null, { fixerChats });
+  }
+
   async function mountIssueDiscuss(id, key, fixer) {
     const error = $('issue-discuss-error');
     error.hidden = true;
@@ -740,6 +747,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       if (discussIssue !== key) return;
       error.hidden = false;
       error.textContent = failure.message;
+      if (!fixer) await showLocalFixerLinks(id, key);
     }
   }
 

@@ -17,6 +17,10 @@ export async function checkErrorDismissal(page, control, instruction, running) {
       async act() {
         await control.click();
         await banner.waitFor({ state: 'hidden' });
+        if (!running)
+          assert.ok(
+            await page.locator('#issue-tabs [aria-selected="true"]').evaluate((node) => document.activeElement === node)
+          );
         if (running)
           await page
             .locator('#issue-subtitle-summary')
@@ -42,6 +46,9 @@ async function checkBanner(banner, wrapped) {
   assert.equal(await banner.getByRole('heading').count(), 0);
   const button = await banner.getByRole('button').boundingBox();
   const label = await banner.getByText('Error:', { exact: true }).boundingBox();
+  const left = button.x - (await banner.boundingBox()).x;
+  assert.ok(left >= 0 && left < 20);
+  assert.ok(button.x + button.width <= label.x);
   const lines = await banner.locator('p').evaluate((node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -52,7 +59,7 @@ async function checkBanner(banner, wrapped) {
     return [...starts.values()];
   });
   assert.equal(lines.length > 1, wrapped);
-  assert.ok(button.x < label.x && label.x < lines[0].x);
+  assert.ok(label.x + label.width <= lines[0].x && lines[0].x - label.x - label.width < 12);
   assert.ok(Math.abs(button.y - lines[0].y) < 5 && Math.abs(label.y - lines[0].y) < 5);
   assert.ok(lines.every((line) => line.x === lines[0].x));
 }
@@ -69,7 +76,7 @@ async function rejectResume(page) {
 
 export async function recentErrorBrowserChecks({ page, project, service, screenshot }) {
   const id = '20261217-recent-error';
-  const message = 'The fixture Work check failed.';
+  const message = 'Work failed.';
   await writeBrowserIssue(project, { id, title: 'Review a Work error', body: message });
   try {
     const issue = service.flows.selected(id);
@@ -104,14 +111,30 @@ export async function recentErrorBrowserChecks({ page, project, service, screens
     assert.equal(await page.locator('.block-card[data-block="work"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#tab-details').getAttribute('aria-selected'), 'true');
     await screenshot('error-history-opens-work');
-    const long = message.repeat(14);
-    await addFailure('wrapped-work', long);
-    await page.reload();
-    await banner.getByText(long).waitFor();
-    await checkBanner(banner, true);
-    await screenshot('wrapped-error-message');
+    await checkWidths(page, banner, message, addFailure, screenshot);
   } finally {
     await page.goto('/');
     await removeBrowserIssue(project, id);
+  }
+}
+
+async function checkWidths(page, banner, message, addFailure, screenshot) {
+  const viewport = page.viewportSize();
+  try {
+    for (const width of [1440, 640]) {
+      await page.setViewportSize({ width, height: 900 });
+      const longer = 'Work failed while checking the selected issue. '.repeat(10).trim();
+      for (const summary of [message, longer]) {
+        const wrapping = summary === longer;
+        await addFailure(`work-${width}-${wrapping}`, summary);
+        await page.reload();
+        await banner.getByText(summary, { exact: true }).waitFor();
+        await checkBanner(banner, wrapping);
+        await screenshot(`recent-error-${width}-wrapped-${wrapping}`);
+        await checkErrorDismissal(page, banner.getByRole('button'), 'Dismiss the Work error with ×.');
+      }
+    }
+  } finally {
+    await page.setViewportSize(viewport);
   }
 }

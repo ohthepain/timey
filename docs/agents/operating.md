@@ -206,7 +206,7 @@ resuming. It leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.
 
-Open the issue's Fixer chat from the Chats sidebar to see the recovery record.
+Open the Fixer conversation from the issue's Chat tab to see the recovery record.
 The Fixer can use the normal Flow for a linked Factory fix and ask Boss for
 a restart. Boss combines requests into one server drain. The Fixers recheck
 their assigned runs when Factory starts again. Their finish notices and Boss's
