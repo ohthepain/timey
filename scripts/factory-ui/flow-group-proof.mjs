@@ -1,3 +1,4 @@
+import { confirmedDecisions } from './flow-decisions.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -54,7 +55,10 @@ export function groupProofRequest(ctx) {
   if (inquiry && !fullInquiry(attempt)) return null;
   return {
     task: proofTask(ctx.block.kind, inquiry),
-    attached: attachedProofChildren(ctx).map(({ id, title, requestedProof }) => ({ id, title, requestedProof })),
+    attached: attachedProofChildren(ctx).map(({ id, title, requestedProof }) => {
+      const decisions = confirmedDecisions(ctx.flow, id);
+      return { id, title, requestedProof, ...(decisions.length && { decisions }) };
+    }),
     detached: groupChildScopes(issue)
       .filter(({ detachedAt, detach }) => detachedAt && !detach?.deleted)
       .map(({ id, title }) => ({ id, title })),

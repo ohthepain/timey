@@ -30,8 +30,16 @@
     link.title = title;
     link.append(icon, label);
     if (!input) return link;
-    if (kind === 'issue') url.searchParams.set('conversation', id);
+    return pendingChat({ kind, id, title, input, url, link });
+  }
+  function pendingChat({ kind, id, title, input, url, link }) {
+    const decision = String(input.id).startsWith('decision-');
     url.searchParams.set(kind === 'boss' ? 'operation' : 'input', input.id);
+    if (decision) link.href = url.href;
+    else if (kind === 'issue') url.searchParams.set('conversation', id);
+    return inputRow(title, link, url);
+  }
+  function inputRow(title, link, url) {
     const row = document.createElement('div');
     row.dataset.chatInputRow = '';
     const button = document.createElement('button');
@@ -306,7 +314,6 @@
             user: message.role === 'user',
             label: message.identity.name,
             speakerHref: message.issueId ? '/?issue=' + encodeURIComponent(message.issueId) : undefined,
-            compact: message.role === 'assistant',
             icon: message.identity.icon,
             content: window.timeyChatMarkdown(message.text),
           })

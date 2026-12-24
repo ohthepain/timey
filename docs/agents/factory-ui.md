@@ -362,7 +362,9 @@ Discussion suggestions come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always
-offer **Catch up**, even when the last reply has no suggestions. One click sends
+offer **Catch up**, even when the last reply has no suggestions. It shares a row
+with the suggested prompts whenever they fit. On narrow screens, buttons wrap
+to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
 leaves approvals and Factory ownership unchanged.
 
@@ -899,6 +901,15 @@ verification, and the initial capability limits.
 Descriptions follow the current [OpenAI model-selection guidance](https://developers.openai.com/api/docs/guides/model-selection).
 
 ## Persistent issue conversation
+
+Chats shows Needs input for unresolved product decisions on blocked attempts,
+including older summaries. Open the flag to review the question in its owning
+issue. For conflicting sub-issues, reply once in the master chat. Select an
+option or type an answer. Prototype opens a comparison in another tab and keeps
+its preview and refinements in this browser. A prototype selection drafts an
+answer. Only Reply and continue records it against the current flow revision.
+Eligible retries use normal Continue checks. Plan and candidate approvals still
+require their own controls.
 
 The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
 chats. The recent list starts at five rows and scrolls independently. Drag its

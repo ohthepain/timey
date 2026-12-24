@@ -126,6 +126,7 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
       };
       localStorage.setItem(pending, JSON.stringify(payload));
       const next = await request('send', payload);
+      generation.current++;
       localStorage.removeItem(pending);
       setView(next);
       screen.clear();
@@ -176,9 +177,10 @@ function Icon({ name }: { name: keyof typeof paths }) {
     </svg>
   );
 }
-function Transcript({ view }: { view: ChatView }) {
+type ReadingPosition = { position: { current: number | null } };
+function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
   const list = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  const following = useRef(position.current === null);
   const [unread, setUnread] = useState(false);
   const entries = [...view.messages, ...view.queue];
   const { id, text } = entries.at(-1) ?? { id: '', text: '' };
@@ -186,8 +188,12 @@ function Transcript({ view }: { view: ChatView }) {
     const el = list.current!;
     el.scrollTop = el.scrollHeight;
     following.current = true;
+    position.current = null;
     setUnread(false);
   }
+  useLayoutEffect(() => {
+    if (position.current !== null) list.current!.scrollTop = position.current;
+  }, []);
   useLayoutEffect(() => {
     if (following.current) latest();
     else setUnread(true);
@@ -209,12 +215,20 @@ function Transcript({ view }: { view: ChatView }) {
         onScroll={(event) => {
           const el = event.currentTarget;
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+          position.current = following.current ? null : el.scrollTop;
           if (following.current) setUnread(false);
         }}
       >
-        {entries.map(({ id, role, text }) => (
+        {entries.map(({ id, role, text, createdAt }) => (
           <p key={id} data-role={role}>
-            <strong data-role={role}>{role === 'user' ? 'You' : 'Factory'}</strong>
+            <strong data-role={role}>
+              {role === 'user' ? 'You' : 'Factory'}
+              {createdAt && (
+                <time dateTime={createdAt}>
+                  {new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </time>
+              )}
+            </strong>
             {text}
           </p>
         ))}
@@ -237,11 +251,12 @@ function pageName(page: string) {
   return route.charAt(0).toUpperCase() + route.slice(1).replaceAll('-', ' ');
 }
 function History({
+  position,
   view,
   conversation,
   busy,
   switchConversation,
-}: {
+}: ReadingPosition & {
   view: ChatView;
   conversation: string;
   busy: boolean;
@@ -282,7 +297,7 @@ function History({
             </button>
           ))}
       </div>
-      <Transcript view={view} />
+      <Transcript view={view} position={position} />
     </>
   );
 }
@@ -330,17 +345,20 @@ function SkillStatus({ view }: { view: ChatView | null }) {
   if (!view || view.designSkills) return null;
   return <small role="status">Design skills unavailable. Update or restart Factory and reconnect.</small>;
 }
-function ChatStatus({ sending, status }: { sending: boolean; status: string }) {
-  if (!sending && !['starting', 'dispatching', 'running', 'stopping'].includes(status)) return <small>{status}</small>;
+function ResponseStatus({ view, sending }: { view: ChatView; sending: boolean }) {
+  const response = sending ? 'Thinking…' : (view.response ?? view.status);
   return (
-    <span className="chat-waiting" role="status" aria-label="Waiting for response">
-      <i />
-      <i />
-      <i />
-    </span>
+    <small className="chat-response" role="status" title={response}>
+      {response === 'Thinking…' ? (
+        <>
+          Thinking<span>…</span>
+        </>
+      ) : (
+        response
+      )}
+    </small>
   );
 }
-
 function Composer({
   request,
   conversation,
@@ -388,22 +406,28 @@ function Composer({
     else save(value);
   });
   const notifications = useReadyNotifications(current, conversation);
+  const position = useRef<number | null>(null);
+  const indicator = <ResponseStatus view={view} sending={sending} />;
   if (collapsed)
     return (
       <>
         {notifications}
         <div hidden>{screen.controls}</div>
         <Microphone mic={mic} />
-        <span role="status" title={view.status} aria-label={view.status}>
-          ●
-        </span>
+        {indicator}
       </>
     );
   return (
     <section className="chat-composer">
       {notifications}
       {expanded && (
-        <History view={view} conversation={conversation} busy={busy} switchConversation={switchConversation} />
+        <History
+          position={position}
+          view={view}
+          conversation={conversation}
+          busy={busy}
+          switchConversation={switchConversation}
+        />
       )}
       <div className="chat-context">
         <DesignPanel
@@ -466,7 +490,7 @@ function Composer({
             )}
             <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
             <Microphone mic={mic} />
-            <ChatStatus sending={sending} status={view.status} />
+            {indicator}
             <button
               aria-label="Send"
               title="Send"

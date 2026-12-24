@@ -1,3 +1,4 @@
+import { confirmedDecisions, flowDecisions, recordedDecision } from './flow-decisions.mjs';
 import {
   requireConnectionOwner,
   currentOperatorConnection,
@@ -448,6 +449,7 @@ function isCommandLog({ path, label, key }) {
 }
 
 function retainExecutionFailure(current, error) {
+  Object.assign(current, recordedDecision(error));
   const { humanInput, liveProofRequirements, input } = error;
   if (error.bossTargetBlocked) current.bossTargetBlocked = true;
   if (current.status === 'blocked' && error.terminalStatus === 'failed') current.terminalStatus = 'failed';
@@ -868,6 +870,16 @@ function closeDeliveryEvidence(root, issue, flow) {
     summary: expected ? 'Closure saved. No matching Close delivery manifest was retained.' : 'Closure saved.',
     evidence: [],
   };
+}
+
+function hasPossibleDecision(block) {
+  return ['running', 'stopping', 'blocked'].includes(block.attempts.at(-1)?.status);
+}
+function readyDecision(block, flow) {
+  const attempt = latestCurrentAttempt(block);
+  if (!attempt?.decisionAnswer || attempt.status !== 'blocked') return false;
+  if (confirmationBlocks.has(block.kind) || ['publish', 'retro', 'cleanup'].includes(block.kind)) return false;
+  return block.after.every((id) => flow.blocks.some((parent) => parent.id === id && completedBlock(parent, flow)));
 }
 
 class IssueFlows {
@@ -1690,6 +1702,8 @@ class IssueFlows {
       openBrowserReplayWarnings: unresolvedWorkReplays(savedFlow.blocks, environment.head ?? environment.pr?.head).map(
         orderedReplayMessage
       ),
+      decisions: flowDecisions(savedFlow, issue),
+      answeredDecisions: confirmedDecisions(savedFlow),
       humanInput: selectedHumanInput(issue, flow, agentApprovals[0], proofWorkspace, this.active.has(id)),
       agentApprovals,
       liveVerificationReviews: liveVerificationReviews(this.service, issue, savedFlow),
@@ -2984,6 +2998,66 @@ class IssueFlows {
   async action(input, { storesReady = false, deletionOptions } = {}) {
     return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
+  decisionChats() {
+    const target = flowTarget(this.service.root);
+    const issues = this.issues();
+    const chats = [];
+    for (const issue of issues) {
+      if (issue.closed || issue.location === 'archive') continue;
+      const flow = this.store.readForIssueList(issue, target);
+      if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
+      if (this.groups.masterId(issue.id, issues)) continue;
+      const [decision] = flowDecisions(this.read(issue), issue);
+      if (decision) chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id } });
+    }
+    return chats;
+  }
+  async answerDecision(issue, flow, input) {
+    const decision = flowDecisions(flow, issue).find((item) => item.id === input.decisionId);
+    requireThat(decision, 'This question changed. Refresh before replying.');
+    requireThat(typeof input.answer === 'string' && input.answer.trim(), 'Choose an option or enter an answer.');
+    requireThat(
+      !this.active.has(issue.id) &&
+        !this.service.lifecycleTasks?.has(issue.id) &&
+        !this.service.issueChats?.active?.has(issue.id),
+      'Wait for the current block to finish.'
+    );
+    const block = flow.blocks.find((item) => item.id === decision.blockId);
+    const attempt = block.attempts.at(-1);
+    requireThat(
+      attempt.id === decision.attemptId && attempt.status === 'blocked',
+      'Wait for the current retry to finish.'
+    );
+    attempt.decisionAnswer = {
+      ...decision,
+      answer: input.answer.trim(),
+      answeredAt: new Date().toISOString(),
+    };
+    await this.store.save(flow, flow.revision);
+    this.service.flowChanges?.notify('flow', issue.id);
+    await this.resumeDecision(issue);
+    return this.view(issue.id);
+  }
+  async resumeDecision(issue) {
+    if (this.active.has(issue.id) || this.autoplay.get(issue.id)?.mode === 'playing') return;
+    const flow = this.read(issue);
+    const block = flow.blocks.find((item) => readyDecision(item, flow));
+    if (!block || mergeApprovalRequired(block, this.catalog.read().entries)) return;
+    const action = block.kind === 'request' ? 'run-request' : 'continue';
+    try {
+      this.service.serverControl?.allow('/api/flow-action', { action, issueId: issue.id });
+      await this.action({
+        action,
+        issueId: issue.id,
+        revision: flow.revision,
+        blockId: block.id,
+        workIssueIds:
+          stackedMaster(issue) || sequentialMaster(issue) ? undefined : latestCurrentAttempt(block).workIssueIds,
+      });
+    } catch (error) {
+      this.pause(issue.id, redactValue(error.message));
+    }
+  }
   async requireAvailableClaim(input) {
     const claim = await this.service.projectStores.coordination.get('claims/' + input.issueId);
     if (!claim) return;
@@ -3357,7 +3431,7 @@ class IssueFlows {
       return await this.decidePendingIssue(issue, flow, input, deletionOptions);
     }
     this.requireAvailableAction(issue, flow, input.action);
-    if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
+    if (['pause', 'cancel-confirmation'].includes(input.action)) return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
     if (input.action === 'stop') return this.stopReviewedRun(issue, flow, input);
@@ -3367,6 +3441,7 @@ class IssueFlows {
       return this.reviewPublication(issue, flow, input, catalog);
     if (input.action === 'play') return this.playRoute(issue, flow, input);
     this.requireActionRevision(input, flow);
+    if (input.action === 'answer-decision') return this.answerDecision(issue, flow, input);
     if (['decide-live-verification', 'live-proof-authorize', 'live-proof-attach'].includes(input.action))
       return this.liveProofAction(issue, flow, input, catalog);
     if (['edit-request', 'save-reopen-feedback'].includes(input.action))
@@ -4933,6 +5008,7 @@ class IssueFlows {
         workspace,
         failure,
         masterId,
+        confirmedDecisions: confirmedDecisions(this.read(master), childId),
         proofChild,
       });
       if (signal.aborted) stop();
@@ -5411,7 +5487,8 @@ class IssueFlows {
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
-        current.summary = error.message;
+        const { commandSummary = error.message } = error;
+        current.summary = commandSummary;
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
         current.evidence = this.failureEvidence(error.evidence || current.evidence);
@@ -5471,7 +5548,10 @@ class IssueFlows {
       this.resumeClosure(issue.id);
     } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
       await this.autoClose(issue.id);
-    } else await this.finishAttemptPlayback(issue, block, attempt, outcome);
+    } else {
+      await this.finishAttemptPlayback(issue, block, attempt, outcome);
+      if (outcome?.status === 'completed' && !this.autoplay.get(issue.id)?.userPaused) await this.resumeDecision(issue);
+    }
   }
   releaseActiveBlock(issueId, attemptId) {
     if (this.active.get(issueId)?.attemptId === attemptId) this.active.delete(issueId);

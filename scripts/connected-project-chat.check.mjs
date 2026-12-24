@@ -419,19 +419,19 @@ test('Factory header opens persistent floating chat with screen selection and bo
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
   const history = panel.getByLabel('Conversation history');
   await history.getByText(/Describe this group/).waitFor();
-  const waiting = panel.getByLabel('Waiting for response');
-  await waiting.waitFor();
-  const dots = waiting.locator('i');
+  const waiting = panel.locator('.chat-response');
+  await waiting.filter({ hasText: 'Thinking' }).waitFor();
+  const dots = waiting.locator('span');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  assert.equal(await dots.evaluateAll((nodes) => nodes.filter((node) => node.getAnimations().length).length), 3);
+  assert.ok(await dots.evaluate((node) => node.getAnimations().length > 0));
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  assert.equal(await dots.first().evaluate((node) => getComputedStyle(node).animationName), 'none');
+  assert.equal(await dots.evaluate((node) => getComputedStyle(node).animationName), 'none');
   const prompts = await panel.getByLabel('Suggested prompts').boundingBox();
   const input = await panel.locator('.chat-input').boundingBox();
   assert.ok(Math.abs(input.y - prompts.y - prompts.height) <= 1);
   reply.resolve();
   await history.getByText(/Checked the page 1/).waitFor();
-  await waiting.waitFor({ state: 'hidden' });
+  await waiting.filter({ hasText: 'Thinking' }).waitFor({ state: 'hidden' });
   await panel.getByRole('button', { name: 'Compact', exact: true }).click();
   for (const prefix of ['/', '$']) {
     await panel.getByLabel('Project Chat message').fill(prefix + 'audit');
