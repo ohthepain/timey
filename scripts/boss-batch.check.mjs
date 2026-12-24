@@ -6132,7 +6132,7 @@ async function bossCloseDialog(t, flows, id) {
   dialog.showModal = () => {
     dialog.open = true;
   };
-  dom.window.eval(readFileSync('scripts/factory-ui/flow-closure.mjs', 'utf8'));
+  dom.window.eval(readFileSync('scripts/factory-ui/issue-closure-ui.js', 'utf8'));
   const panel = document.querySelector('#panel');
   const error = document.querySelector('#error');
   const ui = dom.window.createIssueClosureDialog({ dialog, panel, error, approve: document.querySelector('button') });
