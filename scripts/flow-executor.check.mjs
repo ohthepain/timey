@@ -1,5 +1,7 @@
 import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
+import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
+import { normalizeFocusedTests } from './verify-merge-checks.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
@@ -1666,6 +1668,7 @@ function mergeFixture(
     },
     async execute(input) {
       const { command, cwd, args, log } = input;
+      if (command === 'pnpm') return executeCommand(input);
       if (command === 'node') return browser(input);
       if (log) writeFileSync(log, '$ git ' + args.join(' ') + '\n', { flag: 'a' });
       onGit?.(args);
@@ -1765,6 +1768,70 @@ function mergeFixture(
     },
   };
 }
+
+test('Work and Merge retain both named authentication fixtures on the candidate tree', async (t) => {
+  const f = mergeFixture(t);
+  const focusedTests = ['test:auth:browser', 'test:auth:saved'].map((name) => ['pnpm', 'run', name]);
+  const flags = ['--browser', '--saved-auth'];
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+  writeFileSync(join(f.root, 'package.json'), JSON.stringify({ scripts }));
+  f.git('add', 'package.json');
+  f.git('commit', '-qm', 'Register auth modes');
+  f.connection.turn = async (_, checkout) => {
+    mkdirSync(join(checkout, 'scripts'));
+    writeFileSync(join(checkout, 'scripts/auth-fixture.py'), 'import sys\nprint("fixture mode", *sys.argv[1:])\n');
+    f.git('-C', checkout, 'add', '.');
+    f.git('-C', checkout, 'commit', '-qm', 'Add auth fixtures');
+    for (const [index, [cmd, ...args]] of focusedTests.entries()) {
+      assert.ok(execFileSync(cmd, args, { cwd: checkout, encoding: 'utf8' }).includes('fixture mode ' + flags[index]));
+    }
+    return '```flow-result\n' + JSON.stringify({ focusedTests }) + '\n```';
+  };
+  const work = await f.run('work');
+  const system = f.calls.find((c) => c.method === 'start').instructions;
+  assert.match(system, /only a named script with no trailing arguments/);
+  assert.match(system, /record the full\s+command and result separately.*replay gap/);
+  assert.deepEqual(work.result.focusedTests, focusedTests);
+  for (const [index, flag] of flags.entries()) {
+    assert.ok(system.includes(JSON.stringify(focusedTests[index])));
+    assert.throws(() => normalizeFocusedTests([['pnpm', 'run', 'test:auth', '--', flag]]), {
+      message:
+        'Record focused test commands as argument arrays. Command 1, argument 4 "--". Pass only the focused pnpm test script name.',
+    });
+  }
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [{ id: 'auth', status: 'completed', result: work.result }],
+  });
+  f.publishHead(work.result.head);
+  const merged = await f.run('merge');
+  const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
+  const { focusedReplays } = receipt;
+  assert.deepEqual(
+    focusedReplays.map((r) => r.command),
+    focusedTests
+  );
+  assert.equal(receipt.featureProof.current.status, 'passed');
+  for (const [index, replay] of focusedReplays.entries()) {
+    assert.equal(replay.candidate.tree, work.result.tree);
+    assert.ok(readFileSync(replay.log.path, 'utf8').includes('fixture mode ' + flags[index]));
+  }
+  t.diagnostic(
+    JSON.stringify(
+      focusedReplays.map(({ candidate, command, exit, log }) => ({ candidate, command, exit, sha256: log.sha256 }))
+    )
+  );
+  const [first, second] = focusedReplays;
+  for (const [status, runs] of [
+    ['missing', [first]],
+    ['failed', [first, { ...second, exit: 1 }]],
+  ]) {
+    const { current } = deliveryFeatureProof(f.root, { ...receipt, focusedReplays: runs });
+    assert.equal(current.status, 'outstanding');
+    assert.equal(current.checks[1].status, status);
+  }
+});
 
 test('Update Branch leaves publication of the updated candidate to Merge', async (t) => {
   const f = mergeFixture(t);

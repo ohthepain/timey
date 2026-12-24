@@ -56,6 +56,7 @@ import { failedTestReplays } from './flow-failed-test-replay.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import {
   applicableFocusedCommands,
+  authBrowserCommand,
   flowBrowserCommand,
   replayFocusedCommands,
   focusedReplayKey,
@@ -1374,8 +1375,9 @@ function focusedReplayFailure(candidate, replay, check, failed) {
 
 function focusedReplayCommands(ctx, workspace, candidate, repair) {
   const { attempts } = deliveryWorkProof(ctx, candidate);
-  if (!repair && !attempts.some(({ tree }) => tree && tree !== candidate.tree)) return [];
-  const planned = workFocusedCommands(attempts);
+  const changed = repair || attempts.some(({ tree }) => tree && tree !== candidate.tree);
+  const commands = workFocusedCommands(attempts);
+  const planned = changed ? commands : commands.filter(authBrowserCommand);
   return applicableFocusedCommands(
     workspace.checkout,
     candidate.head,

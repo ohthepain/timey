@@ -17,7 +17,7 @@ import { redactValue } from './activity.mjs';
 import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
-import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
+import { authBrowserCommand, flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 
 function readEvidence(root, file) {
@@ -641,6 +641,7 @@ function existingCommandProof(check, work) {
 }
 
 function passingCommandWork(command, work) {
+  if (authBrowserCommand(command)) return;
   const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
   if (workAttempt) return { command, status: 'passed', workAttempt };
 }

@@ -366,7 +366,8 @@ offer **Catch up**, even when the last reply has no suggestions. It shares a row
 with the suggested prompts whenever they fit. On narrow screens, buttons wrap
 to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
-leaves approvals and Factory ownership unchanged.
+leaves approvals and Factory ownership unchanged. Asking for context keeps
+**Needs input** on unanswered requests in the chat and its related Fixer chat.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list
@@ -907,7 +908,10 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 
 Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
-issue. For conflicting sub-issues, reply once in the master chat. Select an
+issue. For conflicting sub-issues, reply once in the master chat. If Factory
+cannot identify the affected issues, first enter their displayed numbers
+(for example, `#359, #366`) or full IDs. Check the linked issues before you
+answer the original question. Only those issues receive the answer. Select an
 option or type an answer. Prototype opens a comparison in another tab and keeps
 its preview and refinements in this browser. A prototype selection drafts an
 answer. Only Reply and continue records it against the current flow revision.

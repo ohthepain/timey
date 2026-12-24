@@ -1659,7 +1659,14 @@ commands, assertions and dumps. Existing Compose databases are not targets.
 Database-session acceptance and profile recovery are exercised independently of
 designated-admin authorization and other pending cutover work.
 
-Run `pnpm run test:auth -- --browser` for the separate app-native `/auth/` screen
+For authentication delivery, include `["pnpm","run","test:auth:browser"]`
+and `["pnpm","run","test:auth:saved"]` in `focusedTests` when both pass.
+Merge replays each named check against the candidate tree. The saved check
+runs the session renewal and sign-out fixture with `--saved-auth`.
+The saved checkout verifier uses the configured `PLAYWRIGHT_BROWSERS_PATH`
+or installs missing Chromium in its disposable directory.
+
+Run `pnpm run test:auth:browser` for the separate app-native `/auth/` screen
 slice against that uniquely isolated PostgreSQL cluster and local SMTP capture.
 This uses actual signup/login/reset forms in two browser sessions, validates
 remember-me/reload/logout cookies and password-reset delivery, expiry, reuse,
@@ -2704,6 +2711,8 @@ locked Playwright installation. The fixture uses loopback PostgreSQL, mail
 capture and a local application. The tool returns once per attempt and shares
 the result across repeated calls. Factory retains the observations with
 the other investigation reads. Raw fixture files stay in disposable storage.
+
+Each version probe and `pnpm store path` has a 30-second deadline. Cancellation and timeout diagnostics name the interrupted command and omit its output.
 
 Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
 The linking probe substitutes Google responses at the provider boundary.

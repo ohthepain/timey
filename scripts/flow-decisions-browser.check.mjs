@@ -8,13 +8,19 @@ import { flowChromeFixture, savedIssue } from './flow-chrome-fixture.mjs';
 
 const master = '20261223T164150784-f83c679a28cf870e';
 const children = [
-  { id: '20261223T021011266-6c80c11e278c72ba', title: 'Issue 359', wording: '#359 requests a box below the dashboard' },
+  {
+    id: '20261223T021011266-6c80c11e278c72ba',
+    title: 'Change layout',
+    wording: '#359 requests a box below the dashboard',
+  },
   {
     id: '20261223T163110709-80a260bc3f3760cb',
-    title: 'Issue 366',
+    title: 'Review controls',
     wording: '#366 requests a card alongside Investigate and Review',
   },
 ];
+const unrelated = { id: '20261223T163110709-80a260bc3f3760cc', title: 'Export reports', wording: 'Export a report' };
+const scope = [...children, unrelated];
 const placement = 'Conflicting placement for Automate me. ' + children.map((c) => c.wording).join(' and ') + '.';
 const policy = 'A product decision is required. Should we keep or archive prior reports?';
 
@@ -22,14 +28,15 @@ async function seed({ root, flows }) {
   const group = { id: master, title: 'Group Inbox', wording: placement };
   await importBrowserIssues(
     root,
-    [...children, group].map(({ id, title, wording }) => ({
+    [...scope, group].map(({ id, title, wording }, index) => ({
+      number: [359, 366, 367, 368][index],
       id,
       report: `---
 id: ${id}
 title: ${title}
 state: backlog
 request_type: feature
-${id === master ? 'issue_group: ' + JSON.stringify({ children }) : ''}
+${id === master ? 'issue_group: ' + JSON.stringify({ children: scope }) : ''}
 ---
 
 ## Original request
@@ -38,6 +45,15 @@ ${wording}
 `,
     }))
   );
+  if (!flows.service.projectStores)
+    writeFileSync(
+      root + '/.issues/issue-numbers.json',
+      JSON.stringify({
+        version: 1,
+        next: 369,
+        issues: { [children[0].id]: 359, [children[1].id]: 366, [unrelated.id]: 367, [master]: 368 },
+      })
+    );
   const flow = flows.read(flows.selected(master));
   const work = makeBlock('work');
   const verify = makeBlock('understand');
@@ -76,7 +92,7 @@ function recorder(walkthroughs) {
         await check();
       },
     };
-    const tutorial = await captureTutorial('Factory', [step]);
+    const tutorial = await captureTutorial('Factory', [step], '20261224T040411377-ebd5b5f371f4229d');
     walkthroughs.push({ ...tutorial, command: ['node', '--test', 'scripts/flow-decisions-browser.check.mjs'] });
   };
 }
@@ -195,6 +211,7 @@ test(
               .locator('a[href*="' + child.id + '"]')
               .first()
               .waitFor();
+          assert.equal(await placementForm.locator('a[href*="' + unrelated.id + '"]').count(), 0);
           assert.match(await placementForm.innerText(), /recommend/i);
           assert.equal(await page.locator('#sidebar-chat-list [data-chat-input-row]').count(), 1);
         }
@@ -245,11 +262,15 @@ test(
       );
       assert.deepEqual(
         app.executions[0].children,
-        children.map((c) => c.id)
+        scope.map((c) => c.id)
       );
 
       const answers = saved.blocks.flatMap((b) => b.attempts.map((a) => a.decisionAnswer).filter(Boolean));
       assert.equal(answers.length, 2);
+      assert.deepEqual(
+        answers[0].children.map((c) => c.id),
+        children.map((c) => c.id)
+      );
       assert.match(answers[0].answer, /card/i);
       assert.equal(answers[1].answer, 'Archive reports after review.');
       assert.deepEqual(errors, []);

@@ -32,6 +32,8 @@
     "tf:apply:staging": "./scripts/tf-apply.sh staging",
     "tf:apply:production": "./scripts/tf-apply.sh production",
     "test:auth": "python3 scripts/auth-fixture.py",
+    "test:auth:browser": "python3 scripts/auth-fixture.py --browser",
+    "test:auth:saved": "python3 scripts/auth-fixture.py --saved-auth",
     "factory:setup": "node scripts/factory-setup.mjs",
     "factory:restart:local": "pnpm factory:restart --url http://127.0.0.1:4317",
     "factory:restart:fargate": "node scripts/factory-rollout.mjs restart",

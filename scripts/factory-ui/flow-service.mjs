@@ -1,4 +1,4 @@
-import { confirmedDecisions, flowDecisions, recordedDecision } from './flow-decisions.mjs';
+import { recordDecisionReply, confirmedDecisions, flowDecisions, recordedDecision } from './flow-decisions.mjs';
 import {
   requireConnectionOwner,
   currentOperatorConnection,
@@ -1725,7 +1725,7 @@ class IssueFlows {
       openBrowserReplayWarnings: unresolvedWorkReplays(savedFlow.blocks, environment.head ?? environment.pr?.head).map(
         orderedReplayMessage
       ),
-      decisions: flowDecisions(savedFlow, issue),
+      decisions: flowDecisions(savedFlow, issue, issues),
       answeredDecisions: confirmedDecisions(savedFlow),
       humanInput: selectedHumanInput(issue, flow, agentApprovals[0], proofWorkspace, this.active.has(id)),
       agentApprovals,
@@ -3049,13 +3049,14 @@ class IssueFlows {
       const flow = this.store.readForIssueList(issue, target);
       if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
       if (this.groups.masterId(issue.id, issues)) continue;
-      const [decision] = flowDecisions(this.read(issue), issue);
+      const [decision] = flowDecisions(this.read(issue), issue, issues);
       if (decision) chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id } });
     }
     return chats;
   }
   async answerDecision(issue, flow, input) {
-    const decision = flowDecisions(flow, issue).find((item) => item.id === input.decisionId);
+    const issues = this.issues();
+    const decision = flowDecisions(flow, issue, issues).find((item) => item.id === input.decisionId);
     requireThat(decision, 'This question changed. Refresh before replying.');
     requireThat(typeof input.answer === 'string' && input.answer.trim(), 'Choose an option or enter an answer.');
     requireThat(
@@ -3070,14 +3071,10 @@ class IssueFlows {
       attempt.id === decision.attemptId && attempt.status === 'blocked',
       'Wait for the current retry to finish.'
     );
-    attempt.decisionAnswer = {
-      ...decision,
-      answer: input.answer.trim(),
-      answeredAt: new Date().toISOString(),
-    };
+    recordDecisionReply(attempt, decision, input.answer, issue, issues);
     await this.store.save(flow, flow.revision);
     this.service.flowChanges?.notify('flow', issue.id);
-    await this.resumeDecision(issue);
+    if (!decision.clarifyScope) await this.resumeDecision(issue);
     return this.view(issue.id);
   }
   async resumeDecision(issue) {

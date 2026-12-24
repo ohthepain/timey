@@ -256,10 +256,14 @@ function requestsAnswer({ role, status, text = '', needsInput } = {}) {
   );
 }
 
+function isUserReply({ role, text }) {
+  return role === 'user' && text?.trim() !== '$catch-up';
+}
+
 function pendingInput({ approvals = [], messages }) {
   const [request] = approvals;
   if (request) return { id: request.requestId ?? request.id };
-  const last = messages.findLast((message) => message.role === 'user' || requestsAnswer(message));
+  const last = messages.findLast((message) => isUserReply(message) || requestsAnswer(message));
   if (requestsAnswer(last)) return { id: last.id, at: last.createdAt };
 }
 
@@ -295,7 +299,7 @@ async function chatSummary(path, previous = {}) {
 }
 
 function lastUserReply(messages) {
-  return messages.findLast(({ role }) => role === 'user')?.createdAt;
+  return messages.findLast(isUserReply)?.createdAt;
 }
 
 function chatSummaryOrder(a, b) {

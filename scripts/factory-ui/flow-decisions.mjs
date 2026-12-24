@@ -1,5 +1,5 @@
-import { digest } from './common.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { digest, requireThat } from './common.mjs';
+import { groupChildren, groupChildScopes } from './issue-group.mjs';
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const strings = (values) => (Array.isArray(values) ? [...new Set(values.map(text).filter(Boolean))] : []);
@@ -57,15 +57,70 @@ function summaryNeedsDecision(summary, decision) {
   return judgmentSignals.some((pattern) => pattern.test(summary));
 }
 
-function affectedChildren(issue, attempt, summary, ids) {
-  const children = groupChildren(issue).filter(
-    ({ id }) => !attempt.groupIssueIds || attempt.groupIssueIds.includes(id)
+function numberedChildren(issue, issues) {
+  const numbers = new Map(issues.map(({ id, issueNumber }) => [id, issueNumber]));
+  return groupChildScopes(issue).map((child) => ({
+    ...child,
+    issueNumber: numbers.get(child.id) ?? child.issueNumber,
+  }));
+}
+
+function scopeQuestion(children) {
+  const labels = children.map(({ id, title, issueNumber }) => (issueNumber ? '#' + issueNumber : id) + ' ' + title);
+  return {
+    clarifyScope: true,
+    question: 'Which sub-issues are involved in this conflict?',
+    options: [],
+    recommendation:
+      'List the affected issue numbers or IDs separated by commas. Then answer the original question. Available issues: ' +
+      labels.join(', '),
+    visual: false,
+  };
+}
+
+function byTitle(eligible, summary) {
+  const named = eligible.filter(({ title }) => title && summary.includes(title));
+  const titles = new Set(named.map((c) => c.title));
+  if (titles.size < named.length) return { children: [], candidates: eligible };
+  if (named.length || !/conflict|incompatible|contradict|sub-issues|children/i.test(summary))
+    return { children: named };
+  return { children: [], candidates: eligible };
+}
+
+function affectedChildren(issue, attempt, summary, ids, issues) {
+  const active = new Set(groupChildren(issue).map((child) => child.id));
+  const all = numberedChildren(issue, issues);
+  const eligible = all.filter(
+    ({ id }) => active.has(id) && (!attempt.groupIssueIds || attempt.groupIssueIds.includes(id))
   );
-  const named = children.filter(({ id, title }) =>
-    ids.length ? ids.includes(id) : summary.includes(id) || (title && summary.includes(title))
-  );
-  if (named.length || ids.length) return named;
-  return /conflict|incompatible|contradict|sub-issues|children/i.test(summary) ? children : [];
+  if (ids.length || !eligible.length) return { children: eligible.filter(({ id }) => ids.includes(id)) };
+  return summaryScope(all, eligible, summary);
+}
+
+function summaryScope(all, eligible, summary) {
+  const refs = new Set(summary.match(/#\d+\b/g) ?? []);
+  const matched = all.filter(({ id, issueNumber }) => summary.includes(id) || refs.has('#' + issueNumber));
+  const unknown = [...refs].some((ref) => matched.filter((c) => '#' + c.issueNumber === ref).length !== 1);
+  if (unknown) return { children: [], candidates: eligible };
+  if (matched.length) return { children: eligible.filter((child) => matched.includes(child)) };
+  return byTitle(eligible, summary);
+}
+
+export function recordDecisionReply(attempt, decision, answer, issue, issues) {
+  if (!decision.clarifyScope) {
+    attempt.decisionAnswer = { ...decision, answer: answer.trim(), answeredAt: new Date().toISOString() };
+    return;
+  }
+  const { candidates } = affectedChildren(issue, attempt, decisionSummary(attempt), [], issues);
+  const childIds = answer
+    .trim()
+    .split(/[\s,]+/)
+    .map((ref) => {
+      const matches = candidates.filter((c) => c.id === ref || (c.issueNumber && '#' + c.issueNumber === ref));
+      requireThat(matches.length === 1, 'Enter only the listed sub-issue numbers or IDs, separated by commas.');
+      return matches[0].id;
+    });
+  attempt.decision = { ...decisionData(attempt), childIds: strings(childIds) };
 }
 
 function dashboardPlacement(description) {
@@ -148,25 +203,30 @@ function decisionData(attempt) {
 function decisionSummary(attempt) {
   return [text(attempt.summary), text(attempt.input?.message)].filter(Boolean).join(' ');
 }
-function blockDecision(block, issue) {
+function blockDecision(block, issue, issues) {
   const attempt = pendingAttempt(block);
   if (!attempt) return;
   const summary = decisionSummary(attempt);
   const decision = decisionData(attempt);
   if (!needsJudgment(attempt, summary, decision)) return;
-  const children = affectedChildren(issue, attempt, summary, strings(decision.childIds));
+  const { children, candidates } = affectedChildren(issue, attempt, summary, strings(decision.childIds), issues);
+  return decisionPrompt(block, attempt, summary, decision, children, candidates);
+}
+
+function decisionPrompt(block, attempt, summary, decision, children, candidates) {
+  const scope = candidates ? candidates.map((c) => [c.id, c.issueNumber]) : children.map((c) => c.id);
   return {
-    id: 'decision-' + digest(JSON.stringify([block.id, summary, decision, children.map(({ id }) => id)])),
+    id: 'decision-' + digest(JSON.stringify([block.id, summary, decision, scope])),
     blockId: block.id,
     attemptId: attempt.id,
     message: [summary, (block.label || block.kind) + ' needs this decision before it can continue.'].join(' '),
-    ...decisionFields(decision, summary, children),
+    ...(candidates ? scopeQuestion(candidates) : decisionFields(decision, summary, children)),
     children: children.map(({ id, title }) => ({ id, title })),
   };
 }
 
-export function flowDecisions(flow, issue = {}) {
-  return flow.blocks.map((block) => blockDecision(block, issue)).filter(Boolean);
+export function flowDecisions(flow, issue = {}, issues = []) {
+  return flow.blocks.map((block) => blockDecision(block, issue, issues)).filter(Boolean);
 }
 
 export function confirmedDecisions(flow, childId) {
@@ -186,8 +246,15 @@ function separateChildInput(attempt, pending) {
 export function requireStackDecision(child, attempt, master) {
   const [pending] = flowDecisions({ blocks: [{ id: child.id, kind: 'work', attempts: [attempt] }] }, master);
   if (!pending) return;
+  propagateStackDecision(pending, attempt, child);
+}
+
+function propagateStackDecision(pending, attempt, child) {
+  if (pending.clarifyScope)
+    throw Object.assign(Error(attempt.summary), { blocker: 'human-input', decision: decisionData(attempt) });
   if (separateChildInput(attempt, pending)) return;
-  const childIds = pending.children.length ? pending.children.map((c) => c.id) : [child.id];
+  const childIds = pending.children.map((c) => c.id);
+  if (!childIds.length) childIds.push(child.id);
   throw Object.assign(Error(child.title + ' · ' + attempt.summary), {
     blocker: 'human-input',
     decision: { ...pending, childIds },
