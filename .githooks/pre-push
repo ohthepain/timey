@@ -14,9 +14,16 @@ while read -r local_ref candidate remote_ref base; do
       } ;;
     *)
       # New branches have no previous remote tip.
-      base=$(git merge-base "$candidate" "refs/remotes/$1/dev" 2>/dev/null ||
-        git rev-list --max-parents=0 "$candidate" | tail -1) ;;
+      if [ "${TIMEY_FACTORY_DESTINATION+x}" ]; then
+        base=$(git merge-base "$candidate" "$TIMEY_FACTORY_DESTINATION") || {
+          echo "Cannot resolve the Factory destination on $1 or find a common ancestor. Refresh Destination and retry Publish." >&2
+          exit 1
+        }
+      else
+        base=$(git merge-base "$candidate" "refs/remotes/$1/dev" 2>/dev/null ||
+          git rev-list --max-parents=0 "$candidate" | tail -1)
+      fi ;;
   esac
-  echo "Checking $remote_ref before push"
+  echo "Checking $remote_ref before push against $base"
   node scripts/verify.mjs --audit-only --push-commit "$candidate" --base "$base" </dev/null
 done
