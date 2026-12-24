@@ -810,7 +810,8 @@ test('issue route Resume pauses on failure and Stop, retries once, and does not 
   await action('start');
   assert.deepEqual((await flows.view(id)).autoplay, { mode: 'paused' });
   const manualRun = flows.active.get(id).task;
-  await flows.action({ issueId: id, revision: flow.revision, action: 'play' });
+  await assert.rejects(flows.action({ issueId: id, revision: flow.revision, action: 'play' }), /flow changed/);
+  await action('play');
   assert.equal((await flows.view(id)).autoplay.mode, 'playing');
   fail.resolve();
   await manualRun;
@@ -2497,8 +2498,9 @@ test('a suggested target update precedes Work in the graph and route execution',
     /Complete the suggested Update Branch/
   );
   assert.equal(flows.read(issue).blocks.length, 2);
+  await assert.rejects(flows.action({ issueId: id, revision: saved.revision, action: 'play' }), /flow changed/);
   mark('playRequested');
-  await flows.action({ issueId: id, revision: saved.revision, action: 'play' });
+  await flows.action({ issueId: id, revision: flows.read(issue).revision, action: 'play' });
   await updateStarted.promise;
   assert.deepEqual(started, ['update-branch']);
   assert.deepEqual(flows.read(issue).blocks.at(-1).after, ['target-updated-target']);

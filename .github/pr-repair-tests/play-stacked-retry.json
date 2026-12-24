@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "name": "play-stacked-retry",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Stacked Work detaches|Night Run leaves|Retry |A conflicting stack)",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": [
+    "Stacked Work detaches a child with its own checkout and preserves its committed work",
+    "Night Run leaves child input for separate work and retries a temporary focused check",
+    "Retry reuses the saved stack and child commits after a focused runner error",
+    "Retry resumes a partially integrated stack without repeating completed child work",
+    "Retry verifies a committed repair above the retained integrated children",
+    "A conflicting stack reversion leaves the next removal trial available",
+    "Retry verifies retained integrations after Fix Branch with an unintegrated child already detached"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "51492744122",
+    "jobId": "159132897322",
+    "checkout": "e06e4648d08a19adbad3efb196e01ec0ecebdb0a",
+    "tree": "61bf6d887d188e8e4287e215949a607fcff1f7fa"
+  }
+}

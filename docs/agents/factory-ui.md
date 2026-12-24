@@ -663,7 +663,10 @@ Hover over an issue row inside a GitHub Issues or Factory Issues sidebar folder,
 or focus the row with the keyboard, to reveal **Chat** and **Play**. Chat opens
 that issue's conversation. Play starts or resumes its planned route on the
 current page and requires the same approvals as the issue's Start and Resume
-controls.
+controls. If Play needs to update the branch before retrying Work, it retries
+the same attempt once after the update succeeds and the prerequisites still
+pass. If Work fails again, the route pauses. Use **Reply and continue** to
+confirm a pending answer. An issue comment grants no answer or approval.
 
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
