@@ -410,6 +410,7 @@ const cachedFlowActions = new Set([
 ]);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
+const routePlayback = Symbol('routePlayback');
 const admittedRunAction = Symbol('admittedRunAction');
 const runActions = new Set(['start', 'continue', 'run-request', 'confirm-publish']);
 const offlineFixerControl = Symbol('offlineFixerControl');
@@ -1675,7 +1676,7 @@ class IssueFlows {
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
-    const { runId: _fixerRunId, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
+    const { runId: _fixerRunId, retry: _retry, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
     const result = {
       ...data,
       issue: {
@@ -2844,6 +2845,7 @@ class IssueFlows {
         blockId: next.id,
         action: needsRetry(attempt) ? 'continue' : 'start',
         workIssueIds: retryScope(issue, attempt),
+        [routePlayback]: playback,
       },
       catalog,
       'play'
@@ -4895,10 +4897,10 @@ class IssueFlows {
     if (!this.executionProfile(issue, block, undefined, flow))
       await assertBlockModelAvailable(this.service, issue, flow, block);
   }
-  requirePlayback(issueId, publication, originalPlayback) {
-    if (publication === 'play')
+  requirePlayback(issueId, playback) {
+    if (playback)
       requireThat(
-        this.autoplay.get(issueId) === originalPlayback && originalPlayback?.mode === 'playing',
+        this.autoplay.get(issueId) === playback && playback.mode === 'playing',
         'Playback paused before dispatch.'
       );
   }
@@ -4984,7 +4986,7 @@ class IssueFlows {
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
     if (isWorkBlock(block) && !stacked) await this.requireWorkDependencies(issue, flow);
-    this.requirePlayback(issue.id, publication, originalPlayback);
+    this.requirePlayback(issue.id, input[routePlayback]);
     block.suggested = false;
     const controller = new AbortController();
     const admitted = await this.admitAttempt(
