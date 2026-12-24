@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
 import { seedInvestigation, investigationProposals } from './investigation-followups-fixture.mjs';
@@ -14,6 +14,7 @@ async function fixture(t, propose = async () => investigationProposals) {
   git('add', '.');
   git('commit', '-qm', 'fixture');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   const service = {
     root,
     lifecycleRuns: {},

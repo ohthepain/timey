@@ -1,3 +1,4 @@
+import { migrateDeliverySettings } from './migrate-delivery-settings.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
@@ -44,7 +45,7 @@ function fixture(t, answer = 'dev') {
   const run = service.store.add(action, 'assembly', queue.git('rev-parse', 'HEAD'));
   service.store.update(run, {
     status: 'blocked',
-    summary: "ENOENT: no such file or directory, open '" + join(root, '.issues/issue-delivery-config.json') + "'",
+    summary: 'Pull request settings are missing.',
   });
   service.store.connected.delete(run.id);
   record.childRunId = run.id;
@@ -68,7 +69,7 @@ function fixture(t, answer = 'dev') {
 test('existing config is preserved and configuration changes count as relevant retry inputs', async (t) => {
   const f = fixture(t),
     snapshot = f.service.snapshot();
-  writeJson(join(f.root, '.issues/issue-delivery-config.json'), {
+  writeJson(join(f.root, '.issues/git-settings.json'), {
     provider: 'github',
     repository: 'fixture/timey',
     remote: 'origin',
@@ -77,13 +78,14 @@ test('existing config is preserved and configuration changes count as relevant r
   assert.notEqual(lifecycleWorkBasis(f.service.snapshot(), snapshot.issues[0], f.record), f.record.stopBasis);
   const { ensureDeliverySetup } = await import('./factory-ui/delivery-setup.mjs');
   assert.equal(ensureDeliverySetup(f.service, f.record), true);
-  assert.equal(JSON.parse(readFileSync(join(f.root, '.issues/issue-delivery-config.json'))).target, 'main');
+  assert.equal(JSON.parse(readFileSync(join(f.root, '.issues/git-settings.json'))).target, 'main');
 });
 
 test('delivery can complete partial Git settings and retire the legacy file', async (t) => {
   const { root, service, record } = fixture(t);
   const legacy = join(root, '.issues/issue-delivery-config.json');
   writeJson(legacy, { provider: 'github', repository: 'fixture/timey', remote: 'origin' });
+  migrateDeliverySettings(root);
   const { ensureDeliverySetup } = await import('./factory-ui/delivery-setup.mjs');
   assert.equal(ensureDeliverySetup(service, record), true);
   assert.equal(existsSync(legacy), false);

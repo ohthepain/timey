@@ -1074,7 +1074,7 @@ test('discussion thread resumes for work in its real managed checkout despite im
   f.queue.git('remote', 'add', 'origin', remote);
   f.queue.git('push', 'origin', 'HEAD:refs/heads/main');
   writeFileSync(
-    join(f.queue.root, '.issues/issue-delivery-config.json'),
+    join(f.queue.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'fixture/timey', remote: 'origin', target: 'main' })
   );
   await f.send('Discuss before checkout', 'cwd-discussion');

@@ -2,8 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gitFixture } from './git-fixture.mjs';
-import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
@@ -12,7 +11,7 @@ import { makeBlock } from './factory-ui/flow-store.mjs';
 function project(t) {
   const { root, git } = gitFixture(t, 'decision-');
   mkdirSync(join(root, '.issues'));
-  initializeFolderSettings(root);
+  configureFixtureBranch(root);
   writeFileSync(join(root, '.issues/triage-labels.md'), 'Fixture policy.');
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
   git('add', '.');

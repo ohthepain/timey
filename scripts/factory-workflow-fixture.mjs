@@ -8,7 +8,7 @@ import { readQueue } from './factory-ui/data.mjs';
 import { digest } from './factory-ui/common.mjs';
 
 export function deliveryFixture(t, { sourceChange = false } = {}) {
-  const queue = factoryGitFixture(t, 'delivery-queue-'),
+  const queue = factoryGitFixture(t, 'delivery-queue-', 'default'),
     source = factoryGitFixture(t, 'delivery-source-');
   for (const repo of [queue, source]) {
     writeFileSync(join(repo.root, '.gitignore'), '.issues/\n');

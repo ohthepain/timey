@@ -186,7 +186,7 @@ async function project(
   const events = [];
   const remote = transport(t, f, events, beforeReady);
   writeFileSync(
-    join(f.root, '.issues', 'issue-delivery-config.json'),
+    join(f.root, '.issues', 'git-settings.json'),
     JSON.stringify({
       provider: 'github',
       remote: 'origin',

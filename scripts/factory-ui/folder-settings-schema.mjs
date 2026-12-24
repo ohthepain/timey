@@ -1,3 +1,4 @@
+import { savedGitConnection } from './git-connection.mjs';
 import { providerModelSnapshot } from './provider-runtime.mjs';
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -10,7 +11,8 @@ import { storageProfileChoices, readStoreConfig } from './stores/config.mjs';
 
 const info = (path) => lstatSync(path, { throwIfNoEntry: false });
 const reference = resolve(uiDirectory(), '../../factory/system/folder.md');
-const branchValidation = new Map();
+export { normalizeFolderStorageSettings } from './folder-document.mjs';
+import { branchError } from './folder-document.mjs';
 let registry;
 
 function directoryChoices(directory, predicate) {
@@ -90,6 +92,7 @@ export function folderSettingsFields(
     return {
       key,
       ...field,
+      ...branchFallback(project, key),
       ...(key === 'model' ? { availability: models.metadata } : {}),
       ...(field.kind === 'storage-profile'
         ? { fallback: readStoreConfig(project).profileDefault, fallbackSource: 'Project storage profile default' }
@@ -132,33 +135,14 @@ export function validateFieldValue(field, value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 200)
     return field.label + ' needs a value or default.';
   if (field.key === 'model' && field.availability && Object.hasOwn(field.availability, value)) return null;
-  if (field.kind === 'branch') {
-    if (branchValidation.has(value)) return branchValidation.get(value);
-    try {
-      execFileSync('git', ['check-ref-format', '--branch', value], {
-        encoding: 'utf8',
-        stdio: 'ignore',
-        timeout: 2000,
-      });
-      branchValidation.set(value, null);
-      return null;
-    } catch {
-      branchValidation.set(value, 'Choose a valid target branch.');
-      return branchValidation.get(value);
-    }
-  }
+  if (field.kind === 'branch') return branchError(value);
   return field.choices.some((entry) => entry.value === value)
     ? null
     : 'Choose a listed ' + field.label.toLowerCase() + ' or default.';
 }
 
-function isSettingsMap(value) {
-  return value && typeof value === 'object' && !Array.isArray(value);
-}
-
-export function normalizeFolderStorageSettings(data) {
-  if (!isSettingsMap(data)) return data;
-  if (!Object.hasOwn(data, 'issue_store')) return data;
-  const { issue_store: legacy, ...settings } = data;
-  return { storage_profile: legacy, ...settings };
+function branchFallback(project, key) {
+  if (key !== 'branch') return;
+  const target = savedGitConnection(project)?.target;
+  if (!branchError(target)) return { fallback: target, fallbackSource: 'GitHub settings' };
 }

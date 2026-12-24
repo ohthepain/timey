@@ -89,7 +89,7 @@ async function fixture(t, { withLockfile = false, destination = target } = {}) {
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   mkdirSync(join(root, '.issues'));
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({
       provider: 'github',
       repository,
@@ -3394,7 +3394,7 @@ test('Boss Merge confirms the original browser failure before publishing its bat
   git(root, 'branch', target, base);
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   const config = { provider: 'github', repository, target, remote: 'origin' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const head = addChange(root, 'browser-candidate.txt');
   const tree = git(root, 'rev-parse', 'HEAD^{tree}');
   const batch = generateBatch('browser-failure', {
@@ -4547,7 +4547,7 @@ test('Boss advances a stopped batch only after its target is eligible', async (t
       git(root, 'branch', target, head);
       git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
       const config = { provider: 'github', repository, target, remote: 'origin' };
-      writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+      writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
       const stores = await ensureProjectStores(service, { fresh: true });
       const boss = new BossDelivery(stores.coordination, repository, target);
       await boss.enable();
@@ -4733,7 +4733,7 @@ async function abandonStoppedBatch(flows, boss, issueId, signal) {
 test('an open Boss batch has a numbered issue that shows its integrated contributions', async (t) => {
   const { root, service } = captureFixture(t);
   const config = { provider: 'github', repository, target, remote: 'origin' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const flows = createIssueFlows(service);
   t.after(() => flows.close());
   await ensureProjectStores(service, { fresh: true });
@@ -4765,7 +4765,7 @@ test('manual Boss batch Merge prepares its checkout while an earlier batch remai
   const { root, service } = captureFixture(t);
   const head = git(root, 'rev-parse', 'HEAD');
   const config = { provider: 'github', repository, target, remote: 'origin' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   const runs = [];
   const flows = createIssueFlows(service, conversationBatchOptions({}, runs));
@@ -5494,7 +5494,7 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
   const historical = priorityContribution(root, work, contribution);
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({
       provider: 'github',
       repository,
@@ -6180,7 +6180,7 @@ async function confirmOutstandingBossProof(t, flows, id, artifact, details) {
 
 async function verifyContributionLink(root, service, flows, batch, issueId) {
   const config = { provider: 'github', repository, target, remote: 'origin' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const boss = new BossDelivery(service.projectStores.coordination, repository, target);
   await boss.enable();
   await boss.update((record) => {
@@ -6261,7 +6261,7 @@ test('preparing a deferred Boss contribution preserves its original delivery and
   git(root, 'branch', target, base);
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   const config = { provider: 'github', repository, target, remote: 'origin' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const checkout = join(root, '.issues', 'original');
   const branch = 'codex/original-contribution';
   git(root, 'worktree', 'add', '-b', branch, checkout, base);

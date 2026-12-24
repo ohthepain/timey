@@ -66,7 +66,7 @@ function retainExistingWork(root, flow, resolved, overrides, resolveFolder = res
 }
 
 function applyDestination(flow, resolved) {
-  if (!flow.destination?.branch) return;
+  if (!flow.destination?.branch) return missingDestination(flow, resolved);
   resolved.values.branch = flow.destination.branch;
   resolved.sources.branch = flow.destination.pr ? 'Linked pull request' : 'Issue destination';
 }
@@ -133,4 +133,12 @@ export function requireValidExecutionSettings(settings, blockModel) {
         })
         .join('\n')
   );
+}
+
+function missingDestination(flow, resolved) {
+  if (!resolved.values.branch && !deliveryTarget(flow)?.branch)
+    resolved.errors.push({
+      key: 'branch',
+      message: 'Set a target branch in Project Settings or choose a destination.',
+    });
 }
