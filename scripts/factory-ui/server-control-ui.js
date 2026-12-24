@@ -109,15 +109,6 @@ const serverControlUI = (() => {
       })
     );
   }
-  function updateRunCapacity(capacity) {
-    const reading = document.getElementById('project-run-capacity');
-    reading.hidden = !capacity;
-    reading.textContent = capacity ? runCapacityLabel(capacity) : '';
-  }
-  function runCapacityLabel({ limit, granted }) {
-    if (limit === null) return `${granted} Run ${granted === 1 ? 'slot' : 'slots'} in use · No limit`;
-    return `${granted} of ${limit} Run ${limit === 1 ? 'slot' : 'slots'} in use`;
-  }
   function configurePlayback(button, request) {
     const playback = playbackControls[state.mode === 'paused' ? 'paused' : 'running'];
     const { action, label } = playback;
@@ -529,5 +520,5 @@ const serverControlUI = (() => {
     }
     void probe();
   }
-  return { show, updateRunCapacity, watchConnection, isWaitingForServer: () => waitingForServer };
+  return { show, watchConnection, isWaitingForServer: () => waitingForServer };
 })();

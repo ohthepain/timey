@@ -1149,7 +1149,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds, runCapacity } =
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds } =
         await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
@@ -1163,7 +1163,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
       state.index.queuedIssueIds = queuedIssueIds;
-      state.index.runCapacity = runCapacity;
       render();
     } catch {
       return;
@@ -1697,7 +1696,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderQueueHeader() {
-    serverControlUI.updateRunCapacity(state.index.runCapacity);
     const queued = new Set(state.index.queuedIssueIds);
     const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
     const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(

@@ -700,8 +700,9 @@ guard preserves alternate-index semantics. These tests start no production work.
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
 with an injected executor, expires the page session, and opens the actions menu.
 The menu renews its session and shows both open rows and their Flow output links.
-The header counts only granted slots, and the menu shows the checkpoint reason
-for the action that released its slot. The check verifies the Boss batch name
+The check compares the header and the Boss Run queue while idle, active and full.
+Only the queue shows Run capacity, including unlimited capacity. The menu
+shows the checkpoint reason for the action that released its slot. The check verifies the Boss batch name
 fits on one line, elapsed time
 refreshes in place, the six icon buttons have accessible names, and keyboard
 focus is visible. The open menu removes completed work. The disposable fixture
