@@ -81,6 +81,91 @@ review the SQL, and check it in with `pnpm run domain:migrate`. History is store
 in `domain_migrations.__drizzle_migrations`. Keep auth history continuous. Do not
 copy the old disposable experiment's history or dependency-probe table into this foundation.
 
+## Google token protection and recovery
+
+With Google configured, Timey enables Better Auth's
+[`encryptOAuthTokens`](https://better-auth.com/docs/reference/options).
+In 1.7.31, Google sign-in, linking and refresh encrypt new `auth.account.access_token`
+and `refresh_token` values. Google may omit a refresh token. Timey does not
+request [offline access](https://developers.google.com/identity/protocols/oauth2/web-server#offline)
+or force a new consent prompt. The signed `id_token` remains readable and can
+contain personal claims. Scope, expiry and account identifiers also remain
+readable. Restrict database access and encrypt storage, exports and backups.
+Never log tokens, callback URLs, cookies, key values or whole account records.
+
+**Before rollout**, count existing Google rows with populated token fields
+without returning their contents. Enabling encryption does not rewrite old rows.
+If plaintext credentials exist, pause writes and take a protected backup.
+With approval, revoke the old grants, clear the Google token and expiry fields
+while preserving account links, and require fresh authorization. Verify new
+writes before reopening traffic. A repeat login can leave an old refresh token
+in place.
+
+### Keep keys recoverable
+
+[Terraform](terraform/parameters.tf) generates a stable 64-character
+`BETTER_AUTH_SECRET` per environment. Every [ECS app task](terraform/ecs.tf)
+must read the same SSM SecureString. Preserve the random resource across
+deployments. Check plans for replacement or reversal of operator changes.
+[Restart tasks](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-ssm-paramstore.html)
+to pick up changed parameters.
+
+Terraform state and saved plans can contain the secret. Encrypt them, restrict
+and audit access, and protect version history and replicas equally. Keep a
+separately controlled, encrypted recovery copy of the original key, each
+versioned key and Google client configuration. Record key version references
+with each database backup. Retain access to the backup encryption keys too.
+Keep these privileges separate from routine database reads.
+
+### Rotate and roll back
+
+1. Rehearse on an isolated restore. The current ECS task supplies only
+   `BETTER_AUTH_SECRET`. Before [versioned rotation](https://better-auth.com/docs/reference/security),
+   provision a separate SSM SecureString for `BETTER_AUTH_SECRETS` and wire its
+   ARN into ECS secrets with execution-role read access. Keep the original
+   singular secret for unversioned ciphertext. Start with `1:<first>`.
+2. Generate independent random keys of at least 32 bytes, encoded as base64url.
+   Use a new version number for each key. Drain old tasks and pause sign-ins
+   and refreshes during switches. Deploy `2:<new>,1:<first>` to every task.
+   The first key signs cookies and encrypts new values. Earlier keys decrypt
+   older values. A changed signing key rejects existing session cookies.
+   Require sign-in again. Clear old session rows before restoring a previous
+   signing key to prevent old cookies from working again.
+3. Read a pre-rotation access token through Better Auth and refresh it against
+   the provider. Check the new ciphertext version without printing the value.
+   Retain old keys until all dependent fields have been rewritten or cleared
+   and the last dependent backup has expired. Refresh may replace only the
+   access token.
+4. To roll back, deploy a compatible build with encryption still enabled and
+   all required keys. To resume writes under version 1, use
+   `1:<first>,2:<new>`. Repeat sign-in and refresh checks. Never disable
+   encryption over ciphertext or restore a compromised key to service.
+
+### Restore or respond to compromise
+
+Restore the database on an isolated host with outbound access restricted.
+Load the matching secrets and client configuration through the secret store.
+Before returning to service, invalidate restored sessions and pending
+verifications to avoid reviving revoked access. Reconcile grants revoked
+since the snapshot. Use a disposable identity to check login, linking,
+decryption and refresh. If a key is lost, require fresh Google authorization
+for affected credentials.
+
+For compromise, stop affected tasks and revoke affected grants at Google.
+Rotate any exposed client credentials. Replace compromised signing and
+encryption keys, including the legacy fallback, in SSM and Terraform's
+managed configuration. With incident approval, invalidate sessions and
+pending verifications, clear affected Google tokens and expiries, and keep
+identity links. Restart with clean keys. Confirm old cookies fail, then
+check fresh Google and password login. Changing a local key alone cannot
+revoke a Google grant.
+
+Run `pnpm exec vp test run src/server/auth-runtime/google-recovery.test.mjs`
+for the local drill. It uses Timey's auth configuration, signed disposable
+Google responses, Better Auth's memory adapter and an encrypted snapshot.
+Repeat on staging with disposable Google accounts, a refresh grant and a
+protected PostgreSQL restore before relying on hosted recovery.
+
 ## Factory link in Timey
 
 Set `TIMEY_FACTORY_ADMIN_IDS` on the Timey server to a comma-separated list of stable Better Auth user IDs. Use the ID from `auth.user` after confirming the account. Remove an ID to revoke the link and restart the server after changing its environment. An empty list hides the link for everyone.
