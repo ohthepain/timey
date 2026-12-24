@@ -8,6 +8,12 @@ import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { factoryRecoveryKind, factoryRestartRequest } from './factory-ui/flow-factory-blocker.mjs';
 import { factoryGitFixture } from './git-fixture.mjs';
 
+import { processBossRestarts } from './factory-ui/boss-restart.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { inspectReadiness } from './factory-ui/strategy-readiness.mjs';
+
 const repository = 'fixture/factory';
 const target = 'protected';
 const branch = 'codex/issue-199';
@@ -57,7 +63,10 @@ function fixture(t, sourceKind = 'work') {
   const started = [];
   const milestones = [];
   const operations = new Map([
-    ['operations/' + request.id, { value: { kind: factoryRecoveryKind, status: 'pending', input: request } }],
+    [
+      'operations/' + request.id,
+      { value: { kind: factoryRecoveryKind, status: 'pending', input: request, runnerId: request.runnerId } },
+    ],
   ]);
   const providerCalls = [];
   const projectStores = {
@@ -81,7 +90,7 @@ function fixture(t, sourceKind = 'work') {
     },
     ready() {
       providerCalls.push('checks');
-      return { head, merge: { revision }, checks };
+      return { head: pr.head.sha, merge: { revision }, checks };
     },
   };
   const input = () => operations.get('operations/create-' + request.repairIssueId)?.value.input;
@@ -110,6 +119,7 @@ function fixture(t, sourceKind = 'work') {
   };
   controller.service.flows = controller;
   return {
+    git,
     input,
     request,
     controller,
@@ -215,12 +225,6 @@ test('Boss stops before Publish without passing focused Work evidence', async (t
   assert.deepEqual(f.providerCalls, []);
 });
 
-import { processBossRestarts } from './factory-ui/boss-restart.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
-import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
-import { recordStore } from './factory-ui/stores/providers/records.mjs';
-import { inspectReadiness } from './factory-ui/strategy-readiness.mjs';
-
 async function reviewFixture(t) {
   const f = fixture(t, 'investigate');
   const { controller, request, pr } = f;
@@ -231,9 +235,8 @@ async function reviewFixture(t) {
   await f.advance();
   const { flow } = f.input();
   const issue = controller.selected(request.repairIssueId);
-  await store
-    .operation('create-' + issue.id, 'create', f.input())
-    .then((saved) => store.updateOperation(saved, { status: 'confirmed' }, 'created'));
+  const creation = await store.operation('create-' + issue.id, 'create', f.input());
+  await store.updateOperation(creation, { status: 'confirmed' }, 'created');
   service.projectStores.coordination = store;
   controller.pendingBossRestarts = () => [request];
   controller.active.clear();
@@ -260,16 +263,16 @@ async function reviewFixture(t) {
   }
   const authorize = () =>
     authorizeBossRepairMerge(service, { issue, flow, block: merge, attempt: merge.attempts.at(-1) }, f.provider);
-  return { ...f, store, flow, merge, effects, poll, authorize };
+  return { ...f, store, record, flow, merge, effects, poll, authorize, operations };
 }
 
-async function retryMerge(f, approvedHead) {
-  const { pr, merge, flow } = f;
+async function checkReadiness(f, approvedHead) {
+  const { pr } = f;
   const head = pr.head.sha;
-  const approved = approvedHead === head;
+  const approved = Boolean(approvedHead);
   const check = { ...f.checks[0], __typename: 'CheckRun' };
   const live = {
-    headRefOid: head,
+    headRefOid: approvedHead ?? head,
     baseRefName: target,
     baseRefOid: 'base',
     mergeStateStatus: approved ? 'CLEAN' : 'BLOCKED',
@@ -278,13 +281,22 @@ async function retryMerge(f, approvedHead) {
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check] } } } }] },
   };
   const provider = { ...f.provider, gh: async () => JSON.stringify([{ data: { repository: { pullRequest: live } } }]) };
+  return inspectReadiness(provider, pr, branch, head, undefined, true);
+}
+
+async function retryMerge(f, approvedHead) {
+  const { pr, merge, flow } = f;
+  const head = pr.head.sha;
   const current = { id: 'merge-' + merge.attempts.length, status: 'running' };
   merge.attempts.push(current);
-  await f.authorize();
   try {
-    await inspectReadiness(provider, pr, branch, head, undefined, true);
+    await f.authorize();
+    await checkReadiness(f, approvedHead);
   } catch (error) {
-    if (!error.humanInput) throw error;
+    if (!error.humanInput) {
+      Object.assign(current, { status: 'blocked', summary: error.message });
+      throw error;
+    }
     Object.assign(current, {
       status: 'blocked',
       summary: error.message,
@@ -309,10 +321,106 @@ test('Boss preserves review waits and schedules one restart after approval on th
   t.diagnostic(JSON.stringify({ status: saved.status, error: saved.error }));
   assert.equal(await retryMerge(f), 'waiting');
   assert.equal(saved.status, 'pending');
+  const stores = f.controller.service.projectStores;
+  stores.runnerId = 'unrelated';
+  await assert.rejects(retryMerge(f, f.head), /owning runner/);
+  stores.runnerId = f.request.runnerId;
+  assert.equal((await f.poll()).status, 'pending');
   assert.deepEqual(f.effects, []);
   await f.poll();
   assert.equal(await retryMerge(f, f.head), 'merged');
+  await assert.rejects(f.authorize(), /already merged/);
   await f.poll();
   await f.poll();
   assert.deepEqual(f.effects, ['merge', 'restart']);
+  await assert.rejects(f.authorize(), /already merged/);
+  assert.equal(f.started.filter(({ blockId }) => blockId === 'merge').length, 1);
+});
+
+async function strandedReview(t) {
+  const f = await reviewFixture(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  await f.store.updateOperation(
+    f.record,
+    {
+      status: 'failed',
+      error: 'Boss repair Merge was blocked. GitHub is waiting for a required review on this PR.',
+    },
+    'failed'
+  );
+  f.merge.attempts.push({
+    id: 'rejected-retry',
+    status: 'blocked',
+    summary: 'The linked repair has no matching pending Boss recovery operation.',
+  });
+  return f;
+}
+
+test('Continue recovers a stranded review once and still requires a fresh head and passing checks', async (t) => {
+  const f = await strandedReview(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  assert.equal((await f.poll()).status, 'pending');
+  f.flow.destination.pr++;
+  await assert.rejects(f.authorize(), /published repair PR/);
+  f.flow.destination.pr = prNumber;
+  assert.equal(await retryMerge(f), 'waiting');
+  f.git('commit', '--allow-empty', '-qm', 'Refresh the repair head');
+  f.pr.head.sha = f.git('rev-parse', 'HEAD');
+  assert.notEqual(f.pr.head.sha, f.head);
+  await assert.rejects(checkReadiness(f, f.head), /head or target changed/);
+  assert.deepEqual(f.effects, []);
+  assert.equal(await retryMerge(f), 'waiting');
+  await f.poll();
+  assert.equal(await retryMerge(f, f.pr.head.sha), 'merged');
+  await f.poll();
+  await f.poll();
+  assert.deepEqual(f.effects, ['merge', 'restart']);
+});
+
+test('a stranded repair cannot move runners or supersede a later Investigate attempt', async (t) => {
+  const f = await strandedReview(t);
+  const { projectStores } = f.controller.service;
+  projectStores.runnerId = 'another';
+  await assert.rejects(retryMerge(f, f.head), /owning runner.*Retry.*original runner/i);
+  projectStores.runnerId = f.request.runnerId;
+  const source = f.controller.read(f.controller.selected(f.request.issueId));
+  source.blocks[0].attempts.push({ ...sourceAttempt, id: 'later-investigation' });
+  await assert.rejects(retryMerge(f, f.head), /superseded.*current attempt/i);
+  assert.equal((await f.poll()).status, 'failed');
+  assert.deepEqual(f.effects, []);
+});
+
+test('a mismatched repair PR cannot reopen a failed recovery', async (t) => {
+  const f = await strandedReview(t);
+  f.flow.destination.pr++;
+  await assert.rejects(retryMerge(f, f.head), /published repair PR|matching pending Boss recovery/);
+  assert.equal((await f.poll()).status, 'failed');
+  assert.deepEqual(f.effects, []);
+});
+
+test('a failed check after restoring a stranded review remains terminal', async (t) => {
+  const f = await strandedReview(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  await f.poll();
+  f.checks[0].conclusion = 'FAILURE';
+  await assert.rejects(retryMerge(f, f.head), /fail|pass/i);
+  assert.equal((await f.poll()).status, 'failed');
+  await assert.rejects(retryMerge(f, f.head), /matching pending Boss recovery/);
+  assert.deepEqual(f.effects, []);
+});
+
+test('a PR waiting on review allows the next recovery to advance', async (t) => {
+  const f = await reviewFixture(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  const next = { ...f.request, id: 'zz-next', repairIssueId: 'next-repair' };
+  await f.store.operation(next.id, factoryRecoveryKind, next);
+  const visited = [];
+  await processBossRestarts(f.store, f.controller, {
+    ...f.operations,
+    advanceRepair(request) {
+      visited.push(request.id);
+      if (request.id === f.request.id) return f.advance();
+    },
+  });
+  assert.deepEqual(visited, [f.request.id, next.id]);
 });
