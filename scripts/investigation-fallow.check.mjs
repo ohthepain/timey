@@ -28,7 +28,7 @@ function state() {
     git(root, 'config', '--local', '--list'),
   ];
 }
-function fixture(t) {
+function fixture(t, sourceOnly = false) {
   mkdirSync(folder, { recursive: true });
   const dir = mkdtempSync(join(folder, 'replay-'));
   const before = state();
@@ -53,14 +53,28 @@ function fixture(t) {
     block: {},
     signal: controller.signal,
   };
-  const tools = investigationLocalEvidence({ root }, ctx);
-  return { dir, controller, tools, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
+  const { serviceRoot, source } = sourceOnly ? sourceFixture(t, ctx) : { serviceRoot: root };
+  const tools = investigationLocalEvidence({ root: serviceRoot }, ctx, { source });
+  return { dir, controller, tools, source, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
 }
 
-test('historical #385 comparison retains two independent strict decisions', async (t) => {
-  const { tools, invoke, dir } = fixture(t);
+function sourceFixture(t, ctx) {
+  const serviceRoot = mkdtempSync(join(folder, 'factory-'));
+  t.after(() => rmSync(serviceRoot, { recursive: true, force: true }));
+  const evidenceDir = join(serviceRoot, '.issues/factory-ui/flow-evidence', ctx.attempt.id);
+  mkdirSync(evidenceDir, { recursive: true });
+  const path = join(evidenceDir, 'source-issue.json');
+  const issueId = '20261223T211034576-9625562ab25a595d';
+  const text = JSON.stringify({ issueId, attempts: [{ output: '5d02f79b compared with c8d19ca9' }] });
+  ctx.issue = { content: 'Compare the saved audits', source_issue: issueId };
+  writeFileSync(path, text);
+  return { serviceRoot, source: { key: 'sourceIssue', path, sha256: digest(text) } };
+}
+
+test('historical #385 comparison from source evidence alone retains two independent strict decisions', async (t) => {
+  const { tools, invoke, dir } = fixture(t, true);
   for (let i = 0; i < 2; i++) {
-    const result = await invoke();
+    const result = await invoke(i ? { ...input, candidate: '5d02f79b', base: 'c8d19ca9' } : input);
     console.log(result.stage, result.attribution, result.passed, result.reasons);
     assert.equal(result.status, 'completed', JSON.stringify(result));
     assert.equal(result.fallow, '3.35.0');
@@ -80,6 +94,12 @@ test('historical #385 comparison retains two independent strict decisions', asyn
     assert.equal(result.comparison.audit.base_ref, input.base);
     assert.equal(result.comparison.audit.changed_files_count, 61);
   }
+});
+
+test('changed source attachment cannot authorize recorded revisions', async (t) => {
+  const { source, invoke } = fixture(t, true);
+  writeFileSync(source.path, JSON.stringify({ report: '5d02f79b compared with c8d19ca9' }));
+  assert.equal((await invoke()).stage, 'missing, unrecorded or mismatched candidate');
 });
 
 test('missing, mismatched and unrecorded evidence cannot select the current checkout', async (t) => {
