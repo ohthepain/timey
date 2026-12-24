@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { githubRunClaimFixture } from './github-run-claim-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -792,15 +793,33 @@ async function checkRepository(page, name, repo, screenshot) {
     assert.ok(Math.abs(scroll.x - bounds.x - bounds.width) <= 5);
   }
   await folderRow.getByRole('img', { name: 'GitHub folder' }).waitFor();
-  await folderRow.getByRole('link', { name, exact: true }).click();
+  const control = folderRow.getByRole('link', { name, exact: true });
   const workspace = page.locator('#folder-workspace');
   const title = workspace.getByRole('heading', { name, exact: true });
   const link = workspace.getByRole('link', { name: repo, exact: true });
-  await link.waitFor();
+  async function act() {
+    await control.click();
+    await link.waitFor();
+    assert.equal(await workspace.locator('h1 + a').textContent(), repo);
+  }
+  if (name === otherFolder)
+    await captureTutorial(
+      'Factory',
+      [
+        {
+          screen: page.locator('body'),
+          control,
+          instruction: 'Select the GitHub folder by name in the sidebar.',
+          expected: 'The repository link appears beneath the full folder name.',
+          act,
+        },
+      ],
+      '20261223T163523095-830d5330f06cfbf2'
+    );
+  else await act();
   assert.equal((await workspace.innerText()).split(repo).length, 2);
   const heading = await title.boundingBox();
   assert.ok((await link.boundingBox()).y >= heading.y + heading.height);
-  assert.equal(await workspace.locator('h1 + a').textContent(), repo);
   await screenshot('repository-' + repo.split('/')[1]);
   const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
   assert.equal(popup.url(), 'https://github.com/' + repo);

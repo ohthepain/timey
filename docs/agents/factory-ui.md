@@ -131,7 +131,8 @@ one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
 
-On Project home, choose **View reports**, **Open Tests** or **Open Metrics**.
+On Project home, choose **View reports**, **Open Tests**, **Open Automate me**
+or **Open Metrics**.
 Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
 and Automate me, **Close** returns to the previous workspace. If you opened
 the page directly, **Close** returns to Project home.

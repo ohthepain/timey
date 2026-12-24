@@ -78,7 +78,7 @@ The default Flow page opens **Project home** when no issue or folder is selected
 `scripts/factory-ui/project-home.mjs` composes project statistics, investigations,
 and Automate me behind the authenticated project-home routes in `http.mjs`.
 `project-home-ui.js` owns the home page, create-only investigation dialog, and
-Automate me page and dialog. The Home cards open Reports, Tests and Metrics
+Automate me page and dialog. The Home cards open Reports, Tests, Automate me and Metrics
 using the existing projectTab URLs. Reports links back to Home. Close on Tests,
 Metrics and Automate me returns to the previous workspace or Home for a direct link. `project-investigations.mjs` owns reusable inquiry settings
 and runs. `flow-ui.js` renders the ordinary investigation workspace;
