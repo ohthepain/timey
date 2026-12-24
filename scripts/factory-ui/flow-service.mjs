@@ -5487,7 +5487,8 @@ class IssueFlows {
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
-        current.summary = error.message;
+        const { commandSummary = error.message } = error;
+        current.summary = commandSummary;
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
         current.evidence = this.failureEvidence(error.evidence || current.evidence);

@@ -9,6 +9,8 @@ import {
   deliveryReplayCandidate,
   localDeliveryIdentity,
   exactDeliveryReceipt,
+  focusedRepairChildren,
+  needsChildBrowserProof,
   receiptBrowserReplay,
   receiptFeatureProof,
   receiptRepairBrowserProof,
@@ -441,6 +443,7 @@ function closureChildren(root, issue, flow, candidate, receipt, children) {
   );
   const work = workVerdicts(root, flow);
   const live = groupLiveProofSummary(issue, flow, candidate, root);
+  const focused = focusedRepairChildren(root, flow, candidate);
   return children.map((child) =>
     childClosureProof(
       child,
@@ -448,9 +451,14 @@ function closureChildren(root, issue, flow, candidate, receipt, children) {
       live,
       candidate,
       childReplay(replay, child.id),
-      childRepair(repair, repairs.get(child.id))
+      childRepair(repair, repairs.get(child.id)) ?? focusedChildRepair(child, work.get(child.id), focused.get(child.id))
     )
   );
+}
+
+function focusedChildRepair(child, verdict = {}, observation) {
+  if (!observation || !replayableVerdict(verdict)) return;
+  if (!needsChildBrowserProof(child, verdict, observation)) return observation;
 }
 
 function childRepair(proof, observation) {
