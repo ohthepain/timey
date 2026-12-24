@@ -115,8 +115,8 @@ repair delivers. A missing or changed attachment leaves the browser proof
 outstanding. Hosted proof has its own requirements.
 The Boss posts a start message when Merge has the final PR and a finish message
 when Factory records delivery. Each message links to the PR and the issues in
-the batch at that point. Coordination outcome links open the specific reply in
-The Boss chat.
+the batch at that point. Select **The Boss** on a message to open it in
+Boss Chat. Select an issue sender to open the issue and its associated block, if present.
 
 The Merge progress describes the observed slot owner or blocking operation,
 when the contribution queued, and when its wait state last changed. Retrospective

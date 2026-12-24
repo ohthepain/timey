@@ -160,7 +160,7 @@ compatibility. The Boss sidebar fixture yields between note writes so the
 running browser can continue to read server health and heap usage. Before
 comparing the sidebar with the chat index, the check waits for the index to
 include the last fixture note.
-The wheel check runs at the initial five-row height, where the recent chats
+The wheel check runs at the initial five-row height, where the pending note chats
 overflow, before the resize checks expand the list.
 
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
