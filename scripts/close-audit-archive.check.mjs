@@ -14,7 +14,7 @@ test('Close archives Fallow source paths as report data and checks proof attachm
   const audit = {
     kind: 'audit',
     command: 'audit',
-    css: { analytics: { files: [{ path: 'src/editor.css' }] } },
+    complexity: { css_analytics: { files: [{ path: 'src/editor.css' }] } },
   };
   const report = {
     fallow: '3.35.0',

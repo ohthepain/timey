@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { bossClosureProof, bossContributionProof } from './factory-ui/boss-batch-proof.mjs';
@@ -16,8 +15,8 @@ const other = ['node', '--test', 'scripts/flow-switch-browser.check.mjs'];
 const regression = 'Add a browser regression for the editor button and navigation tab.';
 const after = 'Run the browser regression post-delivery.';
 
-function evaluate(t, { requested = regression, replay = {}, recorded = command, stale = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'decision-proof-'));
+function evaluate(t, { requested = regression, replay = {}, stale = false } = {}) {
+  const root = mkdtempSync(join(process.cwd(), '.issues/decision-proof-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   function retain(name, content) {
     const path = join(root, name);
@@ -26,7 +25,7 @@ function evaluate(t, { requested = regression, replay = {}, recorded = command, 
   }
   const workProof = {
     requested,
-    attempts: [{ head, tree, file: retain('work.json', '{}'), focusedTests: [recorded] }],
+    attempts: [{ head, tree, file: retain('work.json', '{}'), focusedTests: [command] }],
   };
   const contribution = { id, ...bossContributionProof({ workProof }) };
   if (stale) contribution.requirements.push({ source: 'requested-browser', check: regression });
