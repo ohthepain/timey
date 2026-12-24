@@ -147,7 +147,11 @@ async function prepare(cwd, signal, result) {
     return;
   }
   result.stage = 'pnpm install --frozen-lockfile';
-  const store = execFileSync('pnpm', ['store', 'path'], { encoding: 'utf8' }).trim();
+  const store = execFileSync('pnpm', ['store', 'path'], {
+    encoding: 'utf8',
+    env: { ...process.env, TMPDIR: cwd },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
   await runtimeCommand(cwd, signal, 'pnpm', [
     'install',
     '--frozen-lockfile',

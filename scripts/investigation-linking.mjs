@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
 import { runnerImport } from 'vite';
@@ -110,6 +110,8 @@ async function scenario(localVerified, googleVerified) {
 
 await db.connect();
 try {
+  const { rows } = await db.query('SHOW data_directory');
+  assert.equal(await realpath(rows[0].data_directory), await realpath(join(out, 'pgdata')));
   const results = [];
   for (const local of [false, true]) {
     for (const verified of [false, true]) results.push(await scenario(local, verified));
