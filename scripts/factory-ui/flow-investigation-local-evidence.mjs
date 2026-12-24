@@ -1,9 +1,10 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { redactValue } from './activity.mjs';
 import { digest, requireThat } from './common.mjs';
 import { readProjectS3Activity } from './diagnostic-activity.mjs';
+import { authRuntimeEvidence } from './investigation-runtime.mjs';
 import { investigationText } from './flow-investigation-evidence.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { linkedReportIds } from './report-discussion.mjs';
@@ -132,6 +133,7 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
   const root = realpathSync(service.root);
   const ids = linkedReportIds(investigationText(ctx));
   const reads = new Map();
+  let runtime;
   const registry = {
     factory_investigation_report: tool(
       'Read an integrity-checked investigation report explicitly linked from this issue. A retained-output result is the verified original report from Generate report. Use nextOffset to read subsequent pages.',
@@ -144,6 +146,13 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       () => readS3(readStoreConfig(root).projectId)
     ),
   };
+  if (ctx.snapshot && existsSync(join(ctx.snapshot.checkout, 'scripts/auth-fixture.py'))) {
+    registry.factory_auth_runtime = tool(
+      'Run the frozen auth fixture, Chrome browser checks, simulated Google linking and session probes on this inspected commit. Request this automatically for auth runtime evidence. Continue with prior findings and these sanitized results. Identify unverified claims and distinguish simulated responses from live Google.',
+      z.object({}).strict(),
+      () => (runtime ??= authRuntimeEvidence(ctx))
+    );
+  }
   return {
     definitions: Object.entries(registry).map(([name, { description, schema }]) => ({
       type: 'function',
