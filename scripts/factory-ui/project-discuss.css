@@ -368,7 +368,7 @@
   background: var(--discuss-chat-background);
 }
 .discuss-draft-wrap {
-  position: relative;
+  display: grid;
 }
 [id$='discuss-draft'] {
   display: block;
@@ -387,11 +387,11 @@
   padding: 5px;
 }
 .discuss-suggestion {
-  position: absolute;
-  top: 5px;
-  left: 5px;
-  right: 5px;
-  color: light-dark(#969696, #777);
+  position: relative;
+  padding: 5px;
+  color: light-dark(#707070, #aaa);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   pointer-events: none;
   font-size: 14px;
   line-height: 1.6;
@@ -1046,4 +1046,12 @@
 button[data-prompt-sending]:disabled {
   background: light-dark(#d7d8d8, #3a3c3c);
   opacity: 1;
+}
+
+.discuss-draft-wrap > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.discuss-draft-wrap textarea {
+  align-self: stretch;
 }

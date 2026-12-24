@@ -33,7 +33,6 @@ export function markdownInstructions(draft) {
     draft.writable
       ? 'When the user asks for an edit, put the replacement text for the selected range (or the entire draft if start equals end) in a fenced timey-markdown-edit block containing a JSON string on one line. The editor will apply it to the draft. Put this block before the timey-suggestion block. For feedback, explanation or other discussion, respond in chat without an edit block.'
       : 'The document is read-only. Respond in chat.',
-    'After the reply and any edit block, write one useful next user prompt in a fenced timey-suggestion block, based on the draft and the current conversation. Put that block before timey-recommendations.',
     'Markdown draft and selection (JavaScript string offsets):\n' + JSON.stringify(draft),
   ].join('\n\n');
 }

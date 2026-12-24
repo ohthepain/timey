@@ -704,6 +704,30 @@ test('read-only request and understanding need no legacy lifecycle configuration
   assert.equal(f.calls.filter((call) => call.method === 'turn').length, 2);
 });
 
+test('inline suggestion is kept separate from the investigation evidence and terminal manifest', async (t) => {
+  const suggestion = 'Which input bypasses validation?';
+  const manifest = '\n```flow-result\n{"values":{}}\n```';
+  const f = fixture(t, {
+    respond: () => 'Observed findings.\n```timey-suggestion\n' + suggestion + '\n```' + manifest,
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.request_type = 'investigation';
+  const result = await f.run('investigate', {
+    attempt: { investigation: { mode: 'discussion' } },
+    definition: {
+      usable: true,
+      prompt: 'Investigate only.',
+      artifacts: [{ key: 'response', kind: 'file', label: 'Block response' }],
+    },
+  });
+  const start = f.calls.find(({ method }) => method === 'start');
+  assert.equal(start.sandbox, 'read-only');
+  assert.match(start.instructions, /timey-suggestion/);
+  assert.equal(result.result.suggestion, suggestion);
+  assert.equal(result.output, 'Observed findings.' + manifest);
+  assert.equal(readFileSync(result.artifacts.files.response.path, 'utf8'), result.output);
+});
+
 test('investigations inspect committed snapshots, retain proof, and remove temporary files without Git worktrees', async (t) => {
   const f = fixture(t);
   f.flow.routeType = 'investigation';

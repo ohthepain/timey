@@ -69,6 +69,47 @@
     return id || (fixed ? null : conversationFromUrl());
   }
 
+  window.createInlinePrompt = (draft, latest, menuOpen = () => false) => {
+    const node = draft.parentElement.querySelector('.discuss-suggestion');
+    function suggestion() {
+      if ([draft.value, draft.disabled].some(Boolean)) return '';
+      const message = latest();
+      if (message?.role === 'assistant') return message.suggestion;
+      return '';
+    }
+    function render() {
+      const prompt = suggestion();
+      node.hidden = !prompt;
+      if (node.textContent !== prompt) node.textContent = prompt;
+    }
+    function visiblePrompt() {
+      if (node.hidden || !node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return '';
+      return node.textContent === suggestion() ? node.textContent : '';
+    }
+    function accept(event) {
+      const prompt = visiblePrompt();
+      if (!prompt) return;
+      event.preventDefault();
+      draft.value = prompt;
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function send(event) {
+      if (!text().trim()) return;
+      event.preventDefault();
+      if (!event.repeat) draft.form.requestSubmit();
+    }
+    function text() {
+      return draft.value || visiblePrompt();
+    }
+    draft.addEventListener('input', render);
+    draft.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || menuOpen()) return;
+      if (event.key === 'Tab') accept(event);
+      if (event.key === 'Enter') send(event);
+    });
+    return { render, text };
+  };
+
   window.createProjectDiscussUI = (options) => {
     const { request, post, rootId, idPrefix, fixedConversation, draftKey, exactConversation, workspaceChat, dock } = {
       rootId: 'project-discuss',
@@ -240,7 +281,7 @@
       draftDirty = true;
       draftRevision++;
       remember();
-      renderSuggestion();
+      inlinePrompt.render();
       clearTimeout(timer);
       timer = setTimeout(() => void saveDraft(), 450);
     }
@@ -412,6 +453,7 @@
       const responseAction = ['send', 'retry', 'steer', 'resume', 'answer'].includes(name);
       if (responseAction) pendingResponses++;
       pending = true;
+      loading = null;
       updateControls();
       error('');
       actionSave = (async () => {
@@ -564,7 +606,6 @@
       if (data) renderSettings();
       renderHistory(current, scope);
       renderAttachments();
-      renderSuggestion();
       renderRecommendations();
       updateControls();
     }
@@ -709,12 +750,20 @@
         void saveDraft();
       });
     }
-    function renderSuggestion() {
-      const suggestion = session()?.messages?.at(-1)?.suggestion || '';
-      const node = byId('discuss-suggestion');
-      node.textContent = !draft.value && !editId ? suggestion : '';
-      node.hidden = Boolean(draft.value || editId || !suggestion);
+    function latestReply() {
+      const current = session();
+      if (!current) return;
+      const { id, status, queue = [] } = current;
+      if (![visible, canAct(), responseUnblocked(), id === selectedId, status === 'idle', !queue.length].every(Boolean))
+        return;
+      return current.messages.at(-1);
     }
+    function suggestedReply() {
+      if ([editId, attachments.length, composerBusy()].some(Boolean)) return;
+      const reply = latestReply();
+      if (reply?.status === 'completed') return reply;
+    }
+    const inlinePrompt = window.createInlinePrompt(draft, suggestedReply, () => skillComposer.isOpen());
     function syncResponseLine(selector, show, markup) {
       const line = log.querySelector(':scope > ' + selector);
       if (!show) line?.remove();
@@ -746,6 +795,7 @@
       const busy = composerBusy();
       updateRecommendationButtons(busy);
       draft.disabled = editingDisabled;
+      inlinePrompt.render();
       byId('discuss-files').disabled = editingDisabled;
       for (const id of ['discuss-model', 'discuss-effort', 'discuss-clarification']) byId(id).disabled = creating;
       byId('discuss-new').disabled = busy;
@@ -875,10 +925,13 @@
     }
     function submit(event) {
       event?.preventDefault();
-      if (!draft.value.trim() && !attachments.length) return;
+      const text = inlinePrompt.text();
+      if (![text.trim(), attachments.length].some(Boolean)) return;
       const conversationId = selectedId;
       const submitted = {
-        text: draft.value,
+        text,
+        draft: draft.value,
+        suggestionId: [draft.value, !text].some(Boolean) ? null : latestReply().id,
         attachments: [...attachments],
         editId,
         revision: draftRevision,
@@ -890,31 +943,41 @@
       clearTimeout(timer);
       await Promise.allSettled([draftSave, settingsSave]);
       if (!(await ensureConversation(conversationId, submitted))) return;
+
       const sentId = selectedId;
       const result = await sendDraft(submitted);
       if (result && sentId === selectedId) finishSubmission(submitted);
     }
     async function ensureConversation(conversationId, submitted) {
       if (selectedId !== conversationId) return false;
+      if (submitted.suggestionId) return validReply(submitted.suggestionId);
       if (selectedId) return true;
+      return createForDraft(submitted);
+    }
+    function validReply(id) {
+      return latestReply()?.id === id;
+    }
+    async function createForDraft(submitted) {
       if (!(await create())) return false;
       draft.value = submitted.text;
       attachments = submitted.attachments;
       skillComposer.restore(submitted.settings.skills);
       return true;
     }
-    function sendDraft({ text, attachments, editId, settings }) {
+    function sendDraft({ text, attachments, editId, settings, suggestionId }) {
       const clientId = editId || crypto.randomUUID();
       rememberNoteCommand(text, settings.skills, clientId);
       const fields = { text, settings, attachments };
-      return editId ? action('edit-queued', { ...fields, messageId: editId }) : action('send', { ...fields, clientId });
+      return editId
+        ? action('edit-queued', { ...fields, messageId: editId })
+        : action('send', { ...fields, clientId, suggestionId });
     }
     function rememberNoteCommand(text, skills, clientId) {
       if (text.trim() === '/dnextnote' || skills.includes('dnextnote'))
         view.write('discuss-note-navigation:' + selectedId, clientId);
     }
     function finishSubmission(submitted) {
-      if (draftRevision === submitted.revision && draft.value === submitted.text) {
+      if (draftRevision === submitted.revision && draft.value === submitted.draft) {
         draft.value = '';
         skillComposer.reset();
         attachments = [];
@@ -922,7 +985,6 @@
       }
       remember();
       renderAttachments();
-      renderSuggestion();
       renderRecommendations();
       updateControls();
       void saveDraft();
@@ -930,17 +992,6 @@
     form.addEventListener('submit', (event) => void submit(event));
     draft.addEventListener('input', changedDraft);
     draft.addEventListener('blur', () => void saveDraft());
-    draft.addEventListener('keydown', (event) => {
-      if (event.defaultPrevented || event.isComposing || skillComposer.isOpen()) return;
-      if (event.key === 'Tab' && !event.shiftKey && !draft.value && byId('discuss-suggestion').textContent) {
-        event.preventDefault();
-        draft.value = byId('discuss-suggestion').textContent;
-        changedDraft();
-      } else if (event.key === 'Enter' && !event.shiftKey && draft.value.trim()) {
-        event.preventDefault();
-        void submit();
-      }
-    });
     byId('discuss-new').addEventListener('click', () => void create());
     byId('discuss-conversation-tabs').addEventListener('click', async (event) => {
       const close = event.target.closest('[data-discuss-close]');
@@ -1152,6 +1203,7 @@
         if (id !== selectedId) {
           selectConversation(id);
           available = false;
+          updateControls();
         }
       }
       await refresh(true);
@@ -1232,7 +1284,7 @@
         if (session()) {
           restoreConversationDraft(session());
           renderAttachments();
-          renderSuggestion();
+          inlinePrompt.render();
         }
       },
       hide() {

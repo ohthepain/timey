@@ -317,6 +317,20 @@
 .chat-input:focus-within {
   border-color: #86bcf5;
 }
+.chat-draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat-draft > * {
+  grid-area: 1 / 1;
+}
+.chat-draft span {
+  pointer-events: none;
+  padding: 8px 10px;
+  color: #a5bace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .chat-input textarea {
   display: block;
   background: transparent;

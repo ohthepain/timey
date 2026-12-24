@@ -587,19 +587,19 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     }
     async function openAutomate(session) {
       await refresh();
-      state.automate = session || {
-        requestId: crypto.randomUUID(),
-        status: 'draft',
-        durationValue: 4,
-        durationUnit: 'weeks',
-        destination: 'project',
-        messages: [],
-      };
+      state.automate = automateSessions().find((entry) => entry.id === session?.id) ||
+        session || {
+          requestId: crypto.randomUUID(),
+          status: 'draft',
+          durationValue: 4,
+          durationUnit: 'weeks',
+          destination: 'project',
+          messages: [],
+        };
       const current = state.automate;
       $('home-automate-duration').value = current.durationValue;
       $('home-automate-unit').value = current.durationUnit;
       $('home-automate-destination').value = current.destination;
-      $('home-automate-message').value = '';
       $('home-automate-activate').checked = false;
       $('home-automate-error').textContent = '';
       renderAutomate(true);
@@ -608,12 +608,17 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       log.scrollTop = log.scrollHeight;
     }
 
+    const renderReply = window.createChatReply($('home-automate-message'), (id, message, suggestionId) =>
+      send('automate', 'automate-message', { id, message, suggestionId })
+    );
     function automateReplyControls(session) {
       const hasSession = Boolean(session.id);
       $('home-automate-start').hidden = hasSession;
       $('home-automate-reply').hidden = !hasSession || session.status === 'applied';
-      automateContext.submit.disabled = busy(session) || state.pending;
+      automateContext.submit.disabled = [busy(session), state.pending].some(Boolean);
       automateContext.button.disabled = automateContext.submit.disabled;
+      const enabled = ![$('home-automate-reply').hidden, automateContext.submit.disabled].some(Boolean);
+      renderReply(session.id, enabled ? session.messages.at(-1) : null);
       for (const id of ['home-automate-duration', 'home-automate-unit']) $(id).disabled = hasSession;
     }
     function coverageText(history) {
@@ -745,6 +750,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       try {
         const result = await post('project-home-action', submission.value);
         state.submissions.delete(submission.key);
+        if (input.id !== state[kind].id) return true;
         state[kind] = result.session;
         renderSelected(kind);
         changed();
@@ -851,13 +857,6 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
         durationUnit: $('home-automate-unit').value,
         destination: $('home-automate-destination').value,
       });
-    });
-    $('home-automate-reply').addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (
-        await send('automate', 'automate-message', { id: state.automate.id, message: $('home-automate-message').value })
-      )
-        $('home-automate-message').value = '';
     });
     for (const id of ['home-automate-name', 'home-automate-content', 'home-automate-destination'])
       $(id).addEventListener('input', () => {
