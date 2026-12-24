@@ -206,6 +206,7 @@ import {
   editFlow,
   insertSuggestedTargetUpdate,
   isWorkBlock,
+  requiresIssueDependencies,
   folderName,
   inferType,
   linkFlowDefinition,
@@ -275,7 +276,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
-import { bossBatchPrerequisites, issueDependencyWait } from './flow-issue-dependencies.mjs';
+import { bossBatchPrerequisites, issueDependencyWait, scheduleDeliveryRestart } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -2663,6 +2664,9 @@ class IssueFlows {
       });
       await this.store.save(flow, flow.revision);
       await this.githubClaims.release(issue);
+      await scheduleDeliveryRestart(this, issue).catch((error) =>
+        console.warn('Could not check restart dependencies for ' + id + '. ' + redactValue(error.message))
+      );
       return;
     }
     if (cleanupAttempt && !retry) return;
@@ -5000,7 +5004,7 @@ class IssueFlows {
     if (input.closureId) attempt.closureId = input.closureId;
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
-    if (isWorkBlock(block) && !stacked) await this.requireWorkDependencies(issue, flow);
+    if (requiresIssueDependencies(block) && !stacked) await this.requireWorkDependencies(issue, flow);
     this.requirePlayback(issue.id, input[routePlayback]);
     block.suggested = false;
     const controller = new AbortController();
