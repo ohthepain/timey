@@ -2721,8 +2721,8 @@ Older fixtures without these probes can verify the browser flow alone.
 ### Historical Fallow investigations
 
 Call `factory_fallow_runtime` with `candidate` and `base` commit IDs from
-the saved investigation text. To use a verified linked report as the source,
-include its `reportId`. Supply `candidateTree`, `baseTree` and `fileCount` when
+the saved investigation text or the current attempt’s verified `source-issue.json`.
+To use only a verified linked report, include its `reportId`. Supply `candidateTree`, `baseTree` and `fileCount` when
 recorded. Both commits must resolve uniquely in the running Factory history
 and the base must be an ancestor of the candidate. Missing evidence leaves
 the comparison unverified. The worker stays read-only.

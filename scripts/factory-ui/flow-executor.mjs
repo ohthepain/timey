@@ -1250,10 +1250,13 @@ function modelToolRegistry(outputExecution, ctx) {
   return outputExecution?.tools ?? ctx.tools;
 }
 
-function modelInvestigationReads(service, ctx, owned, options) {
+function modelInvestigationReads(service, ctx, owned, options, source) {
   if (!owned.readOnlyInquiry) return {};
   const actions = createInvestigationActions(service, ctx, options.investigationActions);
-  const local = investigationLocalEvidence(service, ctx, options.investigationEvidence);
+  const local = investigationLocalEvidence(service, ctx, {
+    ...options.investigationEvidence,
+    source: source?.evidence,
+  });
   return { actions, local, tools: investigationReadTools(local, actions?.tools) };
 }
 
@@ -1412,7 +1415,9 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
-  const inquiry = modelInvestigationReads(service, ctx, owned, options);
+  const folder = modelEvidenceDirectory(service, ctx, options);
+  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
+  const inquiry = modelInvestigationReads(service, ctx, owned, options, source);
   const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
   const sandbox =
     readOnlyBlocks.has(ctx.block.kind) && (!workspace.temporary || owned.readOnlyInquiry)
@@ -1437,8 +1442,6 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     'The original Merge repair conversation is no longer attached. Reconcile it before retrying.'
   );
   service.issueChats?.release(ctx.issue.id);
-  const folder = modelEvidenceDirectory(service, ctx, options);
-  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
   if (source) ctx = { ...ctx, sourceEvidence: source.promptValue };
   const related = owned.readOnlyInquiry && (await retainInvestigationMergeEvidence(service, ctx, folder));
   if (related) ctx = { ...ctx, relatedMergeEvidence: related.promptValue };

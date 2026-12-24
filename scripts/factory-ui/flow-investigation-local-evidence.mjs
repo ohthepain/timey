@@ -130,7 +130,7 @@ function reportExcerpt({ content, ...source }, offset) {
   };
 }
 
-export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS3Activity } = {}) {
+export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS3Activity, source } = {}) {
   const root = realpathSync(service.root);
   const ids = linkedReportIds(investigationText(ctx));
   const reads = new Map();
@@ -149,10 +149,12 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
   };
   if (ctx.snapshot) {
     registry.factory_fallow_runtime = tool(
-      'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
+      'Replay a historical strict Fallow audit from the saved issue, its verified source issue attachment or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
       fallowInput,
       (input) => {
-        const evidence = input.reportId ? readLinkedReport(root, input.reportId, ids).content : investigationText(ctx);
+        const evidence = input.reportId
+          ? readLinkedReport(root, input.reportId, ids).content
+          : [investigationText(ctx), reportBytes(root, ctx.attempt.id, source)?.content].join('\n');
         return replayFallow(ctx, input, evidence ?? '');
       }
     );
