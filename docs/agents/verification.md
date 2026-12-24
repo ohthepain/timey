@@ -1354,7 +1354,10 @@ candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
 A conflict repair stays visible when no focused replay was required. A browser
 replay provided as input to an automated receipt fixture is covered by the
-fixture command. A browser replay explicitly requested on the delivered
+fixture command. A focused Node browser regression uses the recorded command
+and its passing replay log on the delivered tree. Suites that produce browser
+archives also require their verified results and archive. A separate replay
+explicitly requested on the delivered
 candidate stays outstanding until matching evidence is retained.
 The receipt, Close, and Retro show the commit and tree each result actually
 tested. Close identifies the contribution merge, batch candidate, delivered
