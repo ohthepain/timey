@@ -1135,6 +1135,35 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.equal(reads, 2);
 });
 
+test('Investigate admits a candidate from a source report supplied by reference', async (t) => {
+  const candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const f = fixture(t, {
+    async respond(prompt) {
+      const { sourceIssue } = JSON.parse(prompt);
+      assert.ok(sourceIssue.evidence.sha256);
+      assert.equal(sourceIssue.report, undefined);
+      const result = await f.connection.blockTools.invoke('factory_fallow_runtime', {
+        candidate,
+        base: '00000000',
+      });
+      assert.equal(result.candidate?.commit, candidate);
+      assert.match(result.stage, /mismatched base/);
+      return 'Verified the recorded candidate.';
+    },
+  });
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+  writeFileSync(join(f.root, '.git/objects/info/alternates'), objects);
+  f.flow.routeType = 'investigation';
+  f.issue.source_issue = 'comparison';
+  mkdirSync(join(f.root, '.issues/closed'));
+  writeFileSync(
+    join(f.root, '.issues/closed/comparison.md'),
+    '---\nid: comparison\ntitle: Comparison\nstate: closed\n---\n' + 'History.\n'.repeat(8000) + candidate
+  );
+  const result = await f.run('investigate');
+  assert.match(result.output, /Verified the recorded candidate/);
+});
+
 void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
   const reportId = 'a'.repeat(64);
   const content = '<article><h1>Checkpoint traffic</h1><p>Measure before changing publication.</p></article>';

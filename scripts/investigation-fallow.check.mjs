@@ -60,7 +60,7 @@ function fixture(t, source) {
     const path = join(dir, 'source-issue.json');
     const text = JSON.stringify(source);
     writeFileSync(path, text);
-    ctx.sourceIssueEvidence = { path, sha256: digest(text) };
+    ctx.sourceIssueEvidence = { path, sha256: digest(text), size: Buffer.byteLength(text) };
   }
   const tools = investigationLocalEvidence({ root }, ctx);
   return { dir, controller, tools, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
@@ -82,7 +82,7 @@ test('historical replay admits only revisions in the verified source report', as
   }
   const history = await invoke({ candidate: source.attempts[0].output, base: input.base, fileCount: 1 });
   assert.match(history.stage, /mismatched candidate/);
-  writeFileSync(join(dir, 'source-issue.json'), JSON.stringify(source, null, 2));
+  writeFileSync(join(dir, 'source-issue.json'), JSON.stringify(source).replace('Compare', 'Against'));
   assert.match((await invoke(request)).stage, /mismatched candidate/);
 });
 
