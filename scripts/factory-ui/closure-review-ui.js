@@ -10,6 +10,16 @@
     return '<ul>' + behaviors.map((behavior) => `<li>${escape(behavior)}</li>`).join('') + '</ul>';
   }
 
+  function evidenceMarkup({ behaviors, guide = { observations: behaviors }, details, reviewKind }, escape) {
+    const evidence = guide.observations;
+    const summary = reviewKind === 'summary' && details ? '<p>' + escape(details) + '</p>' : '';
+    const more =
+      evidence.length > 2
+        ? `<details><summary>More evidence (${evidence.length - 2})</summary>${reportMarkup(evidence.slice(2), escape)}</details>`
+        : '';
+    return summary + reportMarkup(evidence.slice(0, 2), escape) + more;
+  }
+
   function reopenMarkup(canReopen) {
     if (!canReopen) return '';
     return `<details data-closure-disclosure>
@@ -26,25 +36,55 @@
     return `<a href="/?issue=${encodeURIComponent(issueId)}" data-closure-original>Open original issue</a>`;
   }
 
+  function missingMessage(investigation) {
+    return investigation
+      ? 'The investigation report is unavailable.'
+      : 'Required tutorial missing. Repair the recording to review this change.';
+  }
+
+  function reviewAction({ reviewKind, reportUrl, tutorials, investigation }, escape) {
+    if (reviewKind === 'report') return `<a href="${escape(reportUrl)}">Open investigation report</a>`;
+    if (reviewKind === 'missing') return '<span>' + missingMessage(investigation) + '</span>';
+    if (reviewKind !== 'tutorial') return '';
+    return tutorialButton(tutorials);
+  }
+
+  function tutorialButton(tutorials) {
+    return `<button type="button" class="small-button" data-review-guide>${tutorials?.length ? 'Review' : 'Show me'}</button>`;
+  }
+
+  function reviewStatus(reviewedAt) {
+    return `<span data-closure-status data-reviewed="${Boolean(reviewedAt)}" tabindex="-1">${reviewedAt ? 'Reviewed' : 'Unreviewed'}</span>`;
+  }
+
+  function numberedTitle(number, title) {
+    return number ? '#' + number + ' ' + title : title;
+  }
+
   function entryMarkup(entry, escape) {
-    const { id, issueId, title, closedAt, reviewedAt, behaviors, canReopen } = entry;
+    const { id, issueId, issueNumber, title, closedAt, reviewedAt, canReopen } = entry;
+    const heading = numberedTitle(issueNumber, title);
+    if (entry.group)
+      return `<article data-closure-entry="${escape(id)}" data-view-key="${escape(id)}" data-issue-id="${escape(issueId)}">
+      <header data-closure-heading><h3>${escape(heading)}</h3>${originalMarkup(entry)}</header>
+    </article>`;
     return `<article data-closure-entry="${escape(id)}"
       ${entry.masterReviewId ? `data-closure-parent="${escape(entry.masterReviewId)}"` : ''}
       data-view-key="${escape(id)}" data-issue-id="${escape(issueId)}">
       <header data-closure-heading>
         <div>
-          <h3>${escape(title)}</h3>
+          <h3>${escape(heading)}</h3>
           <p class="muted">Closed <time datetime="${escape(closedAt)}">${timeFormat.format(new Date(closedAt))}</time></p>
         </div>
-        <span data-closure-status data-reviewed="${Boolean(reviewedAt)}" tabindex="-1">${reviewedAt ? 'Reviewed' : 'Unreviewed'}</span>
+        ${reviewStatus(reviewedAt)}
       </header>
       <section data-closure-report aria-label="Verified behavior">
         <h4>Verified behavior</h4>
-        ${reportMarkup(behaviors, escape)}
+        ${evidenceMarkup(entry, escape)}
       </section>
       ${window.tutorialMarkup(entry, escape)}
       <div data-closure-actions>
-        <button type="button" class="small-button" data-review-guide>Review</button>
+        ${reviewAction(entry, escape)}
         ${originalMarkup(entry)}
         ${reviewedAt ? '' : '<button type="button" class="small-button" data-closure-review>Mark reviewed</button>'}
       </div>
@@ -53,8 +93,10 @@
   }
 
   function dayMarkup(date, entries, partial, escape) {
+    const outstanding = entries.filter((entry) => !entry.group && !entry.reviewedAt).length;
     return `<section data-view-key="${escape(date)}" data-closure-day="${escape(date)}">
       <h2><time datetime="${escape(date)}">${dateFormat.format(new Date(date))}</time>${partial ? ' · Today so far (partial)' : ''}</h2>
+      <span data-closure-count>${outstanding} outstanding</span>
       ${entries.map((entry) => entryMarkup(entry, escape)).join('') || '<p class="muted">No closures for this day.</p>'}
     </section>`;
   }
@@ -153,9 +195,7 @@
       const entry = entries.get(button.closest('[data-closure-entry]').dataset.closureEntry);
       button.disabled = true;
       try {
-        const screens = entry.guide?.surfaces.length
-          ? await request('/api/closure-review?screens=' + encodeURIComponent(entry.id))
-          : [];
+        const screens = await request('/api/closure-review?screens=' + encodeURIComponent(entry.id));
         if (button.isConnected)
           window.openReviewGuide({
             button,

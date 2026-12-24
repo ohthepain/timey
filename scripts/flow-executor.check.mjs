@@ -3843,6 +3843,22 @@ test('Merge repairs a target conflict before requesting GitHub readiness', async
 
 test('Merge runs focused compatibility checks on the combined candidate before pushing it', async (t) => {
   const runs = [];
+  const replay = ['node', 'scripts/flow-browser.mjs', '--issue-header'];
+  const tutorial = {
+    surface: 'Factory',
+    steps: [
+      {
+        before: '/9j/AA==',
+        after: '/9j/BB==',
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        instruction: 'Open the issue with a long title.',
+        expected: 'The header wraps and the block controls remain visible.',
+      },
+    ],
+  };
   let repaired = false;
   const f = mergeFixture(t, {
     browser(input) {
@@ -3863,7 +3879,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
         head,
         tree,
         scenarios: [{ name: 'Compatibility fixture', passed, error: passed ? undefined : 'Header wraps incorrectly.' }],
-        files: { 'fixture.png': 'Rendered fixture' },
+        files: { 'fixture.png': 'Rendered fixture', 'tutorial-header.json': JSON.stringify(tutorial) },
       });
     },
   });
@@ -3878,7 +3894,18 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   change(checkout, 'scripts/factory-ui/http.mjs', 'Retire a workspace route.\n');
   change(checkout, 'scripts/factory-server-control.check.mjs', '// Outage check fixture.\n');
   change(checkout, 'scripts/factory-ui/project-discuss.mjs', 'Update temporary Discuss.\n');
+  change(
+    checkout,
+    'scripts/browser-scenario-policy.mjs',
+    "const flowBrowserScenarioNames = { '--issue-header': 'Compatibility fixture' };"
+  );
   const workHead = f.git('-C', checkout, 'rev-parse', 'HEAD');
+  const tree = f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}');
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [{ status: 'completed', result: { head: workHead, tree, focusedTests: [replay] } }],
+  });
   change(f.root, 'scripts/factory-ui/flow.html', 'A narrower issue header.\n');
   const target = f.git('rev-parse', 'dev');
   const turn = f.connection.turn.bind(f.connection);
@@ -3903,6 +3930,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
       .filter(([script]) => script === 'scripts/flow-browser.mjs')
       .map((args) => args.slice(1)),
     Array.from({ length: 2 }, () => [
+      replay.slice(2),
       ['--ci-part=1a', '--master-issues'],
       ['--ci-part=1b', '--sidebar-labels'],
       ['--ci-part=1b', '--interface-state', '--sidebar-labels'],

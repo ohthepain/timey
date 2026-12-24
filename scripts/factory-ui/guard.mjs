@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readImageRevision } from './runtime.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { cleanEnvironment, digest, requireThat } from './common.mjs';
 
@@ -22,16 +23,21 @@ const policy = {
 export function projectHumanInputPolicy() {
   return structuredClone(policy);
 }
-export function inspectHumanInput(root, action, operation, head, transition = {}, adapterFacts = []) {
-  const helper = join(root, '.agents/skills/issues/scripts/human-input.mjs');
-  const manifest = JSON.parse(
-    readFileSync(join(root, '.agents/skills/issues/scripts/human-input-version.json'), 'utf8')
-  );
+function humanInputHelper(root) {
+  const scripts = readImageRevision()
+    ? join(import.meta.dirname, '../../node_modules/@timey/local-issues/scripts')
+    : join(root, '.agents/skills/issues/scripts');
+  const helper = join(scripts, 'human-input.mjs');
+  const manifest = JSON.parse(readFileSync(join(scripts, 'human-input-version.json'), 'utf8'));
   requireThat(manifest.protocol === 'local-issues-human-input/1', 'Install a compatible human-input helper first.');
   requireThat(
     manifest.bundle_sha256 === `sha256:${digest(readFileSync(helper))}`,
     'Human-input helper integrity check failed.'
   );
+  return { helper, manifest };
+}
+export function inspectHumanInput(root, action, operation, head, transition = {}, adapterFacts = []) {
+  const { helper, manifest } = humanInputHelper(root);
   const temp = mkdtempSync(join(tmpdir(), 'timey-ui-guard-'));
   try {
     const capabilities = JSON.parse(

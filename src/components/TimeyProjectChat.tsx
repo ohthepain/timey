@@ -51,7 +51,7 @@ async function reconcileSubmission(request: Request, key: string) {
   return next;
 }
 
-function useChatDraft(request: Request, conversation: string) {
+function useChatDraft(request: Request, conversation: string, expand: () => void = () => {}) {
   const key = 'timey.projectChat.draft.' + conversation;
   const [view, setView] = useState<ChatView | null>(null);
   const [text, setText] = useState(() => localStorage.getItem(key) || '');
@@ -104,6 +104,7 @@ function useChatDraft(request: Request, conversation: string) {
   async function send(value: string, screen: ScreenComposer, ids: string[], page: string) {
     const draft = resolvedView(view).draft;
     if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
+    expand();
     setOperation('send');
     generation.current++;
     try {
@@ -362,11 +363,13 @@ function Composer({
   request,
   conversation,
   expanded,
+  expand,
   collapsed = false,
   screen,
   shortcut,
   page,
 }: {
+  expand?: () => void;
   collapsed?: boolean;
   screen: ScreenComposer;
   shortcut: string;
@@ -386,7 +389,7 @@ function Composer({
     save,
     send,
     switchConversation,
-  } = useChatDraft(request, conversation);
+  } = useChatDraft(request, conversation, expand);
   const view = resolvedView(current);
   const selectionKey = 'timey.design.review.' + conversation;
   const [ids, setIds] = useState<string[]>(() => JSON.parse(localStorage.getItem(selectionKey) ?? '[]'));
@@ -454,48 +457,50 @@ function Composer({
         </p>
       </div>
       <SkillStatus view={current} />
-      <ChatSuggestions
-        skills={view.designSkills}
-        prototype={Boolean(ids.length)}
-        target={suggestionTarget(screen, ids)}
-        selected={screen.selected}
-        attachments={view.draft.attachments}
-        disabled={sendDisabled}
-        text={text}
-        submit={submit}
-      />
-      <div className="chat-input">
-        <textarea
-          aria-label="Project Chat message"
-          placeholder="Describe a change…"
-          disabled={busy}
-          value={text}
-          onChange={(event) => save(event.target.value)}
+      <div className="chat-entry">
+        <ChatSuggestions
+          skills={view.designSkills}
+          prototype={Boolean(ids.length)}
+          target={suggestionTarget(screen, ids)}
+          selected={screen.selected}
+          attachments={view.draft.attachments}
+          disabled={sendDisabled}
+          text={text}
+          submit={submit}
         />
-        <div className="chat-tools">
-          {screen.aware && (
+        <div className="chat-input">
+          <textarea
+            aria-label="Project Chat message"
+            placeholder="Describe a change…"
+            disabled={busy}
+            value={text}
+            onChange={(event) => save(event.target.value)}
+          />
+          <div className="chat-tools">
+            {screen.aware && (
+              <button
+                aria-label="Select components"
+                title="Select components (Alt+S)"
+                disabled={busy}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={screen.open}
+              >
+                ⌖ Select
+              </button>
+            )}
+            <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
+            <Microphone mic={mic} />
+            {indicator}
             <button
-              aria-label="Select components"
-              title="Select components (Alt+S)"
-              disabled={busy}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={screen.open}
+              aria-label="Send"
+              title="Send"
+              className="chat-send"
+              disabled={sendDisabled}
+              onClick={() => void submit(text)}
             >
-              ⌖ Select
+              <Icon name="send" />
             </button>
-          )}
-          <FileInput attach={(file) => save(text, [...view.draft.attachments, file])} />
-          <Microphone mic={mic} />
-          {indicator}
-          <button
-            aria-label="Send"
-            title="Send"
-            className="chat-send"
-            disabled={sendDisabled}
-            onClick={() => void submit(text)}
-          >
-            <Icon name="send" />
-          </button>
+          </div>
         </div>
       </div>
     </section>
@@ -709,7 +714,7 @@ export function ConnectedChat({
         }}
         popOut={popOut}
       >
-        {(expanded, collapsed) => (
+        {(expanded, collapsed, expand) => (
           <Composer
             page={page}
             screen={screen}
@@ -718,6 +723,7 @@ export function ConnectedChat({
             request={request}
             conversation={conversation}
             collapsed={collapsed}
+            expand={expand}
             expanded={expanded}
           />
         )}

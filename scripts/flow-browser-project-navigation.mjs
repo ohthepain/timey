@@ -220,6 +220,10 @@ async function checkServerControls(page, header, project) {
     await play.filter({ hasText: 'Paused' }).click();
     await header.getByText('No actions running. New work is paused.', { exact: true }).waitFor({ state: 'hidden' });
     await header.getByRole('button', { name: 'Restart server', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Restart server' })
+      .getByRole('button', { name: 'Restart', exact: true })
+      .click();
     const draining = header.getByText('Restart is waiting for current actions to finish.', { exact: true });
     const startIssue = page.locator('#issue-playback[data-playback-mode="start"]');
     await draining.waitFor();

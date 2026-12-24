@@ -111,13 +111,10 @@ async function firstReview(page) {
 
 async function reopenAndConfirmComment(page) {
   const entry = entries(page, repeat);
-  await entry.locator('[data-review-guide]').click();
-  const dialog = page.locator('dialog.design-tutorial');
-  await dialog.getByText('Inspect saved result').click();
-  await dialog.getByText(reviewFixtureEvidence.passed).waitFor();
-  await dialog.getByText('Reopen with feedback').click();
-  await dialog.getByLabel('Feedback').fill(comment);
-  await dialog.getByRole('button', { name: 'Reopen issue' }).click();
+  assert.equal(await entry.locator('[data-review-guide]').count(), 0);
+  await entry.getByText('Reopen', { exact: true }).click();
+  await entry.getByLabel('Comment').fill(comment);
+  await entry.getByRole('button', { name: 'Reopen issue' }).click();
   await closurePanel(page).getByText('Issue reopened.', { exact: true }).waitFor();
   await entry.getByText('Reopen', { exact: true }).waitFor({ state: 'detached' });
   const response = await page.request.get('/api/issue-report?issue=' + repeat.id);
@@ -196,7 +193,7 @@ async function checkGroupedReview(page, root, date, screenshot) {
   assert.ok((await nested.boundingBox()).x > (await rows.nth(1).boundingBox()).x);
   await nested.getByRole('button', { name: 'Mark reviewed' }).click();
   await nested.getByText('Reviewed', { exact: true }).waitFor();
-  assert.equal(await status(rows.nth(1)).innerText(), 'Unreviewed');
+  assert.equal(await status(rows.nth(1)).count(), 0);
   await screenshot('closure-review-group');
   return [master, child, later];
 }

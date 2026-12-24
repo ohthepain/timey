@@ -417,7 +417,6 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
     const { flow } = await service.flows.view(from);
     await page.goto('/?folder=' + encodeURIComponent(flow.folder));
   };
-  await checkStartedAttachment(page, service.flows, to, sidebar);
   await prepareClarifiedProposal(service, sidebar);
   await page.setViewportSize({ width: 760, height: 600 });
   await page.goto('/?issue=' + from);
@@ -428,7 +427,7 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
   await waitOwner(sidebar, to);
   const approved = service.flows.selected(sidebar);
   assert.equal(approved.state, 'backlog');
-  assert.equal(requestBlock(service.flows.read(approved)).attempts[0].status, 'completed');
+  assert.equal(requestBlock(service.flows.read(approved)).attempts.length, 0);
   await page.getByText('Attached issue to ' + to + '.', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1440, height: 960 });
   const childLink = page.locator('#issue-sub-issues [data-issue="' + child + '"]');
@@ -468,7 +467,7 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
         rejectedTransferKept: from,
         directTransferDestination: to,
         detachedFolder: moved.flow.folder,
-        explicitDiscardBeforeAttachment: sidebar,
+        automaticRequestRewind: sidebar,
       },
       null,
       2
@@ -482,28 +481,6 @@ async function prepareClarifiedProposal(service, id) {
   const flow = service.flows.read(service.flows.selected(id));
   requestBlock(flow).attempts.push({ id: 'clarification', status: 'completed', startedAt: new Date().toISOString() });
   await service.flows.store.save(flow, flow.revision);
-}
-
-async function checkStartedAttachment(page, flows, master, child) {
-  const flow = flows.read(flows.selected(child));
-  requestBlock(flow).attempts.push({ id: 'started-request', status: 'stopped', startedAt: new Date().toISOString() });
-  const saved = await flows.store.save(flow, flow.revision);
-  await page.goto('/?issue=' + master);
-  await page.locator('#issue-attach-choice').selectOption(child);
-  const attach = page.getByRole('button', { name: 'Attach sub-issue', exact: true });
-  for (const confirm of [false, true]) {
-    const dialog = page.waitForEvent('dialog');
-    await attach.click();
-    const warning = await dialog;
-    assert.match(warning.message(), /already started and cannot join the master/);
-    assert.match(warning.message(), /Uncommitted changes in those worktrees will be lost\./);
-    await (confirm ? warning.accept() : warning.dismiss());
-    if (!confirm) assert.equal(flows.read(flows.selected(child)).revision, saved.revision);
-  }
-  await page.getByText('Issue rewound. You can try adding it to the master again.', { exact: true }).waitFor();
-  assert.equal(flows.groups.masterId(child), null);
-  assert.equal(requestBlock(flows.read(flows.selected(child))).attempts.length, 0);
-  assert.equal(new URL(page.url()).searchParams.get('issue'), master);
 }
 
 async function dragIssue(source, destination) {

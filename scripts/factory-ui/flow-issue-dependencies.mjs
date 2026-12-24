@@ -136,14 +136,27 @@ class FlowIssueDependencies {
     const contribution = issueContribution(this.flows, issue);
     const { root, runtimeIdentity } = this.flows.service;
     if (!contributionDelivered(root, flow, contribution, targetRevision)) return this.pendingReason(issue);
-    return kind === 'restart' ? this.restartBlocker(runtimeIdentity, contribution, issue) : null;
+    return kind === 'restart'
+      ? this.restartBlocker(runtimeIdentity, contribution.deliveryRevision ?? contribution.revision, issue)
+      : null;
   }
 
-  restartBlocker(runtimeIdentity, contribution, issue) {
-    const revision = contribution.deliveryRevision ?? contribution.revision;
+  restartBlocker(runtimeIdentity, revision, issue) {
+    const restart = this.flows.service.autoRestart;
+    if (waitingForPublication(restart, revision)) {
+      return 'Waiting for Factory update verification and publication of ' + revision + '.';
+    }
     if (factoryVersionStatus(runtimeIdentity, revision).status === 'available') return null;
+    this.scheduleRestart(issue, revision);
     this.waitForRestart?.(revision);
     return `Restart Factory on a revision containing ${revision} from ${issue.title} (${issue.id}).`;
+  }
+
+  scheduleRestart(issue, revision) {
+    if (![this.schedule, issue.closed].every(Boolean)) return;
+    const { closing } = this.flows.read(issue);
+    if (closing && !closing.complete) return;
+    this.flows.service.autoRestart?.requireDelivery(revision);
   }
 
   async blocker(issue, flow, options) {
@@ -224,6 +237,7 @@ export async function issueDependencyWait(flows, issue, flow, { refresh = false,
   const internal = new Set(children.map(({ id }) => id));
   const graph = flowIssueDependencies(flows);
   graph.waitForRestart = waitForRestart;
+  graph.schedule = refresh;
   const scope = stackedMaster(issue) ? [issue] : [issue, ...children.map(({ id }) => flows.selected(id))];
   if (refresh) await graph.refreshPrerequisites(scope);
   const waits = [];
@@ -240,4 +254,33 @@ function combineWaits(waits) {
     for (const link of wait.dependencies) links.set(link.id, link);
   }
   return dependencySummary(reasons, [...links.values()]);
+}
+
+export async function scheduleDeliveryRestart(flows, issue) {
+  if (![flows.service.autoRestart?.requireDelivery, issue.closed].every(Boolean)) return;
+  const graph = flowIssueDependencies(flows);
+  graph.schedule = true;
+  for (const dependent of await restartDependents(flows, issue)) {
+    graph.typedBlocker(issue, 'restart', flows.read(dependent));
+  }
+}
+
+function restartDependency(reference) {
+  return activeDependency(reference) && reference.requireRestart;
+}
+function openDependent(issue) {
+  return issue && !issue.closed;
+}
+
+function waitingForPublication(restart, revision) {
+  return restart?.waitingForDelivery?.(revision);
+}
+async function restartDependents(flows, issue) {
+  const { incoming, warning } = await issueAnnotations(flows.service).view([issue.id]);
+  if (warning) throw Error(warning);
+  return incoming
+    .get(issue.id)
+    .filter(restartDependency)
+    .map((reference) => flows.issues(reference.issueId)[0])
+    .filter(openDependent);
 }

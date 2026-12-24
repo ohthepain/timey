@@ -206,6 +206,7 @@ import {
   editFlow,
   insertSuggestedTargetUpdate,
   isWorkBlock,
+  requiresIssueDependencies,
   folderName,
   inferType,
   linkFlowDefinition,
@@ -275,7 +276,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
-import { bossBatchPrerequisites, issueDependencyWait } from './flow-issue-dependencies.mjs';
+import { bossBatchPrerequisites, issueDependencyWait, scheduleDeliveryRestart } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -997,21 +998,23 @@ class IssueFlows {
           : []
         : listStoredIssues(this.service.root, location);
       for (const path of paths) {
-        if (homes && !homes.has(basename(path, '.md'))) continue;
+        const id = basename(path, '.md');
+        const home = homes?.get(id);
+        if (homes && (!home || (home.location && home.location !== location))) continue;
         const { content, value: metadata } = display
           ? this.displayReports.read(path)
           : this.reportHeaders.readWithContent(path);
         issues.push({
           ...metadata,
-          id: basename(path, '.md'),
+          id,
           content,
           location,
           closed: location !== 'open' || metadata.state === closedState,
-          issueNumber: homes?.get(basename(path, '.md'))?.number ?? numbers?.[basename(path, '.md')],
-          storeId: homes?.get(basename(path, '.md'))?.storeId,
-          artifactStoreId: homes?.get(basename(path, '.md'))?.artifactStoreId,
-          memberships: homes?.get(basename(path, '.md'))?.memberships,
-          membership: homes?.get(basename(path, '.md'))?.catalog.membership,
+          issueNumber: home?.number ?? numbers?.[id],
+          storeId: home?.storeId,
+          artifactStoreId: home?.artifactStoreId,
+          memberships: home?.memberships,
+          membership: home?.catalog.membership,
         });
       }
     }
@@ -1082,8 +1085,15 @@ class IssueFlows {
       resolveFolder,
     });
   }
-  groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues(), owned) {
-    if (this.groups.hasStarted(flow, issue)) return false;
+  groupEligible(
+    issue,
+    flow,
+    resolveFolder = resolveFolderSettings,
+    issues = this.issues(),
+    owned,
+    allowRewind = false
+  ) {
+    if (!allowRewind && this.groups.hasStarted(flow)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
     const claimed =
       owned ??
@@ -1175,8 +1185,11 @@ class IssueFlows {
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim)),
-      groupingStarted:
-        !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow, issue),
+      groupingConfirmation:
+        !active && !activeBlock && this.groups.groupingRewind(flow) === 'confirm'
+          ? { issueId: issue.id, revision: flow.revision, title: issue.title }
+          : undefined,
+      groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
       activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
@@ -2651,6 +2664,9 @@ class IssueFlows {
       });
       await this.store.save(flow, flow.revision);
       await this.githubClaims.release(issue);
+      await scheduleDeliveryRestart(this, issue).catch((error) =>
+        console.warn('Could not check restart dependencies for ' + id + '. ' + redactValue(error.message))
+      );
       return;
     }
     if (cleanupAttempt && !retry) return;
@@ -4121,13 +4137,14 @@ class IssueFlows {
     await this.rewindIssueRun(issue, flow);
     return this.view(issue.id);
   }
-  async rewindIssueRun(issue, flow, { deleting = false } = {}) {
+  async rewindIssueRun(issue, flow, { deleting = false, grouping = false } = {}) {
     const deletingKilledBatch = deleting && isKilledBossBatch(flow);
     requireThat(
       !issue.closed &&
         !mergedDelivery(flow) &&
         !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
         (flow.discarding ||
+          (grouping && this.groups.hasStarted(flow)) ||
           (deleting && (deletingKilledBatch || flowWorkspace(this.service, flow) || discardableWork(flow))) ||
           flow.blocks.some(({ attempts }) =>
             attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
@@ -4140,7 +4157,7 @@ class IssueFlows {
     try {
       const active = this.active.get(issue.id);
       if (active) {
-        requireThat(!deleting, 'Wait for this issue’s active operation to finish.');
+        requireThat(!deleting && !grouping, 'Wait for this issue’s active operation to finish.');
         requireThat(active.task, 'Wait for the block to start before discarding its work.');
         await this.stop(flow, { blockId: active.blockId });
         await active.task;
@@ -4158,7 +4175,9 @@ class IssueFlows {
         flow = await this.store.save(flow, flow.revision);
       }
       await discardResources(this, issue, flow, flow.discarding);
+      const data = grouping && requestBlock(flow).data;
       resetDiscardedFlow(this.service.root, flow, { retainHistory: deletingKilledBatch });
+      if (grouping) requestBlock(flow).data = data;
       const reset = await this.store.save(flow, flow.revision);
       this.autoplay.delete(issue.id);
       return reset;
@@ -4982,7 +5001,7 @@ class IssueFlows {
     if (input.closureId) attempt.closureId = input.closureId;
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
-    if (isWorkBlock(block) && !stacked) await this.requireWorkDependencies(issue, flow);
+    if (requiresIssueDependencies(block) && !stacked) await this.requireWorkDependencies(issue, flow);
     this.requirePlayback(issue.id, input[routePlayback]);
     block.suggested = false;
     const controller = new AbortController();
@@ -6069,6 +6088,7 @@ class IssueFlows {
     if (existsSync(receiptPath))
       return this.resumeCapture({ input, receiptPath, identity, grouping, publish, storage });
     const startingPoint = await this.startingPointForCapture(input, folder);
+    await this.groups.prepareCapture(grouping, input.confirmedRewinds);
     const at = new Date().toISOString();
     const id = at.replace(/[-:.Z]/g, '') + '-' + randomBytes(8).toString('hex');
     const title =

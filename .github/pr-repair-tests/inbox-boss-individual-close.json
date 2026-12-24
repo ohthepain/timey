@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "name": "Boss individual Close reads saved issues without an explicit location",
+  "expectedTests": [
+    "Boss individual Fixed blocks manual Close with missing focused proof",
+    "Boss individual Fixed blocks manual Close with failed focused proof",
+    "Boss individual Fixed blocks manual Close with wrong tree focused proof",
+    "Boss individual Fixed blocks manual Close with wrong identity focused proof",
+    "Boss individual Fixed accepts manual Close with complete delivered-tree focused proof",
+    "Boss individual Fixed blocks automatic Close with missing focused proof",
+    "Boss individual Fixed blocks automatic Close with failed focused proof",
+    "Boss individual Fixed blocks automatic Close with wrong tree focused proof",
+    "Boss individual Fixed blocks automatic Close with wrong identity focused proof",
+    "Boss individual Fixed accepts automatic Close with complete delivered-tree focused proof",
+    "Boss individual Fixed blocks without revision Close with missing focused proof",
+    "Boss individual Fixed blocks without revision Close with failed focused proof",
+    "Boss individual Fixed blocks without revision Close with wrong tree focused proof",
+    "Boss individual Fixed blocks without revision Close with wrong identity focused proof",
+    "Boss individual Fixed accepts without revision Close with complete delivered-tree focused proof",
+    "Boss individual Fixed requires observed browser coverage on a verified same-tree commit",
+    "batch candidate",
+    "verification commit",
+    "wrong tree",
+    "unrelated commit",
+    "failed replay",
+    "dirty checkout",
+    "missing results",
+    "missing log",
+    "altered results",
+    "altered receipt",
+    "Boss individual Close retains only verified browser proof on the repaired batch tree",
+    "Boss individual Fixed replays only missing checks and retains proof on the delivered tree",
+    "Boss individual Fixed keeps the issue open when a replay only loads the test file",
+    "Boss individual Fixed accepts an explicit declaration of zero required focused checks",
+    "Boss individual Fixed blocks when required focused check declarations are unavailable",
+    "Boss individual Fixed blocks manual Close without a closure artifact",
+    "Boss individual Fixed still requires passing final GitHub CI",
+    "Boss individual Fixed still requires manual confirmation for outstanding child proof",
+    "Boss individual Fixed cannot use manual child confirmation to waive focused proof"
+  ],
+  "command": ["node", "--test", "--test-name-pattern=^Boss individual", "scripts/flow-delivery.check.mjs"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51614801716",
+    "jobId": "159536260859",
+    "checkout": "b52b2232afd10504b334a08afd92302dc8031864",
+    "tree": "f41daa45eaa5e951bc717eefc68555f4f5679fdf"
+  }
+}

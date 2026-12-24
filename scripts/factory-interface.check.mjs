@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { humanGuard } from './factory-ui/guard.mjs';
 import { gitFixture } from './git-fixture.mjs';
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -59,6 +60,23 @@ function fixture(t) {
       .map((name) => [name, readFileSync(join(root, '.issues', name), 'utf8')]);
   return { root, run, queueBytes };
 }
+
+test('hosted Work checks the project report with the installed helper before workspace dependencies exist', (t) => {
+  const { root } = fixture(t);
+  const path = join(root, 'image.json');
+  writeFileSync(path, JSON.stringify({ revision: 'a'.repeat(40), checkout: '/opt/factory-source' }));
+  const previous = process.env.FACTORY_IMAGE_REVISION_FILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FACTORY_IMAGE_REVISION_FILE;
+    else process.env.FACTORY_IMAGE_REVISION_FILE = previous;
+  });
+  process.env.FACTORY_IMAGE_REVISION_FILE = path;
+  const id = '20261023T120000000-abc1';
+  const check = () => humanGuard(root, { issues: [id] }, 'implement', 'a'.repeat(40));
+  assert.equal(check()[0].id, id);
+  process.env.FACTORY_IMAGE_REVISION_FILE = join(root, 'missing.json');
+  assert.throws(check, /human-input-version.json/);
+});
 
 test('queue-wide and targeted decisions preserve queue bytes and existing worker context', (t) => {
   const { root, run, queueBytes } = fixture(t);

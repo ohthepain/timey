@@ -305,12 +305,14 @@
   color: #ffc9b6;
   overflow-wrap: anywhere;
 }
+.chat-entry {
+  flex: none;
+  margin-top: auto;
+}
 .chat-input {
   background: #101a23;
   border: 1px solid #455a6d;
   border-radius: 12px;
-  flex: none;
-  margin-top: auto;
 }
 .chat-input:focus-within {
   border-color: #86bcf5;

@@ -39,7 +39,7 @@ export function ProjectChatWindow({
   selecting,
   disconnect,
 }: {
-  children: (expanded: boolean, collapsed: boolean) => ReactNode;
+  children: (expanded: boolean, collapsed: boolean, expand: () => void) => ReactNode;
   popOut: () => void;
   label: string;
   selecting: boolean;
@@ -50,6 +50,11 @@ export function ProjectChatWindow({
   const [details, setDetails] = useState(false);
   const [hidden, setHidden] = useState(false);
   const drag = useRef<{ startX: number; startY: number; resize: boolean; placement: Placement } | null>(null);
+  function expand() {
+    setPlacement((current) =>
+      current.state === 'compact' ? { ...current, state: size.state, height: size.height } : current
+    );
+  }
   const rect = fit(placement);
   const size = windowSize(placement.state);
   const collapsed = placement.state === 'collapsed';
@@ -183,7 +188,7 @@ export function ProjectChatWindow({
         {label}
       </small>
       <div className="chat-content" style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
-        {children(placement.state === 'expanded', collapsed)}
+        {children(placement.state === 'expanded', collapsed, expand)}
       </div>
     </aside>
   );

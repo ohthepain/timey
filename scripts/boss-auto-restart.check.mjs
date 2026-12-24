@@ -88,7 +88,8 @@ server.listen(Number(option('--port')), '127.0.0.1', () => {
   process.send?.({ url: address(), instance: server.instanceId });
 });
 process.on('message', async (input) => {
-  if (input.merge) service.autoRestart.enqueue(input.merge);
+  if (input.required) input.required.forEach(service.autoRestart.requireDelivery);
+  else if (input.merge) service.autoRestart.enqueue(input.merge);
   else if (input.route) await seedRoute(input.route);
   else if (input.limit) await (await runQueue()).configure(input.limit);
   process.send({ acknowledged: true });
@@ -350,7 +351,7 @@ test('user restart pauses immediately, drains active work and resumes queued wor
     { ...delivery, repository, branch, trigger: merge.trigger },
   ]);
   await startRoutes(f);
-  assert.equal((await post(f, '/api/server-restart', {})).phase, 'draining');
+  assert.equal((await post(f, '/api/server-restart', { pull: false })).phase, 'draining');
   await drainRoutes(f);
   const runtime = await replacement(f, f.initial);
   const started = await assertResumed(f, runtime);
@@ -505,4 +506,86 @@ test('Update waits for work to finish and restarts only for a newer upstream rev
     f.requests().map(({ source, phase }) => [source, phase]),
     [['update', 'completed']]
   );
+});
+
+test('required deliveries coalesce with Auto-restart off and drain before pulling into a dirty installation', async (t) => {
+  const f = await startFixture(t);
+  useLocalUpstream(f);
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: false, update: false });
+  writeFileSync(join(f.checkout, 'draft'), 'private');
+  await startRoutes(f);
+  await f.send({ required: [f.integration, f.revision, f.integration] });
+  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.initial);
+  await drainRoutes(f);
+  const runtime = await replacement(f, f.revision);
+  assert.equal(runtime.sourceChanged, false);
+  assert.equal(readFileSync(join(f.checkout, 'draft'), 'utf8'), 'private');
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.requests()[0].requiredRevisions, [f.integration, f.revision]);
+  await assertResumed(f, runtime);
+});
+
+async function blocked(f) {
+  await waitFor(() => f.requests()[0]?.phase === 'blocked', 'actionable restart failure');
+  return f.requests()[0];
+}
+
+test('failed startup restores previous listener, retains local files and retries a corrected upstream', async (t) => {
+  const f = await startFixture(t);
+  useLocalUpstream(f);
+  const broken = updateFile(
+    f.upstream,
+    'scripts/factory-ui.mjs',
+    'throw Error("fixture boot failure");',
+    'Broken startup'
+  );
+  writeFileSync(join(f.checkout, 'draft'), 'private');
+  await f.send({ required: [broken] });
+  const failed = await blocked(f);
+  assert.match(failed.reason, /Restored previous Factory/);
+  const restored = await replacement(f, f.initial, 'paused');
+  assert.equal(restored.sourceChanged, false);
+  assert.match(readFileSync(join(f.project, '.issues/factory-ui/server-restart.log'), 'utf8'), /fixture boot failure/);
+  const fixed = updateFile(f.upstream, 'scripts/factory-ui.mjs', launcher, 'Repair startup');
+  await post(f, '/api/server-auto-restart-retry', {});
+  await replacement(f, fixed);
+  assert.equal(readFileSync(join(f.checkout, 'draft'), 'utf8'), 'private');
+  assert.equal(f.requests()[0].phase, 'completed');
+});
+
+test('approval binds the resolution, push overlaps restart and a rejected push retries on the same listener', async (t) => {
+  const f = await startFixture(t);
+  useLocalUpstream(f);
+  git(f.upstream, 'switch', 'batch');
+  const local = updateFile(f.checkout, 'local', 'local', 'Unpublished local work');
+  const hook = join(f.upstream, '.git/hooks/pre-receive');
+  const marker = join(f.project, 'push-started');
+  writeFileSync(
+    hook,
+    '#!/bin/sh\ntouch "' +
+      marker +
+      '"\nwhile ! test -f "' +
+      marker +
+      '.release"; do sleep 0.1; done\necho protected >&2\nexit 1\n',
+    { mode: 0o755 }
+  );
+  await f.send({ required: [f.revision] });
+  const { push } = await blocked(f);
+  assert.deepEqual(push.commits, [local]);
+  assert.equal(git(f.upstream, 'rev-parse', branch), f.revision);
+  await assert.rejects(post(f, '/api/server-auto-restart-retry', { approvedRevision: local }), /approve/i);
+  await post(f, '/api/server-auto-restart-retry', { approvedRevision: push.revision });
+  await waitFor(() => existsSync(marker), 'push to start');
+  const running = await replacement(f, push.revision, 'restarting');
+  assert.equal(running.server.autoRestart.push.status, 'running');
+  writeFileSync(marker + '.release', '');
+  const failed = await blocked(f);
+  assert.equal(failed.verifiedPid, running.pid);
+  assert.match(failed.reason, /protected/);
+  writeFileSync(hook, '#!/bin/sh\nexit 0\n');
+  await post(f, '/api/server-auto-restart-retry', {});
+  const complete = await replacement(f, push.revision);
+  assert.equal(complete.pid, running.pid);
+  assert.equal(git(f.upstream, 'rev-parse', branch), push.revision);
+  assert.equal(f.requests()[0].push.status, 'completed');
 });

@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Boss repair preserves mixed Work verdicts through Close",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss contribution retains repaired PR #219 Work checks through receipt and Close$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": ["Boss contribution retains repaired PR #219 Work checks through receipt and Close"],
+  "source": {
+    "runId": "51623981465",
+    "jobId": "159568641792",
+    "checkout": "fd714a931e111d001d5805ae0510155e0f5800de",
+    "tree": "0005cf9bb633f5728dd021007fe51a1f2341afbf"
+  }
+}
