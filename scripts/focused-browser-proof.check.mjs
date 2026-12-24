@@ -70,18 +70,28 @@ for (const [name, replay] of Object.entries({
 
 for (const check of [
   after,
+  'After delivery, confirm the browser shows the editor toggle.',
+  'After delivery, demonstrate that the browser opens the navigation tab.',
   'After delivery, run the browser regression.',
   'Run scripts/flow-switch-browser.check.mjs.',
 ]) {
   test('a separate request remains outstanding: ' + check, (t) => {
     const { delivery, requirements } = evaluate(t, { requested: regression + ' ' + check });
     assert.deepEqual(
+      delivery.current.checks.map(({ command, status }) => ({ command, status })),
+      [{ command, status: 'passed' }]
+    );
+    assert.deepEqual(requirements[0].result.command, command);
+    assert.deepEqual(
       delivery.outstandingBrowser.map((row) => row.check),
       [check]
     );
     assert.deepEqual(
-      requirements.map((row) => row.status),
-      ['satisfied', 'unresolved']
+      requirements.map(({ check, status }) => ({ check, status })),
+      [
+        { check: command.join(' '), status: 'satisfied' },
+        { check, status: 'unresolved' },
+      ]
     );
   });
 }
