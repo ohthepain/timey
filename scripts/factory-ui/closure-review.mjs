@@ -249,7 +249,7 @@ function reviewView({ observations: _observations, ...entry }, issue, canReopen)
 }
 
 function populateReview(entry, own, { checks, required }, reportUrl) {
-  const { guide = {}, behaviors } = entry;
+  const { guide = {}, behaviors = [] } = entry;
   const { observations = behaviors, surfaces = [] } = guide;
   entry.guide = {
     ...guide,
