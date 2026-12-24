@@ -1,4 +1,5 @@
 import { childWalkthroughs, childTutorials, prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
+import { resetDiscardedWork } from './stores/discard-work.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
@@ -144,6 +145,10 @@ function hasQueuedChat(chatQueue) {
   return chatQueue?.operation || chatQueue?.activeTurn || chatQueue?.entries?.length;
 }
 
+function groupingBlocks(flow) {
+  return [...flow.blocks, ...(flow.retiredBlocks ?? [])];
+}
+
 function hasCurrentAttempts(flow, blocks = flow.blocks) {
   return blocks.some(({ attempts }) => attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id));
 }
@@ -183,42 +188,55 @@ export class FlowGrouping {
     );
   }
 
-  groupingBlocks(flow, issue) {
-    const request = requestBlock(flow);
-    const clarifiedProposal =
-      issue.state === 'needs-approval' && request?.attempts.every(({ status }) => status === 'completed');
-    return clarifiedProposal ? flow.blocks.filter((block) => block !== request) : flow.blocks;
-  }
-
-  hasStarted(flow, issue) {
-    const blocks = this.groupingBlocks(flow, issue);
-    return [
-      flow.discarding,
-      flowWorkspace(this.service, flow),
-      flow.destination?.pr,
-      hasCurrentAttempts(flow, blocks),
-      hasCurrentAttempts(flow, flow.retiredBlocks ?? []),
-    ].some(Boolean);
-  }
-
-  canResetForGrouping(issue, flow, issues) {
-    return (
-      issue.state !== 'needs-approval' &&
-      !this.masterId(issue.id, issues) &&
-      this.flows.folderSelection.idle(issue, flow) &&
-      [flow.discarding, hasCurrentAttempts(flow)].some(Boolean)
+  groupingRewind(flow) {
+    const blocks = groupingBlocks(flow);
+    const beyondRequest = hasCurrentAttempts(
+      flow,
+      blocks.filter((block) => block.kind !== 'request')
     );
+    if ([flow.discarding, flowWorkspace(this.service, flow), flow.destination?.pr, beyondRequest].some(Boolean))
+      return 'confirm';
+    return hasCurrentAttempts(flow, blocks) ? 'request' : null;
   }
 
-  requireUnstarted(issue, flow, issues) {
-    if (!this.hasStarted(flow, issue)) return;
-    const canReset = this.canResetForGrouping(issue, flow, issues);
-    const guidance = canReset
-      ? 'Discard its work before trying again.'
-      : 'Review the issue’s work before trying again.';
-    throw Object.assign(new Error(`${issue.title} has already started and cannot join this master. ${guidance}`), {
-      groupingReset: canReset ? { issueId: issue.id, revision: flow.revision, title: issue.title } : undefined,
-    });
+  rewindPlan(flow) {
+    const rewind = this.groupingRewind(flow);
+    return rewind && { rewind };
+  }
+
+  hasStarted(flow) {
+    return Boolean(this.groupingRewind(flow));
+  }
+
+  requireUnstarted(issue, flow) {
+    requireThat(!this.hasStarted(flow), `${issue.title} has already started. Rewind it before moving it.`);
+  }
+
+  async rewindCandidates(candidates, confirmations = []) {
+    const started = candidates.filter((item) => item.rewind);
+    for (const { id, title, flowRevision, rewind } of started) {
+      requireThat(
+        rewind === 'request' || confirmations.some((item) => item.issueId === id && item.revision === flowRevision),
+        `Confirm rewinding ${title} before attaching it to the master.`
+      );
+    }
+    for (const candidate of started) await this.rewindCandidate(candidate);
+  }
+
+  async rewindCandidate(candidate) {
+    const issue = this.flows.selected(candidate.id);
+    const flow = this.flows.read(issue);
+    requireThat(
+      flow.revision === candidate.flowRevision && digest(issue.content) === candidate.reportHash,
+      'The selected issue changed. Review the group again.'
+    );
+    this.flows.requireRouteIdle(issue, flow);
+    const reset =
+      candidate.rewind === 'request'
+        ? await this.flows.store.save(resetDiscardedWork(flow, randomUUID()), flow.revision)
+        : await this.flows.rewindIssueRun(issue, flow, { grouping: true });
+    candidate.flowRevision = reset.revision;
+    delete candidate.rewind;
   }
 
   snapshot(folder, ids, acrossFolders = false) {
@@ -246,17 +264,17 @@ export class FlowGrouping {
       const issue = issues.find((entry) => entry.id === id);
       requireThat(issue, 'A selected issue no longer exists. Review the group again.');
       const flow = this.flows.read(issue);
-      this.requireUnstarted(issue, flow, issues);
+      this.requireCandidateIdle(issue, flow, scheduled);
       const location = { folder, acrossFolders, target };
       this.requireCandidateLocation(issue, flow, location);
       requireThat(
-        this.flows.groupEligible(issue, flow, undefined, issues) &&
-          !scheduled.some((action) => action.issues.includes(id)),
+        this.flows.groupEligible(issue, flow, undefined, issues, undefined, true),
         `${issue.title} cannot join this master. It must be open, idle, independent, and use its folder’s target branch. Review the group again.`
       );
       const request = requestData(flow);
       return {
         ...issueLink(issue),
+        ...this.rewindPlan(flow),
         previousState: issue.state,
         wording: request.wording,
         fields: { ...request.fields },
@@ -271,6 +289,22 @@ export class FlowGrouping {
     });
   }
 
+  requireCandidateIdle({ id, title }, flow, scheduled) {
+    const busy = groupingBlocks(flow).some((block) =>
+      block.attempts.some(
+        (attempt) =>
+          !attempt.reconciledAt && ['running', 'stopping', 'uncertain', 'in-progress'].includes(attempt.status)
+      )
+    );
+    requireThat(
+      !busy &&
+        !this.flows.active.has(id) &&
+        !issueHasActiveWork(this.service, id) &&
+        !scheduled.some((action) => action.issues.includes(id)),
+      `${title} is running or has unresolved work. Review it after the run finishes.`
+    );
+  }
+
   requireCandidateLocation(issue, flow, { folder, acrossFolders, target }) {
     if (acrossFolders) {
       this.flows.requireAvailableAction(issue, flow, 'play');
@@ -280,20 +314,24 @@ export class FlowGrouping {
     }
   }
 
-  checkCapture(grouping) {
-    const { folder, children, basis, acrossFolders } = grouping;
+  checkCapture({ folder, children, basis, acrossFolders }) {
+    const candidates = this.snapshot(
+      folder,
+      children.map(({ id }) => id),
+      acrossFolders
+    );
     requireThat(
-      digest(
-        JSON.stringify(
-          this.snapshot(
-            folder,
-            children.map(({ id }) => id),
-            acrossFolders
-          )
-        )
-      ) === basis,
+      digest(JSON.stringify(candidates)) === basis,
       'A selected issue changed. Review the combined request again.'
     );
+    return candidates;
+  }
+
+  async prepareCapture(grouping, confirmations) {
+    if (!grouping) return;
+    const candidates = this.checkCapture(grouping);
+    await this.rewindCandidates(candidates, confirmations);
+    grouping.basis = digest(JSON.stringify(candidates));
   }
 
   writeCapture(grouping, write) {
@@ -404,7 +442,10 @@ export class FlowGrouping {
         rmSync(path, { force: true });
     }
     writeJson(join(this.previews, `${id}.json`), { grouping, type, expires: Date.now() + previewLifetime });
-    return { id, wording, stackedAvailable: ['bug', 'feature'].includes(type) };
+    const rewinds = candidates
+      .filter((item) => item.rewind === 'confirm')
+      .map(({ id: issueId, title, flowRevision: revision }) => ({ issueId, title, revision }));
+    return { id, wording, rewinds, stackedAvailable: ['bug', 'feature'].includes(type) };
   }
 
   sequentialStrategy(strategy, type) {
@@ -432,7 +473,7 @@ export class FlowGrouping {
     return preview;
   }
 
-  async create({ previewId, wording, requestId, mode }, retainedPreview) {
+  async create({ previewId, wording, requestId, mode, confirmedRewinds }, retainedPreview) {
     const preview = retainedPreview ? structuredClone(retainedPreview) : this.readPreview(previewId);
     this.applyCreationMode(preview, mode);
     const stores = registeredProjectStores(this.service.root);
@@ -443,6 +484,7 @@ export class FlowGrouping {
         {
           requestId,
           description: wording,
+          confirmedRewinds,
           folder: preview.grouping.folder,
           type: preview.type,
         },
@@ -776,7 +818,10 @@ export class FlowGrouping {
     this.service.flowChanges?.notify('flow', child.id);
   }
 
-  async prepareScopeChange({ issueId, subIssueId, revision }, { operation = 'folder-detach-blocked', ...options }) {
+  async prepareScopeChange(
+    { issueId, subIssueId, revision, confirmedRewinds },
+    { operation = 'folder-detach-blocked', ...options }
+  ) {
     this.allowScopeChange(issueId);
     if (operation === 'folder-attach') await this.service.projectStores?.assertSameStorage([issueId, subIssueId]);
     const master = this.flows.selected(issueId);
@@ -788,8 +833,21 @@ export class FlowGrouping {
     const active = this.flows.active.get(issueId);
     this.requireRunOwner(options.attemptId, active);
     const context = { master, flow, target, active, blocker, operation, ...options };
-    this.checkScopeChange(context);
+    await this.prepareAttachment(context, confirmedRewinds);
     return context;
+  }
+
+  async prepareAttachment(context, confirmedRewinds) {
+    const { master, flow } = context;
+    const candidate = this.checkScopeChange(context);
+    if (candidate?.rewind) {
+      await this.rewindCandidates([candidate], confirmedRewinds);
+      this.requireCurrentMaster(master);
+      requireThat(
+        this.flows.read(master).revision === flow.revision,
+        'The master changed. Review its sub-issues again.'
+      );
+    }
   }
 
   scopeTarget(master, subIssueId, operation) {
@@ -911,7 +969,7 @@ export class FlowGrouping {
       requireThat(matches(current, this.flows.read(current)), 'The master already contains incompatible sub-issues.');
     }
     if (operation === 'folder-attach') return this.currentCandidates(flow.folder, [child.id], issues)[0];
-    this.requireUnstarted(child, childFlow, issues);
+    this.requireUnstarted(child, childFlow);
     requireThat(this.candidate(child, childFlow, issues), 'The sub-issue must be open, idle, and independent.');
   }
 
@@ -933,7 +991,10 @@ export class FlowGrouping {
   scopeMetadata({ master, flow, target, blocker, actor, operation }, candidate) {
     const scoped = this.withSavedScope(master, flow);
     if (operation === 'folder-detach-blocked') return this.blockedMetadata(scoped, flow, target, blocker, actor);
-    if (operation === 'folder-attach') return this.attachedMetadata(scoped, candidate);
+    if (operation === 'folder-attach') {
+      requireThat(!candidate.rewind, 'The issue started again. Review its work before attaching it.');
+      return this.attachedMetadata(scoped, candidate);
+    }
     return this.reattachedMetadata(scoped, target);
   }
 

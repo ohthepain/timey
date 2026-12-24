@@ -273,8 +273,11 @@ The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Attaching a proposal marked **Needs approval**
 by dragging or choosing **Approve and attach** approves it without starting Work.
-Factory keeps completed Request clarification. Other attempts, a checkout or a
-pull request still prevent attachment until the run is reset. Drop a sub-issue onto a sidebar folder
+Creating a master follows the same approval rules. Factory attaches unstarted
+issues directly and rewinds Request-only runs automatically. If an issue has
+progressed beyond Request, confirm its rewind separately. Cancel to keep the
+work and leave the issue unattached. Factory rejects running issues and leaves
+their runs alone. Standalone **Rewind** still asks for confirmation. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
 the Issue and Coordination stores to support the same transaction. On a combined
@@ -626,6 +629,10 @@ The chat checks the same default-folder and assigned-issue rules as the sidebar.
 Removing a GitHub-backed folder removes its local configuration. The repository
 and its GitHub issues remain on GitHub.
 
+In local folders, **Open issues** and **Closed issues** follow the current
+catalog location for regular issues and Investigations. An older copy of a
+closed report in the open directory does not put it back on the open list.
+
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
@@ -905,6 +912,11 @@ verification, and the initial capability limits.
 Descriptions follow the current [OpenAI model-selection guidance](https://developers.openai.com/api/docs/guides/model-selection).
 
 ## Persistent issue conversation
+
+Reading a chat leaves **Needs input** unchanged. A reply or a completed
+response that explicitly clears the question removes the conversational flag.
+Optional suggestions alone do not set it. A successful retry clears the request
+for that step. Independent questions and pending approvals remain visible.
 
 Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
