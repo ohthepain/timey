@@ -28,7 +28,7 @@ function state() {
     git(root, 'config', '--local', '--list'),
   ];
 }
-function fixture(t) {
+function fixture(t, sourceIssueEvidence) {
   mkdirSync(folder, { recursive: true });
   const dir = mkdtempSync(join(folder, 'replay-'));
   const before = state();
@@ -48,7 +48,12 @@ function fixture(t) {
   const controller = new AbortController();
   const ctx = {
     snapshot: { checkout: root, base: git(root, 'rev-parse', 'HEAD') },
-    issue: { content: '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40) },
+    sourceIssueEvidence,
+    issue: {
+      content: sourceIssueEvidence
+        ? 'Compare the saved audits.'
+        : '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40),
+    },
     attempt: { id: 'historical' },
     block: {},
     signal: controller.signal,
@@ -57,10 +62,34 @@ function fixture(t) {
   return { dir, controller, tools, invoke: (args = input) => tools.invoke('factory_fallow_runtime', args) };
 }
 
+function sourceFixture(t) {
+  mkdirSync(folder, { recursive: true });
+  const directory = mkdtempSync(join(folder, 'source-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'source-issue.json');
+  const content = JSON.stringify({ issueId: 'original', attempts: [{ output: 'Compare 5d02f79b against c8d19ca9' }] });
+  writeFileSync(path, content);
+  return { ...fixture(t, { key: 'sourceIssue', path, sha256: digest(content) }), path, content };
+}
+
+test('historical replay admits revisions recorded only in a verified source issue attachment', async (t) => {
+  const { invoke, path, content } = sourceFixture(t);
+  const short = { ...input, candidate: '5d02f79b', base: 'c8d19ca9' };
+  for (const request of [input, short]) {
+    const result = await invoke({ ...request, fileCount: 60 });
+    assert.equal(result.stage, 'verify nonempty source scope and recorded file count');
+    assert.equal(result.status, 'unverified');
+    assert.equal(result.files.length, 61);
+  }
+  writeFileSync(path, content + ' ');
+  const changed = await invoke(short);
+  assert.equal(changed.stage, 'missing, unrecorded or mismatched candidate');
+});
+
 test('historical #385 comparison retains two independent strict decisions', async (t) => {
-  const { tools, invoke, dir } = fixture(t);
-  for (let i = 0; i < 2; i++) {
-    const result = await invoke();
+  const { tools, invoke, dir } = sourceFixture(t);
+  for (const request of [input, { ...input, candidate: '5d02f79b', base: 'c8d19ca9' }]) {
+    const result = await invoke(request);
     console.log(result.stage, result.attribution, result.passed, result.reasons);
     assert.equal(result.status, 'completed', JSON.stringify(result));
     assert.equal(result.fallow, '3.35.0');
