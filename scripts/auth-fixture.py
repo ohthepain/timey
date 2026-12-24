@@ -1,5 +1,6 @@
 """Real application HTTP/PostgreSQL proof. Only creates a uniquely owned temporary cluster."""
 import concurrent.futures
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -27,6 +28,8 @@ HTTP_EVIDENCE = []
 
 
 def run(label, args, env=None, expected=0):
+    if '--investigation' in sys.argv and label != 'pg-stop':
+        (OUT / 'stage').write_text(label)
     result = subprocess.run(args, cwd=ROOT, env={**os.environ, **(env or {})},
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = OUT / (label + ".log")
@@ -247,6 +250,10 @@ def start_application(env, app_log):
                            cwd=ROOT, env=env, stdout=app_log, stderr=subprocess.STDOUT, start_new_session=True)
     COMMANDS.append({"command": ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", str(APP_PORT)],
                      "log": str(OUT / "application.log"), "pid": app.pid})
+    return app
+
+
+def await_application(app):
     for attempt in range(90):
         if app.poll() is not None:
             raise RuntimeError("Application stopped; inspect application.log")
@@ -259,6 +266,14 @@ def start_application(env, app_log):
     stop_application(app)
     raise RuntimeError("Application not ready; inspect application.log")
 
+
+def cancel_fixture(signum, frame):
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+if '--investigation' in sys.argv:
+    signal.signal(signal.SIGTERM, cancel_fixture)
 
 app = None
 mail = None
@@ -293,10 +308,12 @@ try:
     (OUT / "browser-target.json").write_text(json.dumps({"base": BASE, "database": ADMIN_URL + "foundation"}))
     app_log = (OUT / "application.log").open("w")
     app = start_application(env, app_log)
+    await_application(app)
     if '--beats' in sys.argv:
         admin_id, _ = signup("contenta")
         stop_application(app)
         app = start_application({**env, "TIMEY_FACTORY_ADMIN_IDS": admin_id}, app_log)
+        await_application(app)
     if SAVED_AUTH:
         subprocess.run(["node", "scripts/saved-auth-browser.mjs", str(OUT)], cwd=ROOT, check=True)
     elif FACTORY_ACCOUNT:
@@ -334,14 +351,25 @@ try:
         print(f"PASS: {len(ASSERTIONS)} assertions; evidence: {OUT}", flush=True)
     if '--browser' in sys.argv:
         run("browser", ["python3", "scripts/auth-browser.py", str(OUT)])
+    if '--investigation' in sys.argv:
+        for probe in ['linking', 'sessions']:
+            run(probe, ['node', f'scripts/investigation-{probe}.mjs', str(OUT)], env)
     if '--pause-for-browser' in sys.argv:
         input(f"Browser fixture ready at {BASE}; press Enter to stop its processes: ")
 finally:
-    if app:
-        stop_application(app)
-        app_log.close()
-    if started:
-        run("pg-stop", ["pg_ctl", "-D", str(OUT / "pgdata"), "-m", "fast", "-w", "stop"])
-    if mail:
-        stop_application(mail)
-        mail_log.close()
+    if '--investigation' in sys.argv:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with ExitStack() as cleanup:
+        if mail:
+            cleanup.callback(mail_log.close)
+            cleanup.callback(stop_application, mail)
+        if started or (OUT / 'pgdata/postmaster.pid').exists():
+            cleanup.callback(run, "pg-stop", ["pg_ctl", "-D", str(OUT / "pgdata"), "-m", "fast", "-w", "stop"])
+        if app:
+            cleanup.callback(app_log.close)
+            cleanup.callback(stop_application, app)
+        browser_dir = OUT / "output" / "playwright"
+        if '--investigation' in sys.argv and browser_dir.exists() and Path.home() == ROOT:
+            for session in ['a', 'b']:
+                cleanup.callback(subprocess.run, [os.environ["PWCLI"], "--session", "timey-f50-" + session, "close"],
+                                 cwd=browser_dir, timeout=10, check=True)
