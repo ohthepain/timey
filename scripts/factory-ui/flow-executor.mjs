@@ -65,6 +65,7 @@ import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBra
 import { runRetro } from './flow-retro.mjs';
 import {
   groupProofRequest,
+  workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
   withGroupProof,
@@ -661,12 +662,14 @@ function trackModelTurns(ctx, options, retain, folder) {
   };
 }
 
-function workFocusedResult(kind, output, checkout, head) {
-  if (kind !== 'work') return {};
-  const { focusedTests, hostedProof } = modelManifest(output) ?? {};
+function workFocusedResult(ctx, output, checkout, head) {
+  if (ctx.block.kind !== 'work') return {};
+  const manifest = modelManifest(output) ?? {};
+  const { focusedTests, hostedProof } = manifest;
   const result = {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (ctx.issue.issue_group) result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
   if (hostedProof !== undefined) {
     requireThat(
       Array.isArray(hostedProof) &&
@@ -1583,7 +1586,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
-    const focused = workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head);
+    const focused = workFocusedResult(ctx, outputs.at(-1), workspace.checkout, head);
     const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
       ctx,
       outputs.at(-1),
