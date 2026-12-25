@@ -2,11 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { initializeFolderSettings, updateFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 
-export function factoryGitFixture(t, prefix) {
+export function configureFixtureBranch(root, branch = 'dev') {
+  const { revision } = initializeFolderSettings(root);
+  updateFolderSettings(root, { directory: root, revision, changes: { branch } });
+}
+
+export function factoryGitFixture(t, prefix, branch) {
   const fixture = gitFixture(t, prefix);
-  initializeFolderSettings(fixture.root);
+  configureFixtureBranch(fixture.root, branch);
   fixture.git('add', 'folder.md', 'user/Inbox/folder.md');
   return fixture;
 }

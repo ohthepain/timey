@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -173,7 +174,7 @@ async function checkCreateDefaults({ page, project, observations }) {
 
 async function checkIncompleteStorage({ page, project, observations }) {
   const configPath = join(project, 'factory.config.json');
-  const deliveryPath = join(project, '.issues/issue-delivery-config.json');
+  const deliveryPath = join(project, '.issues/git-settings.json');
   const config = existsSync(configPath) ? readFileSync(configPath) : null;
   const delivery = readFileSync(deliveryPath);
   writeFileSync(configPath, JSON.stringify({ sharedIssueQueue: true }));
@@ -199,10 +200,10 @@ async function checkIncompleteStorage({ page, project, observations }) {
   }
 }
 
-async function checkGitSettings({ page, project, observations }) {
-  const legacy = join(project, '.issues/issue-delivery-config.json');
+async function checkGitSettings({ page, project, observations, output }) {
   const saved = join(project, '.issues/git-settings.json');
-  const previous = readFileSync(legacy);
+  const previous = readFileSync(saved);
+  const folder = readFileSync(join(project, 'folder.md'));
   const remotes = git(project, 'remote').split('\n');
   const origin = remotes.includes('origin') ? git(project, 'config', '--get', 'remote.origin.url') : null;
   git(project, 'config', 'remote.origin.url', 'https://github.com/test/fixture.git');
@@ -218,19 +219,17 @@ async function checkGitSettings({ page, project, observations }) {
     assert.deepEqual(headings.slice(0, 2), ['GitHub App connection', 'Repository and pull requests']);
     assert.equal(await dialog.getByLabel('Repository', { exact: true }).inputValue(), 'test/fixture');
     await dialog.getByLabel('Default PR target', { exact: true }).fill('release/example');
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await dialog.locator('[data-settings-status]').getByText('Saved', { exact: true }).waitFor();
+    await saveTarget(dialog, project, output);
     await settingsPage(page, 'github');
     assert.equal(await dialog.getByLabel('Default PR target', { exact: true }).inputValue(), 'release/example');
-    assert.equal(existsSync(legacy), false);
     assert.equal(JSON.parse(readFileSync(saved, 'utf8')).target, 'release/example');
     observations.push({
       check: 'Git and GitHub have separate settings, and PR target persists',
       passed: true,
     });
   } finally {
-    rmSync(saved, { force: true });
-    writeFileSync(legacy, previous);
+    writeFileSync(saved, previous);
+    writeFileSync(join(project, 'folder.md'), folder);
     if (origin === null) git(project, 'config', '--unset', 'remote.origin.url');
     else git(project, 'config', 'remote.origin.url', origin);
   }
@@ -669,7 +668,7 @@ async function checkMaintenanceHandoff({ page, project, logs, observations }) {
   ];
   for (const [control, prefix, endpoint, guard] of operations) {
     const dialog = await settingsPage(page, 'git');
-    const deliveryPath = join(project, '.issues/issue-delivery-config.json');
+    const deliveryPath = join(project, '.issues/git-settings.json');
     const delivery = readFileSync(deliveryPath);
     rmSync(deliveryPath);
     const action = () => dialog.locator(`[data-settings-maintenance="${control}"]`).click();
@@ -775,4 +774,26 @@ export async function projectSettingsBrowserChecks({
       ) + '\n'
     );
   }
+}
+
+async function saveTarget(dialog, project, output) {
+  const control = dialog.getByRole('button', { name: 'Save', exact: true });
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: dialog,
+        control,
+        instruction: 'Save the default PR target for this project.',
+        expected: 'The saved target also becomes the project target branch.',
+        act: async () => {
+          await control.click();
+          await dialog.locator('[data-settings-status]').getByText('Saved', { exact: true }).waitFor();
+          assert.equal(readFolderSettings(project, project).settings.branch.value, 'release/example');
+        },
+      },
+    ],
+    undefined,
+    process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+  );
 }
