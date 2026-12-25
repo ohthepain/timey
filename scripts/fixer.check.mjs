@@ -1091,3 +1091,199 @@ test('Detached-Work leaves a shared Stop request for its owner', async (t) => {
   assert.equal((await stores.commands(owner)).length, 1);
   assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
 });
+
+const interruptedIssue = {
+  id: '20261225T152121821-f42b2019c0bad62f',
+  number: 447,
+  title: 'Recover interrupted Merge repairs',
+};
+const originalId = '48b57b5c-f239-4b55-af9d-e49d62272e97';
+
+async function interruptedFactory(t, run) {
+  const fixture = fixtureProject(t, [interruptedIssue]);
+  const { root } = fixture;
+  const issueId = interruptedIssue.id;
+  const before = await startFactory(fixture, assert.fail);
+  const { flow } = await before.stores.readIssue(issueId);
+  const checkout = join(root, '.issues/issue-work', issueId);
+  const base = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', root, 'worktree', 'add', '-q', '-b', 'partial', checkout]);
+  flow.workspace = { checkout, branch: 'partial', base };
+  flow.workspaceRunnerId = before.stores.runnerId;
+  const blockId = flow.blocks.find((b) => b.kind === 'work').id;
+  const admitted = await before.stores.beginAttempt({
+    issueId,
+    blockId,
+    flow,
+    expectedRevision: flow.revision,
+    operationId: 'attempt-' + originalId,
+    attempt: { id: originalId, startedAt: '2026-12-25T15:21:57.076Z', summary: 'Preparing this block.' },
+  });
+  const threadId = 'thread-447';
+  const turn = { id: 'turn-447', status: 'inProgress', items: [{ type: 'commandExecution', status: 'inProgress' }] };
+  saveConversationState(root, issueId, {
+    flowBlocks: {
+      [blockId]: {
+        threadId,
+        messageId: originalId,
+        status: 'responding',
+        flowReceipt: { threadId, turnId: turn.id, attemptId: originalId, round: 1 },
+      },
+    },
+  });
+  writeFileSync(join(checkout, 'partial.txt'), 'unfinished edit');
+  const { store, active } = before.service.flows;
+  active.set(issueId, { storeOwner: admitted.owner });
+  store.stage(admitted.flow, admitted.flow.revision);
+  coordinationOutage(before.stores.records, { offline: true });
+  turn.status = 'interrupted';
+  turn.items[0].status = 'completed';
+  await assert.rejects(store.flush(issueId), { code: 'STORE_UNAVAILABLE' });
+  active.delete(issueId);
+  await before.close();
+  const after = await startFactory(fixture, run, { fixer: { manual: true, advise: assert.fail } });
+  const { flows, fixer } = after.service;
+  const thread = { id: threadId, status: { type: 'idle' }, turns: [turn] };
+  flows.deliveryOptions.createConnection = () => ({
+    async ready() {},
+    async call(method, params) {
+      assert.equal(method, 'thread/read');
+      assert.deepEqual(params, { threadId, includeTurns: true });
+      return { thread };
+    },
+    close() {},
+  });
+  await flows.fixerScan();
+  const [assignment] = fixer.assignments();
+  assert.equal(assignment.blocker.attemptId, originalId);
+  return { after, checkout, flows, fixer, assignment, turn, thread, owner: admitted.owner };
+}
+
+test('Fixer recovers interrupted Work for #447 once', async (t) => {
+  const runs = [];
+  const { after, checkout, flows, fixer, assignment, owner, thread } = await interruptedFactory(
+    t,
+    ({ flow, attempt, block }) => {
+      runs.push({
+        checkout: flow.workspace.checkout,
+        kind: block.kind,
+        id: attempt.id,
+        edit: readFileSync(join(flow.workspace.checkout, 'partial.txt'), 'utf8'),
+      });
+      throw Object.assign(Error('Focused Work test failed.'), { terminalStatus: 'failed' });
+    }
+  );
+  const { stores } = after;
+  const { id } = interruptedIssue;
+  const operation = 'finish-' + originalId;
+  const claim = async () => (await stores.coordination.get('claims/' + id))?.value;
+  const receipt = async () => (await stores.coordination.get('operations/' + operation))?.value;
+  assert.equal(await receipt(), undefined);
+  assert.equal((await claim()).token, owner.token);
+  assert.equal(flows.store.pendingFlow(id).flow.blocks.at(-1).attempts.at(-1).status, 'running');
+  thread.status.type = 'notLoaded';
+  const connect = flows.deliveryOptions.createConnection;
+  const resumes = [];
+  flows.deliveryOptions.createConnection = () => ({
+    ...connect(),
+    async resume(...args) {
+      resumes.push(args);
+      thread.status.type = 'idle';
+    },
+  });
+  const state = await flows.fixerState(assignment);
+  assert.equal(state.status, 'retryable', JSON.stringify(state));
+  assert.deepEqual(resumes, [[thread.id, checkout, 'read-only']]);
+  const connection = { offline: false };
+  const writes = coordinationOutage(stores.records, connection, { confirm: operation + '/confirm', onConfirmed() {} });
+  await fixer.tick();
+  assert.equal(connection.offline, true, JSON.stringify(fixer.assignments()));
+  connection.offline = false;
+  assert.equal(await claim(), undefined);
+  const finish = await receipt();
+  assert.equal(finish.status, 'confirmed');
+  assert.equal(finish.input.owner.token, owner.token);
+  assert.equal(finish.input.result.status, 'blocked');
+  assert.equal(finish.input.result.operationalBlocker, 'FLOW_STALLED');
+  assert.deepEqual(finish.input.result.result, { threadId: 'thread-447', turnId: 'turn-447' });
+  await fixer.tick();
+  await waitFor(() => runs.length, 'Work retry');
+  await flows.active.get(id)?.task;
+  await fixer.tick();
+  await fixer.tick();
+  assert.equal(runs.length, 1);
+  assert.notEqual(runs[0].id, originalId);
+  assert.deepEqual(runs[0], { id: runs[0].id, checkout, kind: 'work', edit: 'unfinished edit' });
+  const failed = await savedAttempt(stores, interruptedIssue, runs[0].id);
+  assert.equal(failed.terminalStatus, 'failed');
+  assert.equal(failed.operationalBlocker, undefined);
+  assert.deepEqual(
+    writes.filter((key) => key === operation + '/confirm'),
+    [operation + '/confirm']
+  );
+  assert.equal(flows.store.pendingFlow(id), undefined);
+});
+
+test('Fixer leaves unconfirmed Work for #447 untouched', async (t) => {
+  const { flows, assignment, after, turn, thread, owner, checkout } = await interruptedFactory(t, assert.fail);
+  const { id } = interruptedIssue;
+  const pending = flows.store.pendingFlow(id);
+  const ready = await flows.fixerState(assignment);
+  assert.equal(ready.status, 'retryable');
+  const untouched = async (label) => {
+    const result = await flows.fixerResume(assignment, ready);
+    assert.equal(result.status, 'owned', label);
+    assert.equal((await after.stores.coordination.get('claims/' + id)).value.token, owner.token);
+    assert.equal((await after.stores.coordination.get('operations/finish-' + originalId))?.value, undefined);
+    assert.equal(readFileSync(join(checkout, 'partial.txt'), 'utf8'), 'unfinished edit');
+    assert.equal(pending.flow.blocks.at(-1).attempts.length, 1);
+  };
+  for (const [object, key, value] of [
+    [turn, 'id', 'different-turn'],
+    [thread, 'id', 'different-thread'],
+    [turn, 'status', 'inProgress'],
+    [turn, 'status', 'completed'],
+    [turn.items[0], 'status', 'inProgress'],
+    [turn.items[0], 'status', undefined],
+    [turn, 'items', undefined],
+    [thread.status, 'type', 'active'],
+    [pending.owner, 'token', 'different-owner'],
+    [pending.owner, 'issueId', 'another-issue'],
+    [pending.flow, 'workspaceRunnerId', 'another-runner'],
+    [pending.flow.blocks.at(-1).attempts.at(-1), 'stopRequested', true],
+    [
+      flows.deliveryOptions,
+      'createConnection',
+      () => {
+        throw Error('Provider unavailable');
+      },
+    ],
+  ]) {
+    const saved = object[key];
+    object[key] = value;
+    await untouched(key + ' ' + value);
+    object[key] = saved;
+  }
+  await after.stores.requestStop({
+    issueId: id,
+    attemptId: originalId,
+    ownerToken: owner.token,
+    operationId: 'stop-447',
+  });
+  assert.equal((await flows.fixerResume(assignment, ready)).status, 'paused');
+  assert.equal((await after.stores.commands(owner)).length, 1);
+});
+
+for (const action of ['pause', 'stop']) {
+  test('Fixer honors ' + action + ' during Work recovery for #447', async (t) => {
+    const { flows, assignment, after, fixer, owner } = await interruptedFactory(t, assert.fail);
+    const { id } = interruptedIssue;
+    const ready = await flows.fixerState(assignment);
+    assert.equal(ready.status, 'retryable');
+    fixer.control(id, action);
+    await fixer.tick();
+    assert.equal((await flows.fixerResume(assignment, ready)).status, 'paused');
+    assert.equal((await after.stores.coordination.get('claims/' + id)).value.token, owner.token);
+    assert.equal((await savedAttempt(after.stores, interruptedIssue, originalId)).status, 'running');
+  });
+}

@@ -6,8 +6,8 @@ import { restoredBossMergeRoute } from './boss-batch-route-recovery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
-import { interruptedWork } from './flow-work-journal.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
+import { interruptedWorkTurn } from './interrupted-work.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
@@ -395,7 +395,7 @@ function matchesClaim({ claim, stores, flow, receipt }, { attemptId = claim.atte
 
 function localClaimedFlow(store, claim) {
   const pending = store.pendingFlow(claim.issueId);
-  if (sameOwner(pending?.owner, claim)) return pending.flow;
+  if (pending?.owner?.issueId === claim.issueId && sameOwner(pending.owner, claim)) return pending.flow;
 }
 
 function exactTerminalAttempt(store, { flow, claim, receipt }) {
@@ -410,6 +410,87 @@ function terminalOutcome(attempt, receipt) {
   if (completedExecution(attempt)) return attempt;
 }
 
+function runningWork(flow, blocker) {
+  const block = flow.blocks.find((entry) => entry.id === blocker.blockId);
+  if (!block) return;
+  const attempt = latestCurrentAttempt(block);
+  if (!attempt) return;
+  if (
+    [
+      block.kind === 'work',
+      attempt.id === blocker.attemptId,
+      attempt.status === 'running',
+      !attempt.stopRequested,
+      !attempt.inputRequestedAt,
+      !attempt.endedAt,
+      !attempt.reconciledAt,
+      !attempt.terminalStatus,
+    ].every(Boolean)
+  )
+    return { block, attempt };
+}
+
+function workToReconcile(localFlow, blocker, { claim, flow, issue }) {
+  if (
+    ![
+      localFlow,
+      claim.issueId === issue.id,
+      blocker.blockKind === 'work',
+      blocker.attemptId,
+      !claim.stopRequested,
+      !issue.closed,
+      !mergedDelivery(flow),
+    ].every(Boolean)
+  )
+    return;
+  if (![ownsCheckout(localFlow, claim), runningWork(flow, blocker)].every(Boolean)) return;
+  return runningWork(localFlow, blocker);
+}
+
+async function interruptedWork(flows, blocker, observed) {
+  const { claim, stores, issue } = observed;
+  const localFlow = localClaimedFlow(flows.store, claim);
+  const saved = workToReconcile(localFlow, blocker, observed);
+  if (!saved) return;
+  const { block, attempt } = saved;
+  const turn = await interruptedWorkTurn(
+    flows.service,
+    attempt,
+    localFlow,
+    block.id,
+    observed,
+    flows.deliveryOptions.createConnection
+  );
+  if (!turn) return;
+  if (
+    [
+      (await stores.commands(claim)).length,
+      flows.active.has(issue.id),
+      localClaimedFlow(flows.store, claim) !== localFlow,
+    ].some(Boolean)
+  )
+    return;
+  return interruptedResult(saved, localFlow, turn, claim);
+}
+
+function interruptedResult({ block, attempt }, localFlow, turn, claim) {
+  const { journal, threadId, turnId } = turn;
+  const result = {
+    ...attempt,
+    status: journal ? 'failed' : 'blocked',
+    operationalBlocker: 'FLOW_STALLED',
+    summary: 'The original Work turn was interrupted before Factory saved its result.',
+    result: { ...attempt.result, threadId, turnId },
+  };
+  return { block, result, localFlow, interruption: { ...turn, owner: digest(claim.token) } };
+}
+
+function ownsCheckout(flow, claim) {
+  const { workspace, workspaceRunnerId = claim.runnerId } = flow;
+  if (!workspace?.checkout) return false;
+  return workspaceRunnerId === claim.runnerId && existsSync(workspace.checkout);
+}
+
 async function observeClaimedAttempt(flows, blocker, observed) {
   const { stores, claim, basis } = observed;
   if (!matchesClaim(observed, blocker)) {
@@ -417,11 +498,11 @@ async function observeClaimedAttempt(flows, blocker, observed) {
     return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
   }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
-  return observeDetachedResult(flows, observed, blocker);
+  return observeDetachedResult(flows, blocker, observed);
 }
 
-async function observeDetachedResult(flows, observed, blocker) {
-  const terminal = exactTerminalAttempt(flows.store, observed) ?? (await interruptedWork(flows, observed, blocker));
+async function observeDetachedResult(flows, blocker, observed) {
+  const terminal = exactTerminalAttempt(flows.store, observed) ?? (await interruptedWork(flows, blocker, observed));
   const { claim, basis, receipt } = observed;
   if (!terminal) {
     return {
@@ -439,7 +520,7 @@ async function observeDetachedResult(flows, observed, blocker) {
     state: state('retryable', 'The exact local attempt result is available for confirmation.', {
       ...basis,
       operation: finishId(claim.attemptId),
-      journal: terminal.evidence,
+      interruption: terminal.interruption,
     }),
   };
 }
