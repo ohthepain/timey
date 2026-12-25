@@ -434,6 +434,7 @@ function workToReconcile(localFlow, blocker, { claim, flow, issue }) {
   if (
     ![
       localFlow,
+      claim.issueId === issue.id,
       blocker.blockKind === 'work',
       blocker.attemptId,
       !claim.stopRequested,
@@ -457,6 +458,7 @@ async function interruptedWork(flows, blocker, observed) {
     attempt,
     localFlow,
     block.id,
+    observed,
     flows.deliveryOptions.createConnection
   );
   if (!turn) return;
@@ -468,12 +470,17 @@ async function interruptedWork(flows, blocker, observed) {
     ].some(Boolean)
   )
     return;
+  return interruptedResult(saved, localFlow, turn, claim);
+}
+
+function interruptedResult({ block, attempt }, localFlow, turn, claim) {
+  const { journal, threadId, turnId } = turn;
   const result = {
     ...attempt,
-    status: 'blocked',
+    status: journal ? 'failed' : 'blocked',
     operationalBlocker: 'FLOW_STALLED',
     summary: 'The original Work turn was interrupted before Factory saved its result.',
-    result: { ...attempt.result, ...turn },
+    result: { ...attempt.result, threadId, turnId },
   };
   return { block, result, localFlow, interruption: { ...turn, owner: digest(claim.token) } };
 }
