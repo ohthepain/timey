@@ -101,10 +101,11 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   };
   automate.sessions.set(homeSession.id, homeSession);
   automate.save(homeSession);
-  await page.goto('/?projectTab=automate');
+  await page.locator('#project-tab-home').click();
+  await page.getByRole('link', { name: 'Open Automate me', exact: true }).click();
   await page.locator('[data-session-id="ai-text-home"]').click();
   const homeMessage = page.locator('#home-automate-messages [data-ai-text]');
-  await homeMessage.hover();
+  await homeMessage.locator('[data-ai-content]:visible').hover();
   const homeControls = await homeMessage.evaluate((node) => {
     const block = node.getBoundingClientRect();
     const toolbar = node.querySelector('[data-ai-controls]').getBoundingClientRect();
