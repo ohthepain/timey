@@ -132,6 +132,40 @@ The GitHub App needs contents, pull requests, and checks on the project reposito
 
 Hosted Factory creates its Codex home at startup. In **Factory settings → AI providers**, choose **Check project API key connection** to run a small read-only Codex turn on the host. This check uses the project API key and incurs normal API usage.
 
+### Configure hosted GitHub Issues
+
+If a task maps `FACTORY_GITHUB_ISSUES_TOKEN` to the OpenAI parameter, pause
+Issues sync, refresh and access checks immediately. The client sends its token
+as a bearer credential to GitHub. Record affected task revisions, running
+intervals and parameter versions. Preserve redacted request times and statuses.
+A shared reference establishes risk. It cannot establish which requests ran
+or whether the parameter held a usable key. Have the key owner revoke and
+replace any potentially exposed OpenAI keys promptly and review usage and
+billing. Keep affected revisions out of service, including during rollback.
+
+1. Provision a dedicated project token limited to the configured repositories.
+   Grant Issues read access for reads and write access only for mutations.
+   Use the secret manager to store it as an SSM `SecureString` at
+   `/timey/<environment>/FACTORY_GITHUB_ISSUES_TOKEN` in the task account and
+   region. Verify an existing parameter's type and ownership before reuse.
+   Keep values out of Terraform, command lines and logs. Never reuse an OpenAI
+   key, GitHub App credential or personal login.
+2. Set `factory_github_issues_enabled = true` alongside `factory_enabled` only
+   after provisioning. The default omits the ECS secret and its IAM grant.
+   Check the mounted project's private environment for a separately configured
+   Issues token. Without either source the client stops before making a request.
+   Enabling injection with a missing parameter prevents task startup. Leave it
+   off until ready. This setting is independent of the Postgres issue queue.
+3. Review the environment's Terraform plan. Verify the ECS execution role gets
+   `ssm:GetParameters` on the exact Issues ARN and that OpenAI and all three
+   GitHub App references still match their own names. Use the approved
+   infrastructure rollout to update IAM and the task definition and replace
+   running tasks. An image-only rollout retains the old bindings.
+4. Confirm every running task uses the corrected revision and inspect its
+   secret references before resuming requests. With injection enabled, use
+   **Settings → GitHub → Check GitHub Issues access** to verify repository
+   read access. After any parameter rotation, replace tasks to pick up changes.
+
 ### Configure staging Factory S3
 
 Before applying staging Terraform with `factory_enabled`, set

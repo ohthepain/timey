@@ -6,6 +6,12 @@ variable "factory_chatgpt_plan_enabled" {
   default     = false
 }
 
+variable "factory_github_issues_enabled" {
+  description = "Inject the project's GitHub Issues token after provisioning FACTORY_GITHUB_ISSUES_TOKEN as an SSM SecureString for this environment."
+  type        = bool
+  default     = false
+}
+
 locals {
   factory_hostname = trimprefix(var.factory_origin, "https://")
   factory_plan_environment = var.factory_chatgpt_plan_enabled ? [
@@ -15,6 +21,12 @@ locals {
     {
       name      = "FACTORY_CHATGPT_PLAN_SECRET"
       valueFrom = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/FACTORY_CHATGPT_PLAN_SECRET"
+    },
+  ] : []
+  factory_github_issues_secrets = var.factory_github_issues_enabled ? [
+    {
+      name      = "FACTORY_GITHUB_ISSUES_TOKEN"
+      valueFrom = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/FACTORY_GITHUB_ISSUES_TOKEN"
     },
   ] : []
   factory_environment = var.factory_enabled ? concat([
@@ -53,8 +65,7 @@ locals {
     { name = "FACTORY_GITHUB_APP_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
     { name = "FACTORY_GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
     { name = "FACTORY_OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
-    { name = "FACTORY_GITHUB_ISSUES_TOKEN", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
-  ], local.factory_storage_secrets, local.factory_plan_secrets) : []
+  ], local.factory_github_issues_secrets, local.factory_storage_secrets, local.factory_plan_secrets) : []
   factory_secret_arns = distinct([for secret in local.factory_secrets : secret.valueFrom])
   factory_port_mappings = var.factory_enabled ? [
     { name = "factory", containerPort = 4317, hostPort = 4317, protocol = "tcp" },

@@ -67,6 +67,13 @@ restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
 
+If Factory loses contact with Work before saving a result, Fixer checks the
+pending attempt’s progress journal and reads the original provider turn.
+A failed command counts as finished. Fixer can mark Work failed and retry
+in the saved checkout only when the owner and turn match, the provider
+confirms interruption, and no command remains open. Pause and Stop still
+prevent recovery.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
