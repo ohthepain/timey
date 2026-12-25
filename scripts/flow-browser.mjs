@@ -412,7 +412,7 @@ let firstWorkProgress;
 const service = new FactoryUI(project);
 service.projectDiscussOptions = { skills: async () => [] };
 const deliveryConfig = { provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' };
-writeFileSync(join(project, '.issues/issue-delivery-config.json'), JSON.stringify(deliveryConfig));
+writeFileSync(join(project, '.issues/git-settings.json'), JSON.stringify(deliveryConfig));
 service.codex.ready = async () => {
   logs.modelCalls.push('ready');
   throw Error('This browser fixture must never start a model.');

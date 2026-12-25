@@ -433,7 +433,7 @@ async function verifyFailedPush(harness, remote, writer, prs, setPR) {
 
 export async function mergeTargetUpdateBrowserChecks(harness) {
   const { project, service, root, output } = harness;
-  const configPath = join(project, '.issues/issue-delivery-config.json');
+  const configPath = join(project, '.issues/git-settings.json');
   const previous = readFileSync(configPath);
   const guard = service.guard;
   const observer = service.flows.observer;

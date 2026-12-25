@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { initializeProviderConfig, providerConfigPath } from './factory-ui/provider-config.mjs';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import {
@@ -69,6 +69,7 @@ test('one Flow view discovers the folder tree once for issue settings and folder
 
 test('a new Flow view sees external folder edits while mutation reads stay fresh', async (t) => {
   const { root, flows, issues } = fixture(t);
+  configureFixtureBranch(root);
   const first = await flows.view(issues[0].id);
   assert.equal(first.flow.resolvedBranch, 'dev');
   const directory = join(root, 'user/Alpha');

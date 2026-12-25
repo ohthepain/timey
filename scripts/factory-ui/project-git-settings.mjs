@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { z } from 'zod';
-import { git, readJson, requireThat, writeJson } from './common.mjs';
+import { git, writeJson } from './common.mjs';
 
-const settingsPath = (root) => join(root, '.issues/git-settings.json');
-const legacyPath = (root) => join(root, '.issues/issue-delivery-config.json');
+import { savedGitConnection, settingsPath } from './git-connection.mjs';
+import { projectTargetBranch } from './folder-document.mjs';
 export const githubProjectConnection = z.object({
   provider: z.literal('github'),
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
@@ -17,16 +17,15 @@ export const githubProjectConnection = z.object({
 
 export function projectGitSettingsSource(root) {
   const path = settingsPath(root);
-  if (existsSync(path)) return path;
-  const previous = legacyPath(root);
-  return existsSync(previous) ? previous : null;
+  return existsSync(path) ? path : null;
 }
 
 export function readProjectGitSettings(root) {
-  const path = projectGitSettingsSource(root);
-  if (!path) return null;
-  const settings = readJson(path);
-  requireThat(settings && typeof settings === 'object' && !Array.isArray(settings), 'Use an object for Git settings.');
+  const saved = savedGitConnection(root);
+  if (!saved) return null;
+  const target = projectTargetBranch(root, saved.target);
+  const settings = { remote: 'origin', ...saved, target: target ?? undefined };
+  if (saved.target !== target) delete settings.decision;
   return settings;
 }
 
@@ -34,7 +33,6 @@ export function writeProjectGitSettings(root, settings) {
   const path = settingsPath(root);
   mkdirSync(dirname(path), { recursive: true });
   writeJson(path, settings);
-  rmSync(legacyPath(root), { force: true });
 }
 
 export function githubRemoteRepository(root, remote = 'origin') {

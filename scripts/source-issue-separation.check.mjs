@@ -78,7 +78,7 @@ test('local file queues remain valid and shared queues cannot fall back to a sou
   git(root, 'add', 'factory.config.json');
   assert.doesNotThrow(() => assertSourceIssueSeparation(root));
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'example/timey', remote: 'origin', target: 'dev' })
   );
   writeFileSync(join(root, 'factory.config.json'), JSON.stringify({ sharedIssueQueue: true }));
