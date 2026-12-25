@@ -23,14 +23,13 @@ async function fixture(t) {
   };
 }
 
-test('activation drains a live merge and serializes two Night Runs and a standalone issue by target', async (t) => {
+test('Boss automatically serializes two Night Runs and a standalone issue by target', async (t) => {
   const open = await fixture(t);
   const first = new BossDelivery(await open(), 'fixture/timey', 'dev');
   const second = new BossDelivery(await open(), 'Fixture/Timey', 'dev');
   const independent = new BossDelivery(await open(), 'fixture/timey', 'release');
   assert.equal(await first.admission('prior-issue', 'prior'), true);
-  await second.enable();
-  await independent.enable();
+  assert.equal((await first.store.get(first.key)).value.holder, 'prior');
   assert.equal(await first.admission('night-one-issue', 'night-one'), false);
   assert.equal(await second.admission('night-two-issue', 'night-two'), false);
   assert.equal(await first.admission('standalone-issue', 'standalone'), false);
@@ -55,6 +54,23 @@ test('activation drains a live merge and serializes two Night Runs and a standal
   assert.equal(await first.admission('night-one-issue', 'night-one-resumed'), true);
   await first.finish('night-one-resumed');
   assert.equal(await second.admission('standalone-issue', 'standalone'), true);
+});
+
+test('legacy simultaneous owners block new slots and writes until each is reconciled', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const value = { ...boss.scope, managed: false, active: ['old-a', 'old-b'], holder: null, queue: [], writes: {} };
+  await boss.store.commit('seed-old-target', [{ key: boss.key, revision: null }], [{ key: boss.key, value }]);
+  assert.equal(await boss.admission('next', 'new'), false);
+  const saved = (await boss.store.get(boss.key)).value;
+  assert.equal(saved.managed, true);
+  assert.deepEqual(saved.active, ['old-a', 'old-b']);
+  await assert.rejects(boss.grant('old-a', {}), { code: 'BOSS_NOT_OWNER' });
+  await assert.rejects(boss.markWrite('old-b', {}), { code: 'BOSS_NOT_OWNER' });
+  await boss.finish('old-a');
+  assert.equal(await boss.admission('next', 'new'), false);
+  await boss.finish('old-b');
+  assert.equal(await boss.admission('next', 'new'), true);
 });
 
 test('publication orders only pending Merge requests and preserves the current slot holder', async (t) => {

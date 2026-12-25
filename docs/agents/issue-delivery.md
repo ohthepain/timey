@@ -26,8 +26,8 @@ The Factory header links to the saved incident history when ownership conflicts
 or coordination cannot be confirmed. Check the recorded attempts and GitHub
 outcome before resuming. A successful admission alone does not authorize writes.
 
-Batching defaults to off, including on `number_2`. **Manage target** enables
-the Boss controls. Existing batch assignments continue to delivery.
+Boss coordination is always on. Batching defaults to off, including on
+`number_2`. Existing batch assignments continue to delivery.
 For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip

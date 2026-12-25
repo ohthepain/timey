@@ -12,7 +12,7 @@ import { sealCoordination } from './factory-ui/stores/coordination.mjs';
 import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
 import { FlowStore } from './factory-ui/flow-store.mjs';
 
-async function fixture(t) {
+async function fixture(t, blockId = 'work') {
   const root = mkdtempSync(join(tmpdir(), 'timey-explicit-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const options = { root, projectId: 'recovery-fixture' };
@@ -42,7 +42,7 @@ async function fixture(t) {
   });
   const { owner } = await stores.beginAttempt({
     issueId: id,
-    blockId: 'work',
+    blockId,
     attempt: { id: 'abandoned' },
     expectedRevision: 1,
     operationId: 'admit',
@@ -67,6 +67,35 @@ async function fixture(t) {
     reason: 'The original runner was stopped and external operations were checked.',
   };
   return { root, records, stores, other, id, owner, service, input };
+}
+
+for (const pendingWrite of [false, true]) {
+  void test(
+    'legacy Merge recovery preserves unrelated reservations and checks pending write ' + pendingWrite,
+    async (t) => {
+      const f = await fixture(t, 'merge');
+      const key = 'boss/targets/legacy';
+      const store = f.other.coordination;
+      const { attemptId } = f.owner;
+      const value = {
+        active: ['other', attemptId],
+        holder: null,
+        queue: [],
+        writes: pendingWrite ? { [attemptId]: { pr: 43 } } : {},
+      };
+      await store.commit('legacy-reservations', [{ key, revision: null }], [{ key, value }]);
+      if (pendingWrite) {
+        await assert.rejects(recoverOwnership(f.service, f.input), { code: 'STORE_RECOVERY_HELD' });
+        assert.deepEqual((await store.get(key)).value.active, value.active);
+        assert.ok(await store.get('claims/' + f.id));
+      } else {
+        await recoverOwnership(f.service, f.input);
+        await recoverOwnership(f.service, f.input);
+        assert.deepEqual((await store.get(key)).value.active, ['other']);
+        assert.equal((await readOwnership(f.service, { issueId: f.id })).ownership, null);
+      }
+    }
+  );
 }
 
 void test('confirmed ownership recovery preserves pending evidence without shadowing the recovered flow', async (t) => {

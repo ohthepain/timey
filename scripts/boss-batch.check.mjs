@@ -1436,18 +1436,20 @@ test('Auto-restart names the issue and exact revision of a confirmed direct Boss
   ]);
 });
 
-test('Auto-restart receives no request from a confirmed merge on an unmanaged target', async (t) => {
+test('Merge stops before a GitHub write when Boss coordination storage is missing', async (t) => {
   const f = await fixture(t);
-  await f.boss.update((value) => {
-    value.managed = false;
-    value.batching = false;
-  });
   const world = repositoryWorld(f.root);
-  const pr = pullRequest(f, world, 'unmanaged', 1, published[0]);
-  const result = await runMerge(f, world, pr, 'unmanaged', [], {
-    autoRestart: { enqueue: () => assert.fail('A non-Boss merge requested Auto-restart.') },
-  });
-  assert.equal(result.result.revision, world.refs.get(target));
+  const pr = pullRequest(f, world, 'missing-store', 1, published[0]);
+  const before = world.refs.get(target);
+  await assert.rejects(
+    runMerge(f, world, pr, 'missing-store', [], {
+      projectStores: {},
+      autoRestart: { enqueue: () => assert.fail('A blocked merge requested Auto-restart.') },
+    }),
+    /Merge requires Boss coordination/
+  );
+  assert.equal(world.refs.get(target), before);
+  assert.deepEqual(world.retargeted, []);
 });
 
 async function integrateRecoveryBatch(f, world, ids, runs) {
@@ -1634,8 +1636,10 @@ test('Boss batch Merge recovers its exact claim after a suite outage and runner 
           target: world.refs.get(target),
           tested: { commit: head, tree: git(f.root, 'rev-parse', head + '^{tree}') },
         };
-        await f.boss.grant(owner.attemptId, identity);
-        await f.boss.markWrite(owner.attemptId, identity);
+        const reconnected = await batchRecoveryStores(f.root, owner.runnerId);
+        const writer = new BossDelivery(reconnected.coordination, repository, target);
+        await writer.grant(owner.attemptId, identity);
+        await writer.markWrite(owner.attemptId, identity);
         const landed = await world.provider.merge(pr.number, head, { beforeMerge() {}, requireFreshTarget: true });
         const view = await recoverOwnership(service, input);
         assert.equal(view.merged, true);

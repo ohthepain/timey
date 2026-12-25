@@ -43,7 +43,7 @@ import { batchIssueNumber, batchMergeWrite, bossReplyWrites, slotRequestId, slot
 
 const emptyTarget = (scope) => ({
   ...scope,
-  managed: false,
+  managed: true,
   batching: false,
   active: [],
   queue: [],
@@ -211,8 +211,10 @@ function legacyBatchWork(flow) {
 }
 
 function changeTarget(read, scope, change, store, runs) {
-  const target = read?.value ?? emptyTarget(scope);
-  const basis = inputDigest(target);
+  const previous = read?.value ?? null;
+  const basis = inputDigest(previous);
+  const target = previous ?? emptyTarget(scope);
+  target.managed = true;
   const result = change(target, runs);
   noteCarryoverWork(target, runs);
   refreshBossWaits(target, store.now(), runs);

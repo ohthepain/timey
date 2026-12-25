@@ -198,9 +198,10 @@ export async function openGitRecords(config, { root, projectId, importContext })
       throw failure(error);
     }
     if (prior) return verifyReceipt(prior, request.inputDigest);
-    const contention = /stale info|fetch first|cannot lock ref|failed to update ref|is at .* but expected/.test(
-      error.stderr || ''
-    );
+    const contention =
+      /stale info|incorrect old value provided|fetch first|cannot lock ref|failed to update ref|is at .* but expected/.test(
+        error.stderr || ''
+      );
     if (!contention || attempt === 4) throw failure(error);
     return null;
   }
