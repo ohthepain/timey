@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { gitFixture } from './git-fixture.mjs';
+import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { listIssueStorage, moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
@@ -18,7 +19,7 @@ const rows = [
   ['20261125-archive', 46, 'archive', 'archive'],
 ];
 
-function fixture(t, closed = 'finished') {
+function fixture(t, closed = 'finished', remote = true) {
   const { root, git } = gitFixture(t, 'closed-import-');
   const dir = join(root, '.issues');
   for (const folder of ['closed', 'archive', 'flows/' + legacy, 'evidence'])
@@ -36,14 +37,16 @@ function fixture(t, closed = 'finished') {
   git('remote', 'add', 'origin', root);
   const config = readStoreConfig(root);
   delete config.revision;
-  config.mode = 'remote';
-  config.stores[0] = { ...config.stores[0], kind: 'git', branch: 'queue' };
+  if (remote) {
+    config.mode = 'remote';
+    config.stores[0] = { ...config.stores[0], kind: 'git', branch: 'queue' };
+  }
   writeFileSync(join(dir, 'stores.json'), JSON.stringify(config));
   const numbers = {};
   const reports = {};
   for (const [id, number, from, to] of rows) {
     numbers[id] = number;
-    const state = to === 'open' ? 'backlog' : closed + '\nclosed_reason: wont-do';
+    const state = to === 'open' ? 'backlog' : closed + '\nclosure: { reason: wont-do, details: Retired }';
     reports[id] = '---\nid: ' + id + '\ntitle: Legacy ' + id + '\nstate: ' + state + '\n---\n\nExact bytes.  \n';
     writeFileSync(storedIssuePath(root, id, from), reports[id]);
   }
@@ -85,6 +88,7 @@ async function verifyImport({ root, service, flow, reports }) {
   const evidence = (await stores.records.get('evidence/' + legacy)).value;
   assert.equal(evidence.files.length, 1);
   assert.deepEqual(evidence.gaps, []);
+  assert.equal((await stores.artifacts.get(evidence.files[0].ref)).toString(), 'Retained proof');
   assert.deepEqual(
     readQueue(root).issues.map((i) => i.id),
     ['20261123-open']
@@ -115,15 +119,60 @@ test('interrupted import retries the same closed reports without duplicates', as
       Object.defineProperty(this, 'projectStores', { configurable: true, writable: true, value: project });
       const commit = project.records.commit.bind(project.records);
       project.records.commit = async (request) => {
-        const result = await commit(request);
-        if (request.writes.some((w) => w.key === 'project/bootstrap' && w.value.status === 'pending'))
+        if (request.writes.some((w) => w.key === 'project/bootstrap' && w.value.status === 'confirmed'))
           throw Error('Interrupted import');
-        return result;
+        return commit(request);
       };
     },
   });
   await assert.rejects(ensureProjectStores(f.service, { fresh: true }), /Interrupted import/);
-  assert.equal(registeredProjectStores(f.root) == null, true);
-  assert.ok(existsSync(storedIssuePath(f.root, legacy, 'closed')));
+  assert.equal(registeredProjectStores(f.root), null);
+  assert.equal((await f.service.projectStores.records.get('project/bootstrap')).value.status, 'pending');
+  assert.equal((await f.service.projectStores.listCatalogIssues()).length, rows.length);
+  await closeProjectStores(f.service);
   await verifyImport(f);
+});
+
+for (const conflict of ['tracked', 'reviewed queue', 'duplicate', 'conflicting state']) {
+  test('activation stops before changing legacy reports (' + conflict + ')', async (t) => {
+    const { root, service, git, reports } = fixture(t, 'finished', conflict !== 'reviewed queue');
+    const source = storedIssuePath(root, legacy);
+    const destination = storedIssuePath(root, legacy, 'closed');
+    if (conflict === 'tracked') git('add', '-f', source);
+    if (conflict === 'reviewed queue') {
+      writeProjectGitSettings(root, { provider: 'github', repository: 'fixture/queue' });
+      writeFileSync(
+        join(root, 'factory.config.json'),
+        JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'reviewed' })
+      );
+      service.sharedIssues = { async refreshInBackground() {}, view() {}, close() {} };
+    }
+    if (conflict === 'duplicate') writeFileSync(destination, reports[legacy]);
+    if (conflict === 'conflicting state')
+      writeFileSync(
+        storedIssuePath(root, '20261124-closed', 'closed'),
+        reports['20261124-closed'].replace('finished', 'backlog')
+      );
+    const index = git('write-tree');
+    await assert.rejects(ensureProjectStores(service, { fresh: true }), { code: 'STORE_IMPORT_CONFLICT' });
+    assert.equal(git('write-tree'), index);
+    assert.equal(readFileSync(source, 'utf8'), reports[legacy]);
+    assert.equal(existsSync(destination), conflict === 'duplicate');
+    assert.equal(registeredProjectStores(root), null);
+    assert.equal(await service.projectStores.records.get('project/bootstrap'), null);
+    assert.deepEqual(await service.projectStores.records.list('catalog/'), []);
+  });
+}
+
+test('confirmed storage ignores later local closed reports during refresh', async (t) => {
+  const { service, root, git } = fixture(t);
+  const stores = await ensureProjectStores(service, { fresh: true });
+  const tip = git('rev-parse', 'queue');
+  const extra = storedIssuePath(root, '20261126-extra');
+  const bytes = '---\nid: 20261126-extra\nstate: finished\n---\n';
+  writeFileSync(extra, bytes);
+  await ensureProjectStores(service, { fresh: true });
+  assert.equal(git('rev-parse', 'queue'), tip);
+  assert.equal(readFileSync(extra, 'utf8'), bytes);
+  assert.equal(await stores.records.get('catalog/20261126-extra'), null);
 });
