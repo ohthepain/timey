@@ -29,7 +29,8 @@ async function checkWrongPassword(page, origin) {
 
 export async function developerSessionBrowserCheck(page, origin, { afterLogin, afterLogout } = {}) {
   await page.goto(origin + '/?projectTab=reports');
-  const reports = page.getByRole('tab', { name: 'Reports', selected: true });
+  const reports = page.locator('#project-reports').getByRole('heading', { name: 'Reports', exact: true });
+  await page.getByRole('tab', { name: 'Home', selected: true }).waitFor();
   await reports.waitFor();
   const initialUrl = page.url();
   const icon = page.locator('#factory-developer');
