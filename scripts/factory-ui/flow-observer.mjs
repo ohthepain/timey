@@ -1,3 +1,4 @@
+import { savedGitConnection } from './git-connection.mjs';
 import { observePRReview } from './flow-human-input.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
@@ -10,6 +11,7 @@ import { StrategyProvider } from './strategy-provider.mjs';
 import { flowPRLink, lookupFlowPR } from './flow-delivery.mjs';
 import { startingBranchUpstream } from './flow-update-branch.mjs';
 import { mergedDelivery, predatesIssueCapture } from './merged-issue.mjs';
+import { projectTargetBranch } from './folder-document.mjs';
 import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const execute = promisify(execFile);
@@ -22,9 +24,10 @@ export async function flowGit(root, ...args) {
   });
   return stdout.trim();
 }
-export function flowTarget(root) {
-  const { remote, target } = readProjectGitSettings(root) ?? {};
-  return { remote: remote || 'origin', branch: target || 'dev', base: null };
+export function flowTarget(root, snapshot) {
+  const { remote = 'origin', target } = savedGitConnection(root) ?? {};
+  const branch = snapshot ? snapshot.resolve(root, null).values.branch : projectTargetBranch(root, target);
+  return { remote, branch: branch || null, base: null };
 }
 export function flowWorkspace(service, flow) {
   return flow.workspace ?? legacyWorkspace(legacyLifecycle(service, flow));

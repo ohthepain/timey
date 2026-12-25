@@ -1,3 +1,4 @@
+import { configureFixtureBranch } from './git-fixture.mjs';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -51,6 +52,7 @@ export async function flowChromeFixture(t) {
     '-qm',
     'Base'
   );
+  configureFixtureBranch(root);
   const service = new FactoryUI(root);
   const executions = [];
   service.flows = createIssueFlows(service, {

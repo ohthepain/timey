@@ -971,7 +971,10 @@ async function performStrategyMerge(service, input) {
   const provider = strategyProvider(service, work.config, work.checkout);
   const readiness = await inspectMergeReadiness(provider, work);
   if (readiness.merged) return recordMergedStrategyPR(service, record, issue, readiness.merge);
-  requireThat(!work.merge, 'GitHub no longer confirms the saved merge. Reconcile the PR before updating local dev.');
+  requireThat(
+    !work.merge,
+    'GitHub no longer confirms the saved merge. Reconcile the PR before updating the local destination branch.'
+  );
   const merged = await mergeReadyCandidate(service, context, provider, readiness);
   return recordMergedStrategyPR(service, record, issue, merged);
 }

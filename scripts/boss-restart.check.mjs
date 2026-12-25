@@ -10,7 +10,7 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 
 const factoryBug = 'Factory could not read the saved block because the flow decoder rejected its version.';
 const repairRevision = 'c'.repeat(40);
@@ -25,6 +25,7 @@ function fixture(t, { kind, type = 'bug', classification = { factoryBug }, inves
   const path = join(issues, 'decoder-evidence.txt');
   const evidence = [{ key: 'proof', label: 'Decoder diagnostic', path }];
   mkdirSync(issues);
+  configureFixtureBranch(root);
   writeFileSync(path, factoryBug + '\n');
   writeFileSync(
     join(issues, issueId + '.md'),

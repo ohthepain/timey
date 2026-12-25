@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { advanceBossRepair, authorizeBossRepairMerge } from './factory-ui/boss-repair-issue.mjs';
+import {
+  advanceBossRepair,
+  authorizeBossRepairBase,
+  authorizeBossRepairMerge,
+} from './factory-ui/boss-repair-issue.mjs';
+import { invalidateBlocks } from './factory-ui/flow-block-data.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { factoryRecoveryKind, factoryRestartRequest } from './factory-ui/flow-factory-blocker.mjs';
 import { factoryGitFixture } from './git-fixture.mjs';
@@ -15,7 +20,7 @@ import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { inspectReadiness } from './factory-ui/strategy-readiness.mjs';
 
 const repository = 'fixture/factory';
-const target = 'protected';
+const target = 'number_2';
 const branch = 'codex/issue-199';
 const prNumber = 42;
 const prUrl = 'https://github.com/' + repository + '/pull/42';
@@ -34,10 +39,11 @@ function fixture(t, sourceKind = 'work') {
   const request = factoryRestartRequest(sourceIssue, sourceFlow, block, sourceAttempt, 'fixture');
   const { root, git } = factoryGitFixture(t, 'boss-repair-');
   mkdirSync(join(root, '.issues'), { recursive: true });
-  writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
-    JSON.stringify({ provider: 'github', repository, target, remote: 'origin' })
-  );
+  const settings = join(root, 'folder.md');
+  writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^branch:.*$/m, 'branch: ' + target));
+  const connection = { provider: 'github', repository, remote: 'origin' };
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(connection));
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify({ ...connection, target: 'dev' }));
   mkdirSync(join(root, 'scripts'));
   writeFileSync(join(root, 'scripts/factory-ui.mjs'), 'export const fixture = true;\n');
   git('add', 'scripts/factory-ui.mjs');
@@ -356,6 +362,46 @@ async function strandedReview(t) {
   return f;
 }
 
+test('Boss holds a conflicting locked PR until acceptance, fresh publication and required review', async (t) => {
+  const f = await reviewFixture(t);
+  const { controller, flow, request } = f;
+  const issue = controller.selected(request.repairIssueId);
+  const publish = flow.blocks.find((block) => block.kind === 'publish');
+  flow.destination.branch = 'dev';
+  publish.attempts.at(-1).result.target = 'dev';
+  f.pr.base.ref = 'dev';
+  assert.equal((await f.poll()).status, 'pending');
+  await assert.rejects(f.authorize(), /protected GitHub destination.*changed/);
+  const accept = (destination) => authorizeBossRepairBase(controller.service, { issue, flow }, destination);
+  await assert.rejects(accept(flow.destination), /protected GitHub destination.*changed/);
+  f.pr.base.ref = target;
+  const corrected = { ...flow.destination, branch: target };
+  await assert.rejects(accept({ ...corrected, pr: 999 }), /same published repair PR/);
+  await accept(corrected);
+  flow.destination = corrected;
+  invalidateBlocks(flow, new Set([publish.id, f.merge.id]));
+  assert.equal((await f.poll()).status, 'pending');
+  await assert.rejects(f.authorize(), /Run Publish/);
+  attempt(flow, 'publish', { pr: prNumber, url: prUrl, title: issue.title, target });
+  assert.deepEqual(await f.advance(), { waitingReview: true });
+  assert.equal(await retryMerge(f), 'waiting');
+  assert.deepEqual(f.effects, []);
+  assert.equal(await retryMerge(f, f.head), 'merged');
+  assert.equal((await f.poll()).delivery.branch, target);
+});
+
+test('Accepting the corrected base can restore only a matching stranded repair review', async (t) => {
+  const f = await strandedReview(t);
+  const { controller, flow, request } = f;
+  const issue = controller.selected(request.repairIssueId);
+  const corrected = { ...flow.destination };
+  flow.destination.branch = 'dev';
+  flow.blocks.find((block) => block.kind === 'publish').attempts.at(-1).result.target = 'dev';
+  await authorizeBossRepairBase(controller.service, { issue, flow }, corrected);
+  assert.equal((await f.poll()).status, 'pending');
+  assert.deepEqual(f.effects, []);
+});
+
 test('Continue recovers a stranded review once and still requires a fresh head and passing checks', async (t) => {
   const f = await strandedReview(t);
   assert.equal(await retryMerge(f), 'waiting');
@@ -385,6 +431,11 @@ test('a stranded repair cannot move runners or supersede a later Investigate att
   projectStores.runnerId = f.request.runnerId;
   const source = f.controller.read(f.controller.selected(f.request.issueId));
   source.blocks[0].attempts.push({ ...sourceAttempt, id: 'later-investigation' });
+  const issue = f.controller.selected(f.request.repairIssueId);
+  await assert.rejects(
+    authorizeBossRepairBase(f.controller.service, { issue, flow: f.flow }, f.flow.destination),
+    /superseded/
+  );
   await assert.rejects(retryMerge(f, f.head), /superseded.*current attempt/i);
   assert.equal((await f.poll()).status, 'failed');
   assert.deepEqual(f.effects, []);

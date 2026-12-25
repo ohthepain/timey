@@ -39,7 +39,7 @@ function fixture(t, { sourceChange = true } = {}) {
     remote: 'origin',
     target: 'dev',
   };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const workspace = {
     checkout: f.source.root,
     base: f.input.base,
@@ -2621,7 +2621,7 @@ test('Publish still requires a committed checkout', async (t) => {
 
 function investigationFixture(t, kind = 'understand') {
   const f = fixture(t, { sourceChange: false });
-  unlinkSync(join(f.root, '.issues/issue-delivery-config.json'));
+  unlinkSync(join(f.root, '.issues/git-settings.json'));
   const output = 'The subsystem reads saved blocks and starts only the requested block.\n';
   const path = join(f.folder, 'output.txt');
   writeFileSync(path, output);

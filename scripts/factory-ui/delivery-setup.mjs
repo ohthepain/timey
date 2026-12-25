@@ -2,15 +2,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, git, readJson, requireThat } from './common.mjs';
 import { lifecycleEvent, retainAnswer, saveLifecycle } from './lifecycle-store.mjs';
-import {
-  githubRemoteRepository,
-  projectGitSettingsSource,
-  readProjectGitSettings,
-  writeProjectGitSettings,
-} from './project-git-settings.mjs';
+import { githubRemoteRepository, readProjectGitSettings, writeProjectGitSettings } from './project-git-settings.mjs';
 
 export function deliveryConfigBasis(root) {
-  return readProjectGitSettings(root)?.target ? digest(readFileSync(projectGitSettingsSource(root))) : null;
+  const config = readProjectGitSettings(root);
+  return config?.target ? digest(JSON.stringify(config)) : null;
 }
 function deliverySetupFailure(service, record) {
   const run = service.store.runs.find((r) => r.id === record.childRunId);

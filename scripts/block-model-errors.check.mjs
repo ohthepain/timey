@@ -3,9 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { makeBlock } from './factory-ui/flow-store.mjs';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
-import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { initializeProviderConfig, readProviderConfig, saveProviderEnabled } from './factory-ui/provider-config.mjs';
 import { observeProvider, saveProviderSettings } from './factory-ui/provider-runtime.mjs';
 import { saveConversationState } from './factory-ui/conversation-store.mjs';
@@ -20,7 +19,7 @@ import {
 function fixture(t) {
   const { root, git } = gitFixture(t, 'block-model-errors-');
   mkdirSync(join(root, '.issues'));
-  initializeFolderSettings(root);
+  configureFixtureBranch(root);
   writeFileSync(join(root, 'source.txt'), 'original');
   git('add', '.');
   git('commit', '-qm', 'fixture');
