@@ -67,6 +67,13 @@ restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
 
+If Factory loses contact with Work before saving a result, Fixer checks the
+pending attempt’s progress journal and reads the original provider turn.
+A failed command counts as finished. Fixer can mark Work failed and retry
+in the saved checkout only when the owner and turn match, the provider
+confirms interruption, and no command remains open. Pause and Stop still
+prevent recovery.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
@@ -1462,8 +1469,17 @@ Credits are off by default. The override requires a positive reported balance an
 
 ### Upgrade an existing installation
 
-Rename the entries in the owning project's `.env` or deployment secret
-configuration before starting the upgraded Factory.
+At each live start, including the first start after an upgrade, check the
+server log for **Factory credentials** before the listening address. Factory
+checks saved GitHub connections, GitHub-backed folders, shared queue publication,
+enabled provider models and Postgres destinations. It reports missing names
+and obsolete store references without printing values or changing files.
+These checks do not contact providers. Native sign-in can still work without
+an API key.
+
+Set the missing names in the owning project's private `.env` or its bound
+deployment secrets, then restart Factory. Keep application and personal keys
+separate. Use dedicated Factory credentials for each integration.
 
 | Previous name                                        | New name                         |
 | ---------------------------------------------------- | -------------------------------- |
