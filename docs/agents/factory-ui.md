@@ -380,7 +380,16 @@ A new run after a pause keeps the earlier report and counts only worker attempts
 it starts. **Unknown** means the run has insufficient timing evidence. A
 recorded duration of zero displays as **0 ms**.
 
-Discussion suggestions come from the latest completed reply. They can propose
+An empty chat composer can show one faint next prompt from the latest
+assistant reply. Press Return or click Send to send the visible text once.
+Press Tab to edit it first. Typing hides the prompt. Clearing your draft
+brings it back if the same reply still applies. At a natural stopping point
+the composer stays empty. This works in Discuss, notes, issue and folder
+chats, Night Run, report and Markdown chats, the pinned and floating
+composers, investigation discussions and Automate me. Sending a prompt
+uses the usual permission checks. It cannot approve work or apply a skill.
+
+The separate suggestion buttons come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always

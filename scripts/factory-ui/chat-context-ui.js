@@ -122,6 +122,42 @@
     };
   };
 
+  window.createChatReply = (draft, send) => {
+    const drafts = new Map();
+    let owner, reply;
+    const inline = window.createInlinePrompt(draft, () => reply);
+    function suggestionId() {
+      return draft.value ? undefined : reply.at;
+    }
+    draft.form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if ([!owner, draft.disabled, draft.form.querySelector('[type=submit]').disabled].some(Boolean)) return;
+      const message = inline.text();
+      if (!message.trim()) return;
+      const id = owner;
+      const value = draft.value;
+      if (!(await send(id, message, suggestionId()))) return;
+      clearSentDraft(id, value);
+    });
+    function clearSentDraft(id, value) {
+      if (id !== owner) {
+        if (drafts.get(id) === value) drafts.delete(id);
+        return;
+      }
+      if (draft.value === value) draft.value = '';
+      inline.render();
+    }
+    return (id, message) => {
+      if (owner !== id) {
+        if (owner) drafts.set(owner, draft.value);
+        owner = id;
+        draft.value = drafts.get(id) || '';
+      }
+      reply = message;
+      inline.render();
+    };
+  };
+
   window.createChatContextControls = ({ form, draft, prefix, selected, load }) => {
     const tools = document.createElement('div');
     tools.className = 'discuss-toolbar';
@@ -142,7 +178,7 @@
       draft,
       status,
       getConversationId: selected,
-      changed: () => {},
+      changed: () => draft.dispatchEvent(new Event('input', { bubbles: true })),
       submit: () => form.requestSubmit(),
     });
     return { button, submit, update: window.createChatContext({ anchor: mic, load }) };

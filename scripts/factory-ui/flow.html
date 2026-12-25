@@ -1719,7 +1719,10 @@
             <summary>Discuss goals or ask about the codebase</summary>
             <div id="investigation-discussions"></div>
             <form id="investigation-discussion-form">
-              <label class="field">Your message<textarea id="investigation-message" rows="3" required></textarea></label
+              <label class="field"
+                >Your message<span class="discuss-draft-wrap">
+                  <textarea id="investigation-message" rows="3"></textarea
+                  ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
               ><button class="small-button" type="submit">Send message</button>
             </form>
           </details>
@@ -3082,12 +3085,9 @@
       <div id="home-automate-recommendations" data-discuss-recommendations></div>
       <form id="home-automate-reply" hidden>
         <label
-          >Your reply<textarea
-            class="home-field-control"
-            id="home-automate-message"
-            rows="3"
-            required
-          ></textarea></label
+          >Your reply<span class="discuss-draft-wrap">
+            <textarea class="home-field-control" id="home-automate-message" rows="3"></textarea
+            ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
         ><button class="small-button" type="submit">Send reply</button>
       </form>
       <section id="home-automate-review" hidden>

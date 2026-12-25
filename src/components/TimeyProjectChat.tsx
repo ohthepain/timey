@@ -101,7 +101,7 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
       }
     });
   }
-  async function send(value: string, screen: ScreenComposer, ids: string[], page: string) {
+  async function send(value: string, screen: ScreenComposer, ids: string[], page: string, suggestionId?: string) {
     const draft = resolvedView(view).draft;
     if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
     expand();
@@ -119,6 +119,7 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
       }
       const payload = {
         text: value,
+        suggestionId,
         attachments: [...draft.attachments, ...captures],
         ids,
         source: { page, revision, environment },
@@ -301,6 +302,56 @@ function History({
     </>
   );
 }
+function visibleSuggestion(node: HTMLSpanElement | null) {
+  return node?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? node.textContent : '';
+}
+
+function usePromptEntry(
+  text: string,
+  view: ChatView,
+  blocked: (boolean | number)[],
+  save: (text: string) => void,
+  send: (text: string, id?: string) => Promise<void>
+) {
+  const hint = useRef<HTMLSpanElement>(null);
+  const suggestion = [text, view.draft.attachments.length, ...blocked].some(Boolean) ? '' : view.suggestion;
+  function submit() {
+    if (!suggestion) return send(text);
+    if (visibleSuggestion(hint.current) === suggestion) return send(suggestion, view.messages.at(-1)?.id);
+  }
+  function accept(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!suggestion || visibleSuggestion(hint.current) !== suggestion) return;
+    event.preventDefault();
+    save(suggestion);
+  }
+  function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if ([event.shiftKey, event.nativeEvent.isComposing, event.repeat].some(Boolean)) return;
+    if (event.key === 'Tab') return accept(event);
+    if ([event.key === 'Enter', [text.trim(), suggestion].some(Boolean)].every(Boolean)) {
+      event.preventDefault();
+      void submit();
+    }
+  }
+  const field = (busy: boolean) => (
+    <div className="chat-draft">
+      <textarea
+        aria-label="Project Chat message"
+        placeholder={suggestion ? '' : 'Describe a change…'}
+        disabled={busy}
+        value={text}
+        onChange={(event) => save(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {suggestion && (
+        <span ref={hint} aria-hidden="true">
+          {suggestion}
+        </span>
+      )}
+    </div>
+  );
+  return { field, submit };
+}
+
 function hasMessage(value: string, draft: ChatView['draft']) {
   return Boolean(value.trim() || draft.attachments.length);
 }
@@ -399,6 +450,9 @@ function Composer({
   }
   const submit = (value: string) => send(value, screen, ids, page);
   const sendDisabled = [!current, busy, !screen.canSend].some(Boolean);
+  const entry = usePromptEntry(text, view, [sendDisabled, screen.selected, ids.length], save, (value, suggestionId) =>
+    send(value, screen, ids, page, suggestionId)
+  );
   const mic = useProjectDictation(shortcut, (words, go) => {
     if (!words) return;
     const value = [text.trim(), words].filter(Boolean).join(' ');
@@ -469,13 +523,7 @@ function Composer({
           submit={submit}
         />
         <div className="chat-input">
-          <textarea
-            aria-label="Project Chat message"
-            placeholder="Describe a change…"
-            disabled={busy}
-            value={text}
-            onChange={(event) => save(event.target.value)}
-          />
+          {entry.field(busy)}
           <div className="chat-tools">
             {screen.aware && (
               <button
@@ -496,7 +544,7 @@ function Composer({
               title="Send"
               className="chat-send"
               disabled={sendDisabled}
-              onClick={() => void submit(text)}
+              onClick={() => void entry.submit()}
             >
               <Icon name="send" />
             </button>

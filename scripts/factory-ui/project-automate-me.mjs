@@ -1,4 +1,4 @@
-import { normalizeChatRecommendations } from './chat-recommendations.mjs';
+import { verifySuggestedReply, inlinePrompt, normalizeChatRecommendations } from './chat-recommendations.mjs';
 import {
   closeSync,
   existsSync,
@@ -313,6 +313,8 @@ export class ProjectAutomateMe {
       return { session: this.publicSession(session) };
     }
     requireThat(!this.active.has(session.id), 'Wait for the current Automate me response or stop it first.');
+    const reply = session.messages.at(-1);
+    verifySuggestedReply(input, reply.at, reply.suggestion);
     session.messages.push({ id: requestId, role: 'user', text, at: this.now().toISOString() });
     this.launch(session, !session.historyMessages);
     return { session: this.publicSession(session) };
@@ -375,6 +377,7 @@ export class ProjectAutomateMe {
     session.messages.push({
       role: 'assistant',
       text: result.message,
+      suggestion: inlinePrompt(result.suggestion),
       recommendations: normalizeChatRecommendations(result.recommendations),
       at: this.now().toISOString(),
     });
