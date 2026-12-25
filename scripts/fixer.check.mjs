@@ -1,4 +1,3 @@
-import { saveConversationState } from './factory-ui/conversation-store.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -9,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { FactoryUI } from './factory-test-service.mjs';
 import { BlockCatalog, userBlocks } from './factory-ui/block-catalog.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { saveConversationState } from './factory-ui/conversation-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -1014,7 +1014,7 @@ test('Detached-Work #448 confirms an interrupted turn after the failed command a
   turn.status = 'inProgress';
   assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
   turn.status = 'interrupted';
-  assert.equal((await flows.fixerResume(assignment, ready)).status, 'confirmed');
+  await flows.service.fixer.tick();
   const result = await savedAttempt(stores, issue, owner.attemptId);
   assert.equal(result.status, 'failed');
   assert.equal(result.operationalBlocker, 'FLOW_STALLED');
@@ -1023,10 +1023,71 @@ test('Detached-Work #448 confirms an interrupted turn after the failed command a
   assert.deepEqual(retries, []);
   const retry = await inspect();
   assert.equal(retry.status, 'retryable', JSON.stringify(retry));
-  assert.equal((await flows.fixerResume(assignment, retry)).status, 'resumed');
+  await flows.service.fixer.tick();
   await waitFor(() => retries.length, 'Work retry');
   await flows.active.get(issue.id)?.task;
   assert.equal(retries.length, 1);
   assert.notEqual(retries[0].id, owner.attemptId);
   assert.equal(retries[0].checkout, checkout);
+});
+
+test('Detached-Work rejects stale owners, mismatched turns and unresolved commands', async (t) => {
+  const { flows, stores, owner, command, assignment, turn, issue } = await stalledWork(t);
+  const inspect = () => flows.fixerState(assignment);
+  command('item/completed', 'failed', 'different');
+  assert.equal((await inspect()).status, 'owned');
+  command('item/completed', 'failed');
+  const pending = flows.store.pendingFlow(issue.id);
+  pending.owner.token = 'different';
+  assert.equal((await inspect()).status, 'owned');
+  pending.owner.token = owner.token;
+  turn.id = 'different';
+  assert.equal((await inspect()).status, 'owned');
+  turn.id = 'work-turn';
+  for (const status of [undefined, 'completed', 'failed']) {
+    turn.status = status;
+    assert.equal((await inspect()).status, 'owned');
+  }
+  turn.status = 'interrupted';
+  turn.items.push({ type: 'commandExecution', status: 'inProgress', id: 'live' });
+  assert.equal((await inspect()).status, 'owned');
+  turn.items = [];
+  const ready = await inspect();
+  assert.equal(ready.status, 'retryable');
+  flows.service.codex.call.mock.mockImplementationOnce(async () => {
+    command('item/started', 'inProgress', 'later');
+    return { thread: { id: 'work-thread', status: { type: 'idle' }, turns: [turn] } };
+  });
+  assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
+  command('item/completed', 'failed', 'later', 'another-turn');
+  assert.equal((await inspect()).status, 'owned');
+  assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
+});
+
+for (const control of ['pause', 'stop']) {
+  test('Detached-Work respects ' + control + ' after inspection', async (t) => {
+    const { flows, stores, owner, command, assignment, issue } = await stalledWork(t);
+    command('item/completed', 'failed');
+    const ready = await flows.fixerState(assignment);
+    assert.equal(ready.status, 'retryable');
+    flows.service.fixer.control(issue.id, control);
+    assert.equal((await flows.fixerResume(assignment, ready)).status, 'paused');
+    assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
+  });
+}
+
+test('Detached-Work leaves a shared Stop request for its owner', async (t) => {
+  const { flows, stores, owner, command, assignment, issue } = await stalledWork(t);
+  command('item/completed', 'failed');
+  const ready = await flows.fixerState(assignment);
+  assert.equal(ready.status, 'retryable');
+  await stores.requestStop({
+    issueId: issue.id,
+    attemptId: owner.attemptId,
+    ownerToken: owner.token,
+    operationId: 'stop-work',
+  });
+  assert.equal((await flows.fixerResume(assignment, ready)).status, 'paused');
+  assert.equal((await stores.commands(owner)).length, 1);
+  assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
 });
