@@ -45,11 +45,16 @@ export const ciSuites = {
     checks: ['flow-browser'],
     flowPart: '1a-inbox',
   },
+  'flow-browser-1b-project': {
+    name: 'Flow browser 6',
+    checks: ['flow-browser'],
+    flowPart: '1b-project',
+  },
   'flow-browser-1b': {
     name: 'Flow browser 2',
     previousName: 'Flow browser (1b/2)',
     checks: ['flow-browser'],
-    flowPart: '1b',
+    flowPart: '1b-issues',
   },
   'flow-browser-2': {
     name: 'Flow browser 3',

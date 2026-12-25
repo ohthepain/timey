@@ -4,13 +4,14 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Boss Merge local target|^cutoff finishes the active contribution|^Auto-restart receives|^Merge reports the outstanding Folder Chat proof|^Merge retries an uncertain successful merge",
+    "--test-name-pattern=^Boss Merge local target|^cutoff finishes the active contribution|^Auto-restart receives|^Auto-restart names the issue|^Merge stops before a GitHub write when Boss coordination storage is missing|^Merge reports the outstanding Folder Chat proof|^Merge retries an uncertain successful merge",
     "scripts/boss-batch.check.mjs",
     "scripts/flow-executor.check.mjs"
   ],
   "expectedTests": [
     "Auto-restart receives only confirmed Boss target merges, including one-item and multi-item batches",
-    "Auto-restart receives no request from a confirmed merge on an unmanaged target",
+    "Auto-restart names the issue and exact revision of a confirmed direct Boss merge",
+    "Merge stops before a GitHub write when Boss coordination storage is missing",
     "Boss Merge local target checks gate direct delivery for two queued conflicting candidates",
     "Boss Merge local target checks gate batch contribution for two queued conflicting candidates",
     "Boss Merge local target records conflicts before a paused repair",

@@ -161,12 +161,15 @@ assert.ok(
   !ciPart || flowBrowserCiParts.has(ciPart),
   'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
 );
+const discussionParts = ['--ci-part=1b-project', '--ci-part=1b-issues'];
 const parts = {
-  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', '--ci-part=1b'],
+  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', ...discussionParts],
   '--ci-part=1a': ['--ci-part=1a-workspace', '--ci-part=1a-inbox'],
   '--ci-part=1a-workspace': ['--ci-part=1a-workspace'],
   '--ci-part=1a-inbox': ['--ci-part=1a-inbox'],
-  '--ci-part=1b': ['--ci-part=1b'],
+  '--ci-part=1b': discussionParts,
+  '--ci-part=1b-project': ['--ci-part=1b-project'],
+  '--ci-part=1b-issues': ['--ci-part=1b-issues'],
   '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
   '--ci-part=2a': ['--ci-part=2a'],
   '--ci-part=2b': ['--ci-part=2b'],
@@ -1425,7 +1428,7 @@ try {
       investigationFlowsBrowserChecks({ page, service, poll, screenshot })
     )
   );
-  part = '--ci-part=1b';
+  part = '--ci-part=1b-project';
   await check(discussCheck, async () => {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
     await assertCleanBrowser();
@@ -1503,6 +1506,7 @@ try {
   );
   await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
+  part = '--ci-part=1b-issues';
   await check(aiTextCheck, () => aiTextBrowserChecks({ page, project, service, poll, screenshot }));
   async function withIsolatedClock(run) {
     const isolated = await browser.newContext({ baseURL, viewport: page.viewportSize() });

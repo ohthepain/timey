@@ -1102,7 +1102,7 @@ const part = process.argv[2];
 const output = process.env.TIMEY_FLOW_BROWSER_OUTPUT;
 mkdirSync(output, { recursive: true });
 writeFileSync(join(output, 'results.json'), JSON.stringify({ part }));
-if (part === '--ci-part=1b') process.exitCode = 1;
+if (part === '--ci-part=1b-issues') process.exitCode = 1;
 `
   );
   formatFixtureFile(root, 'scripts/flow-browser.mjs');
@@ -1110,7 +1110,7 @@ if (part === '--ci-part=1b') process.exitCode = 1;
   assert.equal(result.status, 1);
   assert.equal(factory.passed, true);
   const browsers = summary.checks.filter(({ name }) => name.startsWith('flow-browser-'));
-  assert.equal(browsers.length, 5);
+  assert.equal(browsers.length, 6);
   const parts = browsers.map(({ passed, artifacts }) => [
     JSON.parse(readFileSync(artifacts[0].path, 'utf8')).part,
     passed,
@@ -1118,7 +1118,8 @@ if (part === '--ci-part=1b') process.exitCode = 1;
   assert.deepEqual(Object.fromEntries(parts), {
     '--ci-part=1a-workspace': true,
     '--ci-part=1a-inbox': true,
-    '--ci-part=1b': false,
+    '--ci-part=1b-project': true,
+    '--ci-part=1b-issues': false,
     '--ci-part=2a': true,
     '--ci-part=2b': true,
   });
