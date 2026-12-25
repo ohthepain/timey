@@ -24,14 +24,27 @@ function checkQueueEntry(entry) {
   );
 }
 
-export async function checkQueueSnapshot(git, remote, head, shared) {
-  assertStore(head || !shared, 'Publish and verify the dedicated shared queue seed before enabling Git storage.');
-  const refs = await git(['ls-remote', '--heads', '--', remote, 'refs/heads/claims/*', 'refs/heads/queue-updates/*']);
-  const pending = refs.trim().split(/\s+/)[1];
+export async function readQueueHead(git, remote, target, checkPending) {
+  const patterns = checkPending ? ['refs/heads/claims/*', 'refs/heads/queue-updates/*'] : [];
+  const output = await git(['ls-remote', '--heads', '--', remote, target, ...patterns]);
+  const refs = output
+    .trim()
+    .split('\n')
+    .map((line) => line.split('\t'));
+  checkPendingRefs(refs);
+  return refs.find(([, ref]) => ref === target)?.[0] ?? null;
+}
+
+function checkPendingRefs(refs) {
+  const pending = refs.find(([, ref]) => /^refs\/heads\/(claims|queue-updates)\//.test(ref))?.[1];
   assertStore(
     !pending,
     `Reconcile the legacy claim or publication ${pending} with its owning runner before enabling Git storage.`
   );
+}
+
+export async function checkQueueSnapshot(git, head, shared) {
+  assertStore(head || !shared, 'Publish and verify the dedicated shared queue seed before enabling Git storage.');
   if (!head) return;
   const entries = await git(['ls-tree', '-rz', head]);
   for (const entry of entries.split('\0').filter(Boolean)) checkQueueEntry(entry);

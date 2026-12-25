@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { checkQueueBranch, checkQueueSnapshot } from './git-queue-check.mjs';
+import { checkQueueBranch, checkQueueSnapshot, readQueueHead } from './git-queue-check.mjs';
 import { createGitTransactions } from './git-transaction.mjs';
 import { writeGitTree, gitCommitIdentity } from './git-tree.mjs';
 import { publishGitHubMetadata, githubMetadataHead } from './git-github.mjs';
@@ -30,7 +30,7 @@ function queueSnapshots({ git, remote, target, queue, advertisedHead, inspectQue
   let queueChecked = false;
   async function useSnapshot(head, use) {
     if (!queueChecked) {
-      await checkQueueSnapshot(git, remote, head, queue);
+      await checkQueueSnapshot(git, head, queue);
       inspectQueue?.(head);
       queueChecked = true;
     }
@@ -40,7 +40,7 @@ function queueSnapshots({ git, remote, target, queue, advertisedHead, inspectQue
   return async function withSnapshot(use) {
     const ref = `refs/worktree/timey/stores/${randomUUID()}`;
     try {
-      const advertised = await advertisedHead();
+      const advertised = await advertisedHead(!queueChecked);
       if (!advertised) return await useSnapshot(null, use);
       let local = false;
       try {
@@ -125,10 +125,10 @@ export async function openGitRecords(config, { root, projectId, importContext, i
 
   transport = createSharedIssueTransport(root, remote);
 
-  async function advertisedHead() {
-    if (credentials) return githubMetadataHead({ credentials, repository, branch });
-    const found = (await git(['ls-remote', '--heads', '--', remote, target])).trim();
-    return found ? found.split(/\s/)[0] : null;
+  async function advertisedHead(checkPending) {
+    if (!credentials) return readQueueHead(git, remote, target, checkPending);
+    if (checkPending) await readQueueHead(git, remote, target, true);
+    return githubMetadataHead({ credentials, repository, branch });
   }
 
   const withSnapshot = queueSnapshots({ git, remote, target, queue, advertisedHead, inspectQueue });
