@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { checkQueueBranch, checkQueueSnapshot } from './git-queue-check.mjs';
 import { createGitTransactions } from './git-transaction.mjs';
 import { writeGitTree, gitCommitIdentity } from './git-tree.mjs';
 import { publishGitHubMetadata, githubMetadataHead } from './git-github.mjs';
@@ -25,12 +26,43 @@ async function pinSnapshot(git, { ref, advertised, local, remote, target }) {
   }
 }
 
-export async function openGitRecords(config, { root, projectId, importContext }) {
+function queueSnapshots({ git, remote, target, queue, advertisedHead, inspectQueue }) {
+  let queueChecked = false;
+  async function useSnapshot(head, use) {
+    if (!queueChecked) {
+      await checkQueueSnapshot(git, remote, head, queue);
+      inspectQueue?.(head);
+      queueChecked = true;
+    }
+    return use(head);
+  }
+
+  return async function withSnapshot(use) {
+    const ref = `refs/worktree/timey/stores/${randomUUID()}`;
+    try {
+      const advertised = await advertisedHead();
+      if (!advertised) return await useSnapshot(null, use);
+      let local = false;
+      try {
+        await git(['cat-file', '-e', `${advertised}^{commit}`]);
+        local = true;
+      } catch {
+        /* Fetch a peer commit that is not present in this object database. */
+      }
+      await pinSnapshot(git, { ref, advertised, local, remote, target });
+      return await useSnapshot((await git(['rev-parse', '--verify', ref])).trim(), use);
+    } finally {
+      await git(['update-ref', '-d', ref]).catch(() => {});
+    }
+  };
+}
+
+export async function openGitRecords(config, { root, projectId, importContext, inspectQueue }) {
   const remote = config.remote || 'origin';
   const branch = config.branch || 'issue-queue';
   const target = `refs/heads/${branch}`;
   assertStore(/^[a-zA-Z0-9][\w.-]*$/.test(remote), 'Configure a named metadata Git remote.');
-  assertStore(typeof branch === 'string' && !branch.startsWith('claims/'), 'Configure a dedicated metadata branch.');
+  checkQueueBranch(root, branch);
   const prefix = `.issues/stores/${hash(projectId)}/${hash(config.id)}/`;
   const environment = { ...cleanEnvironment(), GIT_TERMINAL_PROMPT: '0' };
   let transport;
@@ -99,24 +131,7 @@ export async function openGitRecords(config, { root, projectId, importContext })
     return found ? found.split(/\s/)[0] : null;
   }
 
-  async function withSnapshot(use) {
-    const ref = `refs/worktree/timey/stores/${randomUUID()}`;
-    try {
-      const advertised = await advertisedHead();
-      if (!advertised) return await use(null);
-      let local = false;
-      try {
-        await git(['cat-file', '-e', `${advertised}^{commit}`]);
-        local = true;
-      } catch {
-        /* Fetch a peer commit that is not present in this object database. */
-      }
-      await pinSnapshot(git, { ref, advertised, local, remote, target });
-      return await use((await git(['rev-parse', '--verify', ref])).trim());
-    } finally {
-      await git(['update-ref', '-d', ref]).catch(() => {});
-    }
-  }
+  const withSnapshot = queueSnapshots({ git, remote, target, queue, advertisedHead, inspectQueue });
   const recordPath = (key) => `${prefix}records/${hash(key)}.json`;
   const operationPath = (operation) => `${prefix}operations/${hash(operation)}.json`;
   async function readPath(head, path) {
