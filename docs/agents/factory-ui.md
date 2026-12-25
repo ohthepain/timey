@@ -1469,8 +1469,17 @@ Credits are off by default. The override requires a positive reported balance an
 
 ### Upgrade an existing installation
 
-Rename the entries in the owning project's `.env` or deployment secret
-configuration before starting the upgraded Factory.
+At each live start, including the first start after an upgrade, check the
+server log for **Factory credentials** before the listening address. Factory
+checks saved GitHub connections, GitHub-backed folders, shared queue publication,
+enabled provider models and Postgres destinations. It reports missing names
+and obsolete store references without printing values or changing files.
+These checks do not contact providers. Native sign-in can still work without
+an API key.
+
+Set the missing names in the owning project's private `.env` or its bound
+deployment secrets, then restart Factory. Keep application and personal keys
+separate. Use dedicated Factory credentials for each integration.
 
 | Previous name                                        | New name                         |
 | ---------------------------------------------------- | -------------------------------- |
