@@ -248,6 +248,11 @@ all affected users' history and clears content references, returning success onl
 MethodsAdminPage, ModuleList and BeatViewer. See the
 [deletion proof and concurrency tradeoff](../../AUTH_SETUP.md#ordinary-author-deletion-verification).
 
+Live startup in `scripts/factory-ui.mjs` waits for the previous process,
+takes the project writer lock in `factory-ui/project-writer.mjs` and runs
+`scripts/migrate-delivery-settings.mjs` before constructing the service.
+See [upgrade recovery](issue-delivery.md#configure-delivery-and-migrate-an-existing-project).
+
 The local queue/issue interface is `scripts/factory-ui.mjs`; its HTTP, CLI,
 human-input and result-checking modules are in `scripts/factory-ui/`. See
 [its operating guide](factory-ui.md). `scripts/factory-ui.check.mjs` exercises

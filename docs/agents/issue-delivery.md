@@ -166,15 +166,23 @@ selected issue's authority; worker completion grants no publication permission.
 
 ## Configure delivery and migrate an existing project
 
-Stop local Factory writers. From the project root, run
-`node scripts/migrate-delivery-settings.mjs` once before starting the updated
-Factory. The importer reads `.issues/issue-delivery-config.json`, fills missing
-GitHub connection fields in `.issues/git-settings.json`, and preserves existing
-values. It imports the old target and its decision only when neither a current
-Git settings file nor a project branch exists. It keeps the original beside it
-with a `.retired` suffix. Repeating the command after migration does nothing.
-If validation fails, correct the connection and retry. Keep both copies if an
-unrelated backup exists. Runtime readers and setup use only current settings.
+Stop older writers before upgrading. Start Factory normally for each project.
+Cold starts and replacement servers run pending migrations at the Git root
+before accepting work. A second live server for the same project must wait
+until the first exits. Preview skips migration and can run alongside it.
+
+Factory fills missing GitHub connection fields in `.issues/git-settings.json`
+from `.issues/issue-delivery-config.json`. It keeps explicit values and imports
+the old target and decision only if neither current settings nor a project
+branch exists. The original survives as `issue-delivery-config.json.retired`.
+A failed replacement can roll back to the previous Project Settings reader
+using the migrated connection. Leave both current settings and backup in place.
+
+If migration fails, startup stops. Check the server log for the affected
+project and field. Preserve both files before correcting invalid input.
+If an unrelated retired file exists, move it to a separate safe name after
+reviewing both copies. Restart normally. An interrupted migration can resume
+with its original hard link intact. Avoid editing either hard link in place.
 
 Check **Project Settings → GitHub**. The repository must match the checkout's
 Git remote. New connections use `origin`. Saving a changed **Default PR target**
