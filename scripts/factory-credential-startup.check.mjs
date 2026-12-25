@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import test from 'node:test';
+import { githubAppCredentials } from './factory-ui/github-app.mjs';
 import { githubAppEnvironmentKeys } from './factory-ui/project-env.mjs';
 
 function project(t) {
@@ -83,7 +84,9 @@ test('legacy App file and obsolete store references get guidance before listenin
     );
   save();
   const before = await startup(root);
-  assert.match(before, /github-app.json/);
+  t.diagnostic(before);
+  assert.match(before, /github-app\.json/);
+  assert.match(before, /stores\[0\]\.urlEnv/);
   for (const key of githubAppEnvironmentKeys) assert.ok(before.includes(key), key);
   for (const suffix of ['URL', 'USER', 'PASSWORD'])
     assert.ok(before.includes('FACTORY_STORAGE_POSTGRES_' + suffix), suffix);
@@ -94,6 +97,9 @@ test('legacy App file and obsolete store references get guidance before listenin
     passwordEnv: 'FACTORY_TEST_PASSWORD',
   });
   save();
+  const unresolved = await startup(root);
+  for (const key of ['FACTORY_TEST_URL', 'FACTORY_TEST_USER', 'FACTORY_TEST_PASSWORD'])
+    assert.ok(unresolved.includes(key));
   const path = join(root, '.env');
   const corrected = envText({
     ...current,
@@ -104,6 +110,7 @@ test('legacy App file and obsolete store references get guidance before listenin
   writeFileSync(path, corrected);
   assert.equal(await startup(root), '');
   assert.equal(await startup(root), '');
+  assert.equal(githubAppCredentials(root, 'example/repo').config.installationId, 456);
   assert.equal(readFileSync(path, 'utf8'), corrected);
   assert.equal(readFileSync(legacy, 'utf8'), 'canary-legacy');
 });
@@ -145,6 +152,7 @@ test('mixed queue, Issues and provider settings list only missing scoped keys', 
   };
   delete missing.FACTORY_GITHUB_APP_ID;
   const before = await startup(root, { ...missing, FACTORY_WORKSPACE: project(t) });
+  t.diagnostic(before);
   for (const key of Object.keys(missing)) assert.ok(before.includes(key), key + ' ' + before);
   assert.doesNotMatch(before, /FACTORY_ANTHROPIC_API_KEY|FACTORY_GITHUB_APP_ID/);
   assert.equal(await startup(root, { ...missing, FACTORY_WORKSPACE: root }), '');
@@ -180,4 +188,29 @@ test('missing credentials follow saved GitHub settings and the owning worktree',
   assert.equal(await startup(tree, { ...current, FACTORY_CREDENTIAL_PROJECT_ROOT: root }), '');
   writeFileSync(join(root, '.env'), envText(current));
   assert.equal(await startup(tree), '');
+});
+
+test('first upgrade checks enabled models and leaves native sign-in and inactive integrations alone', async (t) => {
+  const root = project(t);
+  writeFileSync(join(root, '.issues/factory-discovery.json'), '{}');
+  writeFileSync(join(root, '.issues/model-settings.json'), JSON.stringify({ model: 'anthropic:fixture' }));
+  writeFileSync(
+    join(root, '.env'),
+    envText({
+      ANTHROPIC_API_KEY: 'canary-app',
+      GEMINI_API_KEY: 'canary-unused',
+      GH_TOKEN: 'canary-personal',
+      TIMEY_QUEUE_GITHUB_TOKEN: 'canary-disabled',
+    })
+  );
+  const before = await startup(root);
+  t.diagnostic(before);
+  assert.match(before, /FACTORY_OPENAI_API_KEY/);
+  assert.match(before, /FACTORY_ANTHROPIC_API_KEY/);
+  assert.doesNotMatch(before, /GEMINI|GITHUB/);
+  const path = join(root, 'user/ai-providers.json');
+  const providers = JSON.parse(readFileSync(path, 'utf8'));
+  providers.codex.useProjectApiKey = false;
+  writeFileSync(path, JSON.stringify(providers));
+  assert.equal(await startup(root, { FACTORY_WORKSPACE: root, FACTORY_ANTHROPIC_API_KEY: 'canary-current' }), '');
 });
