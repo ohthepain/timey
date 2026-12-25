@@ -323,7 +323,7 @@ async function pendingBatch({ project, flows, observations }) {
   const { repository } = bossDeliveryConfig(project);
   const boss = new BossDelivery(coordination, repository, bossBatchTarget);
   const attempt = 'batch-merge';
-  await boss.enable();
+  await boss.enable({ batching: true });
   assert.equal(await boss.admission(id, attempt), true);
   await boss.finish(attempt, { result: { pr: 94, revision: 'batch-merge' } });
   const batch = await boss.contribution(id);
