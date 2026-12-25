@@ -482,36 +482,6 @@
         >
           Review
         </a>
-        <a
-          id="project-tab-reports"
-          href="/?projectTab=reports"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-reports"
-          data-project-tab="reports"
-        >
-          Reports
-        </a>
-        <a
-          id="project-tab-metrics"
-          href="/?projectTab=metrics"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-metrics"
-          data-project-tab="metrics"
-        >
-          Metrics
-        </a>
-        <a
-          id="project-tab-tests"
-          href="/?projectTab=tests"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-tests"
-          data-project-tab="tests"
-        >
-          Tests
-        </a>
         <div class="project-inquiry-tabs">
           <a
             id="project-tab-discuss"
@@ -548,16 +518,6 @@
           data-project-tab="night"
         >
           <span aria-hidden="true">☾</span>
-        </a>
-        <a
-          id="project-tab-automate"
-          href="/?projectTab=automate"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-automate"
-          data-project-tab="automate"
-        >
-          Automate me
         </a>
         <a
           id="project-tab-admin"
@@ -1792,7 +1752,7 @@
               <p id="home-freshness" role="status"></p>
               <p>Understand the codebase. Improve how work gets done.</p>
             </div>
-            <div class="home-operations">
+            <div class="home-operations home-menu">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
                 <h2>Investigate</h2>
@@ -1809,6 +1769,38 @@
                 <p>Review yesterday’s closed issues, choose an earlier day, or see today’s closures so far.</p>
                 <div class="home-controls">
                   <a class="primary-button" href="/?projectTab=review">Daily closure review</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">▤</span>
+                <h2>Reports</h2>
+                <p>Read findings and recommendations from your investigations.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="reports" href="/?projectTab=reports">View reports</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">☑</span>
+                <h2>Tests</h2>
+                <p>Explore GitHub Actions results and local test failures.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="tests" href="/?projectTab=tests">Open Tests</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">✦</span>
+                <h2>Automate me</h2>
+                <p>Turn recurring tasks from your project conversations into a reusable skill.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="automate" href="/?projectTab=automate">Open Automate me</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">▥</span>
+                <h2>Metrics</h2>
+                <p>Track project activity and Factory performance.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="metrics" href="/?projectTab=metrics">Open Metrics</a>
                 </div>
               </article>
             </div>
@@ -1943,25 +1935,30 @@
             id="project-reports"
             class="project-reports"
             role="tabpanel"
-            aria-labelledby="project-tab-reports"
+            aria-label="Reports"
+            data-project-page="reports"
             hidden
           ></section>
           <section
             id="project-metrics"
             class="project-telemetry"
             role="tabpanel"
-            aria-labelledby="project-tab-metrics"
+            aria-label="Metrics"
+            data-project-page="metrics"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div class="telemetry-charts" data-view></div>
           </section>
           <section
             id="project-tests"
             class="project-telemetry"
             role="tabpanel"
-            aria-labelledby="project-tab-tests"
+            aria-label="Tests"
+            data-project-page="tests"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div data-view></div>
           </section>
           <section
@@ -2120,9 +2117,11 @@
             id="project-automate"
             class="project-home-content"
             role="tabpanel"
-            aria-labelledby="project-tab-automate"
+            aria-label="Automate me"
+            data-project-page="automate"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div class="home-operations">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">✦</span>
@@ -3253,6 +3252,7 @@
     ></template>
     <template id="report-reader-template">
       <header class="report-toolbar">
+        <a class="small-button" href="/">Back to Home</a>
         <button type="button" class="small-button" data-report-all>All reports</button
         ><a class="small-button" href="{{investigationHref}}">Open investigation</a
         ><label
@@ -3414,6 +3414,7 @@
     </template>
     <template id="report-library-template"
       ><header class="reports-heading">
+        <a class="small-button" href="/">Back to Home</a>
         <h1>Reports</h1>
         <p>Retained findings and recommendations from your investigations.</p>
       </header>
