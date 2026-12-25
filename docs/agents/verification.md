@@ -2506,7 +2506,7 @@ to zero so Boss can merge under the rules. Use a required check you can hold
 and release on the final PR.
 
 Configure the Factory GitHub App and the installed checkout's `origin` for the
-disposable repository. Verify Boss automatically manages `number_2` and give the
+disposable repository. Verify Boss automatically coordinates Merge on `number_2`, explicitly enable batching with `boss.enable({ batching: true })`, and give the
 project its own stores and listener port. Give the Factory process access to an
 audio output that you can record. Factory uses `say` on macOS and `espeak` on
 other hosts.

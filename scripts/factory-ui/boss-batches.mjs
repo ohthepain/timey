@@ -5,7 +5,8 @@ export const batchBranchPrefix = 'boss/batch/';
 export const batchFinalBranch = (id) => 'boss/final/' + id;
 export const batchIssueTitle = (id) => 'Boss batch · ' + id.slice(0, 8);
 export const bossBatchTarget = 'number_2';
-export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
+export const usesBossBatches = (target) =>
+  target.branch === bossBatchTarget && (target.batching === true || Boolean(target.batches?.length));
 
 export function directMaster(issue, flow) {
   return Boolean(issue.issue_group && !flow.bossContribution && !flow.reopen?.deferredBatch);
@@ -39,7 +40,22 @@ export function contributionOrigin({ issue, branch, carriedFrom }, { importedFro
   return { issue: importedIssue ?? origin.issue, branch: importedFrom ?? origin.branch };
 }
 
+function batchRoute(target, issue) {
+  return (
+    target.batching === true ||
+    target.batches?.some((batch) =>
+      [
+        batch.workReservations?.[issue],
+        batch.manualAssignments?.includes(issue),
+        batch.included[issue],
+        batch.deferrals?.[issue],
+      ].some(Boolean)
+    )
+  );
+}
+
 export function assignBatch(target, entry, now) {
+  if (!entry.batch && !batchRoute(target, entry.issue)) return;
   assignToBatch(target, destinationBatch(target, entry.issue, now), entry);
 }
 
@@ -104,7 +120,7 @@ function newBatch(now) {
 }
 
 export function reserveBatchWork(target, issueId, generation, now) {
-  if (!usesBossBatches(target)) return null;
+  if (![usesBossBatches(target), batchRoute(target, issueId)].every(Boolean)) return null;
   noteBatchCutoff(target, now);
   const batch = manualBatchForIssue(target, issueId) ?? openBatch(target, now, issueId);
   (batch.workReservations ??= {})[issueId] = generation;

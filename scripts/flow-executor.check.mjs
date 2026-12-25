@@ -169,7 +169,8 @@ function fixture(t, options = {}) {
   const progress = [];
   const attempts = [];
   let n = 0;
-  function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+    if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
     attempts.push(attempt);
     const block = {
@@ -1758,6 +1759,11 @@ function mergeFixture(
     provider: {
       config: { repository: 'test/fixture', target },
       async gh(args, outputPath) {
+        if (args[1] === 'repos/test/fixture/git/ref/heads/' + f.flow.workspace.branch)
+          return JSON.stringify({
+            ref: 'refs/heads/' + f.flow.workspace.branch,
+            object: { sha: pullRequest().head.sha },
+          });
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
@@ -7043,6 +7049,7 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     const original = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
     f.publishHead(original);
     const storage = await projectFlowFixture(t, (ctx) => f.executor.run(ctx), 'files', undefined, f);
+    f.service.projectStores = storage.project;
     const { flow, owner } = await admitMergeFixture(storage, 9, f.flow.workspace);
     await storage.project.refresh();
     const issue = storage.flows.selected(storage.id);

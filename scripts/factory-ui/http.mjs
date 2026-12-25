@@ -21,6 +21,7 @@ import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
+import { mergeDiagnostics } from './merge-diagnostics.mjs';
 import { BossDelivery, bossQueueWait, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
 import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
@@ -1232,6 +1233,7 @@ async function read(service, request, response, owner) {
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
+    '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams.has('history')),
     '/api/boss-chat': () => bossView(service),
     '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => issueDiscussView(service, issue(selectedIssue), conversation),
@@ -1838,7 +1840,7 @@ function bossTargetWorking({ active, handoff, batches }) {
 }
 
 const bossControls = {
-  enable: (boss) => boss.enable(),
+  enable: (boss) => boss.enable({ batching: false }),
   'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>
     boss.update((target) => {

@@ -156,15 +156,7 @@ function workExecutor(event, commands, work, events) {
 
 async function project(
   t,
-  {
-    work = async () => {},
-    policy = 'automatic',
-    suite = suiteSource,
-    shared = false,
-    beforeFocused,
-    beforeReady,
-    repair,
-  } = {}
+  { work = async () => {}, policy = 'automatic', suite = suiteSource, beforeFocused, beforeReady, repair } = {}
 ) {
   const f = gitFixture(t, 'stack-project-');
   f.root = f.git('rev-parse', '--show-toplevel');
@@ -234,10 +226,8 @@ async function project(
   const executor = fixtureFlowExecutor(service, options);
   const childWork = workExecutor('work', commands, work, events);
   const stackRepair = workExecutor('stack-repair', commands, work, events);
-  if (shared) {
-    await ensureProjectStores(service, { fresh: true });
-    t.after(() => closeProjectStores(service));
-  }
+  await ensureProjectStores(service, { fresh: true });
+  t.after(() => closeProjectStores(service));
   const flows = createIssueFlows(service, {
     deliveryOptions: options,
     observer: {
@@ -320,6 +310,7 @@ async function project(
     const flow = flows.read(issue);
     const attempt = latestCurrentAttempt(flow.blocks.find(({ kind }) => kind === 'work'));
     const result = attempt.evidence.find(({ key }) => key === 'stackedRun');
+    assert.ok(result, attempt.summary);
     return { issue, flow, attempt, report: JSON.parse(readFileSync(result.path, 'utf8')) };
   };
   const dependsOn = async (issueId, targetIssueId) =>
@@ -436,6 +427,7 @@ test('Night Run executes the chosen skill and retains its exact Markdown after e
   const { issue: awaiting } = await f.action('capture', {
     requestId: randomUUID(),
     description: 'Wait for explicit approval.',
+    storageProfile: 'files',
     needsApproval: true,
   });
   const inherited = await f.runNight([awaiting.id, await f.capture('inherit-skill')]);
@@ -614,7 +606,6 @@ test('Night Run repairs a target conflict and verifies the stack on the new targ
 test('Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only', async (t) => {
   const f = await project(t, {
     policy: 'human-first',
-    shared: true,
     async work(name) {
       if (name === 'failure') return { status: 'blocked', summary: 'Fixture repair still fails.' };
     },
@@ -742,7 +733,6 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
 
 test('Typed Night Run dependencies order Stacked Work and check the current destination before acceptance', async (t) => {
   const f = await project(t, {
-    shared: true,
     async work(name, checkout) {
       if (name.startsWith('dependent')) assert.ok(existsSync(join(checkout, 'prerequisite')));
     },
@@ -805,7 +795,7 @@ test('Typed Night Run dependencies order Stacked Work and check the current dest
 });
 
 test('Typed Night Run dependencies wait after stack detachment until independent delivery', async (t) => {
-  const f = await project(t, { shared: true });
+  const f = await project(t);
   const regression = await f.capture('regression');
   const sibling = await f.capture('sibling');
   const dependent = await f.capture('after-detachment');
@@ -835,7 +825,7 @@ test('Typed Night Run dependencies wait after stack detachment until independent
 });
 
 test('Typed Night Run dependencies identify cycles before affected Work starts', async (t) => {
-  const f = await project(t, { shared: true });
+  const f = await project(t);
   const first = await f.capture('cycle-first');
   const second = await f.capture('cycle-second', dependency(first));
   await f.dependsOn(first, second);

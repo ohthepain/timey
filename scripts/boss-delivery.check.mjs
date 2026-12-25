@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { assignmentFor, BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
+import { mergeWarnings } from './factory-ui/merge-ownership.mjs';
+import { waitForBoss, assignmentFor, BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
@@ -103,7 +104,7 @@ test('publication orders only pending Merge requests and preserves the current s
 test('a direct master clears a pending manual assignment and stays direct on retry', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.reserveWorkBatch('other', 'generation');
   await boss.update(({ batches }) => {
     batches[0].manualAssignments = ['master'];
@@ -121,6 +122,8 @@ test('a dormant Work reservation saves a stable Boss batch without holding Merge
   const open = await fixture(t);
   const first = new BossDelivery(await open(), 'fixture/timey', 'number_2');
   const second = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  assert.equal(await first.reserveWorkBatch('first-issue', 'first-generation'), null);
+  await first.enable({ batching: true });
   const batch = await first.reserveWorkBatch('first-issue', 'first-generation');
   assert.match(batch.branch, /^boss\/batch\//);
   await second.checkpoint();
@@ -165,7 +168,7 @@ test('a dormant Work reservation saves a stable Boss batch without holding Merge
 test('a blocked contribution leaves the landed batch deliverable and can retry in the next batch', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.reserveWorkBatch('blocked', 'blocked-work');
   assert.equal(await boss.admission('blocked', 'blocked-merge'), true);
   await boss.finish('blocked-merge', { paused: true });
@@ -214,7 +217,7 @@ test('a blocked contribution leaves the landed batch deliverable and can retry i
 test('killed contributions wait outside batch membership for the next delivery drain', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   assert.equal(await boss.admission('preserved-issue', 'preserved-merge'), true);
   await boss.finish('preserved-merge', { result: { pr: 11, revision: 'original-tip', head: 'original-head' } });
   const [original] = (await boss.store.get(boss.key)).value.batches;
@@ -427,7 +430,7 @@ test('a replacement runner pauses disconnected Merge entries and admits the next
 test('a disconnected final Merge releases its slot before any protected write', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   assert.equal(await boss.admission('landed', 'contribution'), true);
   await boss.finish('contribution', { result: { pr: 1, revision: 'landed-revision', head: 'landed-head' } });
   const [batch] = (await boss.store.get(boss.key)).value.batches;
@@ -655,4 +658,125 @@ test('an expired handoff claim records interruption and rejects a late suite com
   const { value } = await store.get(boss.key);
   assert.equal(value.handoff.outcome.status, 'interrupted');
   assert.equal(value.handoff.outcome.passed, undefined);
+});
+
+test('independent delivery observations stop bypasses and retain the original owner and redacted history', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'demo/repo', 'main');
+  const read = async () => (await boss.store.get(boss.key)).value;
+  const write = { pr: 1, head: 'abc', target: 'def' };
+  await boss.admission('issue', 'holder');
+  const bypass = new BossDelivery(await open(), 'demo/repo', 'main');
+  bypass.requestSlot = async () => true;
+  await assert.rejects(waitForBoss(bypass, { issueId: 'other', attempt: 'intruder' }, new AbortController().signal), {
+    code: 'BOSS_NOT_OWNER',
+  });
+  await assert.rejects(bypass.beginUpdate('intruder', { operation: 'Git push', secret: 'never-store-this' }), {
+    code: 'BOSS_NOT_OWNER',
+  });
+  await assert.rejects(bypass.grant('holder', write), { code: 'BOSS_NOT_OWNER' });
+  assert.deepEqual((await read()).writes, {});
+  await boss.update((target) => target.active.push('intruder'));
+  assert.match(mergeWarnings(await read()).join(' '), /intruder/);
+  await boss.grant('holder', write);
+  await boss.markWrite('holder', write);
+  await assert.rejects(boss.markWrite('holder', write), { code: 'BOSS_UNCERTAIN_MERGE' });
+  await boss.finish('holder', { result: { ...write, revision: 'merged' } });
+  assert.equal(await boss.admission('queued', 'next'), false);
+  await bypass.recover('intruder', () => assert.fail());
+  assert.ok(await boss.admission('queued', 'next'));
+  await boss.finish('next');
+  const restarted = await open();
+  const events = await restarted.list('boss/history/', ({ value }) => value);
+  assert.ok(events.some((event) => event.before.active.length === 2 && event.path === 'release'));
+  assert.ok(events.some((event) => event.reason === 'BOSS_NOT_OWNER'));
+  assert.ok(!JSON.stringify(events).includes('never-store-this'));
+  assert.deepEqual(mergeWarnings(await read()), []);
+});
+
+test('ambiguous ownership, disabled coordination and uncertain updates suspend delivery', async (t) => {
+  const open = await fixture(t);
+  const store = await open();
+  const boss = new BossDelivery(store, 'demo/repo', 'main');
+  for (const status of ['disabled', 'unavailable', 'indeterminate']) {
+    store.status = status;
+    await assert.rejects(boss.admission('a', 'one'), { code: 'BOSS_COORDINATION' });
+  }
+  delete store.status;
+  await boss.admission('a', 'one');
+  await boss.update((target) => {
+    target.holder = 'unknown';
+  });
+  await assert.rejects(boss.beginUpdate('one', { operation: 'Git push' }), { code: 'BOSS_NOT_OWNER' });
+  assert.equal(await boss.admission('b', 'two'), false);
+  await boss.recover('one', () => assert.fail());
+  assert.equal(await boss.admission('b', 'two'), false);
+  await boss.recover('unknown', () => assert.fail());
+  assert.ok(await boss.admission('b', 'two'));
+  await boss.beginUpdate('two', { operation: 'Git push', head: 'pushed' });
+  await boss.finish('two', { paused: true, uncertain: true });
+  const restarted = new BossDelivery(await open(), 'demo/repo', 'main');
+  await assert.rejects(
+    restarted.recover('two', () => 'unknown'),
+    { code: 'BOSS_UNCERTAIN_MERGE' }
+  );
+  assert.equal(await restarted.admission('c', 'three'), false);
+  await restarted.recover('two', (write) => (write.head === 'pushed' ? 'rejected' : 'unknown'));
+  assert.ok(await restarted.admission('b', 'resumed'));
+});
+
+test('legacy managed targets retain assigned batch work without enrolling new issues', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'demo/repo', 'number_2');
+  await boss.enable({ batching: true });
+  const batch = await boss.reserveWorkBatch('existing', 'gen');
+  await boss.update((target) => {
+    delete target.batching;
+  });
+  assert.equal(await boss.reserveWorkBatch('unrelated', 'gen'), null);
+  await boss.admission('unrelated', 'direct');
+  assert.equal(await assignmentFor(boss, 'direct'), undefined);
+  await boss.finish('direct');
+  await boss.admission('existing', 'prior');
+  assert.equal((await assignmentFor(boss, 'prior')).batch.id, batch.id);
+});
+
+test('sleep does not transfer the claim and changed claims fence stale writes', async (t) => {
+  const open = await fixture(t);
+  const store = await open();
+  const boss = new BossDelivery(store, 'fixture/timey', 'number_2');
+  const claim = { issueId: 'first', runnerId: store.runnerId, attemptId: 'owner', token: 'hidden-token' };
+  const key = 'claims/first';
+  await store.commit('claim', [{ key, revision: null }], [{ key, value: claim }]);
+  await boss.enable();
+  assert.equal(await boss.reserveWorkBatch('new', 'gen'), null);
+  assert.ok(await boss.admission('first', 'owner'));
+  store.now = () => '2099-01-01T00:00:00Z';
+  assert.equal(await boss.admission('second', 'waiter'), false);
+  const details = { operation: 'target-refresh', target: 'original' };
+  await boss.assertOwner('owner', details);
+  await boss.assertOwner('owner', { ...details, target: 'external' });
+  for (const head of ['first-head', 'updated-head']) {
+    await boss.beginUpdate('owner', { operation: 'Git push', head });
+    await boss.endUpdate('owner');
+  }
+  assert.match(mergeWarnings((await store.get(boss.key)).value).join(' '), /Repeated/);
+  const identity = { head: 'updated-head', target: 'external', pr: 2 };
+  await boss.grant('owner', identity);
+  const saved = await store.get(key);
+  await store.commit(
+    'replace',
+    [{ key, revision: saved.revision }],
+    [{ key, value: { ...claim, token: 'replacement' } }]
+  );
+  await assert.rejects(boss.markWrite('owner', identity), { code: 'BOSS_NOT_OWNER' });
+  assert.deepEqual((await store.get(boss.key)).value.writes, {});
+  await boss.finish('owner', { paused: true });
+  assert.ok(await boss.admission('second', 'waiter'));
+  await boss.finish('waiter');
+  await boss.remove('first', 'owner', false);
+  const events = await (await open()).list('boss/history/', ({ value }) => value);
+  assert.ok(events.some(({ reason }) => reason === 'external target advance'));
+  assert.ok(events.some(({ reason }) => reason === 'BOSS_NOT_OWNER'));
+  assert.ok(!JSON.stringify(events).includes('hidden-token'));
 });

@@ -655,7 +655,7 @@ async function batchMergeMessages(page, service, screenshot) {
   const context = page.context();
   const servePR = (route) => route.fulfill({ contentType: 'text/plain', body: prContent });
   await context.route(href, servePR);
-  await boss.enable();
+  await boss.enable({ batching: true });
   try {
     assert.equal(await boss.admission(issueIds[0], issueIds[0]), true);
     assert.equal(await boss.admission(issueIds[1], issueIds[1]), false);
