@@ -1,3 +1,13 @@
+import {
+  checkOwner,
+  coordinationFailure,
+  history,
+  originalOwner,
+  requireGrant,
+  snapshot,
+  suspendAdmission,
+  validateTarget,
+} from './merge-ownership.mjs';
 import { mergeStoreContext } from './merge-store-failures.mjs';
 import { bossRunKey } from './boss-run-queue.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
@@ -28,13 +38,21 @@ import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { assertStoreState, inputDigest } from './stores/coordination.mjs';
+import { assertStoreState, inputDigest, storeFailure } from './stores/coordination.mjs';
 import { batchIssueNumber, batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
-const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
+const emptyTarget = (scope) => ({
+  ...scope,
+  managed: false,
+  batching: false,
+  active: [],
+  queue: [],
+  holder: null,
+  writes: {},
+});
 const requireHolder = (target, attempt) =>
   assertStoreState(
-    target.active.includes(attempt),
+    originalOwner(target, attempt),
     'BOSS_NOT_OWNER',
     'This Merge attempt no longer owns its admission.'
   );
@@ -67,7 +85,7 @@ function orderQueue(target) {
 
 function isNext(target, entry, now, runs) {
   return [
-    !target.active.length,
+    !suspendAdmission(target),
     usesBossBatches(target) || !target.cutoff,
     !target.hold,
     usesBossBatches(target) || !tooLateForDelivery(target, now),
@@ -87,18 +105,20 @@ function waitsForFinalSlot(target, { issue, batchFinal }, runs) {
   return Boolean(batch.delivery || readyForFinalMerge(target, batch, runs));
 }
 
-function admitManaged(target, request, now, requestId, runs) {
-  const { attempt } = request;
+function enqueueDelivery(target, request, now, requestId, runs) {
+  const { attempt, claim = null } = request;
   const batching = usesBossBatches(target);
   if (batching) noteBatchCutoff(target, now);
   else updateCutoff(target, now);
   const entry = queueEntry(target, request, now);
   if (entry.attempt !== attempt) return false;
   entry.requestId = requestId;
+  entry.runner = request.runner;
   routeMaster(target, entry, request);
   if (!isNext(target, entry, now, runs)) return false;
   assignAdmissionBatch(target, entry, now, batching);
   startDelivery(target, entry, attempt, now);
+  target.owner.claim = claim;
   return true;
 }
 
@@ -125,6 +145,7 @@ function startDelivery(target, entry, attempt, now) {
   entry.state = 'active';
   target.active.push(attempt);
   target.holder = attempt;
+  target.owner = { attempt, issue: entry.issue, runner: entry.runner };
 }
 
 function updateCutoff(target, now) {
@@ -166,6 +187,8 @@ export function canRemoveBossEntry(target, entry, closed) {
 function releaseAttempt(target, attempt, paused) {
   target.active = target.active.filter((owner) => owner !== attempt);
   if (target.holder === attempt) target.holder = null;
+  if (target.owner?.attempt === attempt) delete target.owner;
+  clearIncident(target, attempt);
   releaseQueueEntry(target, attempt, paused);
 }
 
@@ -222,10 +245,11 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
     noteBossWait(target);
     if (prepare && !waited) return preparationOffer(target, request);
   };
-  function grantAdmission() {
+  async function grantAdmission() {
+    await boss.assertOwner(request.attempt, { operation: 'admission', issueId: request.issueId });
     finishQueue?.({ status: 'granted' });
     finishAdmission?.({ status: 'granted' });
-    timing?.mark('boss-slot-granted');
+    timing?.mark('boss-slot-granted', { exclusive: true });
     return { admitted: true };
   }
   async function requestBossSlot() {
@@ -583,6 +607,49 @@ function savedBatches(target) {
   return target?.batches ?? [];
 }
 
+function clearIncident(target, attempt) {
+  if (target.incident?.attempt === attempt && !target.writes[attempt]) delete target.incident;
+}
+
+function auditContext(read, scope, capacity, event) {
+  const previous = read?.value ?? emptyTarget(scope);
+  validateTarget(previous, scope);
+  const issue = previous.queue.find((item) => item.attempt === event?.attempt)?.issue;
+  return { before: snapshot(previous), audit: { capacity, issue, ...event } };
+}
+
+function checkedResult(result) {
+  if (result?.denied) throw result.denied;
+  return result;
+}
+
+function matchesClaim(owner, read) {
+  if (!read) return false;
+  const claim = read.value;
+  return [
+    owner.attempt === claim.attemptId,
+    owner.runner === claim.runnerId,
+    owner.claim === inputDigest(claim.token ?? null),
+    !claim.stopRequested,
+  ].every(Boolean);
+}
+
+function observeAdvance(target, { target: tip }) {
+  const previous = target.owner.tip;
+  target.owner.tip = tip;
+  if (!previous || previous === tip) return;
+  return { movement: snapshot(target).warnings.length ? 'unattributed' : 'external target advance' };
+}
+
+function decision(result) {
+  if (result === false) return 'waiting';
+  return outcomeReason(result ?? {});
+}
+
+function outcomeReason({ movement, denied } = {}) {
+  return movement ?? denied?.code ?? 'accepted';
+}
+
 export class BossDelivery {
   constructor(coordination, repository, branch) {
     this.store = coordination;
@@ -590,21 +657,45 @@ export class BossDelivery {
     this.key = 'boss/targets/' + inputDigest(this.scope);
   }
 
-  async update(change, effect = () => undefined, checkRuns = false) {
-    const { read, runs, expected } = await this.updateBasis(checkRuns);
-    const { target, result, changed, revision } = changeTarget(read, this.scope, change, this.store, runs);
-    if (!changed) return result;
+  async update(change, effect = () => undefined, checkRuns = false, event) {
+    const failure = coordinationFailure(this.store);
+    assertStoreState(!failure, 'BOSS_COORDINATION', 'Merge coordination ' + failure + '. Delivery suspended.');
+    const { read, runs, expected, capacity } = await this.updateBasis(checkRuns);
+    const { before, audit } = auditContext(read, this.scope, capacity, event);
+    const mutation = await this.authorizeClaim(read?.value.owner, audit, expected, change);
+    const { target, result, changed, revision } = changeTarget(read, this.scope, mutation, this.store, runs);
+    if (![changed, audit.always].some(Boolean)) return result;
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
-    if (await this.save(revision, target, [...expected, ...checks], effects)) return result;
-    return this.update(change, effect, checkRuns);
+    if ([event, before.warnings.length].some(Boolean))
+      effects.push(
+        history(this, target, before, {
+          ...audit,
+          reason: decision(result),
+        })
+      );
+    if (!(await this.save(revision, target, [...expected, ...checks], effects)))
+      return this.update(change, effect, checkRuns, event);
+    return checkedResult(result);
+  }
+
+  async authorizeClaim(owner, event, expected, change) {
+    if (![owner?.claim, event.always].every(Boolean)) return change;
+    const key = 'claims/' + owner.issue;
+    const claim = await this.store.get(key);
+    expected.push({ key, revision: readRevision(claim) });
+    if (matchesClaim(owner, claim)) return change;
+    return (target) => {
+      target.incident = { attempt: owner.attempt, reason: 'Stale issue claim' };
+      return { denied: storeFailure('BOSS_NOT_OWNER', 'The issue claim changed during Merge.') };
+    };
   }
 
   async updateBasis(checkRuns) {
-    if (!checkRuns || this.scope.branch !== bossBatchTarget)
-      return { read: await this.store.get(this.key), expected: [] };
+    if (!checkRuns) return { read: await this.store.get(this.key), expected: [] };
     const [read, run] = await this.store.getMany([this.key, bossRunKey]);
     return {
       read,
+      capacity: run ? run.value.limit : null,
       runs: await this.batchRuns(run ?? null),
       expected: [{ key: bossRunKey, revision: readRevision(run) }],
     };
@@ -625,7 +716,11 @@ export class BossDelivery {
     try {
       await this.store.commit(
         randomUUID(),
-        [{ key: this.key, revision }, ...checks],
+        [
+          { key: this.key, revision },
+          ...checks,
+          ...effects.filter(({ key }) => key.startsWith('boss/history/')).map(({ key }) => ({ key, revision: null })),
+        ],
         [{ key: this.key, value: target }, ...effects]
       );
       return true;
@@ -635,9 +730,10 @@ export class BossDelivery {
     }
   }
 
-  enable() {
+  enable({ batching = false } = {}) {
     return this.update((target) => {
       target.managed = true;
+      target.batching = batching && target.branch === bossBatchTarget;
       return target;
     });
   }
@@ -660,14 +756,20 @@ export class BossDelivery {
     return this.requestSlot({ issueId: issue, attempt, publishedAt, batchFinal, blockId: 'merge' });
   }
 
-  requestSlot(request) {
+  async requestSlot(request) {
+    const failure = coordinationFailure(this.store);
+    assertStoreState(!failure, 'BOSS_COORDINATION', 'Merge coordination ' + failure + '. Delivery suspended.');
+    const claim = await this.store.get('claims/' + request.issueId);
+    if (claim?.value.attemptId === request.attempt && claim.value.token)
+      request = { ...request, claim: inputDigest(claim.value.token) };
     const id = slotRequestId(this.scope, request.attempt);
     const now = this.store.now();
     return mergeStoreContext({ phase: 'boss-slot-request', receiptId: 'boss/messages/' + id }, () =>
       this.update(
-        (target, runs) => admit(target, request, this.store.now(), id, runs),
+        (target, runs) => admit(target, request, this.store.now(), id, runs, this.store.runnerId),
         (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted),
-        true
+        true,
+        { path: 'admission', attempt: request.attempt, details: request }
       )
     );
   }
@@ -790,59 +892,152 @@ export class BossDelivery {
     );
   }
 
+  protectedChange(attempt, path, details, apply) {
+    return this.update(
+      (target) => {
+        try {
+          checkOwner(target, attempt, this.store.runnerId);
+          return apply(target);
+        } catch (denied) {
+          target.incident = { attempt, reason: denied.code ?? 'Unauthorized activity' };
+          return { denied };
+        }
+      },
+      undefined,
+      false,
+      { attempt, path, details, always: true }
+    );
+  }
+
+  assertOwner(attempt, details = {}) {
+    return this.protectedChange(attempt, 'observe', details, (target) => {
+      if (details.operation === 'target-refresh') return observeAdvance(target, details);
+      if (details.issueId && details.issueId !== target.owner.issue)
+        throw Object.assign(Error('Merge issue mismatch.'), { code: 'BOSS_NOT_OWNER' });
+    });
+  }
+
   grant(attempt, identity) {
-    return this.update((target) => {
-      requireHolder(target, attempt);
-      if (target.holder !== attempt) return;
+    return this.protectedChange(attempt, 'grant', identity, (target) => {
       const entry = target.queue.find((item) => item.attempt === attempt);
-      const grant = { attempt, ...identity };
-      entry.grant = grant;
-      return grant;
+      entry.grant = { attempt, ...identity };
+      return entry.grant;
     });
   }
 
   markWrite(attempt, identity) {
-    return this.update((target) => {
-      requireHolder(target, attempt);
-      if (target.holder === attempt) {
-        const entry = target.queue.find((item) => item.attempt === attempt);
-        assertStoreState(
-          inputDigest(entry.grant) === inputDigest({ attempt, ...identity }),
-          'BOSS_STALE_GRANT',
-          'The Boss grant does not cover this PR head and target.'
-        );
-      }
+    return this.protectedChange(attempt, 'merge', identity, (target) => {
+      requireGrant(target, attempt, identity);
       target.writes[attempt] = identity;
+      target.owner.write = inputDigest(identity);
     });
   }
 
-  finish(attempt, { paused = false, uncertain = false, elapsedMs, result } = {}) {
-    return this.update((target) => {
-      if (target.removedWaiting) target.removedWaiting = target.removedWaiting.filter((id) => id !== attempt);
-      recordBatchLanding(target, attempt, result);
-      if (!uncertain) delete target.writes[attempt];
-      releaseAttempt(target, attempt, paused);
-      retainDeliveryTime(target, elapsedMs);
-      if (usesBossBatches(target)) noteBatchCutoff(target, this.store.now());
+  beginUpdate(attempt, details) {
+    return this.protectedChange(attempt, 'update', details, (target) => {
+      target.writes[attempt] = JSON.parse(JSON.stringify(details));
+      target.owner.write = inputDigest(details);
+      if (['Git push', 'push'].includes(details.operation)) target.owner.updates = (target.owner.updates ?? 0) + 1;
     });
+  }
+
+  endUpdate(attempt) {
+    return this.update(
+      (target) => {
+        assertStoreState(
+          originalOwner(target, attempt) && target.owner.runner === this.store.runnerId && validUpdate(target, attempt),
+          'BOSS_NOT_OWNER',
+          'PR update ownership changed.'
+        );
+        delete target.writes[attempt];
+      },
+      undefined,
+      false,
+      { attempt, path: 'update-confirmed' }
+    );
+  }
+
+  rejectWrite(attempt, identity) {
+    return this.update(
+      (target) => {
+        assertStoreState(
+          originalOwner(target, attempt) &&
+            target.owner.runner === this.store.runnerId &&
+            isDeepStrictEqual(target.writes[attempt], identity),
+          'BOSS_STALE_GRANT',
+          'Merge write changed.'
+        );
+        delete target.writes[attempt];
+      },
+      undefined,
+      false,
+      { attempt, path: 'rejected', details: identity }
+    );
+  }
+
+  finish(attempt, { paused = false, uncertain = false, elapsedMs, result } = {}) {
+    return this.update(
+      (target) => {
+        if (!canFinish(target, attempt, this.store.runnerId)) return;
+        const pending = uncertain || unreconciledWrite(target, attempt, result);
+        finishAttempt(target, attempt, { paused, uncertain: pending, result, elapsedMs }, this.store.now());
+      },
+      undefined,
+      false,
+      { attempt, path: paused ? 'pause' : 'release', details: result }
+    );
   }
 
   async recover(attempt, observe) {
     const target = (await this.store.get(this.key))?.value;
-    const write = target?.writes[attempt];
-    if (!write) {
-      await this.finish(attempt, { paused: true });
-      return;
-    }
-    const observed = await observe(write);
-    const outcome = recoveryStatus(observed);
+    if (!target) return;
+    const write = target.writes[attempt];
+    const result = write ? await observe(write) : undefined;
+    const outcome = recoveryStatus(result);
     assertStoreState(
-      ['merged', 'rejected'].includes(outcome),
+      [!write, ['merged', 'rejected'].includes(outcome)].some(Boolean),
       'BOSS_UNCERTAIN_MERGE',
       'Reconcile the original GitHub merge before retrying this target.'
     );
-    await this.finish(attempt, { paused: outcome === 'rejected', result: observed });
+    await this.update(
+      (current) => {
+        assertStoreState(
+          isDeepStrictEqual(current.writes[attempt], write),
+          'BOSS_UNCERTAIN_MERGE',
+          'The outstanding write changed during reconciliation.'
+        );
+        finishAttempt(current, attempt, { paused: outcome !== 'merged', result }, this.store.now());
+      },
+      undefined,
+      false,
+      { attempt, path: 'recovery', details: write }
+    );
   }
+}
+
+function unreconciledWrite(target, attempt, result) {
+  const write = target.writes[attempt];
+  if (!write) return false;
+  return [write.operation, !result?.revision, target.owner.write !== inputDigest(write)].some(Boolean);
+}
+
+function validUpdate(target, attempt) {
+  const write = target.writes[attempt];
+  return write?.operation && target.owner.write === inputDigest(write);
+}
+
+function canFinish(target, attempt, runner) {
+  if (target.owner?.attempt === attempt) return target.owner.runner === runner;
+  return !target.writes[attempt];
+}
+
+function finishAttempt(target, attempt, { paused, uncertain, result, elapsedMs }, now) {
+  if (target.removedWaiting) target.removedWaiting = target.removedWaiting.filter((id) => id !== attempt);
+  recordBatchLanding(target, attempt, result);
+  if (!uncertain) delete target.writes[attempt];
+  releaseAttempt(target, attempt, [paused, target.writes[attempt]].some(Boolean));
+  retainDeliveryTime(target, elapsedMs);
+  if (usesBossBatches(target)) noteBatchCutoff(target, now);
 }
 
 function updatePreparationBasis(target, attempt, basis) {
@@ -911,16 +1106,18 @@ function stoppedCandidate(target, issue) {
   if (canScheduleFinalBatch(target)) return automaticBossBatches(target).find((batch) => batch.issue === issue);
 }
 
-function admit(target, request, now, id, runs) {
+function admit(target, request, now, id, runs, runner) {
   const { attempt } = request;
   requireBatchAdmission(target, request);
   assertStoreState(!target.removedWaiting?.includes(attempt), 'BOSS_QUEUE_REMOVED', 'Removed from the Boss queue.');
-  if (target.active.includes(attempt)) return true;
-  if (!target.managed) {
-    target.active.push(attempt);
-    return true;
-  }
-  return admitManaged(target, request, now, id, runs);
+  if (target.active.includes(attempt))
+    return [
+      originalOwner(target, attempt),
+      target.owner?.runner === runner,
+      target.owner?.issue === request.issueId,
+      !Object.keys(target.writes).length,
+    ].every(Boolean);
+  return enqueueDelivery(target, { ...request, runner }, now, id, runs);
 }
 
 function requireBatchAdmission(target, { batchFinal, issueId }) {
@@ -948,9 +1145,15 @@ export async function pauseDisconnectedBossEntry(boss, entry, claim) {
     )
   );
   if (![current, !target.writes[entry.attempt]].every(Boolean)) return;
+  const before = snapshot(target);
   releaseAttempt(target, entry.attempt, true);
   refreshBossWaits(target, boss.store.now());
-  await boss.save(read.revision, target, [{ key: claim.key, revision: claim.revision }]);
+  await boss.save(
+    read.revision,
+    target,
+    [{ key: claim.key, revision: claim.revision }],
+    [history(boss, target, before, { attempt: entry.attempt, path: 'disconnected' })]
+  );
 }
 
 export async function reconcileBossEntry(boss, entry, write, message) {
@@ -959,9 +1162,18 @@ export async function reconcileBossEntry(boss, entry, write, message) {
   const target = read.value;
   const current = target.queue.find(({ attempt }) => attempt === entry.attempt);
   if (inputDigest([current, target.writes[entry.attempt]]) !== inputDigest([entry, write])) return;
+  const before = snapshot(target);
   delete target.writes[entry.attempt];
   releaseAttempt(target, entry.attempt, false);
   refreshBossWaits(target, boss.store.now());
   const { checks, effects } = await newMessage(boss.store, message);
-  await boss.save(read.revision, target, [{ key: 'claims/' + entry.issue, revision: null }, ...checks], effects);
+  await boss.save(
+    read.revision,
+    target,
+    [{ key: 'claims/' + entry.issue, revision: null }, ...checks],
+    [
+      ...effects,
+      history(boss, target, before, { attempt: entry.attempt, path: 'reconcile', issue: entry.issue, details: write }),
+    ]
+  );
 }

@@ -105,7 +105,7 @@ async function fixture(t, { withLockfile = false, destination = target } = {}) {
     return new BossDelivery(store, repository, destination);
   };
   const boss = await reopen();
-  await boss.enable();
+  await boss.enable({ batching: true });
   return {
     root,
     destination,
@@ -1440,6 +1440,7 @@ test('Auto-restart receives no request from a confirmed merge on an unmanaged ta
   const f = await fixture(t);
   await f.boss.update((value) => {
     value.managed = false;
+    value.batching = false;
   });
   const world = repositoryWorld(f.root);
   const pr = pullRequest(f, world, 'unmanaged', 1, published[0]);
@@ -3452,7 +3453,7 @@ test('Boss Merge confirms the original browser failure before publishing its bat
   await ensureProjectStores(service, { fresh: true });
   const stores = service.projectStores;
   const boss = new BossDelivery(stores.coordination, repository, target);
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.update((state) => {
     state.batches = [batch];
   });
@@ -4550,7 +4551,7 @@ test('Boss advances a stopped batch only after its target is eligible', async (t
       writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
       const stores = await ensureProjectStores(service, { fresh: true });
       const boss = new BossDelivery(stores.coordination, repository, target);
-      await boss.enable();
+      await boss.enable({ batching: true });
       const first = generateBatch('first', { tip: head, included: { fixture: { pr: 1, revision: head } } });
       const dependent = generateBatch('dependent', { base: head, included: first.included });
       const next = generateBatch('next', { included: first.included });
@@ -4738,7 +4739,7 @@ test('an open Boss batch has a numbered issue that shows its integrated contribu
   t.after(() => flows.close());
   await ensureProjectStores(service, { fresh: true });
   const boss = new BossDelivery(service.projectStores.coordination, repository, target);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const batch = generateBatch('open', { sealedAt: null, reason: null, included: { fixture: { pr: 1 } } });
   await boss.update((state) => {
     state.batches = [batch];
@@ -4772,7 +4773,7 @@ test('manual Boss batch Merge prepares its checkout while an earlier batch remai
   t.after(() => flows.close());
   await ensureProjectStores(service, { fresh: true });
   const boss = new BossDelivery(service.projectStores.coordination, repository, target);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const earlier = generateBatch('earlier');
   const batch = generateBatch('waiting', { included: { fixture: { pr: 1, revision: head, head } } });
   await boss.update((state) => {
@@ -6182,7 +6183,7 @@ async function verifyContributionLink(root, service, flows, batch, issueId) {
   const config = { provider: 'github', repository, target, remote: 'origin' };
   writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const boss = new BossDelivery(service.projectStores.coordination, repository, target);
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.update((record) => {
     record.batches = [batch];
   });
@@ -6283,7 +6284,7 @@ test('preparing a deferred Boss contribution preserves its original delivery and
   });
   await stores.refresh({ issueIds: [dependentId] });
   const boss = new BossDelivery(stores.coordination, repository, target);
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.update((record) => {
     record.batches = [batch];
   });

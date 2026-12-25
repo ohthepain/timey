@@ -43,9 +43,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
 returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
-`boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
-existing target refresh, focused checks, repair, and protected GitHub merge.
-For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+`boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
+write markers against its exclusive owner. The same store transaction saves the
+redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
+Factory header warning and its diagnostic report.
+`flow-merge.mjs` holds the slot through target refresh, focused checks, repair
+and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
+For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
