@@ -7047,6 +7047,7 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     const original = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
     f.publishHead(original);
     const storage = await projectFlowFixture(t, (ctx) => f.executor.run(ctx), 'files', undefined, f);
+    f.service.projectStores = storage.project;
     const { flow, owner } = await admitMergeFixture(storage, 9, f.flow.workspace);
     await storage.project.refresh();
     const issue = storage.flows.selected(storage.id);

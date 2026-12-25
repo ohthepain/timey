@@ -1634,8 +1634,10 @@ test('Boss batch Merge recovers its exact claim after a suite outage and runner 
           target: world.refs.get(target),
           tested: { commit: head, tree: git(f.root, 'rev-parse', head + '^{tree}') },
         };
-        await f.boss.grant(owner.attemptId, identity);
-        await f.boss.markWrite(owner.attemptId, identity);
+        const reconnected = await batchRecoveryStores(f.root, owner.runnerId);
+        const writer = new BossDelivery(reconnected.coordination, repository, target);
+        await writer.grant(owner.attemptId, identity);
+        await writer.markWrite(owner.attemptId, identity);
         const landed = await world.provider.merge(pr.number, head, { beforeMerge() {}, requireFreshTarget: true });
         const view = await recoverOwnership(service, input);
         assert.equal(view.merged, true);
