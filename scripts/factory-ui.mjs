@@ -1,3 +1,4 @@
+import { warnCredentialUpgrades } from './factory-ui/credential-upgrades.mjs';
 import { monitorProviders } from './factory-ui/provider-runtime.mjs';
 import { initializeProviderConfig } from './factory-ui/provider-config.mjs';
 import { handoffRestart, waitForPrevious } from './factory-ui/restart-process.mjs';
@@ -20,7 +21,8 @@ async function main() {
     mkdirSync(process.env.CODEX_HOME, { recursive: true, mode: 0o700 });
   if (!process.argv.includes('--preview')) {
     recordFactoryFatalErrors(project);
-    initializeProviderConfig(project);
+    const { providers } = initializeProviderConfig(project);
+    warnCredentialUpgrades(project, providers);
   }
   const service = new FactoryUI(project, {
     preview: process.argv.includes('--preview'),
