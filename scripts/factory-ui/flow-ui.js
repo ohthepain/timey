@@ -382,17 +382,22 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { issue, autoplay, runRequest, grouping, closurePreview, flow } = snapshot ?? {};
     const blocks = flow?.blocks || [];
     const location = issue?.location;
-    const closed = location === 'closed' || issue?.status === 'closed';
+    const closed = [location, issue?.status].includes('closed');
     const playing = ['playing', 'waiting'].includes(autoplay?.mode);
+    if (issue?.disconnected) return 'hidden';
     if (playing || runRequest?.state === 'queued') return 'pause';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
-    if (canPlay && !autoplay?.userPaused && blocks.some((block) => runningStatuses.has(status(block, snapshot))))
-      return 'pause';
+    if (canPlay && needsBlockPause(snapshot)) return 'pause';
     if (!closed && issue.github && closurePreview?.resolved) return 'close';
     if (routeComplete(blocks, snapshot)) return closed || flow.routeType === 'investigation' ? 'archive' : 'close';
     if (!canPlay) return 'hidden';
     return blocks.some((block) => routeWasStarted(block, flow.reopen)) ? 'resume' : 'start';
+  }
+
+  function needsBlockPause(snapshot) {
+    if (snapshot.autoplay?.userPaused) return false;
+    return snapshot.flow?.blocks.some((block) => runningStatuses.has(status(block, snapshot)));
   }
 
   function routeWasStarted(block, reopen) {
@@ -462,12 +467,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   const executionStatuses = {
+    disconnected: { label: 'Interrupted · review ownership', icon: 'hourglass' },
     implemented: { label: 'Implemented', icon: 'check' },
     delivered: { label: 'Delivered', icon: 'ribbon' },
     'waiting-dependency': { label: 'Queued', icon: 'hourglass' },
     'waiting-run': { label: 'Waiting for Run slot', icon: 'hourglass' },
     'waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
-    'implemented-waiting-merge': { label: 'Implemented · waiting for Merge slot.', icon: 'hourglass' },
+    'implemented-waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
+    working: { label: 'Working', icon: 'hourglass' },
+    merging: { label: 'Merging', icon: 'hourglass' },
   };
   const executionIcons = {
     check: '<path d="m3.5 8 3 3 6-6"/>',
@@ -1345,6 +1353,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function setBusy(busy) {
+    $('pause-current-block').disabled = busy;
     $('inspect-github-claim').disabled = busy;
     $('kill-boss-batch').disabled = busy || Boolean(state.view?.issue?.localOwner);
     document.querySelectorAll('[data-remove-boss-batch-issue]').forEach((button) => {
@@ -1519,6 +1528,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     button.disabled = busy || !playback || (routeAction && pending) || Boolean(startBlocker);
     const unavailableAction = mode === 'close' ? 'close' : mode === 'archive' ? 'archive' : 'start or resume';
     button.title = !playback ? `Restart the Timey server to ${unavailableAction} this issue` : startBlocker || '';
+    if (mode === 'pause') button.title = 'Pause the issue after its current block finishes.';
+    if (starting && state.view?.flow.blocks.some((item) => latest(item)?.pauseRequestedAt && isRunning(item)))
+      button.disabled = true;
     updateRewindAvailability(mode, busy);
   }
 
@@ -4693,6 +4705,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             : retrying
               ? 'Retry'
               : '▷ Run';
+    if (status(block) === 'stopped' && latest(block)?.pauseRequestedAt) runButton.textContent = 'Resume block';
     runButton.classList.toggle('danger-button', running);
   }
 
@@ -4854,6 +4867,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return '';
   }
 
+  function renderBlockPause(blocks) {
+    const button = $('pause-current-block');
+    const block = blocks.find((item) => ['work', 'merge'].includes(item.kind) && status(item) === 'running');
+    const attempt = latest(block);
+    button.hidden = !state.view?.issue?.localOwner || !attempt || Boolean(attempt.pauseRequestedAt);
+    if (button.hidden) return;
+    button.textContent = block.kind === 'merge' ? 'Pause Merge' : 'Pause Work';
+    button.title =
+      'Interrupt this attempt and keep its progress. A merge already sent to GitHub must finish confirming.';
+    button.dataset.block = block.id;
+    button.dataset.attempt = attempt.id;
+  }
+
   function renderPlaybackButton(mode) {
     const labels = { start: 'Start', resume: 'Resume', pause: 'Pause', close: 'Close', archive: 'Archive' };
     const issueState = playbackIssueState();
@@ -4878,8 +4904,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
 
+  function pausedPlaybackLabel(blocks) {
+    const current = blocks.find(isRunning);
+    if (!current) return 'Paused';
+    return latest(current)?.pauseRequestedAt ? 'Pausing…' : 'Pausing after this block';
+  }
+
   function renderPlaybackStatus(blocks, playback, playing) {
     const run = state.view?.runRequest;
+    if (state.view?.issue?.disconnected) {
+      $('stop-queued-run').hidden = true;
+      $('playback-status').textContent = 'Interrupted. Review ownership before releasing the claim.';
+      return;
+    }
     $('stop-queued-run').hidden = run?.state !== 'queued' || Boolean(state.view?.issue?.ownership);
     if (run?.state === 'queued' && !playback?.userPaused) {
       view.render($('playback-status'), runWaitMarkup(state.issueId, run));
@@ -4887,7 +4924,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const retry = blockerRetryProgress();
     const status = playback?.userPaused
-      ? 'Paused'
+      ? pausedPlaybackLabel(blocks)
       : run?.reason || [retry?.label, retry?.text].filter(Boolean).join(' · ');
     $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback, playing);
   }
@@ -4898,6 +4935,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const mode = playbackAction();
     const waiting = blocks.find((block) => playback?.mode === 'waiting' && playback.blockId === block.id);
     renderPlaybackButton(mode);
+    renderBlockPause(blocks);
     const waitingButton = $('waiting-block');
     waitingButton.hidden = !waiting;
     waitingButton.textContent = waiting ? waiting.label + ' needs confirmation' : '';
@@ -7262,6 +7300,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('github-claim-dialog').close();
     if (reviewedGitHubClaim.issueId === state.issueId && playbackAction() === 'resume')
       void playIssueRoute(state.view, 'resume');
+  });
+  $('pause-current-block').addEventListener('click', async ({ currentTarget }) => {
+    const { block, attempt } = currentTarget.dataset;
+    if (await action('stop', { blockId: block, pauseAttemptId: attempt })) await load(true);
   });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });

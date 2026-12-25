@@ -16,7 +16,7 @@ const fixtures = [
   {
     name: 'implemented-merge',
     status: 'implemented-waiting-merge',
-    label: 'Implemented · waiting for Merge slot.',
+    label: 'Waiting for Merge slot',
     completedWork: true,
   },
   { name: 'boss', status: 'implemented', label: 'Implemented', completedWork: true },

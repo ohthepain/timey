@@ -11,6 +11,11 @@ export function directMaster(issue, flow) {
   return Boolean(issue.issue_group && !flow.bossContribution && !flow.reopen?.deferredBatch);
 }
 
+export function directDelivery(service, issue, flow) {
+  if ([flow.bossContribution, flow.reopen?.deferredBatch, flow.bossBatch].some(Boolean)) return false;
+  return [issue.issue_group, service.flows?.bossBatches === false].some(Boolean);
+}
+
 export function contributionEntry(entry) {
   return !entry.batchFinal && !entry.directMaster;
 }

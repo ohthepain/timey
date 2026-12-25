@@ -156,13 +156,14 @@
     return section;
   }
 
-  function targetHeading({ repository, branch, active }) {
+  function targetHeading({ repository, branch, active, holder }) {
     const heading = document.createElement('p');
-    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active);
+    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active, holder);
     return heading;
   }
 
-  function deliveryLabel(active) {
+  function deliveryLabel(active, holder) {
+    if (active.some((attempt) => attempt !== holder)) return 'Delivery blocked pending reconciliation';
     return active.length ? 'Delivery in progress' : 'Delivery slot open';
   }
 

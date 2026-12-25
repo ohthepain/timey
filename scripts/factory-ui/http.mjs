@@ -1773,23 +1773,34 @@ async function bossView(service) {
   const store = service.projectStores?.coordination;
   if (!store) return { targets: [], messages: [], status: 'sleeping' };
   const [targets, messages, run] = await Promise.all([
-    store.list('boss/targets/', ({ value }) => (value.managed ? value : undefined)),
+    store.list('boss/targets/', ({ value }) => value),
     bossMessages(store),
     bossRunQueue(store).read(),
   ]);
+  const views = targets.map((target) => bossTargetView(service.root, target, store.now()));
+  await showLegacyOwners(store, views);
   const projectName = bossProjectName(service.root);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
   const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
   return {
     run: { limit: run.limit, entries: runEntries },
-    targets: withBatchQueues(
-      targets.map((target) => bossTargetView(service.root, target, store.now())),
-      runEntries
-    ),
+    targets: withBatchQueues(views, runEntries),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, projectName) })),
     status: awake ? 'awake' : 'sleeping',
   };
+}
+
+async function showLegacyOwners(store, targets) {
+  const legacy = targets.flatMap((target) =>
+    target.active.filter((attempt) => attempt !== target.holder).map((attempt) => ({ target, attempt }))
+  );
+  if (!legacy.length) return;
+  const owners = await store.list('claims/', ({ value }) => value);
+  for (const { target, attempt } of legacy) {
+    const owner = owners.find((item) => item.attemptId === attempt);
+    if (owner) target.queue.push({ issue: owner.issueId, attempt, state: 'Needs reconciliation', removable: false });
+  }
 }
 
 function closedBossIssue(root, issueId) {

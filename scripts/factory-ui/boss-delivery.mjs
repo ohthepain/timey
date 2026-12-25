@@ -31,10 +31,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 import { batchIssueNumber, batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
-const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
+const emptyTarget = (scope) => ({ ...scope, managed: true, active: [], queue: [], holder: null, writes: {} });
 const requireHolder = (target, attempt) =>
   assertStoreState(
-    target.active.includes(attempt),
+    target.holder === attempt && target.active.length === 1 && target.active[0] === attempt,
     'BOSS_NOT_OWNER',
     'This Merge attempt no longer owns its admission.'
   );
@@ -188,8 +188,10 @@ function legacyBatchWork(flow) {
 }
 
 function changeTarget(read, scope, change, store, runs) {
-  const target = read?.value ?? emptyTarget(scope);
-  const basis = inputDigest(target);
+  const previous = read?.value ?? null;
+  const basis = inputDigest(previous);
+  const target = previous ?? emptyTarget(scope);
+  target.managed = true;
   const result = change(target, runs);
   noteCarryoverWork(target, runs);
   refreshBossWaits(target, store.now(), runs);
@@ -793,7 +795,6 @@ export class BossDelivery {
   grant(attempt, identity) {
     return this.update((target) => {
       requireHolder(target, attempt);
-      if (target.holder !== attempt) return;
       const entry = target.queue.find((item) => item.attempt === attempt);
       const grant = { attempt, ...identity };
       entry.grant = grant;
@@ -804,14 +805,12 @@ export class BossDelivery {
   markWrite(attempt, identity) {
     return this.update((target) => {
       requireHolder(target, attempt);
-      if (target.holder === attempt) {
-        const entry = target.queue.find((item) => item.attempt === attempt);
-        assertStoreState(
-          inputDigest(entry.grant) === inputDigest({ attempt, ...identity }),
-          'BOSS_STALE_GRANT',
-          'The Boss grant does not cover this PR head and target.'
-        );
-      }
+      const entry = target.queue.find((item) => item.attempt === attempt);
+      assertStoreState(
+        inputDigest(entry.grant) === inputDigest({ attempt, ...identity }),
+        'BOSS_STALE_GRANT',
+        'The Boss grant does not cover this PR head and target.'
+      );
       target.writes[attempt] = identity;
     });
   }
@@ -915,9 +914,8 @@ function admit(target, request, now, id, runs) {
   const { attempt } = request;
   requireBatchAdmission(target, request);
   assertStoreState(!target.removedWaiting?.includes(attempt), 'BOSS_QUEUE_REMOVED', 'Removed from the Boss queue.');
-  if (target.active.includes(attempt)) return true;
-  if (!target.managed) {
-    target.active.push(attempt);
+  if (target.active.includes(attempt)) {
+    requireHolder(target, attempt);
     return true;
   }
   return admitManaged(target, request, now, id, runs);

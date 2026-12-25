@@ -37,6 +37,23 @@ const catalogKey = (id) => 'catalog/' + validIdentity(id);
 const storagePair = ({ storeId, artifactStoreId }) => JSON.stringify([storeId, artifactStoreId]);
 const now = () => new Date().toISOString();
 
+async function recoverLegacyMergeSlot(coordination, flow, owner, checks, writes) {
+  if (!currentMergeAttempt(flow, owner) || flow.bossBatch) return;
+  const attempt = owner.attemptId;
+  const targets = await coordination.list('boss/targets/', (row) =>
+    row.value.active.includes(attempt) && !row.value.queue.some((entry) => entry.attempt === attempt) ? row : undefined
+  );
+  for (const { key, revision, value } of targets) {
+    assertStoreState(
+      [!value.writes[attempt], value.holder !== attempt].every(Boolean),
+      'STORE_RECOVERY_HELD',
+      'Reconcile the outstanding Boss delivery before releasing this Merge claim.'
+    );
+    checks.push({ key, revision });
+    writes.push({ key, value: { ...value, active: value.active.filter((id) => id !== attempt) } });
+  }
+}
+
 function mergeRecoveryChecks(flow, claim, attemptId) {
   if (!flow.bossBatch) return [];
   const merge = flow.blocks.find(({ kind }) => kind === 'merge');
@@ -1380,12 +1397,12 @@ export function createProjectStores({
           Object.assign(attempt, { status: 'uncertain', reconciledAt: now(), reconciliation: reason });
           flow.revision++;
         }
-        await this.coordination.finalize(
-          op,
-          claim.value,
-          [{ key: record.key, value: flow }],
-          [{ key: record.key, revision: record.revision }, ...checks]
-        );
+        const writes = [{ key: record.key, value: flow }];
+        await recoverLegacyMergeSlot(this.coordination, flow, claim.value, checks, writes);
+        await this.coordination.finalize(op, claim.value, writes, [
+          { key: record.key, revision: record.revision },
+          ...checks,
+        ]);
         return flow;
       },
       async rejectAtomicRecovery(op, error) {

@@ -409,10 +409,10 @@ async function receiveRequest(store, key, id, inputHash, scope, message) {
 }
 
 async function reportStatus(store, key, record) {
-  const targets = await store.list('boss/targets/', (row) => (row.value.managed ? row : undefined));
+  const targets = await store.list('boss/targets/', (row) => row);
   const summary = targets.length
     ? targets.map(describeQueue).join('\n\n')
-    : 'Coordination is disabled for all targets.';
+    : 'Boss coordination is always on. No delivery targets have been used yet.';
   const value = {
     ...record.value,
     completedAt: store.now(),

@@ -1175,6 +1175,7 @@
             <div class="issue-playback">
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="pause-current-block" type="button" hidden></button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
@@ -2163,7 +2164,7 @@
                       <option value="" disabled selected>Choose a branch</option>
                     </select></label
                   >
-                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                  <p>Boss coordination is always on. Only one Merge can update each target at a time.</p>
                 </div>
                 <div class="boss-settings-row">
                   <label>Reason <input name="reason" maxlength="500" /></label>

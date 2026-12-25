@@ -3,7 +3,7 @@ import { correctedBrowserParser, refreshRepairChecks } from './flow-same-candida
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
-import { batchFinalBranch, directMaster } from './boss-batches.mjs';
+import { batchFinalBranch, directDelivery } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
@@ -774,6 +774,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
   const markWrite = async () => {
     if (state.batchFinal) await requireApprovalFreeBatchTarget(provider, pr);
     await state.authorizeDelivery();
+    ctx.onMergeWrite?.();
     await state.boss?.markWrite(attempt, identity);
     ctx.signal.throwIfAborted();
   };
@@ -2705,8 +2706,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     const connection = deliveryConnection(ctx, options.mergeDelay);
     const provider = flowDeliveryProvider(service, ctx, workspace, options);
     const repair = await authorizeBossRepairMerge(service, ctx, provider);
-    const boss = repair ? undefined : mergeCoordinator(service, provider.config.repository, ctx.flow);
-    requireThat(!ctx.flow.bossContribution || boss, 'The saved contribution must merge through Boss.');
+    const boss = mergeCoordinator(service, provider.config.repository, ctx.flow);
     requireRejoinCoordinator(ctx.flow, boss);
     return withBossAdmission(
       service,
@@ -3102,11 +3102,11 @@ async function recordRejoinedContribution(provider, proof, result) {
 
 function mergeCoordinator(service, repository, flow) {
   const store = service.projectStores?.coordination;
-  if (store) return new BossDelivery(store, repository, deliveryTarget(flow).branch);
+  requireThat(store, 'Merge requires Boss coordination. Reconnect project storage before retrying.');
+  return new BossDelivery(store, repository, deliveryTarget(flow).branch);
 }
 
 async function withBossAdmission(service, boss, ctx, source, workspace, connection, timing, execute, prepare) {
-  if (!boss) return execute(ctx, source, {});
   const provider = mergeGitHubProvider(source, ctx, connection);
   const lookup = mergePRLookup(provider, workspace, ctx.flow);
   const attempt = ctx.attempt.id;
@@ -3126,7 +3126,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       nightRunId: ctx.attempt.nightRunId,
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
-      directMaster: directMaster(ctx.issue, ctx.flow),
+      directMaster: Boolean(ctx.flow.bossRepair) || directDelivery(service, ctx.issue, ctx.flow),
       batchBranch: ctx.flow.bossContribution?.branch,
     };
     let preparedMerge;
@@ -3276,8 +3276,7 @@ function firstPublication(flow, workspacePR) {
 }
 
 async function reportBossMerge(service, boss, ctx, result, repository) {
-  const target = await boss.store.get(boss.key);
-  if (!target?.value.managed) return;
+  if (ctx.flow.bossRepair) return;
   const { issue, block, attempt } = ctx;
   if (qualifiesForAutoRestart(result.result))
     queueBossRestart(service.autoRestart, { ...boss.scope, repository }, ctx, result.result);
