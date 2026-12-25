@@ -984,12 +984,15 @@ hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. The **Errors** tab lists retained issue blockers and all failed,
 blocked, or uncertain block attempts, including failures replaced by later
 retries. It shows each error's time, status, and resolution method when the flow
-recorded one. **Most recent error** shows the message. To open its block, select
-**Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
-removing a block marks its failures Handled. A badge counts unresolved
-errors. The dismissible **Most recent error** banner retains the latest error
-without a navigation action. Use the corresponding Errors entry to open block
-details. Permission and live verification blockers remain visible with their
+recorded one. Select **Open block details** on an entry to open its block.
+Successful retries mark earlier failures Fixed. Skipping or removing a block
+marks its failures Handled. A badge counts unresolved errors.
+
+The **Error:** banner shows the latest failure. Select **×** to dismiss it.
+Starting or resuming work also dismisses it once Factory accepts the action.
+A rejected action leaves it visible. The browser remembers dismissal across
+reloads and visits. A new failure appears even if the message repeats.
+Dismissing a banner keeps the failure in **Errors**. Permission and live verification blockers remain visible with their
 required actions.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and

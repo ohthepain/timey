@@ -1413,8 +1413,8 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   const { tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const observed = f.queue.git('rev-parse', 'HEAD');
   f.source.git('fetch', f.root, observed);
-  const head = f.source.git('commit-tree', tree, '-p', observed, '-m', 'Tested issue candidate');
   const workCommit = f.workspace.base;
+  const head = f.source.git('commit-tree', tree, '-p', workCommit, '-m', 'Tested issue candidate');
   const workTree = f.source.git('rev-parse', workCommit + '^{tree}');
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   const batchHead = f.source.git('commit-tree', tree, '-p', contribution, '-m', 'Verified batch candidate');

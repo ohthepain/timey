@@ -1,3 +1,4 @@
+import { checkErrorDismissal } from './flow-browser-recent-error.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -964,10 +965,7 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   assert.deepEqual(new Set(calls[3].verification), new Set(order));
   assert.deepEqual(new Set(calls[3].scope), new Set(order));
   assert.deepEqual(new Set(calls.map(({ issueId }) => issueId)), new Set([master]));
-  const recentError = page.locator('#most-recent-error');
-  await recentError.getByText('Waiting for the fixture approval.', { exact: false }).waitFor();
-  await page.locator('#dismiss-recent-error').click();
-  await recentError.waitFor({ state: 'hidden' });
+  await page.locator('#most-recent-error').waitFor({ state: 'hidden' });
 }
 
 async function assertSequentialWheel(page, active, inactive) {
@@ -981,13 +979,13 @@ async function assertSequentialWheel(page, active, inactive) {
 
 function watchBlockerRetries(flowService) {
   const prior = flowService.executor;
-  const gates = Array.from({ length: 5 }, () => Promise.withResolvers());
+  const gates = Array.from({ length: 6 }, () => Promise.withResolvers());
   let attempts = 0;
   flowService.executor = {
     ...prior,
     async run({ block }) {
       if (block.id === 'other-work') {
-        await gates[4].promise;
+        await gates[5].promise;
         return { summary: 'Fixture finished ' + block.label };
       }
       if (block.id !== 'work') return { summary: 'Fixture finished ' + block.label };
@@ -1045,18 +1043,46 @@ export async function blockerWorkspaceChecks({ page, project, service, poll, out
   installRetryChat(service, issueId);
   try {
     const transitions = await exerciseBlockerRetries({ page, issueId, flows, poll, gates: retry.gates, screenshot });
+    await checkContinue(page, flows, issueId, retry.gates[4], poll);
     transitions.directStart = await checkDifferentBlock({
       page,
       issueId,
       flows,
       poll,
       screenshot,
-      done: retry.gates[4],
+      done: retry.gates[5],
     });
     proof(output, 'blocker-retries', transitions);
   } finally {
     retry.restore();
   }
+}
+
+async function checkContinue(page, flows, issueId, gate, poll) {
+  const issue = flows.selected(issueId);
+  const flow = flows.read(issue);
+  const work = flow.blocks.find((block) => block.id === 'work');
+  flow.blocks[0].attempts.push({ id: 'done-request', status: 'completed', startedAt: work.attempts[0].startedAt });
+  work.attempts.push({
+    id: 'input-needed',
+    startedAt: new Date().toISOString(),
+    status: 'blocked',
+    summary: 'Check the fixture.',
+    result: { humanInput: { kind: 'human-input', message: 'Ready to proceed?' } },
+  });
+  await flows.store.save(flow, flow.revision);
+  await page.goto('/?issue=' + issueId + '&block=work');
+  await assertBlocker(page, 'Check the fixture.');
+  await checkErrorDismissal(
+    page,
+    page.locator('#issue-input-continue').filter({ hasText: 'Continue' }),
+    'Select Continue after answering the request.',
+    'Work'
+  );
+  assert.match(await page.locator('#issue-subtitle-summary').innerText(), /1 completed · Work running/);
+  gate.resolve();
+  await assertBlocker(page, 'Fixture Work failure 5');
+  await poll(() => !flows.active.has(issueId), Boolean, 'Continue still owns the issue.');
 }
 
 async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, done }) {
@@ -1066,29 +1092,24 @@ async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, don
   flow.blocks.push({ ...work, id: 'other-work', label: 'Other Work', attempts: [] });
   await flows.store.save(flow, flow.revision);
   await page.goto('/?issue=' + issueId + '&block=other-work&tab=details');
-  await assertBlocker(page, 'Fixture Work failure 4');
+  await assertBlocker(page, 'Fixture Work failure 5');
   await page.locator('#tab-details').click();
-  await page.locator('#run-block[data-action="start"]').click();
+  await checkErrorDismissal(page, page.locator('#run-block[data-action="start"]'), 'Run Other Work.', 'Other Work');
   const other = () =>
     flows
       .read(issue)
       .blocks.find(({ id }) => id === 'other-work')
       .attempts.at(-1);
   await poll(other, (attempt) => attempt?.status === 'running', 'The different block did not start.');
-  const recentError = page.getByRole('region', { name: 'Most recent error' });
-  await recentError.getByText('Fixture Work failure 4', { exact: true }).waitFor();
-  await screenshot('issue-error-visible-on-direct-start');
+  await screenshot('issue-error-dismissed-on-direct-start');
   done.resolve();
   await poll(other, (attempt) => attempt?.status === 'completed', 'The different block did not complete.');
   await page.reload();
-  await recentError.getByRole('heading', { name: 'Most recent error' }).waitFor();
-  await assertBlocker(page, 'Fixture Work failure 4');
-  await screenshot('issue-error-retained-after-success');
-  return {
-    block: 'other-work',
-    outcome: other().status,
-    retained: await page.locator('#recent-error-message').innerText(),
-  };
+  await page.locator('#issue-tab-errors').click();
+  await page.locator('#issue-error-list li').filter({ hasText: 'Fixture Work failure 5' }).waitFor();
+  assert.equal(await page.locator('#most-recent-error').isVisible(), false);
+  await screenshot('issue-error-history-after-success');
+  return { block: 'other-work', outcome: other().status, retained: 'Fixture Work failure 5' };
 }
 
 async function retryInChat(page) {
@@ -1102,13 +1123,12 @@ async function retryInChat(page) {
 async function retryInBlock(page) {
   await page.locator('#tab-details').click();
   await openLatestMatchingIssueError(page, /Fixture Work failure/);
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'
-    ),
-    page.locator('#run-block[data-action="continue"]').click(),
-  ]);
-  if (!response.ok()) assert.fail('Block retry was rejected: ' + (await response.text()));
+  await checkErrorDismissal(
+    page,
+    page.locator('#run-block[data-action="continue"]').filter({ hasText: 'Retry' }),
+    'Retry the failed Work block.',
+    'Work'
+  );
 }
 
 async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, screenshot }) {
@@ -1128,7 +1148,7 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
   const observations = [];
   const resume = page.locator('#issue-playback[data-playback-mode="resume"]:enabled');
   const controls = [
-    ['Issue', () => resume.click()],
+    ['Issue', () => checkErrorDismissal(page, resume, 'Resume the issue.', 'Work')],
     ['Block', () => retryInBlock(page)],
     ['Chat', () => retryInChat(page)],
   ];
@@ -1137,17 +1157,14 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
     await resume.waitFor();
     await start();
     const recentError = page.getByRole('region', { name: 'Most recent error' });
-    const retainedError = recentError.getByText('Fixture Work failure ' + (index + 1), { exact: true });
-    await retainedError.waitFor();
-    const during = await retainedError.innerText();
     const named = live.filter({ hasText: /^Retrying blocker · Work$/ });
     await named.waitFor();
     const liveStatus = await named.innerText();
     await screenshot('issue-blocker-retrying-' + entry.toLowerCase());
-    if (index === 0) {
-      await recentError.getByRole('button', { name: 'Dismiss most recent error' }).click();
-      await recentError.waitFor({ state: 'hidden' });
-    }
+    await recentError.waitFor({ state: 'hidden' });
+    const during = await page.locator('#issue-subtitle-summary').innerText();
+    assert.match(during, /Work running/);
+    assert.doesNotMatch(during, /\d+ blocks/);
     gates[index + 1].resolve();
     await assertBlocker(page, 'Fixture Work failure ' + (index + 2));
     await poll(() => !flows.active.has(issueId), Boolean, 'Previous attempt still owns the issue.');

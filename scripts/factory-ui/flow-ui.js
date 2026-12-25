@@ -1316,8 +1316,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ...(options.global ? {} : { issueId: selected, revision }),
         ...fields,
       };
-      const result = await postFlowAction(input);
-      if (result.error) throw new Error(result.error);
+      const result = await submitFlowAction(input, options.snapshot ?? state.view);
       if (selected === state.issueId && result.flow?.issueId === selected) applyView(result);
       if (name === 'update-worktree' && result.humanInput?.kind === 'branch-conflict')
         $('branch-repair-dialog').close();
@@ -5127,19 +5126,49 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   const dismissedRecentErrors = new Map();
 
-  function renderRecentIssueError(issue, archived) {
-    const latest = state.view?.issueErrorHistory?.latest;
-    const key = latest && JSON.stringify([latest.id, latest.at, latest.message]);
+  function failureKey(error) {
+    return error && (error.id || JSON.stringify([error.at, error.operation, error.blockId]));
+  }
+
+  function dismissedFailure(issueId) {
+    try {
+      return dismissedRecentErrors.get(issueId) ?? localStorage.getItem('factory.dismissedError.' + issueId);
+    } catch {
+      return dismissedRecentErrors.get(issueId);
+    }
+  }
+
+  function dismissFailure(issueId, key) {
+    try {
+      localStorage.setItem('factory.dismissedError.' + issueId, key);
+      dismissedRecentErrors.delete(issueId);
+    } catch {
+      dismissedRecentErrors.set(issueId, key);
+    }
     const recent = $('most-recent-error');
-    recent.hidden = archived || !latest || dismissedRecentErrors.get(issue?.id) === key;
+    if (state.view?.issue?.id === issueId && recent.dataset.errorKey === key) recent.hidden = true;
+  }
+
+  async function submitFlowAction(input, snapshot) {
+    const previous = failureKey(snapshot?.issueErrorHistory?.latest);
+    const result = await postFlowAction(input);
+    if (result.error) throw new Error(result.error);
+    const started = result.accepted ?? (input.action === 'play' && result.flow?.issueId === input.issueId);
+    if (started && previous && snapshot.issue.id === input.issueId) dismissFailure(input.issueId, previous);
+    return result;
+  }
+
+  function renderRecentIssueError(issue, archived) {
+    const { latest, latestStart } = state.view?.issueErrorHistory || {};
+    const key = failureKey(latest);
+    const recent = $('most-recent-error');
+    recent.hidden = archived || !latest || latestStart > latest.at || dismissedFailure(issue?.id) === key;
     recent.dataset.errorKey = key || '';
     $('recent-error-message').textContent = latest?.message || '';
   }
 
   $('dismiss-recent-error').addEventListener('click', () => {
-    const recent = $('most-recent-error');
-    dismissedRecentErrors.set(state.view.issue.id, recent.dataset.errorKey);
-    recent.hidden = true;
+    dismissFailure(state.view.issue.id, $('most-recent-error').dataset.errorKey);
     $('issue-tabs').querySelector('[aria-selected="true"]')?.focus();
   });
 
@@ -5312,7 +5341,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const attached = Boolean(state.view?.masterRun?.child);
     $('issue-subtitle-summary').textContent =
       issue && !attached
-        ? `${summary} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
+        ? [summary, completed && `${completed} completed`, running && `${running.label} running`]
+            .filter(Boolean)
+            .join(' · ')
         : summary;
     renderPlayback(blocks);
     renderSharedQueue();
@@ -7245,7 +7276,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         key.startsWith(issue.id + '/') && Object.keys(values).some((field) => !['comment', 'newEdit'].includes(field))
     );
     if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
-    return action('play', { issueId: issue.id, revision: flow.revision }, { global: issue.id !== state.issueId });
+    return action(
+      'play',
+      { issueId: issue.id, revision: flow.revision },
+      { global: issue.id !== state.issueId, snapshot }
+    );
   }
 
   $('issue-playback').addEventListener('click', () => {
