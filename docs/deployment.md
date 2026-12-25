@@ -326,7 +326,9 @@ Use [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open
 
 Factory uses the [Codex app-server Responses integration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server). It renews access between turns. Factory disables Codex subagents for this connection because subscription sharing rejects the `agent_message` items they exchange. The main agent can still use tools. Restart a temporary discussion if access expires. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for limits. Factory never switches a plan request to API billing automatically.
 
-To disable the integration, finish active work, save **API key** for new work and choose **Disconnect ChatGPT**. If revocation fails, remove Factory in ChatGPT settings. Disconnect clears the tokens and retains the registration for the same account. Turn off `factory_chatgpt_plan_enabled` and redeploy.
+The original registration appears as Account 1. To connect another account, restart the helper and choose **Add account**. Use **Sign in again** only for the same saved identity. Each registration keeps its own credentials in the encrypted store on the same host. Adding, signing in or choosing **Switch account** selects that account immediately for new Remote ChatGPT work across the deployment. Use **Save settings** to change the billing method. Running and queued work keep their original account and require it to stay signed in.
+
+To disable the integration, finish active work, save **API key** for new work and choose **Sign out** for each connected account. If revocation fails, remove Factory in ChatGPT settings. Signing out clears the selected account’s tokens and retains the registration for the same account. Turn off `factory_chatgpt_plan_enabled` and redeploy.
 
 ### Dedicated hosted ChatGPT execution
 

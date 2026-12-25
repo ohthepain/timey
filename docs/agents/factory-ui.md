@@ -1305,6 +1305,17 @@ For a disconnected strategy still preparing with no worker thread, use **Cancel*
 to cancel that exact attempt. Factory keeps its history and any checkout. If a
 newer attempt owns the issue, its progress stays in place.
 
+On an issue running locally, **Pause Work** or **Pause Merge** interrupts the
+current attempt and pauses the route. Factory keeps partial output and checkout
+edits. A merge already being sent to GitHub must finish confirmation. If the
+outcome is uncertain, reconcile it before continuing. **Resume** continues the
+route, while **Resume block** continues only the selected block using its saved
+context. **Resume block** becomes available once the paused attempt releases the issue. Interrupted commands may run again. The ordinary **Pause** waits for
+the current block to finish. A disconnected runner has no live block to pause.
+Use **Release claim** only after checking the runner and outstanding operations.
+Confirmed recovery also clears the same attempt’s legacy reservation if it has
+no queue entry, delivery slot or pending write. Other reservations stay in place.
+
 **Restart server** in the header uses the same restart path as deployment and
 maintenance: it drains current work, permission replies, temporary chats and
 coordinator locks before handing the installed listener to a replacement on the
@@ -1456,6 +1467,8 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
 On a [private server configured for Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), run `node scripts/factory-chatgpt.mjs` on the browser computer. Select **Remote → ChatGPT → Continue with ChatGPT** and paste the helper's receipt into Factory. If the browser cannot reach `127.0.0.1:14555`, paste the entire address from that tab into the receipt field within five minutes. Keep both the address and receipt private. Choose **Save settings**. The computer can go offline after sign-in. Use **Manage usage** to check your plan limits. This connection has no live Codex allowance reading or Factory credit override. You can still select **API key** for new work.
+
+For another Remote ChatGPT subscription, run the helper again and choose **Add account**. Account numbers distinguish similar masked addresses. **Switch account** selects a saved login. Adding, switching or signing in takes effect immediately for new Remote ChatGPT work on this private server. **Save settings** changes the method. **Sign out** affects only that account. Its existing work may pause until you use **Sign in again** with the original identity.
 
 ### Monitor Codex usage
 
@@ -1627,13 +1640,18 @@ master to resume work.
 
 ## Issue relationships and pull requests
 
+Timey disables new Boss batches with `"bossBatches": false` in
+`factory.config.json`. Restart Factory after changing it. New issues use
+their own PR and wait for the shared Merge slot. Existing contributions and
+deferred work keep their batch route. Manual additions are disabled.
+
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
 Masters publish and merge directly into their destination. Factory excludes
-them from new Boss batch assignments. Drag an eligible issue from the sidebar
+them from new Boss batch assignments. When batching is enabled, drag an eligible issue from the sidebar
 onto an open Boss batch to assign it. Pending
 assignments appear under **Assigned issues**. Use the trash button next to a
 member and confirm to remove it from the batch. Factory keeps the issue,
