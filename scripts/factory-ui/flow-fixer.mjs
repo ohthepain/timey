@@ -5,6 +5,7 @@ import { digest } from './common.mjs';
 import { restoredBossMergeRoute } from './boss-batch-route-recovery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
+import { interruptedMergeRepair } from './flow-reconciliation.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -274,7 +275,7 @@ async function observeRecovery(flows, assignment) {
   if (guarded) return guarded;
   const observed = await recoveryContext(flows, assignment);
   if (held(flows, assignment)) return operatorPaused(observed.basis);
-  if (observed.claim) return observeClaimedAttempt(flows.store, assignment.blocker, observed);
+  if (observed.claim) return observeClaimedAttempt(flows, assignment.blocker, observed);
   return observeUnclaimedRoute(flows, assignment.blocker, observed);
 }
 
@@ -409,19 +410,88 @@ function terminalOutcome(attempt, receipt) {
   if (completedExecution(attempt)) return attempt;
 }
 
-async function observeClaimedAttempt(store, blocker, observed) {
+async function observeClaimedAttempt(flows, blocker, observed) {
   const { stores, claim, basis } = observed;
   if (!matchesClaim(observed, blocker)) {
     const status = isBossMergeOutage(observed.issue, observed.flow, blocker) ? 'waiting' : 'owned';
     return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
   }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
-  return observeDetachedResult(store, observed);
+  const terminal = await detachedResult(flows, blocker, observed);
+  return observeDetachedResult(observed, terminal);
 }
 
-function observeDetachedResult(store, observed) {
+function detachedResult(flows, blocker, observed) {
+  return exactTerminalAttempt(flows.store, observed) ?? detachedRepair(flows, blocker, observed);
+}
+
+function runningMerge(flow, blocker) {
+  const block = flow.blocks.find((entry) => entry.id === blocker.blockId && entry.kind === 'merge');
+  if ([!block, mergedDelivery(flow)].some(Boolean)) return;
+  const attempt = latestCurrentAttempt(block) ?? {};
+  const { result = {} } = attempt;
+  if (
+    [
+      attempt.id !== blocker.attemptId,
+      attempt.status !== 'running',
+      attempt.stopRequested,
+      attempt.endedAt,
+      attempt.reconciledAt,
+      attempt.inputRequestedAt,
+      attempt.factoryBlocker,
+      attempt.terminalStatus,
+      result.humanInput,
+      result.mergeConfirmation,
+    ].some(Boolean)
+  )
+    return;
+  return { block, attempt };
+}
+
+function pendingRepair(store, blocker, { claim, flow, issue }) {
+  if (
+    [
+      !blocker.attemptId,
+      blocker.code !== 'FLOW_STALLED',
+      issue.closed,
+      issue.state === 'needs-approval',
+      claim.stopRequested,
+    ].some(Boolean)
+  )
+    return;
+  const localFlow = localClaimedFlow(store, claim);
+  if (![localFlow, runningMerge(flow, blocker)].every(Boolean)) return;
+  return { localFlow, ...runningMerge(localFlow, blocker) };
+}
+
+async function detachedRepair(flows, blocker, observed) {
+  const { claim, issue, stores } = observed;
+  const { localFlow, block, attempt } = pendingRepair(flows.store, blocker, observed) ?? {};
+  if (!attempt) return;
+  const repair = await interruptedMergeRepair(
+    flows.service,
+    localFlow,
+    block,
+    attempt,
+    flows.deliveryOptions.createConnection
+  ).catch(() => undefined);
+  if ([!repair, (await stores.commands(claim)).length, flows.active.has(issue.id)].some(Boolean)) return;
+  return {
+    block,
+    localFlow,
+    identity: digest(JSON.stringify([claim.token, repair])),
+    result: {
+      ...attempt,
+      status: 'blocked',
+      operationalBlocker: 'FLOW_STALLED',
+      summary: 'The repair provider confirmed interruption and all commands ended. Retry Merge.',
+    },
+  };
+}
+
+function observeDetachedResult(observed, terminal) {
   const { claim, basis, receipt } = observed;
-  const terminal = exactTerminalAttempt(store, observed);
+
   if (!terminal) {
     return {
       state: state(
@@ -438,6 +508,7 @@ function observeDetachedResult(store, observed) {
     state: state('retryable', 'The exact local attempt result is available for confirmation.', {
       ...basis,
       operation: finishId(claim.attemptId),
+      repair: terminal.identity,
     }),
   };
 }

@@ -1035,6 +1035,9 @@ test('Fixer reconciles interrupted Merge repair #440 once after ENOSPC', async (
     [turn, 'status', 'inProgress'],
     [turn, 'status', 'completed'],
     [turn, 'id', 'different'],
+    [turn.items[0], 'clientId', repairAttempt + '-repair-2'],
+    [thread, 'status', { type: 'active' }],
+    [pending.flow.blocks.at(-1).attempts.at(-1), 'result', approvalIssue.approval.result],
     [command, 'status', 'inProgress'],
     [command, 'status', undefined],
     [pending.owner, 'token', 'replaced'],
@@ -1050,6 +1053,7 @@ test('Fixer reconciles interrupted Merge repair #440 once after ENOSPC', async (
   fixer.control(repairIssue.id, 'pause');
   await fixer.tick();
   assert.deepEqual(calls, []);
+  assert.equal((await savedAttempt(after.stores, repairIssue, repairAttempt)).status, 'running');
   fixer.control(repairIssue.id, 'play');
   await fixer.tick();
   const original = await savedAttempt(after.stores, repairIssue, repairAttempt);
@@ -1066,4 +1070,24 @@ test('Fixer reconciles interrupted Merge repair #440 once after ENOSPC', async (
   assert.match(retry.summary, /Project Discuss/);
   assert.equal(retry.operationalBlocker, undefined);
   saveProof('fixer-interrupted-merge.json', { issue: 440, repairAttempt, original, calls, retry });
+});
+
+test('Fixer reconciles interrupted Merge only without a user Stop', async (t) => {
+  const fixture = fixtureProject(t, [repairIssue]);
+  const owner = await loseRepairResult(t, fixture);
+  const after = await startFactory(fixture, () => assert.fail('Stopped Merge restarted'));
+  const { flows, fixer } = after.service;
+  await flows.fixerScan();
+  const [assignment] = fixer.assignments();
+  const issueId = repairIssue.id;
+  await after.stores.requestStop({
+    issueId,
+    attemptId: repairAttempt,
+    ownerToken: owner.token,
+    operationId: 'stop-repair',
+  });
+  assert.equal((await flows.fixerState(assignment)).status, 'paused');
+  await fixer.tick();
+  assert.equal((await after.stores.commands(owner)).length, 1);
+  assert.equal((await savedAttempt(after.stores, repairIssue, repairAttempt)).status, 'running');
 });

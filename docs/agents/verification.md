@@ -2741,3 +2741,10 @@ A completed replay can still fail the gate. Factory retains the reports,
 configuration, source paths and decisions with the investigation reads.
 Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
 to replay the 61-file case and the disposable control.
+
+Run `node --test --test-name-pattern="Fixer reconciles interrupted Merge" scripts/fixer.check.mjs`
+to replay #440 with a disk-full error while saving the terminal result.
+The fixture restarts Factory with the original claim and running pending Flow.
+Fixer checks the repair request, provider turn and command statuses before
+recording an interruption as blocked. The ordinary Merge route owns the retry,
+approval and any later verification failure.
