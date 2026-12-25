@@ -12,11 +12,22 @@ they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
-destination. On a managed target, Merge waits for the Boss delivery slot and
+destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
 
+The Coordination store records the owner by repository, branch, issue, attempt
+and runner. A Run checkpoint frees capacity while the same Merge keeps its
+delivery slot. A review pause releases ownership and retains queue priority.
+If a GitHub operation has an uncertain outcome, reconcile its original write
+before another delivery can start. Elapsed time never transfers ownership.
+The Factory header links to the saved incident history when ownership conflicts
+or coordination cannot be confirmed. Check the recorded attempts and GitHub
+outcome before resuming. A successful admission alone does not authorize writes.
+
+Boss coordination is always on. Batching defaults to off, including on
+`number_2`. Existing batch assignments continue to delivery.
 For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip

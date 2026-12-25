@@ -1639,6 +1639,76 @@ test('a block runs only on explicit start and retry retains both attempts', asyn
   );
 });
 
+for (const blockId of ['work', 'merge']) {
+  test('mid-block pause and continuation preserve ' + blockId + ' output and reject stale clicks', async (t) => {
+    const { id, service } = fixture(t);
+    const started = Promise.withResolvers();
+    const flows = createIssueFlows(service, {
+      executor: executor(async ({ signal, onProgress, continuing }) => {
+        if (continuing) return { summary: 'Resumed' };
+        onProgress('Saved progress');
+        started.resolve();
+        return new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        );
+      }),
+    });
+    t.after(() => flows.close());
+    const input = { issueId: id, blockId, revision: 0 };
+    await flows.action({ ...input, action: 'start' });
+    await started.promise;
+    const active = flows.active.get(id);
+    const pause = (pauseAttemptId) => flows.action({ ...input, action: 'stop', pauseAttemptId });
+    await assert.rejects(pause('previous'), /no longer running/);
+    assert.equal(active.controller.signal.aborted, false);
+    await pause(active.attemptId);
+    await active.task;
+    const view = await flows.view(id);
+    assert.equal(view.autoplay.userPaused, true);
+    const saved = view.flow.blocks.find((item) => item.id === blockId).attempts.at(-1);
+    assert.equal(saved.status, 'stopped');
+    assert.ok(saved.pauseRequestedAt);
+    assert.equal(saved.output, 'Saved progress');
+    await flows.action({ ...input, revision: view.flow.revision, action: 'continue' });
+    await flows.active.get(id)?.task;
+    const attempts = (await flows.view(id)).flow.blocks.find((item) => item.id === blockId).attempts;
+    assert.deepEqual(
+      attempts.map((a) => a.status),
+      ['stopped', 'completed']
+    );
+    assert.equal(attempts[1].summary, 'Resumed');
+  });
+}
+
+test('pause during GitHub confirmation retains the Merge result and prevents automatic closure', async (t) => {
+  const { id, service } = fixture(t);
+  const sent = Promise.withResolvers();
+  const confirmed = Promise.withResolvers();
+  const flows = createIssueFlows(service, {
+    executor: executor(async ({ onMergeWrite }) => {
+      onMergeWrite();
+      sent.resolve();
+      return confirmed.promise;
+    }),
+  });
+  t.after(() => flows.close());
+  const closed = [];
+  flows.autoClose = async (id) => closed.push(id);
+  await flows.action({ issueId: id, action: 'auto-close-setting', revision: 0, enabled: true });
+  const input = { issueId: id, blockId: 'merge', revision: (await flows.view(id)).flow.revision };
+  await flows.action({ ...input, action: 'start' });
+  await sent.promise;
+  const active = flows.active.get(id);
+  await flows.action({ ...input, action: 'stop', pauseAttemptId: active.attemptId });
+  assert.equal(active.controller.signal.aborted, false);
+  confirmed.resolve({ summary: 'Confirmed', result: { mergeOrigin: 'factory-confirmed', revision: 'exact' } });
+  await active.task;
+  assert.deepEqual(closed, []);
+  const view = await flows.view(id);
+  assert.equal(view.autoplay.userPaused, true);
+  assert.equal(view.flow.blocks.find((b) => b.kind === 'merge').attempts.at(-1).result.revision, 'exact');
+});
+
 test('stop stays available while progress revisions advance and retains partial output', async (t) => {
   const { id, service } = fixture(t);
   const flows = createIssueFlows(service, {
