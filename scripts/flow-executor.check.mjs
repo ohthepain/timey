@@ -1,3 +1,4 @@
+import { startProject } from './factory-startup-fixture.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
 import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
@@ -1673,6 +1674,7 @@ function mergeFixture(
   t,
   {
     target = 'dev',
+    seedSettings = true,
     merged = false,
     onWait,
     repair,
@@ -1809,10 +1811,11 @@ function mergeFixture(
     },
   });
   f.git('remote', 'add', 'origin', 'git@github.com:test/fixture.git');
-  writeFileSync(
-    join(f.root, '.issues/git-settings.json'),
-    JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target })
-  );
+  if (seedSettings)
+    writeFileSync(
+      join(f.root, '.issues/git-settings.json'),
+      JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target })
+    );
   return {
     ...f,
     observations,
@@ -3603,6 +3606,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   let published = false;
   const f = mergeFixture(t, {
     target,
+    seedSettings: false,
     onLookup: (pr) => (published ? pr : null),
     github: ([, endpoint]) =>
       endpoint === 'graphql'
@@ -3621,8 +3625,11 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   const base = f.git('rev-parse', target);
   f.git('update-ref', 'refs/remotes/origin/' + target, base);
   const connection = { provider: 'github', repository: 'test/fixture', remote: 'origin' };
-  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(connection));
+  const settings = join(f.root, '.issues/git-settings.json');
+  assert.equal(existsSync(settings), false);
   writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ ...connection, target: 'dev' }));
+  const server = await startProject(t, f.root);
+  await server.stop();
   Object.assign(f.flow, newFlow(f.issue, flowTarget(f.root)));
   assert.equal(f.flow.target.branch, target);
   const work = await f.run('work');
@@ -3633,6 +3640,8 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
     return { number: 9, html_url: 'https://example.invalid/pr/9' };
   };
   const publication = await f.run('publish', { input: { automaticPublication: true } });
+  assert.equal(published, true);
+  assert.deepEqual(JSON.parse(readFileSync(settings, 'utf8')), connection);
   assert.equal(publication.result.target, target);
   assert.equal(publication.result.pr, 9);
   f.flow.workspace = publication.workspace;
