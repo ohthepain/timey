@@ -208,7 +208,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
 
 function expectResolved(page) {
   return page
-    .locator('#issue-subtitle')
+    .locator('#issue-execution-status')
     .filter({ hasText: /^Delivered\b/ })
     .waitFor();
 }
@@ -242,11 +242,11 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
   await expectResolved(page);
   await page.goto('/?issue=' + unmerged);
   await page.locator('#issue-playback[data-playback-mode="close"]').waitFor();
-  assert.match(await page.locator('#issue-subtitle').innerText(), /^Implemented\b/);
+  assert.match(await page.locator('#issue-execution-status').innerText(), /^Implemented\b/);
   await expectFixedBlocked(page, unmerged, screenshot);
   await page.goto('/?issue=' + batch.id);
   await page
-    .locator('#issue-subtitle')
+    .locator('#issue-execution-status')
     .filter({ hasText: /^Implemented\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
