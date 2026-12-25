@@ -35,6 +35,7 @@ export function branchStartingPoint(branches, ref) {
 }
 
 export async function captureStartingPoint(root, target) {
+  requireThat(target.branch, 'Set a target branch in Project Settings or choose a starting branch.');
   const branches = await flowBranches(root);
   const branch =
     branches.find((item) => item.ref === `refs/remotes/${target.remote}/${target.branch}`) ||

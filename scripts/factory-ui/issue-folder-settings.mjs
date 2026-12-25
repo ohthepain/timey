@@ -11,16 +11,14 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { parseDocument } from 'yaml';
+import { readDocument } from './folder-document.mjs';
 import { digest, requireThat } from './common.mjs';
-import { readProjectGitSettings } from './project-git-settings.mjs';
 import { requireAvailableDirectory } from './folder-trash.mjs';
 import {
   folderSettingsFields,
   withBranchChoices,
   validateSettingValue,
   validateFieldValue,
-  normalizeFolderStorageSettings,
 } from './folder-settings-schema.mjs';
 import { providerModelSnapshot } from './provider-runtime.mjs';
 import { uiDirectory } from './ui-source.mjs';
@@ -70,42 +68,6 @@ function descriptor(root, directory, id = null) {
   const projectPath = relative(root, directory).split(sep).join('/');
   const name = projectPath.startsWith('user/') ? projectPath.slice(5) : '/' + projectPath;
   return { id, name, label: basename(directory), projectPath, directory };
-}
-
-function normalizedStorageDocument(doc) {
-  const data = doc.toJS({ maxAliasCount: 0 });
-  if (!plainObject(data)) return data;
-  if (!Object.hasOwn(data, 'issue_store')) return data;
-  if (!Object.hasOwn(data, 'storage_profile')) doc.set('storage_profile', doc.get('issue_store', true));
-  doc.delete('issue_store');
-  return normalizeFolderStorageSettings(data);
-}
-
-function readDocument(directory) {
-  const path = join(directory, settingsName);
-  const file = stat(path);
-  if (!file) return { exists: false, source: '', errors: [], path };
-  if (!file.isFile() || file.size > 128000)
-    return {
-      exists: true,
-      source: '',
-      path,
-      errors: [{ key: 'file', message: 'Use an ordinary folder.md file under 128 KB.' }],
-    };
-  const source = readFileSync(path, 'utf8');
-  const header = source.match(/^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
-  if (!header)
-    return { exists: true, source, path, errors: [{ key: 'file', message: 'folder.md needs YAML frontmatter.' }] };
-  const doc = parseDocument(header[2], { maxAliasCount: 0, uniqueKeys: true });
-  const errors = doc.errors.map((error) => ({ key: 'file', message: error.message }));
-  let data;
-  try {
-    data = normalizedStorageDocument(doc);
-  } catch (error) {
-    errors.push({ key: 'file', message: error.message });
-  }
-  if (!plainObject(data)) errors.push({ key: 'file', message: 'Folder settings must be a YAML map.' });
-  return { exists: true, source, path, header, doc, data: plainObject(data) ? data : {}, errors };
 }
 
 function basicSettings(directory, record = readDocument(directory)) {
@@ -601,10 +563,10 @@ function initialProjectValues(root, fields) {
   const values = Object.fromEntries(fields.map((field) => [field.key, field.fallback]));
   const config = jsonFile(join(root, 'factory.config.json'));
   const defaults = jsonFile(join(root, '.issues/model-settings.json')).defaults || {};
-  const delivery = readProjectGitSettings(root) ?? {};
+
   return {
     ...values,
-    branch: [delivery.target, values.branch].find(Boolean),
+    branch: values.branch || undefined,
     model: [defaults.model, config.factoryModel, values.model].find(Boolean),
     effort: [defaults.effort, config.factoryEffort, values.effort].find(Boolean),
   };

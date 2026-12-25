@@ -1,3 +1,4 @@
+import { authorizeBossRepairBase } from './boss-repair-issue.mjs';
 import { confirmedDecisions, flowDecisions, recordedDecision } from './flow-decisions.mjs';
 import {
   requireConnectionOwner,
@@ -1345,7 +1346,7 @@ class IssueFlows {
     const folders = createFolderSettingsSnapshot(this.service.root);
     const assignableFolders = folders.folders.filter((folder) => folder.id && !folder.duplicate);
     const catalog = this.catalog.read().entries;
-    const target = flowTarget(this.service.root);
+    const target = flowTarget(this.service.root, folders);
     return {
       ...result,
       issues: await Promise.all(
@@ -1512,13 +1513,13 @@ class IssueFlows {
   }
 
   prepareView(issue, requestOnly, displayInputs) {
-    const target = flowTarget(this.service.root);
-    const existing = issue && this.store.readExisting(issue, target);
-    const pendingCheckout = existing && !displayInputs && this.observer.beginCheckout?.(existing);
     const {
       catalog: { entries: catalog, errors: catalogErrors },
       folderSnapshot,
     } = this.viewSources(displayInputs);
+    const target = flowTarget(this.service.root, folderSnapshot);
+    const existing = issue && this.store.readExisting(issue, target);
+    const pendingCheckout = existing && !displayInputs && this.observer.beginCheckout?.(existing);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
     const resolveFolder = folderSnapshot.resolve;
@@ -4517,6 +4518,22 @@ class IssueFlows {
       return { branchesUnavailable: true };
     }
   }
+  async acceptedDestination(issue, flow, pr, branch) {
+    requireThat(pr && pr.base.ref === branch, 'The GitHub PR base changed again. Review its current branch.');
+    requireThat(
+      [
+        pr.number === flow.destination?.pr,
+        pr.state === 'open',
+        !pr.merged_at,
+        branch !== this.service.sharedIssues?.branch,
+        branch !== flow.destination.branch,
+      ].every(Boolean),
+      'Accept a changed base only on the linked open issue PR outside the shared queue.'
+    );
+    const destination = this.lockedDestination(flowPRLink(pr));
+    if (flow.bossRepair) await authorizeBossRepairBase(this.service, { issue, flow }, destination);
+    return destination;
+  }
   async setDestination(issue, flow, input) {
     requireThat(!this.active.has(issue.id), 'Wait for the running block before changing Destination.');
     requireThat(!flow.bossContribution, 'Boss manages Destination for this batch contribution.');
@@ -4525,8 +4542,7 @@ class IssueFlows {
     const pr = await lookupFlowPR(provider, workspace?.branch, flow.destination?.pr ?? workspace?.pr);
     let destination;
     if (input.action === 'accept-pr-base') {
-      requireThat(pr && pr.base.ref === input.branch, 'The GitHub PR base changed again. Review its current branch.');
-      destination = this.lockedDestination(flowPRLink(pr));
+      destination = await this.acceptedDestination(issue, flow, pr, input.branch);
     } else if (pr) {
       destination = flow.destination?.pr ? flow.destination : this.lockedDestination(flowPRLink(pr));
     } else {
@@ -4549,6 +4565,10 @@ class IssueFlows {
       current.revision === flow.revision && !this.active.has(issue.id),
       'The issue changed. Refresh before changing Destination.'
     );
+    if (input.action === 'accept-pr-base') {
+      const delivery = current.blocks.filter(({ kind }) => ['verify', 'publish', 'merge'].includes(kind));
+      invalidateBlocks(current, new Set(delivery.map(({ id }) => id)));
+    }
     current.destination = destination;
     await this.store.save(current, current.revision);
     this.pauseAutoplay(issue.id, 'Destination changed.');

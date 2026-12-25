@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { digest, git as checkoutGit } from './factory-ui/common.mjs';
 import { closureReviewDays } from './factory-ui/closure-review.mjs';
 import { latestCurrentAttempt, requestBlock } from './factory-ui/flow-block-data.mjs';
@@ -23,6 +23,7 @@ function fixture(t) {
   git('add', '.');
   git('commit', '-qm', 'original');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   const service = {
     root,
     lifecycleRuns: {},
@@ -975,7 +976,7 @@ test('The live proof attachment action persists and bulk restores hashed observa
   git('add', '.gitignore');
   git('commit', '-qm', 'Ignore Factory state');
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'test/production', target: 'dev', remote: 'origin' })
   );
   const stores = await ensureProjectStores(service, { fresh: true });
