@@ -307,7 +307,7 @@ The Factory smoke opens the workspace, checks that opening starts no work, and
 captures an issue from a folder. The required `test` job verifies that both smoke
 scenarios passed on the exact candidate.
 
-The **Factory browser regression** workflow runs all five Flow shards
+The **Factory browser regression** workflow runs all six Flow shards
 independently on each push to `dev`, including merges. It tests the combined
 commit on `dev` and reports its own results. The Verify checks still gate staging
 deployment. For a replay, manually dispatch the regression workflow on the
@@ -317,12 +317,17 @@ branch you want to test. The suite IDs map to these runner parts.
 | -------------------------- | ------------------------ |
 | `flow-browser-1-workspace` | `--ci-part=1a-workspace` |
 | `flow-browser-1`           | `--ci-part=1a-inbox`     |
-| `flow-browser-1b`          | `--ci-part=1b`           |
+| `flow-browser-1b-project`  | `--ci-part=1b-project`   |
+| `flow-browser-1b`          | `--ci-part=1b-issues`    |
 | `flow-browser-2`           | `--ci-part=2a`           |
 | `flow-browser-2b`          | `--ci-part=2b`           |
 
+The original `--ci-part=1b` selector still combines both groups for ordered replays.
+CI runs Project Discuss through Storage separately from AI text through Request
+so each group has its own browser and 20-minute command deadline.
+
 Run `node scripts/verify.mjs --stack-browser-parts --base <revision>` to
-require the five ordered shards locally. A shard stops at its first failing
+require the six ordered shards locally. A shard stops at its first failing
 scenario. Count only observed failures. The result and timing files label
 Playwright timeout errors as `timeout` and other exceptions as `error`.
 A timeout points to the wait that expired. Use the trace and server log to check
