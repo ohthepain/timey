@@ -43,9 +43,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
 returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
-`boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
-existing target refresh, focused checks, repair, and protected GitHub merge.
-For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+`boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
+write markers against its exclusive owner. The same store transaction saves the
+redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
+Factory header warning and its diagnostic report.
+`flow-merge.mjs` holds the slot through target refresh, focused checks, repair
+and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
+For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
@@ -1215,7 +1219,10 @@ bulk controls. `project-settings-ui.js` edits profile names, pairs, retirement,
 and defaults. Project mode is read-only. Retained move operations can resume their
 original pair after a profile edit or retirement. See the
 [setup and migration guide](issue-stores.md).
-The following modules support the legacy Git queue before verified bootstrap.
+During Git coordination activation, `stores/runtime.mjs` runs a read-only
+check through `stores/git-activation.mjs` before admitting writers.
+`stores/providers/git-queue-check.mjs` checks the branch and its pinned tree.
+The following modules support the legacy Git queue and explicit recovery.
 `shared-issue-paths.mjs` validates claim documents and their canonical paths.
 `shared-issue-git.mjs` owns private-index commits, App pushes, and claim snapshots. `shared-issue-claims.mjs` stores version 2 claim files
 on the queue branch. Its expected-tip updates preserve unrelated metadata and

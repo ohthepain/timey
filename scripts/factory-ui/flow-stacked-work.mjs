@@ -255,7 +255,6 @@ async function mergeStackIntoChild(checkout, merge, telemetry) {
 }
 
 async function mergeStackWithGrant(provider, pr, candidate, target, assertCurrent, owner) {
-  if (!owner) return provider.merge(pr, candidate.head, { beforeMerge: assertCurrent });
   const { boss, attempt } = owner;
   const { head, tree } = candidate;
   const identity = { pr, head, tree, target };
@@ -627,7 +626,7 @@ class StackedWork {
     const flow = { ...this.ctx.flow, destination: { branch } };
     const provider = this.flows.deliveryProvider(flow, workspace);
     const store = this.service.projectStores?.coordination;
-    if (!store) return this.integrateAdmitted(child, workspace, provider);
+    requireThat(store, 'Stack integration requires a Coordination store.');
     const boss = new BossDelivery(store, provider.config.repository, branch);
     return this.integrateWithBoss(child, workspace, provider, boss);
   }
@@ -657,12 +656,13 @@ class StackedWork {
         nightRunId: this.ctx.attempt.nightRunId,
       };
       await waitForBoss(boss, request, signal, onProgress, this.ctx.waitAtCheckpoint);
+      await boss.assertOwner(attempt, { operation: 'stack-integration', pr: child.pr?.number });
       outcome = recovered
         ? this.finishIntegration(recovered.merge, recovered.identity.target, recovered.identity)
         : await this.integrateAdmitted(child, workspace, provider, { boss, attempt });
       return outcome;
     } finally {
-      await boss.finish(attempt, { paused: !outcome, uncertain: !outcome });
+      await boss.finish(attempt, { paused: !outcome, uncertain: !outcome, result: outcome });
     }
   }
 
