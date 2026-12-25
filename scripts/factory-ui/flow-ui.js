@@ -1570,6 +1570,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       block,
       folder,
       githubIssue: null,
+      report: null,
       fileRoot: fileFolder?.root,
       filePath: fileFolder?.path,
       projectTab: projectTab === 'home' ? null : projectTab,
@@ -1582,7 +1583,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     else if (chat === 'issue') url.searchParams.delete('conversation');
     if (url.href === location.href) return;
     if (options?.replace) history.replaceState(null, '', url);
-    else history.pushState(null, '', url);
+    else if (['tests', 'metrics', 'automate', 'reports'].includes(projectTab)) {
+      history.replaceState({ ...history.state, homeScroll: $('project-home').scrollTop }, '', location.href);
+      history.pushState({ fromWorkspace: true }, '', url);
+    } else history.pushState(null, '', url);
     restoreWorkspace(options);
   }
 
@@ -1603,6 +1607,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     finishInitialPreview();
     if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
+    if (history.state?.fromWorkspace || history.state?.homeScroll != null)
+      $('project-home').scrollTop = history.state.homeScroll ?? 0;
     if (issue && issue === state.issueId && state.view) {
       const requestedTab = issueTabFromLocation(issue);
       if (issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
@@ -2022,7 +2028,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
     const repository = githubRepository(folder);
-    const repo = escape(repository);
     const id = 'sidebar-folder-' + encodeURIComponent(folder);
     const expanded = state.expandedGitHubFolders.has(folder);
     const content = expanded
@@ -2068,7 +2073,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
     const refresh = `<button class="icon-button" type="button" data-refresh-github-sidebar aria-label="Refresh all GitHub folders" title="Refresh all GitHub folders"${refreshingGitHub ? ' disabled' : ''}>↻</button>`;
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected} aria-label="${name}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub folder" focusable="false"><use href="#github-mark"></use></svg><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}${refresh}<button class="icon-button sidebar-folder-create" type="button" data-create-folder-issue="${name}" aria-label="Create GitHub issue in ${name}" title="Create GitHub issue in ${name}">＋</button></div>${list}</section>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected} aria-label="${name}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub folder" focusable="false"><use href="#github-mark"></use></svg><em class="issue-folder-name" title="${name}">${name}</em></a>${sidebarScrollToggle(id, folder)}${refresh}<button class="icon-button sidebar-folder-create" type="button" data-create-folder-issue="${name}" aria-label="Create GitHub issue in ${name}" title="Create GitHub issue in ${name}">＋</button></div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
