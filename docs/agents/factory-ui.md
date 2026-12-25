@@ -1468,6 +1468,8 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 
 On a [private server configured for Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), run `node scripts/factory-chatgpt.mjs` on the browser computer. Select **Remote → ChatGPT → Continue with ChatGPT** and paste the helper's receipt into Factory. If the browser cannot reach `127.0.0.1:14555`, paste the entire address from that tab into the receipt field within five minutes. Keep both the address and receipt private. Choose **Save settings**. The computer can go offline after sign-in. Use **Manage usage** to check your plan limits. This connection has no live Codex allowance reading or Factory credit override. You can still select **API key** for new work.
 
+For another Remote ChatGPT subscription, run the helper again and choose **Add account**. Account numbers distinguish similar masked addresses. **Switch account** selects a saved login. Adding, switching or signing in takes effect immediately for new Remote ChatGPT work on this private server. **Save settings** changes the method. **Sign out** affects only that account. Its existing work may pause until you use **Sign in again** with the original identity.
+
 ### Monitor Codex usage
 
 Open **Pulse** and choose **Codex by issue**, **Codex by project** or **Codex by night run**. Each view shows up to 500 recently active groups from this installation. Totals include paired turns once the server accepts their terminal report. Disconnected work may appear late. Unattributed turns remain separate. Resetting Codex history clears all three totals on this installation.
