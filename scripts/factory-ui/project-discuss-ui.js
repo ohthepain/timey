@@ -444,7 +444,9 @@
       }
     }
     function action(name, fields = {}) {
-      return canAct() ? enqueueAction(name, fields) : Promise.resolve(null);
+      if (!canAct()) return Promise.resolve(null);
+      if (name !== 'create') loading = null;
+      return enqueueAction(name, fields);
     }
     async function enqueueAction(name, fields) {
       const requested = selectedId;
@@ -453,7 +455,6 @@
       const responseAction = ['send', 'retry', 'steer', 'resume', 'answer'].includes(name);
       if (responseAction) pendingResponses++;
       pending = true;
-      loading = null;
       updateControls();
       error('');
       actionSave = (async () => {
