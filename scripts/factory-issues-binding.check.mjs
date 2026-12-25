@@ -54,8 +54,7 @@ function render(cwd, enabled, configured) {
     '-var=alb_listener_rule_priority=300',
     '-var=factory_enabled=' + enabled,
   ];
-  if (configured && factory.includes('variable "factory_github_issues_enabled"'))
-    args.push('-var=factory_github_issues_enabled=true');
+  if (configured) args.push('-var=factory_github_issues_enabled=true');
   const output = execFileSync('terraform', args, {
     cwd,
     env: { PATH: process.env.PATH },
@@ -94,10 +93,11 @@ for (const [enabled, configured] of [
         return Response.json([]);
       },
     });
-    process.env.FACTORY_CREDENTIAL_PROJECT_ROOT = cwd;
-    process.env.GH_TOKEN = 'unrelated';
-    delete process.env[issues];
-    delete process.env[openai];
+    const original = process.env;
+    t.after(() => {
+      process.env = original;
+    });
+    process.env = { FACTORY_WORKSPACE: cwd, GH_TOKEN: 'unrelated' };
     const values = { [prefix + issues]: 'synthetic-issues', [prefix + openai]: 'synthetic-openai' };
     for (const key of [issues, openai]) if (refs[key]) process.env[key] = values[refs[key]];
     if (enabled && configured) await client.list();
