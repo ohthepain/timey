@@ -1,3 +1,5 @@
+import { readFolderSettings, updateFolderSettings } from './issue-folder-settings.mjs';
+import { projectTargetBranch } from './folder-document.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { checkGitHubIssues } from './github-issues-client.mjs';
 import { githubFetch } from './github-http.mjs';
@@ -66,7 +68,7 @@ function checkoutBranch(root) {
 
 function connectionView(root) {
   const saved = readProjectGitSettings(root);
-  const { remote = 'origin', repository, target = null } = saved ?? {};
+  const { remote = 'origin', repository, target = projectTargetBranch(root) } = saved ?? {};
   const environment = githubAppEnvironment(root);
   const usesEnvironment = githubAppEnvironmentKeys.some((name) => environment[name]);
   return {
@@ -75,7 +77,7 @@ function connectionView(root) {
     remote,
     target,
     checkoutBranch: checkoutBranch(root),
-    revision: digest(JSON.stringify(saved)),
+    revision: digest(JSON.stringify([saved, target])),
     configured: usesEnvironment,
     references: environmentCredentialReferences(environment),
     permissionsRequired,
@@ -110,12 +112,13 @@ function saveGitSettings(root, input) {
   const current = connectionView(root);
   requireThat(input.revision === current.revision, 'GitHub settings changed. Reopen Settings before saving.');
   const saved = readProjectGitSettings(root) ?? {};
-  const { target = saved.target } = parsed.data;
+  const { target = current.target } = parsed.data;
   const branch = target || undefined;
   verifyPrTarget(root, branch);
   const repository = repositoryOnRemote(root, current.remote, parsed.data.repository);
   const settings = { ...saved, provider: 'github', repository, remote: current.remote, target: branch };
   if (branch !== saved.target) delete settings.decision;
+  saveProjectBranch(root, branch);
   writeProjectGitSettings(root, settings);
   return { git: connectionView(root) };
 }
@@ -337,4 +340,15 @@ export function changeProjectSettings(service, input) {
   };
   requireThat(Object.hasOwn(actions, input.action), 'Choose a supported project Settings action.');
   return actions[input.action]();
+}
+
+function saveProjectBranch(root, branch = '') {
+  const view = readFolderSettings(root, root, { branchChoices: false });
+  if (view.settings.branch && view.settings.branch.value !== branch) {
+    updateFolderSettings(root, {
+      directory: root,
+      revision: view.revision,
+      changes: { branch: branch || 'default' },
+    });
+  }
 }

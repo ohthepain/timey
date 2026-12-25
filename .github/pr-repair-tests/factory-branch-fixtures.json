@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "name": "Factory chat, model inheritance and folder snapshots with configured branches",
+  "command": [
+    "node",
+    "--test",
+    "scripts/factory-chat.check.mjs",
+    "scripts/factory-model-settings.check.mjs",
+    "scripts/folder-view-snapshot.check.mjs"
+  ],
+  "expectedTests": [
+    "one issue conversation persists messages, role contributions and native chat identity across restart",
+    "issue and investigation chat turns use their distinct project prompt overrides",
+    "retro on a closed report retains its request and result in the saved issue conversation",
+    "comments are accepted during implementation, serialized for replies and cannot dispatch work",
+    "additional messages queue while the issue assistant is responding",
+    "selected skills invoke through the issue thread and token-only messages are accepted",
+    "Classic issue conversation restores grouped command output and milestones after reopening",
+    "Stop cancels only the selected current response, retains partial output and keeps queued comments",
+    "Stop during attachment prevents starting a turn; rejection is retryable and natural completion wins",
+    "durable queue retains pause, FIFO, selected skills and edited positions across restart",
+    "the scheduler discovers and drains an unopened saved worktree prompt after restart",
+    "two tabs cannot dispatch or mutate a claimed prompt twice",
+    "lost start acknowledgement reconciles its original structured receipt without another turn",
+    "Factory yields to user FIFO at its next boundary and Pause preserves the continuation",
+    "merge operation keeps queueing available and offers pause without interrupting GitHub work",
+    "Steer retains skills and pins the exact current turn while edit and remove lose the claim",
+    "native active-writer rejection holds prompts and exposes unavailable controls",
+    "accepted turn disconnect retains uncertainty and reconciles interrupted partial output",
+    "shared Codex owner retains interrupted output through the issue queue",
+    "confirmed failed Codex turn preserves partial output as a terminal outcome",
+    "Factory drains a prompt arriving between gate completion and operation claim",
+    "native registration after service initialization holds foreign work then reuses the same idle thread",
+    "pending native registration blocks Factory creation and conflicting saved identity fails closed",
+    "Stop control interrupts a prompt owned by the shared base Codex connection exactly once",
+    "native model defaults and issue overrides use existing inheritance",
+    "issue choices stay explicit while unset fields follow changed defaults",
+    "new Codex threads receive the effective model and preserve the selected sandbox",
+    "each new work turn receives the latest effective model and effort",
+    "a new Flow view sees external folder edits while mutation reads stay fresh"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51683028849",
+    "jobId": "159768104120",
+    "checkout": "ff2d0579bed0598293e7e1801d97fbcd0a131680",
+    "tree": "2417060f1aa0fc8922afd82ff3a5968b041006ea"
+  }
+}

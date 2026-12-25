@@ -1,3 +1,5 @@
+import { newFlow } from './factory-ui/flow-store.mjs';
+import { flowTarget } from './factory-ui/flow-observer.mjs';
 import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
@@ -203,6 +205,7 @@ function fixture(t, options = {}) {
     git,
     service,
     executor,
+    provider: options.provider,
     connection,
     calls,
     attempts,
@@ -980,7 +983,7 @@ void test('Investigate receives coordinator Merge evidence for named attempts an
   );
   const observations = join(f.root, '.issues/store-runtime/github-observations');
   mkdirSync(observations, { recursive: true });
-  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ repository: 'example/factory' }));
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify({ repository: 'example/factory' }));
   writeFileSync(
     join(observations, digest('delivery-batch') + '.json'),
     JSON.stringify({
@@ -1123,7 +1126,7 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   });
   f.flow.routeType = 'investigation';
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
+    join(f.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'example/factory' })
   );
   const result = await f.run('investigate');
@@ -1616,6 +1619,7 @@ test('stop reaches explicit command execution and preserves its log', async (t) 
 function mergeFixture(
   t,
   {
+    target = 'dev',
     merged = false,
     onWait,
     repair,
@@ -1651,7 +1655,7 @@ function mergeFixture(
     state: merged ? 'closed' : 'open',
     merged_at: merged ? '2026-11-16T00:00:00Z' : null,
     head: { sha: publishedHead || f.flow.workspace.base, ref: branch, repo: { full_name: 'test/fixture' } },
-    base: { ref: 'dev', sha: f.git('rev-parse', 'dev'), repo: { full_name: 'test/fixture' } },
+    base: { ref: target, sha: f.git('rev-parse', target), repo: { full_name: 'test/fixture' } },
   });
   const f = fixture(t, {
     repair,
@@ -1677,7 +1681,7 @@ function mergeFixture(
             ...input,
             args: ['-c', 'url.' + fetchFrom() + '.insteadOf=git@github.com:test/fixture.git', ...args],
           });
-        return git('update-ref', 'refs/remotes/origin/dev', f.git('rev-parse', 'dev'));
+        return git('update-ref', 'refs/remotes/origin/' + target, f.git('rev-parse', target));
       }
       if (args[0] === 'ls-remote') {
         await onRemoteHead?.(args);
@@ -1697,14 +1701,14 @@ function mergeFixture(
       assert.fail('Merge must use GitHub checks without invoking local verification.');
     },
     provider: {
-      config: { repository: 'test/fixture', target: 'dev' },
+      config: { repository: 'test/fixture', target },
       async gh(args, outputPath) {
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
             sha: 'actual-merge',
             tree: { sha: mergeTree ? mergeTree() : f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}') },
-            parents: [f.git('rev-parse', 'dev'), publishedHead].map((sha) => ({ sha })),
+            parents: [f.git('rev-parse', target), publishedHead].map((sha) => ({ sha })),
           });
         }
         if (github) {
@@ -1725,7 +1729,7 @@ function mergeFixture(
         return {
           head,
           merged,
-          target: f.git('rev-parse', 'dev'),
+          target: f.git('rev-parse', target),
           checks: readyChecks?.() ?? [
             {
               name: 'Verify',
@@ -1753,8 +1757,8 @@ function mergeFixture(
   });
   f.git('remote', 'add', 'origin', 'git@github.com:test/fixture.git');
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
-    JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' })
+    join(f.root, '.issues/git-settings.json'),
+    JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target })
   );
   return {
     ...f,
@@ -3676,6 +3680,50 @@ async function assertBossOwns(boss, issue) {
   assert.deepEqual(value.active, [value.holder]);
   assert.equal(value.queue.find(({ attempt }) => attempt === value.holder).issue, issue);
 }
+
+test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target', async (t) => {
+  const target = 'number_2';
+  let published = false;
+  const f = mergeFixture(t, {
+    target,
+    onLookup: (pr) => (published ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        : target + '\t' + f.git('rev-parse', target),
+    respond(prompt, cwd) {
+      assert.equal(JSON.parse(prompt).destinationRevision, base);
+      writeFileSync(join(cwd, 'source.txt'), 'Ordinary change.\n');
+      f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
+    },
+  });
+  f.git('checkout', '-b', target);
+  writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
+  f.git('add', 'folder.md');
+  f.git('commit', '-m', 'Select project branch');
+  const base = f.git('rev-parse', target);
+  f.git('update-ref', 'refs/remotes/origin/' + target, base);
+  const connection = { provider: 'github', repository: 'test/fixture', remote: 'origin' };
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(connection));
+  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ ...connection, target: 'dev' }));
+  Object.assign(f.flow, newFlow(f.issue, flowTarget(f.root)));
+  assert.equal(f.flow.target.branch, target);
+  const work = await f.run('work');
+  assert.equal(work.workspace.base, base);
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async () => {
+    published = true;
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  const publication = await f.run('publish', { input: { automaticPublication: true } });
+  assert.equal(publication.result.target, target);
+  assert.equal(publication.result.pr, 9);
+  f.flow.workspace = publication.workspace;
+  const review = await f.run('merge', humanFirstMerge);
+  assert.equal(review.status, 'blocked');
+  assert.ok(review.result.mergeConfirmation);
+  assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+});
 
 test('Merge requires approval of its exact commit and target', async (t) => {
   const f = mergeFixture(t);

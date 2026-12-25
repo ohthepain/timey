@@ -480,7 +480,7 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
     };
     flow.target = { branch: 'dev' };
     flow.bossBatch = 'batch';
-    retroFile(join(root, '.issues/issue-delivery-config.json'), { provider: 'github', repository: 'owner/repo' });
+    retroFile(join(root, '.issues/git-settings.json'), { provider: 'github', repository: 'owner/repo' });
     return {
       projectStores: {
         coordination: {

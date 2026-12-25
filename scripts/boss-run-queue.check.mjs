@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { automaticBossBatches, BossDelivery, waitForBoss } from './factory-ui/boss-delivery.mjs';
 import { mergeTiming } from './factory-ui/flow-merge-timing.mjs';
@@ -27,6 +27,7 @@ async function fixture(t, run) {
   git('add', '.');
   git('commit', '-qm', 'Fixture');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   const service = {
     root,
     lifecycleRuns: {},

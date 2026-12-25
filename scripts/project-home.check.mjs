@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock } from './factory-ui/flow-store.mjs';
 import { ProjectInvestigations } from './factory-ui/project-investigations.mjs';
@@ -32,6 +32,7 @@ function legacyFixture(t, options = {}) {
   git('add', '.');
   git('commit', '-qm', 'fixture');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   git('branch', 'investigation-target');
   const originalBranch = git('branch', '--show-current');
   git('checkout', '-q', 'investigation-target');
