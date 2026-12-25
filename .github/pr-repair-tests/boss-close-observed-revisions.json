@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Close after Boss batch delivery keeps CI and browser proof on their observed revisions (#188)",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Close after Boss batch delivery keeps CI and browser proof on their observed revisions [(]#188[)]$",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "expectedTests": ["Close after Boss batch delivery keeps CI and browser proof on their observed revisions (#188)"],
+  "source": {
+    "runId": "51690143293",
+    "jobId": "159787050321",
+    "checkout": "585aded9812a1ed8ce3fa37bba74953f23bfed90",
+    "tree": "5fd78f53e2921c1ceb9b9d81b6150ba59e54048a"
+  }
+}
