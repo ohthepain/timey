@@ -3284,12 +3284,13 @@ li[data-github-issue-row] {
 
 .recent-error {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px;
   font-size: 12px;
 }
 .recent-error .icon-button {
+  order: 1;
   height: 18px;
   padding: 0;
 }

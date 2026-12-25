@@ -841,6 +841,8 @@ active strategy run, the exact verified head and current PR target; the issue
 label remains display identity only.
 `github-app.mjs` owns repository-scoped installation authentication, in-memory token
 refresh and project-local credential configuration shared with worktree providers.
+`factory-ui.mjs` calls `credential-upgrades.mjs` before constructing the live service.
+`factory-credential-startup.check.mjs` checks warnings and recovery across restarts.
 The issue screen shows strategy/status, keeps a configured-target merge action visible
 throughout issue work, and collapses legacy roles into disabled history. The action
 continues the saved strategy in the owning chat so target conflicts stay with that

@@ -45,13 +45,13 @@ export function owningProjectRoot(root) {
   return worktree.startsWith('worktree ') ? canonicalPath(worktree.slice(9)) : path;
 }
 
-export function projectEnvironment(root) {
+export function projectEnvironment(root, { boundOverridesOnly = false } = {}) {
   const owner = owningProjectRoot(root);
   const local = readProjectEnv(owner);
   const bound = process.env.FACTORY_CREDENTIAL_PROJECT_ROOT || process.env.FACTORY_WORKSPACE;
   const injected = bound && owningProjectRoot(bound) === owner;
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => injected || !isFactoryCredentialName(name))
+    Object.entries(process.env).filter(([name]) => injected || (!boundOverridesOnly && !isFactoryCredentialName(name)))
   );
   return { ...local, ...env };
 }
