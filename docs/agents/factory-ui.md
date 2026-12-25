@@ -1310,7 +1310,7 @@ current attempt and pauses the route. Factory keeps partial output and checkout
 edits. A merge already being sent to GitHub must finish confirmation. If the
 outcome is uncertain, reconcile it before continuing. **Resume** continues the
 route, while **Resume block** continues only the selected block using its saved
-context. Interrupted commands may run again. The ordinary **Pause** waits for
+context. **Resume block** becomes available once the paused attempt releases the issue. Interrupted commands may run again. The ordinary **Pause** waits for
 the current block to finish. A disconnected runner has no live block to pause.
 Use **Release claim** only after checking the runner and outstanding operations.
 Confirmed recovery also clears the same attempt’s legacy reservation if it has

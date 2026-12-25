@@ -3479,7 +3479,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : '';
   }
 
+  function finishingPause(block) {
+    return state.view?.issue?.localOwner && latest(block)?.pauseRequestedAt && status(block) === 'stopped';
+  }
+
   function operationPaused(block) {
+    if (finishingPause(block)) return true;
     const destination = state.view?.destination;
     return (
       state.view?.issue?.github?.state === 'closed' ||
@@ -5333,6 +5338,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  function renderSubtitle(execution, details) {
+    $('issue-subtitle-summary').textContent = execution && details ? ' · ' + details : details;
+  }
+
   function render() {
     renderQueueHeader();
     renderSidebar();
@@ -5377,12 +5386,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issueStatus = execution ? '' : issueHeadingStatus(issue);
     const summary = issue ? issueStatus + closureLabel(issue) : '';
     const attached = Boolean(state.view?.masterRun?.child);
-    $('issue-subtitle-summary').textContent =
+    const details =
       issue && !attached
         ? [summary, completed && `${completed} completed`, running && `${running.label} running`]
             .filter(Boolean)
             .join(' · ')
         : summary;
+    renderSubtitle(execution, details);
     renderPlayback(blocks);
     renderSharedQueue();
     $('flow-footer-label').parentElement.hidden = attached;
@@ -5514,7 +5524,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (investigation) {
       $('issue-type-label').textContent = 'Investigation ·';
       const format = state.view.issue.reusable ? 'Reusable' : 'One-time';
-      $('issue-subtitle-summary').textContent = state.view.issue.executionStatus ? ' · ' + format : format;
+      renderSubtitle(state.view.issue.executionStatus, format);
     }
   }
 

@@ -3659,7 +3659,8 @@ try {
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
     const menu = page.locator('#issue-pr-menu');
     await menu.waitFor();
-    await menu.locator('summary').click({ force: true });
+    await page.locator('#environment-status').getByText('Checking Git…').waitFor({ state: 'hidden' });
+    await menu.locator('summary').click();
     const link = menu.locator('#issue-pr-link');
     await link.waitFor();
     assert.equal(await link.getAttribute('href'), url);

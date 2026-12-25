@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
-import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { fixtureFlowExecutor } from './project-flow-fixture.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { groupProofRows } from './factory-ui/flow-group-proof.mjs';
 import { issueContribution } from './factory-ui/flow-issue-contribution.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
@@ -230,7 +231,7 @@ async function project(
     repair,
   };
   const commands = (name) => ['node', 'fixture/focus.mjs', name];
-  const executor = createFlowExecutor(service, options);
+  const executor = fixtureFlowExecutor(service, options);
   const childWork = workExecutor('work', commands, work, events);
   const stackRepair = workExecutor('stack-repair', commands, work, events);
   if (shared) {

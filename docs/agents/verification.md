@@ -1920,6 +1920,12 @@ or unavailable external dependency stops the run with its reason. Factory never
 grants permission itself. `node --test scripts/flow-executor.check.mjs` checks
 continuation, its limit, and actual blocker handling.
 
+Run `node --test scripts/flow-executor.check.mjs scripts/flow-stacked-master.check.mjs`
+to check Merge and stacked delivery. Standalone Merge fixtures use a file-backed
+Boss coordination store in the disposable project. The direct delivery test for
+`number_2` disables batching while retaining coordination. The missing-store
+case in `scripts/boss-batch.check.mjs` verifies that Merge stops before a GitHub write.
+
 Fallow already skips hidden agent tooling. `.fallowrc.json` explicitly excludes
 `.agents/**` so this intentional scope does not emit `skipped-source-dotdir`.
 It also excludes `.timey-format-staged-*`, the temporary copies the staged

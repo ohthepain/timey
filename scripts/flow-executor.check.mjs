@@ -1,13 +1,15 @@
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
-import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
+import {
+  projectFlowFixture,
+  admitMergeFixture,
+  fixtureFlowExecutor,
+  fixtureCoordination,
+} from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
-import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
-import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
@@ -35,7 +37,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
@@ -136,7 +138,7 @@ function fixture(t, options = {}) {
       calls.push({ method: 'guard', args });
     },
   };
-  const executor = createFlowExecutor(service, {
+  const executor = fixtureFlowExecutor(service, {
     verifyWork: async () => ({ evidence: [] }),
     createConnection({ onEvent }) {
       emit = onEvent;
@@ -3583,8 +3585,7 @@ function approveMerge(f, result) {
 }
 
 async function fixtureBoss(f) {
-  const files = await openFilesRecords({ id: 'boss-delivery' }, { root: f.root, projectId: 'fixture' });
-  const coordination = createCoordination(recordStore(files, null));
+  const coordination = await fixtureCoordination(f.root);
   f.service.projectStores = { coordination };
   const boss = new BossDelivery(coordination, 'test/fixture', 'dev');
   await boss.enable();
@@ -3614,6 +3615,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
       f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
     },
   });
+  f.service.flows = { active: new Map(), bossBatches: false };
   f.git('checkout', '-b', target);
   writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
   f.git('add', 'folder.md');
