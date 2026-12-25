@@ -278,15 +278,6 @@
     <script src="/sidebar-files-ui.js" defer></script>
     <script src="/view-inspection.js" defer></script>
     <style>
-      #most-recent-error {
-        position: relative;
-        padding-right: 48px;
-      }
-      #dismiss-recent-error {
-        position: absolute;
-        top: 9px;
-        right: 10px;
-      }
       [data-github-issue-view] .folder-landing-heading,
       [data-github-issue-view] #folder-settings-panel,
       [data-github-issue-view] #github-folder-toolbar,
@@ -1354,13 +1345,11 @@
             ⤢
           </button>
         </div>
-        <section id="most-recent-error" class="issue-results" aria-labelledby="most-recent-error-title" hidden>
-          <header>
-            <h2 id="most-recent-error-title">Most recent error</h2>
-            <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
-              ×
-            </button>
-          </header>
+        <section id="most-recent-error" class="issue-results recent-error" aria-label="Most recent error" hidden>
+          <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
+            ×
+          </button>
+          <strong id="most-recent-error-title">Error:</strong>
           <p id="recent-error-message"></p>
         </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
