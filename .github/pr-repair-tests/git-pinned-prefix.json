@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "git: pinned prefix lists batch metadata reads and preserve Unicode and caller isolation",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^git: pinned prefix lists batch metadata reads and preserve Unicode and caller isolation$",
+    "scripts/store-records.check.mjs"
+  ],
+  "expectedTests": ["git: pinned prefix lists batch metadata reads and preserve Unicode and caller isolation"],
+  "source": {
+    "attemptId": "0df9864b-6f5f-4f92-8090-48af4b893b3e",
+    "checkout": "281d50145625e6136d6fb6011862587cf3eb30d4",
+    "tree": "c299964dc3834515abcc74509ba12797bb161f1e"
+  }
+}
