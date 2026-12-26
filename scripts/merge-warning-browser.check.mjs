@@ -63,3 +63,64 @@ test('The Factory header distinguishes coordination failures from optional batch
   ]);
   assert.deepEqual(errors, []);
 });
+
+async function expectBlocked(boss) {
+  const failure = { code: 'BOSS_COORDINATION' };
+  await assert.rejects(boss.admission('delivery', 'attempt'), failure);
+  await assert.rejects(boss.markWrite('attempt', { pr: 42 }), failure);
+}
+
+test('Factory shows only Waiting for server offline and immediately checks ownership on recovery', async (t) => {
+  const app = await flowChromeFixture(t);
+  const issue = await savedIssue(app.service, 'recovery');
+  const { page, errors } = await issuePage(app, issue);
+  const store = app.service.projectStores.coordination;
+  const boss = new BossDelivery(store, 'example/demo', 'number_2');
+  const waiting = page.getByText('Waiting for server…', { exact: true });
+  const warning = page.locator('#merge-warning');
+  const link = warning.getByRole('link', { name: 'Open diagnostic report' });
+  assert.deepEqual((await refresh(page)).warnings, []);
+  for (const verified of [true, false]) {
+    await page.context().setOffline(true);
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/merge-diagnostics'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await failed;
+    await waiting.waitFor();
+    assert.equal(await warning.isVisible(), false, await warning.textContent());
+    store.status = 'unavailable';
+    await expectBlocked(boss);
+    if (verified) delete store.status;
+    const healthy = page.waitForResponse('**/api/health');
+    await page.context().setOffline(false);
+    assert.equal((await healthy).status(), 204);
+    await waiting.waitFor({ state: 'hidden' });
+    if (verified) {
+      assert.ok(await warning.isHidden());
+    } else {
+      await link.waitFor({ timeout: 1500 });
+      assert.match(await warning.innerText(), /Merge coordination unavailable/);
+      await expectBlocked(boss);
+    }
+  }
+  delete store.status;
+  await refresh(page);
+  await warning.waitFor({ state: 'hidden' });
+  store.status = 'unavailable';
+  await refresh(page);
+  await link.waitFor();
+  await expectBlocked(boss);
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control: link,
+      instruction: 'Open the diagnostic report while merge coordination is unavailable.',
+      expected: 'The report explains that admissions and writes are suspended.',
+      async act() {
+        await link.click();
+        const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
+        await dialog.getByText(/Merge coordination unavailable.*Admissions and writes suspended/).waitFor();
+      },
+    },
+  ]);
+  assert.deepEqual(errors, []);
+});
