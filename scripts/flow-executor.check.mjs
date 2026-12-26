@@ -3864,6 +3864,133 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   assert.equal(f.git('rev-parse', 'refs/remotes/origin/' + target), base);
 });
 
+async function independentMerges(t, scenario) {
+  const fetches = [];
+  const f = mergeFixture(t, {
+    fetchFrom: () => (scenario === 'missing' && fetches.length ? remote + '.offline' : remote),
+    async onGit(args) {
+      assert.notEqual(args[0], 'push');
+      if (args[0] !== 'fetch' || !args.at(-1).startsWith('+refs/heads/' + branch + ':')) return;
+      fetches.push(branch);
+      if (scenario === 'ownership')
+        await boss.update((record) => {
+          record.holder = 'other';
+        });
+      if (scenario === 'advance') {
+        peer('commit', '--allow-empty', '-m', 'New head');
+        peer('push', 'origin', branch);
+        f.publishHead(peer('rev-parse', 'HEAD'));
+      }
+    },
+    onInspect(pr) {
+      if (scenario === 'merged' && fetches.length) return { ...pr, state: 'closed', merged_at: '2026-12-26T23:30:00Z' };
+    },
+    onReady(pr) {
+      assert.equal(pr.number, 9);
+    },
+  });
+  await f.run('understand');
+  const boss = await fixtureBoss(f);
+  const { checkout, branch } = f.flow.workspace;
+  f.flow.destination = { branch: 'dev', pr: 9 };
+  const local = (...args) => f.git('-C', checkout, ...args);
+  const remote = join(f.root, '.issues', 'shared.git');
+  const other = join(f.root, '.issues', 'peer');
+  const peer = (...args) => f.git('-C', other, ...args);
+  writeFileSync(join(checkout, 'issue.txt'), 'Issue work');
+  local('add', 'issue.txt');
+  local('commit', '-m', 'Issue work');
+  const source = local('rev-parse', 'HEAD');
+  f.advanceTarget();
+  const target = f.git('rev-parse', 'dev');
+  f.git('init', '--bare', remote);
+  f.git('push', remote, 'dev', branch);
+  f.git('clone', '-b', branch, remote, other);
+  peer('config', 'user.name', 'Peer');
+  peer('config', 'user.email', 'peer@example.invalid');
+  if (scenario === 'parents') peer('commit', '--allow-empty', '-m', 'Independent work');
+  const firstParent = peer('rev-parse', 'HEAD');
+  peer('merge', '--no-commit', 'origin/dev');
+  if (scenario === 'different') {
+    writeFileSync(join(other, 'peer.txt'), 'Remote work');
+    peer('add', 'peer.txt');
+  }
+  peer('commit', '-m', 'Remote merge');
+  peer('push', 'origin', branch);
+  const published = peer('rev-parse', 'HEAD');
+  local('merge', '-m', 'Local merge', target);
+  const before = local('rev-parse', 'HEAD');
+  const describe = ['show', '-s', '--format=%H %P %T', 'HEAD'];
+  t.diagnostic('local ' + local(...describe) + ' remote ' + peer(...describe));
+  assert.notEqual(before, published);
+  assert.equal(local('show', '-s', '--format=%P', 'HEAD'), source + ' ' + target);
+  assert.equal(peer('show', '-s', '--format=%P', 'HEAD'), firstParent + ' ' + target);
+  assert.equal(firstParent === source, scenario !== 'parents');
+  assert.equal(local('rev-parse', 'HEAD^{tree}') === peer('rev-parse', 'HEAD^{tree}'), scenario !== 'different');
+  assert.throws(() => local('merge-base', before, published), /Not a valid commit name/);
+  f.publishHead(published);
+  const turns = () => f.calls.filter((c) => c.method === 'turn').length;
+  const initial = turns();
+  t.after(() => assert.equal(turns(), initial));
+  const tip = () => f.git('-C', remote, 'rev-parse', 'refs/heads/' + branch);
+  return { f, local, peer, before, published, fetches, tip };
+}
+
+test('Merge recovers independent PR merges', async (t) => {
+  const { f, local, before, published, fetches, tip } = await independentMerges(t, 'equivalent');
+  f.publishHead(before);
+  const stale = await f.run('merge', humanFirstMerge);
+  assert.equal(stale.result.mergeConfirmation.head, before);
+  f.publishHead(published);
+  f.observations.length = 0;
+  const refreshed = await approveMerge(f, stale);
+  assert.equal(refreshed.result.mergeConfirmation.head, published);
+  assert.notEqual(refreshed.result.mergeConfirmation.token, stale.result.mergeConfirmation.token);
+  assert.equal(local('rev-parse', 'HEAD'), published);
+  assert.equal(local('rev-parse', 'HEAD@{1}'), before);
+  assert.equal(local('cat-file', '-t', published), 'commit');
+  assert.deepEqual(f.observations, [{ operation: 'ready', head: published }]);
+  const retry = await f.run('merge', humanFirstMerge);
+  assert.equal(retry.result.mergeConfirmation.head, published);
+  assert.equal(fetches.length, 1);
+  const result = await approveMerge(f, retry);
+  assert.equal(result.workspace.pr, 9);
+  assert.equal(result.result.revision, 'actual-merge');
+  assert.equal(tip(), published);
+  assert.equal(local('rev-parse', 'HEAD@{1}'), before);
+  assert.deepEqual(
+    f.observations.map((o) => o.operation),
+    ['ready', 'ready', 'ready', 'ready', 'merge']
+  );
+  assert.ok(f.observations.every((o) => o.head === published));
+  t.diagnostic(JSON.stringify({ published, fetches, operations: f.observations }));
+});
+
+for (const [scenario, reason] of [
+  ['different', /reconcile/i],
+  ['parents', /reconcile/i],
+  ['advance', /changed|advanced|moved/i],
+  ['missing', /fetch.*retry/i],
+  ['ownership', /exclusive ownership/i],
+  ['merged', /open|merged/i],
+]) {
+  test('Merge preserves independent PR merges on ' + scenario, async (t) => {
+    const { f, local, peer, before, published, tip, fetches } = await independentMerges(t, scenario);
+    const remoteBefore = tip();
+    await assert.rejects(f.run('merge', humanFirstMerge), (error) => {
+      t.diagnostic(error.message);
+      assert.match(error.message, reason);
+      return true;
+    });
+    assert.equal(fetches.length, 1);
+    assert.equal(local('rev-parse', 'HEAD'), before);
+    assert.equal(local('status', '--porcelain'), '');
+    assert.equal(tip(), scenario === 'advance' ? peer('rev-parse', 'HEAD') : remoteBefore);
+    if (scenario === 'advance') peer('merge-base', '--is-ancestor', published, tip());
+    assert.deepEqual(f.observations, []);
+  });
+}
+
 test('Merge requires approval of its exact commit and target', async (t) => {
   const f = mergeFixture(t);
   await f.run('understand');
