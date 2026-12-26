@@ -1380,7 +1380,9 @@ bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
 on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
-bounded text from retained command logs and explains known errors in Progress.
+the failed command’s output and its matching verification report for Progress.
+It checks the pending merge for unresolved files. The full log retains earlier
+commands, including conflicts resolved before a commit hook failed.
 
 `factory-ui/block-catalog.mjs` resolves and renders block Markdown from the
 bundled and project directories and fingerprints the effective definition. Each directory's `catalog.json` holds skill

@@ -1,5 +1,6 @@
 import { basename, dirname, resolve } from 'node:path';
 import { closeSync, fstatSync, openSync, readSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { redactValue } from './activity.mjs';
 
 const explanations = [
@@ -25,7 +26,7 @@ const explanations = [
   ],
 ];
 
-function commandError(output) {
+export function commandError(output) {
   const lines = safeDiagnostic(output)
     .split(/\r?\n/)
     .filter((line) => line.trim() && !/^[\s{,]*"(?:kind|attribution|schema_version|gate_outcomes)"\s*:/.test(line));
@@ -49,7 +50,7 @@ export function commandLogError(path) {
   }
 }
 
-function readAudit(cwd, path) {
+function readReport(cwd, path) {
   const file = realpathSync(resolve(cwd, path));
   if (dirname(file) !== resolve(realpathSync(cwd), '.issues/evidence')) return {};
   const stat = statSync(file);
@@ -59,7 +60,7 @@ function readAudit(cwd, path) {
 
 function auditEvidence(cwd, path) {
   try {
-    const audit = readAudit(cwd, path);
+    const audit = readReport(cwd, path);
     if (audit.kind === 'audit' && validRevision(audit.base_ref)) return audit;
   } catch {
     return;
@@ -132,16 +133,98 @@ function commandCause(output) {
 
 function operationName(command, args = []) {
   const name = basename(command);
-  if (name === 'git' && args.includes('push')) return 'Git push';
+  if (
+    name === 'git' &&
+    ['push', 'commit', 'merge', 'fetch', 'pull', 'rebase', 'checkout', 'switch', 'add'].includes(args[0])
+  )
+    return 'Git ' + args[0];
   return /^[a-z][a-z0-9.-]*$/i.test(name) ? name : 'The block command';
 }
 
-export function commandFailureMessage({ command, args, cwd, output, log, code, termination, timedOut }) {
+function matchesCommand(report, startedAt, operation) {
+  const start = Date.parse(report.startedAt);
+  const end = Date.parse(report.finishedAt);
+  const checkpoint = { 'Git commit': 'commit', 'Git push': 'push' }[operation];
+  if (checkpoint && report.checkpoint !== checkpoint) return false;
+  return [
+    start >= startedAt,
+    end >= start,
+    end <= Date.now(),
+    report.passed === false,
+    Array.isArray(report.checks),
+  ].every(Boolean);
+}
+
+function verificationReport(cwd, output, startedAt, operation) {
+  const marker = [...output.matchAll(/^Verification summary: (.+)$/gm)].at(-1);
+  if (!marker) return;
+  try {
+    const report = readReport(cwd, marker[1]);
+    if (!matchesCommand(report, startedAt, operation)) return;
+    return report;
+  } catch {
+    return;
+  }
+}
+
+function dependencyCause(error) {
+  const mismatch =
+    typeof error === 'string' && error.includes('installed dependencies do not match the snapshot lockfile');
+  const reason = mismatch
+    ? 'Installed dependencies do not match the snapshot lockfile.'
+    : 'The dependency check failed.';
+  return (
+    reason +
+    ' Verification stopped before tests ran (PREFLIGHT_DEPENDENCIES). Run pnpm install --frozen-lockfile in this checkout and retry.'
+  );
+}
+
+function reportCause(report) {
+  if (report.errorCode === 'PREFLIGHT_DEPENDENCIES' && !report.checks.length) return dependencyCause(report.error);
+  const name = report.checks
+    .filter((item) => item?.passed === false)
+    .map((item) => item.name)
+    .at(-1);
+  if (['typecheck', 'tests', 'build', 'format', 'browser', 'lint'].includes(name))
+    return 'Verification failed during ' + name + '. Review the verification summary.';
+}
+
+function verificationCause(cwd, output, startedAt, operation) {
+  const path = output.match(/^FAIL fallow: (.+-fallow\.log)$/m);
+  if (path) return fallowFailure(cwd, output, operation, path[1]);
+  const report = verificationReport(cwd, output, startedAt, operation);
+  if (report) return reportCause(report);
+  if (/^Execution preflight: installed dependencies do not match the snapshot lockfile\./m.test(output))
+    return 'Installed dependencies do not match the snapshot lockfile. Run pnpm install --frozen-lockfile in this checkout and retry.';
+}
+
+function failedMerge(cwd, operation) {
+  if (operation !== 'Git commit' && operation !== 'Git merge') return;
+  try {
+    return pendingIssueMerge(cwd);
+  } catch {
+    return;
+  }
+}
+
+function gitCause(merge, output) {
+  if (!merge?.conflicts.length) return commandCause(output);
+  const file = safeDiagnostic(merge.conflicts[0])
+    .replace(/[\r\n]/g, ' ')
+    .slice(0, 240);
+  return 'Unresolved merge conflict in ' + file + '. Resolve the conflict and stage the file before retrying.';
+}
+
+function verificationLabel(operation, merge, verification) {
+  return operation === 'Git commit' && merge && verification ? 'Merge commit verification' : operation;
+}
+
+export function commandFailureMessage({ command, args, cwd, output, log, code, termination, timedOut, startedAt }) {
   if (timedOut) return;
   const operation = operationName(command, args);
-  const path = output.match(/^FAIL fallow: (.+-fallow\.log)$/m);
-  const cause = path ? fallowFailure(cwd, output, operation, path[1]) : commandCause(output);
-  return [operation + ' failed (' + (termination || code) + ').', cause, 'Inspect ' + log + '.']
-    .filter(Boolean)
-    .join(' ');
+  const verification = verificationCause(cwd, output, startedAt, operation);
+  const merge = failedMerge(cwd, operation);
+  const label = verificationLabel(operation, merge, verification);
+  const cause = verification ?? gitCause(merge, output);
+  return [label + ' failed (' + (termination || code) + ').', cause, 'Inspect ' + log + '.'].filter(Boolean).join(' ');
 }
