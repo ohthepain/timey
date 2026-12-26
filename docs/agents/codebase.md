@@ -49,7 +49,10 @@ returns capacity at worker checkpoints. Boss Merge coordination reads and writes
 `boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
 write markers against its exclusive owner. The same store transaction saves the
 redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
-Factory header warning and its diagnostic report.
+Factory header warning and its diagnostic report. While Factory waits for the
+server, the header hides the warning. It checks diagnostics again as soon as
+the server recovers. Merge admission and write checks in `boss-delivery.mjs`
+remain independent of the header.
 `flow-merge.mjs` holds the slot through target refresh, focused checks, repair
 and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
 For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution

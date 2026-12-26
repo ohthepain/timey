@@ -443,6 +443,11 @@
     };
   }
 
+  async function diagnosticsUnavailable() {
+    const healthy = await serverControlUI.checkHealth();
+    return { warnings: healthy ? ['Merge coordination unavailable. Cannot verify ownership.'] : [] };
+  }
+
   function monitorMerge(request) {
     const warning = byId('merge-warning');
     const reasons = byId('merge-reasons');
@@ -450,13 +455,15 @@
     const events = byId('merge-events');
     let last;
     async function refresh() {
-      if (document.hidden) return;
+      if (document.hidden || serverControlUI.isWaitingForServer()) return;
       const token = (last = {});
-      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(() => ({
-        warnings: ['Merge coordination unavailable. Cannot verify ownership.'],
-      }));
+      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(
+        diagnosticsUnavailable
+      );
       if (last !== token) return;
-      const message = warnings.join('\n');
+      showWarnings(warnings.join('\n'));
+    }
+    function showWarnings(message) {
       if (message !== reasons.textContent) reasons.textContent = message;
       warning.hidden = !message;
     }
@@ -470,6 +477,11 @@
         message + '\n\n' + (report?.events ? JSON.stringify(report.events, null, 2) : 'History unavailable.');
     };
     void refresh();
+    window.addEventListener('factory-connection-changed', () => {
+      last = null;
+      warning.hidden = true;
+      void refresh();
+    });
     document.addEventListener('visibilitychange', refresh);
     setInterval(refresh, 5000);
   }

@@ -80,7 +80,16 @@ test('Factory shows only Waiting for server offline and immediately checks owner
   const warning = page.locator('#merge-warning');
   const link = warning.getByRole('link', { name: 'Open diagnostic report' });
   assert.deepEqual((await refresh(page)).warnings, []);
+  const endpoint = '**/api/merge-diagnostics';
+  await page.route(endpoint, (route) => route.abort());
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await warning.getByText(/Cannot verify ownership/).waitFor();
+  assert.ok(await waiting.isHidden());
+  await page.unroute(endpoint);
+  await refresh(page);
+  await warning.waitFor({ state: 'hidden' });
   for (const verified of [true, false]) {
+    await page.waitForResponse('**/api/health');
     await page.context().setOffline(true);
     const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/merge-diagnostics'));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -91,13 +100,16 @@ test('Factory shows only Waiting for server offline and immediately checks owner
     await expectBlocked(boss);
     if (verified) delete store.status;
     const healthy = page.waitForResponse('**/api/health');
+    const diagnostics = page.waitForResponse('**/api/merge-diagnostics');
     await page.context().setOffline(false);
     assert.equal((await healthy).status(), 204);
     await waiting.waitFor({ state: 'hidden' });
     if (verified) {
+      assert.deepEqual((await (await diagnostics).json()).warnings, []);
       assert.ok(await warning.isHidden());
     } else {
       await link.waitFor({ timeout: 1500 });
+      assert.ok((await diagnostics).ok());
       assert.match(await warning.innerText(), /Merge coordination unavailable/);
       await expectBlocked(boss);
     }
@@ -116,7 +128,9 @@ test('Factory shows only Waiting for server offline and immediately checks owner
       instruction: 'Open the diagnostic report while merge coordination is unavailable.',
       expected: 'The report explains that admissions and writes are suspended.',
       async act() {
+        const history = page.waitForResponse('**/api/merge-diagnostics?history');
         await link.click();
+        assert.ok((await history).ok());
         const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
         await dialog.getByText(/Merge coordination unavailable.*Admissions and writes suspended/).waitFor();
       },
