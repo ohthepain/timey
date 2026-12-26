@@ -44,16 +44,10 @@ window.factoryConnectionLabel = (connection) =>
   function device(action, extras = {}) {
     return post('/api/codex-device', { action, ...extras });
   }
-  function health(view) {
+  function health(view, method) {
     if (!view.online) return 'Offline';
-    return view.credentials[view.selectedMethod]?.available ? 'Connected' : 'Setup required';
-  }
-  function canUse(view, method) {
-    return view.credentials[method].available && !view.upgrade;
-  }
-  function setupMessage(view) {
-    if (view.upgrade) return view.upgrade;
-    return view.online ? '' : 'This computer is offline. Reconnect it to start work.';
+    if (view.upgrade) return 'Upgrade required';
+    return view.credentials[method].available ? 'Connected' : 'Setup required';
   }
   function renderHeader(view) {
     selected = view;
@@ -64,7 +58,7 @@ window.factoryConnectionLabel = (connection) =>
       view.selectedMethod === 'chatgpt' && view.credentials.chatgpt.plan
         ? 'ChatGPT plan'
         : methods[view.selectedMethod];
-    document.getElementById('openai-health').textContent = health(view);
+    document.getElementById('openai-health').textContent = health(view, view.selectedMethod);
   }
   function actionButton(parent, label, callback) {
     const button = element('button', label);
@@ -83,12 +77,15 @@ window.factoryConnectionLabel = (connection) =>
     parent.append(button);
     return button;
   }
-  async function inspect(machine) {
-    const ticket = ++generation;
+  async function inspect(machine, ticket = ++generation) {
     const view = await connection('inspect', machine);
     if (ticket === generation) show(view);
   }
   function show(view) {
+    if (view.machine === view.selected) renderHeader(view);
+    renderPanel(view);
+  }
+  function renderPanel(view) {
     draft = view;
     dialog.dataset.machine = view.machine;
     pairing = null;
@@ -102,7 +99,22 @@ window.factoryConnectionLabel = (connection) =>
     else renderSettings(view);
     if (!dialog.open) dialog.showModal();
   }
+  function renderReadiness(view) {
+    const status = health(view, view.method);
+    options.append(element('p', status));
+    if (status === 'Upgrade required') {
+      options.append(
+        element('p', view.upgrade),
+        element('p', 'For npm installations, run this on ' + view.name + '.'),
+        element('code', 'npm install -g @openai/codex@latest')
+      );
+      actionButton(options, 'Check again', () => inspect(view.machine, generation));
+    }
+    if (status === 'Offline') message.textContent = 'This computer is offline. Reconnect it to start work.';
+    save.disabled = status !== 'Connected';
+  }
   function renderSettings(view) {
+    renderReadiness(view);
     for (const [method, label] of Object.entries(methods)) renderMethod(view, method, label);
     if (view.machine === 'local')
       actionButton(options, 'Disconnect', async () => {
@@ -110,8 +122,6 @@ window.factoryConnectionLabel = (connection) =>
         await inspect('local');
         renderHeader(await connection('inspect', selected.selected));
       });
-    save.disabled = !canUse(view, view.method);
-    message.textContent = setupMessage(view);
   }
   function renderPairing() {
     options.append(
@@ -166,7 +176,7 @@ window.factoryConnectionLabel = (connection) =>
     radio.onchange = () => {
       const credits = options.querySelector('[name=allow-credits]');
       if (credits) credits.disabled = method !== 'chatgpt';
-      save.disabled = !canUse(view, method);
+      save.disabled = health(view, method) !== 'Connected';
     };
     const caption = element('label', ' ' + label);
     caption.prepend(radio);
@@ -249,16 +259,12 @@ window.factoryConnectionLabel = (connection) =>
     );
     actionButton(section, accounts.length ? 'Add account' : 'Continue with ChatGPT', () => startPlan('plan-add'));
   }
-  function showRemotePlan(view) {
-    show(view);
-    if (selected.selected === 'remote') renderHeader(view);
-  }
   async function changePlan(action, accountId) {
     const ticket = generation;
     const { revoked } = await connection(action, 'remote', { accountId });
     const view = await connection('inspect', 'remote');
     if (ticket !== generation) return;
-    showRemotePlan(view);
+    show(view);
     if (action === 'plan-switch') {
       options.querySelector('[value=chatgpt]').click();
       message.textContent = 'Account switched for new Remote ChatGPT work.';
@@ -374,7 +380,7 @@ window.factoryConnectionLabel = (connection) =>
     const ticket = ++generation;
     const view = await connection('inspect', 'remote');
     if (ticket !== generation) return;
-    showRemotePlan(view);
+    show(view);
     options.querySelector('[value=chatgpt]').click();
     message.textContent =
       'Save settings to use ChatGPT for new work. Existing conversations keep their original connection.';
@@ -430,7 +436,7 @@ window.factoryConnectionLabel = (connection) =>
         if (ticket === generation) output.textContent = error.message;
       }
     });
-    test.disabled = !canUse(view, method);
+    test.disabled = health(view, method) !== 'Connected';
     section.append(output);
   }
   async function startLogin() {
@@ -528,7 +534,7 @@ window.factoryConnectionLabel = (connection) =>
     if (draft.machine !== view.machine) return;
     if (draft.version !== view.version) {
       generation++;
-      show(view);
+      renderPanel(view);
     }
   }
   window.addEventListener('factory-openai-panel', ({ detail }) => updateOpenPanel(detail));

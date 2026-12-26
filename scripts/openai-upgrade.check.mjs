@@ -5,7 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { resolve } from 'node:path';
 import { captureTutorial } from './capture-tutorial.mjs';
 import { codexSchemaFixture } from './codex-schema-fixture.mjs';
-import { openAiAction, openAiOperator, openAiView, currentOperatorConnection } from './factory-ui/openai-operator.mjs';
+import {
+  openAiAction,
+  openAiOperator,
+  checkedOpenAiView,
+  currentOperatorConnection,
+} from './factory-ui/openai-operator.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
@@ -50,7 +55,7 @@ async function fixture(t, machine) {
     upgrade,
     device,
     key,
-    view: () => openAiOperator.run(operator, () => openAiView(service)),
+    view: () => openAiOperator.run(operator, () => checkedOpenAiView(service)),
     launch: () => openAiOperator.run(operator, () => currentOperatorConnection(service)),
   };
 }
@@ -66,13 +71,15 @@ async function browserPage(t, runner, initial) {
     const request = route.request();
     if (request.isNavigationRequest())
       return route.fulfill({
-        contentType: 'text/html',
+        contentType: 'text/html; charset=utf-8',
         body:
-          '<style>' +
+          '<!doctype html><style>html{min-height:100vh}' +
           source('flow.css') +
           source('factory-header.css') +
           '</style>' +
-          html.match(/<header class="factory-header"[\s\S]*?<\/header>/)[0] +
+          '<header class="factory-header">' +
+          html.match(/<div id="openai-header"[\s\S]*?<\/div>\s*<\/div>/)[0] +
+          '</header>' +
           html.match(/<dialog id="openai-dialog"[\s\S]*?<\/dialog>/)[0] +
           '<aside id="provider-status-banner"><span data-provider-status-text></span></aside>' +
           '<script type="application/json" id="openai-initial">' +
@@ -80,7 +87,7 @@ async function browserPage(t, runner, initial) {
           '</script>',
       });
     if (request.url().includes('/api/ai-provider-status'))
-      return route.fulfill({ json: { providers: [], openAi: runner.view() } });
+      return route.fulfill({ json: { providers: [], openAi: await runner.view() } });
     if (request.method() === 'POST') return route.fulfill({ json: await runner.action(request.postDataJSON()) });
     return route.abort();
   });
@@ -90,12 +97,33 @@ async function browserPage(t, runner, initial) {
   return page;
 }
 
+async function captureRecovery(page, label, expected) {
+  const control = page.getByRole('button', { name: 'Cancel' });
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('html'),
+      control,
+      instruction: 'Review the recovery instructions and click Cancel.',
+      expected,
+      act: async () => {
+        await control.click();
+        await page.getByRole('dialog').waitFor({ state: 'hidden' });
+        assert.equal(await page.locator('#openai-health').innerText(), label);
+      },
+    },
+  ]);
+}
+
 async function checkRecovery(page, runner, machine, status) {
   if (machine === 'local') {
     runner.device.online = false;
     await page.clock.fastForward(10000);
     await status('Offline');
     await page.getByText(/Reconnect it/).waitFor();
+    assert.throws(runner.launch, /offline/);
+    await captureRecovery(page, 'Offline', 'The header still shows Offline until the paired computer reconnects.');
+    await page.locator('#openai-settings').click();
+    await status('Offline');
     runner.device.online = true;
     runner.device.credentials.apiKey = { available: false };
   } else runner.key(false);
@@ -105,12 +133,13 @@ async function checkRecovery(page, runner, machine, status) {
   await page.getByText(/FACTORY_OPENAI_API_KEY · Missing/).waitFor();
   await page.getByText(/Configure the/).waitFor();
   assert.throws(runner.launch, /Configure/);
+  await captureRecovery(page, 'Setup required', 'The ' + machine + ' runner still needs a credential.');
 }
 
 for (const machine of ['local', 'remote'])
   test(machine + ' fixture rejects an outdated runner and recovers after Check again', async (t) => {
     const runner = await fixture(t, machine);
-    const initial = await runner.action({ action: 'inspect' });
+    const initial = await runner.view();
     assert.ok(initial.credentials.apiKey.available);
     assert.match(initial.upgrade, /upgrade Codex CLI/);
     assert.throws(runner.launch, /upgrade Codex CLI/);
@@ -135,6 +164,7 @@ for (const machine of ['local', 'remote'])
           await settings.click();
           await status('Upgrade required');
           await panel.getByText(/upgrade Codex CLI/).waitFor();
+          await panel.getByText(/^npm install -g/).waitFor();
           assert.ok(await panel.getByRole('button', { name: 'Save settings' }).isDisabled());
         },
       },
@@ -156,7 +186,6 @@ for (const machine of ['local', 'remote'])
     await settings.click();
     await status('Connected');
     runner.upgrade(true);
-    await runner.action({ action: 'inspect' });
     await page.clock.fastForward(10000);
     await status('Upgrade required');
     assert.throws(runner.launch, /upgrade Codex CLI/);
