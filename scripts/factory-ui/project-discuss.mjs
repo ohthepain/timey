@@ -25,7 +25,7 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { bossProjectName } from './project-settings.mjs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { requireThat, writeJson } from './common.mjs';
+import { digest, readJson, requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
 import { createProjectDiscussProvider } from './project-discuss-provider.mjs';
 import {
@@ -303,8 +303,8 @@ function inputBlock(message) {
 }
 
 function pendingInputs({ approvals = [], messages }) {
-  const [request] = approvals;
-  if (request) return [{ id: request.requestId ?? request.id }];
+  const request = approvals.findLast((item) => item.notificationId) ?? approvals[0];
+  if (request) return [{ id: request.requestId ?? request.id, notificationId: request.notificationId }];
   const lastAnswer = messages.findLastIndex(
     (message, index) => endsQuestion(message) && !(message.role === 'assistant' && isCatchUp(messages[index - 1]))
   );
@@ -410,7 +410,44 @@ async function inboxChats(discuss, index) {
   const chats = recentConversations(index.summaries, discuss.options.flows?.());
   addDecisionChats(chats, discuss.options);
   if (index.bossInput) chats.push({ kind: 'boss', input: index.bossInput });
+  await Promise.all(chats.filter((chat) => chat.input).map((chat) => loadNotification(discuss, chat)));
   return chats.sort((a, b) => Number(Boolean(b.input)) - Number(Boolean(a.input)));
+}
+
+function notificationFile(discuss, key) {
+  return join(discuss.directory, '.notifications', key + '.json');
+}
+
+async function loadNotification(discuss, chat) {
+  const { kind, owner, id, input } = chat;
+  const { notificationId, ...target } = input;
+  const conversation = input.attemptId ? owner : id;
+  const notificationKey = digest(JSON.stringify([kind, conversation, target, notificationId]));
+  const saved = await readFile(notificationFile(discuss, notificationKey), 'utf8').catch(ignoreMissingConversation);
+  chat.input = { ...target, notificationKey };
+  if (saved) chat.input.hiddenUntil = JSON.parse(saved).hiddenUntil;
+}
+
+export async function hideChatNotification(discuss, { notificationKey, action }) {
+  requireThat(['dismiss', 'postpone'].includes(action), 'Choose Dismiss or Postpone for 24 hours.');
+  const now = Date.now();
+  const chats = await discussChatIndex(discuss);
+  const input = chats.find((chat) => chat.input && chat.input.notificationKey === notificationKey)?.input;
+  requireThat(input, 'This request has changed. Refresh Chats.');
+  const hiddenUntil = action === 'dismiss' ? null : now + 86_400_000;
+  return saveNotification(discuss, input.notificationKey, hiddenUntil, now);
+}
+
+function saveNotification(discuss, key, hiddenUntil, now) {
+  const path = notificationFile(discuss, key);
+  if (existsSync(path)) {
+    const previous = readJson(path);
+    if (previous.hiddenUntil === null || previous.hiddenUntil > now) return previous;
+  }
+  mkdirSync(join(discuss.directory, '.notifications'), { recursive: true });
+  const saved = { hiddenUntil };
+  writeJson(path, saved);
+  return saved;
 }
 
 function addDecisionChats(chats, options) {
@@ -1471,7 +1508,7 @@ export class ProjectDiscuss {
             if (event.method === 'ui/approval') {
               const approval = event.params;
               s.approvals = s.approvals.filter((a) => a.requestId !== approval.requestId);
-              s.approvals.push(approval);
+              s.approvals.push({ ...approval, notificationId: randomUUID() });
             }
             if (event.method === 'serverRequest/resolved')
               s.approvals = s.approvals.filter((a) => a.requestId !== String(event.params.requestId));
