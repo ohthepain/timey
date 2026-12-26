@@ -269,6 +269,11 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
+When a Run slot opens, Boss gives eligible Retros from individual and bulk
+closures first priority. Retros can run together up to the Run limit. Running
+work continues, and regular requests can use any remaining slots. If a Retro
+fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
+
 The active merge appears first with **M** beside the issue title. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 A batch waiting for child work stays visible without a merge number. Queue
