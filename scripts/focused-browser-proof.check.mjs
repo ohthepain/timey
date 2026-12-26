@@ -15,7 +15,7 @@ const other = ['node', '--test', 'scripts/flow-switch-browser.check.mjs'];
 const regression = 'Add a browser regression for the editor button and navigation tab.';
 const after = 'Run the browser regression post-delivery.';
 
-function evaluate(t, { requested = regression, replay = {}, stale = false } = {}) {
+function evaluate(t, { requested = regression, replay = {}, stale = false, focused = command, scenario } = {}) {
   const root = mkdtempSync(join(process.cwd(), '.issues/decision-proof-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   function retain(name, content) {
@@ -25,7 +25,7 @@ function evaluate(t, { requested = regression, replay = {}, stale = false } = {}
   }
   const workProof = {
     requested,
-    attempts: [{ head, tree, file: retain('work.json', '{}'), focusedTests: [command] }],
+    attempts: [{ head, tree, file: retain('work.json', '{}'), focusedTests: [focused] }],
   };
   const contribution = { id, ...bossContributionProof({ workProof }) };
   if (stale) contribution.requirements.push({ source: 'requested-browser', check: regression });
@@ -35,7 +35,18 @@ function evaluate(t, { requested = regression, replay = {}, stale = false } = {}
       candidate: { commit: head, tree },
       delivered,
       workProof,
-      focusedReplays: [{ command, candidate: { head, tree }, log: retain('test.log', 'pass'), exit: 0, ...replay }],
+      browser: scenario && {
+        candidate: { commit: head, tree },
+        results: retain(
+          'results.json',
+          JSON.stringify({ candidate: { commit: head, tree }, results: [{ name: scenario, passed: true }] })
+        ),
+        log: retain('browser.log', 'passed'),
+        exit: 0,
+      },
+      focusedReplays: [
+        { command: focused, candidate: { head, tree }, log: retain('test.log', 'pass'), exit: 0, ...replay },
+      ],
       bossContributions: [contribution],
     })
   );
@@ -92,6 +103,40 @@ for (const check of [
         { check: command.join(' '), status: 'satisfied' },
         { check, status: 'unresolved' },
       ]
+    );
+  });
+}
+
+const classifierCommand = ['node', '--test', 'scripts/focused-browser-proof.check.mjs'];
+const filenameRequest = 'Add regression cases in scripts/focused-browser-proof.check.mjs.';
+const fixtureRequest =
+  filenameRequest + ' Simulate a request to confirm browser behavior after delivery in the fixture.';
+const confirmation = 'Confirm browser behavior after delivery.';
+const mixedRequest = fixtureRequest + ' ' + confirmation;
+
+for (const [name, requested, scenario, status] of [
+  ['test filename', filenameRequest],
+  ['simulated request', fixtureRequest],
+  ['missing evidence', mixedRequest, undefined, 'unresolved'],
+  ['unrelated evidence', mixedRequest, 'Open the browser.', 'unresolved'],
+  ['matching evidence', mixedRequest, confirmation, 'satisfied'],
+]) {
+  test('delivery and Close distinguish simulated browser requests: ' + name, (t) => {
+    const { delivery, requirements } = evaluate(t, { requested, focused: classifierCommand, scenario });
+    assert.equal(delivery.current.status, 'passed');
+    assert.deepEqual(
+      delivery.current.checks.map((row) => row.command),
+      [classifierCommand]
+    );
+    assert.deepEqual(
+      delivery.outstandingBrowser.map((row) => row.check),
+      status === 'unresolved' ? [confirmation] : []
+    );
+    assert.deepEqual(requirements[0].result.command, classifierCommand);
+    assert.equal(requirements[0].status, 'satisfied');
+    assert.deepEqual(
+      requirements.slice(1).map(({ check, status }) => ({ check, status })),
+      status ? [{ check: confirmation, status }] : []
     );
   });
 }

@@ -2775,6 +2775,15 @@ const afterReplay = 'rerun the browser check after merge.';
 const mixedReplay = 'Verify the browser after merge and confirm historical replay requirements remain enforced';
 
 for (const [requested, actions] of [
+  ...[
+    "Add 'Verify the browser's state after merge' to the classification tests",
+    "Add 'Verify the browser isn't open after delivery' to the classification tests",
+    'Add ‘Verify the browser’s state after merge’ to the classification tests',
+    'Add ‘Verify the browser isn’t open after delivery’ to the classification tests',
+  ].flatMap((example) => [
+    [example, []],
+    [beforeReplay + ' and ' + example + ' and ' + afterReplay, [beforeReplay, afterReplay]],
+  ]),
   [classificationProof, []],
   [beforeReplay, [beforeReplay]],
   [classificationProof + ' ' + beforeReplay, [beforeReplay]],
