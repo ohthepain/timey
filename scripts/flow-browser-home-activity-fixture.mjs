@@ -184,7 +184,7 @@ async function observeDayDetails(page, reporting, output) {
   assert.equal(await detail.getByRole('link').count(), 1);
   await detail.getByText(`#${removed.number}`, { exact: true }).waitFor();
   const link = detail.getByRole('link', { name: `#${existing.number}`, exact: true });
-  assert.equal(await link.getAttribute('href'), '/?issue=' + encodeURIComponent(existing.id));
+  assert.equal(await link.getAttribute('href'), '/?issue=' + existing.number);
   await link.hover();
   await link.waitFor();
   const details = await detail.innerText();
@@ -199,7 +199,7 @@ async function observeDayDetails(page, reporting, output) {
   await detail.waitFor({ state: 'hidden' });
   await hoverReportingDay(page, day, '#home-fixed-chart');
   await link.click();
-  await page.waitForURL(new URL('/?issue=' + encodeURIComponent(existing.id), page.url()).href);
+  await page.waitForURL(new URL('/?issue=' + existing.number, page.url()).href);
   return { existing, removed, details };
 }
 

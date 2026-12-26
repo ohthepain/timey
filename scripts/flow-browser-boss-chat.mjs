@@ -281,7 +281,7 @@ async function issueMirror(page, fixture, wake) {
   const issue = page.locator('#issue-discuss-messages');
   await issue.getByRole('link', { name: 'The Boss', exact: true }).waitFor();
   const issueOutcome = await issue.getByRole('link', { name: 'The Boss', exact: true }).getAttribute('href');
-  const query = new URLSearchParams({ issue: fixture.issue.id, chat: 'issue' });
+  const query = new URLSearchParams({ issue: fixture.issue.issueNumber, chat: 'issue' });
   const issueLink = page.locator(`#sidebar-chat-list a[href$="?${query}"]`);
   assert.equal(await issueLink.count(), 0);
   await page.goto('/?' + new URLSearchParams({ projectTab: 'night', run: fixture.runId, nightChat: fixture.night }));
@@ -503,7 +503,7 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
 
 function conversationRoutes({ issue, runId, night }) {
   return {
-    issue: '/?' + new URLSearchParams({ issue: issue.id, chat: 'issue' }),
+    issue: '/?' + new URLSearchParams({ issue: issue.issueNumber, chat: 'issue' }),
     night: '/?' + new URLSearchParams({ projectTab: 'night', run: runId, nightChat: night }),
     project: '/?projectTab=discuss&conversation=project-discussion',
     boss: '/?projectTab=boss',
@@ -692,7 +692,7 @@ async function batchMergeMessages(page, service, screenshot) {
         phase,
         issueIds,
         batchName,
-        batchIssue: batch.issue,
+        batchNumber: number,
         pr,
         href,
         prContent,
@@ -715,7 +715,7 @@ async function checkBatchMergeNotice({
   phase,
   issueIds,
   batchName,
-  batchIssue,
+  batchNumber,
   pr,
   href,
   prContent,
@@ -723,11 +723,11 @@ async function checkBatchMergeNotice({
 }) {
   await notice.waitFor();
   const batchLink = notice.getByRole('link', { name: batchName, exact: true });
-  assert.equal(await batchLink.getAttribute('href'), '/?issue=' + encodeURIComponent(batchIssue));
+  assert.equal(await batchLink.getAttribute('href'), '/?issue=' + batchNumber);
   const issues = await notice
     .locator('a[href*="?issue="]')
     .evaluateAll((links) => links.map((link) => new URL(link.href).searchParams.get('issue')));
-  assert.deepEqual(issues, [batchIssue, ...issueIds]);
+  assert.deepEqual(issues, [String(batchNumber), ...issueIds]);
   const link = notice.getByRole('link', { name: `PR #${pr}`, exact: true });
   assert.equal(await link.getAttribute('href'), href);
   await notice.scrollIntoViewIfNeeded();
