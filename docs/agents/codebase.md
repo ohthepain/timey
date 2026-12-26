@@ -1365,7 +1365,10 @@ refreshes can repair damaged fragments while retaining local report drafts.
 PostgreSQL records and receipts up to 1 MiB use native JSONB; larger payloads retain
 the configured Artifact store.
 See the [Update Branch measurements](../plans/update-branch-performance.md).
-`flow-merge.mjs` shares the Git fetch and merge helpers for Destination, budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
+`flow-merge.mjs` uses `withMergeFetches` in `flow-update-branch.mjs` to fetch
+each branch into a private ref for the attempt. Git ignores configured fetch
+mappings so linked worktrees can refresh the same target concurrently. Merge
+removes its refs when the attempt ends. It budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
 and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
