@@ -384,7 +384,8 @@ leave independent browser and live checks open. A passing fixture run with a
 dirty parent checkout stays in the repair history with that qualification.
 
 Close skips instructions to record browser evidence or test how Factory
-classifies replay requests. A direct request to run a browser check after
+classifies replay requests. Quoted inputs to classification tests create no
+browser requirement. A direct request to run a browser check after
 merge or verify a historical replay still requires matching evidence, even
 when it comes before or after a classification assertion in the same sentence.
 
