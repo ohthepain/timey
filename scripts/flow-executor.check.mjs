@@ -3845,6 +3845,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   assert.equal(f.flow.target.branch, target);
   const work = await f.run('work');
   assert.equal(work.workspace.base, base);
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
   f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
   f.provider.publish = async () => {
     published = true;

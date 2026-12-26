@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": ["Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "51978828608",
+    "jobId": "160710745895",
+    "checkout": "c9d7478aa3eea2e09ac8c7118a4cab8ba22c1313",
+    "tree": "db77842f58a0468fe4f1bb94394d84ea4c97ddbb"
+  }
+}
