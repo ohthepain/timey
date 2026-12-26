@@ -745,11 +745,19 @@ inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
 
-Every manual and automatic GitHub issue run acquires a claim in the issue’s
-repository and reads it back before starting. The claim identifies the run and
-the Timey instance. It stays in place during pauses and approval waits. Timey
-releases it when the run finishes. If GitHub cannot confirm ownership, the run
-stays unstarted and Factory shows the reason.
+Every GitHub issue run verifies ownership before starting. With **Issue coordination**
+set to PostgreSQL, Factory stores the claim in the project's Coordination store
+under `github-run-claims/`, keyed by the GitHub issue node ID digest. Other
+coordination providers use a branch in the issue's repository. The Issue store
+selection alone has no effect on ownership. If verification fails, the run stays
+unstarted. Factory releases the claim when the run finishes.
+
+Before switching, drain active runs and update every runner for the repository
+to use the same PostgreSQL database, project ID and Coordination store ID.
+Older runners cannot see PostgreSQL claims. Factory checks GitHub for existing
+claim branches before acquiring a PostgreSQL claim. Wait for the old runner to
+release its branch or review it in **Ownership** and confirm recovery if eligible.
+Factory never automatically replaces a branch when using PostgreSQL.
 
 Choose **Ownership** to see the runner, its last check-in, the current block
 and GitHub status. **Refresh** checks again. Use **Stop paused run** to release
@@ -769,7 +777,8 @@ legacy or protected release. Recovery does not stop another machine or change
 GitHub’s closure reason. Recover retained attempts in Issue settings first.
 A changed claim requires a fresh inspection.
 
-GitHub credentials need Contents write access, and repository rules must permit
+Checking for existing branches requires Contents read access. For branch-based
+claims and manual branch recovery, credentials need Contents write access and rules must permit
 Timey to create and delete the reserved `timey-issue-claims/*` branches. The
 claim commit contains a run ID and a runner identifier that includes the host
 name. These identifiers are visible to readers of the repository.

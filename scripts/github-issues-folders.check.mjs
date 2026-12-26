@@ -11,7 +11,7 @@ import { restorePreservedIssue } from './factory-ui/github-issue-envelope.mjs';
 import { groupChildren } from './factory-ui/issue-group.mjs';
 import { decideIssue, issueClosurePreview } from './factory-ui/issue-decision.mjs';
 import { reportMetadata, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
-import { gitFixture } from './git-fixture.mjs';
+import { factoryGitFixture } from './git-fixture.mjs';
 import { githubRunClaimFixture } from './github-run-claim-fixture.mjs';
 
 const repository = 'fixture/project';
@@ -151,10 +151,9 @@ function remoteFixture() {
 }
 
 function fixture(t, remote, options = {}) {
-  const { root, git } = gitFixture(t, 'github-folders-');
+  const { root, git } = factoryGitFixture(t, 'github-folders-');
   git('symbolic-ref', 'HEAD', 'refs/heads/dev');
   git('commit', '--allow-empty', '-qm', 'Fixture');
-  mkdirSync(join(root, '.issues'));
   const service = {
     root,
     lifecycleTasks: new Map(),

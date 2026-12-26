@@ -452,7 +452,7 @@ function writtenValues(request, records) {
   };
 }
 
-export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId, protectReferences } = {}) {
+export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId, kind, protectReferences } = {}) {
   const identity = {};
   const inlineLimit = backend.inlineLimit ?? 16_384;
   const unpackPayload = (payload) => {
@@ -497,6 +497,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
   }
   return {
     id: storeId,
+    kind,
     ...(backend.retainedIssuePayloads && {
       indexedRetention: true,
       assetCounts: (assets) => backend.assetCounts(assets),

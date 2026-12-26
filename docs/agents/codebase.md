@@ -1252,6 +1252,7 @@ locations. `folder-settings-ui.js` renders the shared settings form and repair U
 Issue store, and `github-issues-client.mjs` calls GitHub's issue APIs.
 `github-ownership.mjs` evaluates check-ins and recovery eligibility.
 `github-workflow-claims.mjs` renews owned runs and guards delivery.
+`github-coordinated-claims.mjs` uses PostgreSQL Coordination record revisions for GitHub run ownership.
 `github-run-claim-transport.mjs` replaces the exact observed GitHub ref.
 Flow capture saves the selected folder ID on each new report.
 The issue read path projects older reports without membership into Inbox using

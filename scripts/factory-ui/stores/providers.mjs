@@ -30,6 +30,7 @@ export async function openRecordStore(config, options = {}) {
     {
       allowInlineLarge: options.inlinePayloads === true,
       storeId: config.id,
+      kind: config.kind,
       protectReferences: options.protectReferences,
     }
   );

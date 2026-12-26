@@ -44,6 +44,7 @@ function recoveryAdvice(claim) {
     return 'This older claim has no heartbeat. Its creation date cannot confirm that the remote worker stopped.';
   if (claim.protectedWrite)
     return 'The runner stopped checking in during delivery or closure. Check the PR and GitHub outcome before releasing ownership.';
+  if (claim.repositoryClaim) return 'Review and release this older GitHub branch before starting a new run.';
   return 'The runner missed five check-ins. The next run can replace this claim automatically.';
 }
 

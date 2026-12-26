@@ -599,6 +599,10 @@ again after scrolling Play into view before clicking it. The focused GitHub
 workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
 
+`node --test scripts/factory-postgres-github-claims.check.mjs scripts/github-ownership.check.mjs`
+races two PostgreSQL runners, verifies stale-owner rejection and covers
+recovery of existing GitHub branches.
+
 `node --test scripts/github-workflow-queue.check.mjs` races manual Start and
 automatic route playback in separate Factory processes against one GitHub claim
 fixture. It verifies one admitted attempt, retention through a pause and a

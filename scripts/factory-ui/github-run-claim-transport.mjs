@@ -48,7 +48,7 @@ function claimFailure(action, reason) {
   });
 }
 
-function claimHeld(claim) {
+export function claimHeld(claim) {
   return Object.assign(
     Error(
       `GitHub issue claim is held by run ${claim.runId} on ${claim.runner}. Open Ownership to check its status and recovery options.`
