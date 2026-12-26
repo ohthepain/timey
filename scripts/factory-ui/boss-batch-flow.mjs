@@ -12,6 +12,7 @@ import { batchFinalBranch, batchIssueTitle } from './boss-batches.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { assertFlowRemote } from './flow-delivery.mjs';
+import { withMergeFetches } from './flow-update-branch.mjs';
 import { newFlow } from './flow-store.mjs';
 import { createIssueFolderSettings } from './issue-folder-settings.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
@@ -173,30 +174,22 @@ async function restoreBatchCheckout(root, remote, branch, checkout, carryover) {
     git(root, 'worktree', 'add', checkout, branch);
     return;
   }
-  if (carryover) {
-    await restoreCarryoverCheckout(root, remote, branch, checkout, carryover);
-    return;
-  }
-  const tracking = `refs/remotes/${remote}/${branch}`;
-  await exec('git', ['fetch', '--no-tags', remote, local + ':' + tracking], {
-    cwd: root,
-    env: cleanEnvironment(),
-    timeout: 30_000,
+  const invoke = (command, args) => exec(command, args, { cwd: root, env: cleanEnvironment(), timeout: 30_000 });
+  await withMergeFetches(root, async (fetchBranch) => {
+    const head = carryover
+      ? await restoreCarryoverTip(root, remote, carryover, fetchBranch, invoke)
+      : await fetchBranch({ remote, branch }, invoke);
+    git(root, 'worktree', 'add', '-b', branch, checkout, head);
   });
-  git(root, 'worktree', 'add', '-b', branch, checkout, tracking);
 }
 
-async function restoreCarryoverCheckout(root, remote, branch, checkout, { branch: source, tip }) {
+async function restoreCarryoverTip(root, remote, { branch, tip }, fetchBranch, invoke) {
   try {
     git(root, 'cat-file', '-e', tip + '^{commit}');
   } catch {
-    await exec('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--', remote, `refs/heads/${source}`], {
-      cwd: root,
-      env: cleanEnvironment(),
-      timeout: 30_000,
-    });
+    await fetchBranch({ remote, branch }, invoke);
   }
-  git(root, 'worktree', 'add', '-b', branch, checkout, tip);
+  return tip;
 }
 
 export async function reportBatchDelivery(boss, batch) {

@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { digest, git } from './factory-ui/common.mjs';
 import { bossClosureProof, bossContributionProof } from './factory-ui/boss-batch-proof.mjs';
+import { retainCloseDeliveryRecord } from './factory-ui/close-delivery-record.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -1187,6 +1188,56 @@ function mergeTargetFixture(id, candidate) {
 function mergeTargetScenario(id, title) {
   const result = { head: 'fixture-head', revision: 'fixture-delivery' };
   return id === 'legacy-469' ? { title, result } : { title, name: title, passed: id !== 'failed', result };
+}
+
+for (const reversed of [false, true]) {
+  test(
+    'Boss Close preserves replay revisions with ' + (reversed ? 'reversed' : 'forward') + ' traversal',
+    async (t) => {
+      const close = { id: 'close-attempt', evidence: [] };
+      const candidate = { commit: 'combined', tree: 'combined-tree' };
+      const expected = new Map();
+      const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
+        const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+        const children = ['first', 'second'].map((id) => {
+          const original = { commit: id, tree: id + '-tree' };
+          const file = (name, body, revision) => {
+            const ref = retroFile(join(root, '.issues', id, name), body);
+            expected.set(ref.path, { revision: revision.commit, tree: revision.tree, sha256: ref.sha256 });
+            return ref;
+          };
+          const work = file('work.log', id, original);
+          const screenshot = file('screen.png', id + ' image', candidate);
+          const log = file('replay.log', id + ' passed', candidate);
+          const results = file(
+            'results.json',
+            {
+              candidate: { revision: candidate.commit, tree: candidate.tree },
+              screenshot,
+            },
+            candidate
+          );
+          const result = { candidate, exit: 0, evidence: [results, log, screenshot] };
+          const evidence = [work, ...result.evidence];
+          const requirement = reversed ? { result, evidence } : { evidence, result };
+          return { id, sourceCommit: original.commit, sourceTree: original.tree, requirements: [requirement] };
+        });
+        if (reversed) children.reverse();
+        const deliveryRecord = retroFile(join(directory, 'delivery.json'), { testedIssueCandidate: candidate });
+        const groupProof = { kind: 'boss-batch', candidate, children };
+        close.evidence.push(...retainCloseDeliveryRecord(root, directory, { deliveryRecord, groupProof }));
+      });
+      const { archive, manifest } = sections('closeDelivery');
+      const saved = JSON.parse(readFileSync(manifest.path));
+      assert.deepEqual(saved.gaps, []);
+      for (const files of [saved.attachments, archive]) {
+        assert.equal(files.length, expected.size);
+        const actual = new Map(files.map(({ source, revision, tree, sha256 }) => [source, { revision, tree, sha256 }]));
+        assert.deepEqual(actual, expected);
+      }
+      for (const { exported, sha256 } of archive) assert.equal(digest(readFileSync(exported.path)), sha256);
+    }
+  );
 }
 
 test('Retro exports an attached delivered replay alongside the saved Close decision', async (t) => {

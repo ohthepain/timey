@@ -120,9 +120,19 @@ function referenceDigests(value) {
 }
 
 function attachmentFields(value, key) {
+  if (key === 'requirements') return requirementFields(value);
   const fields = Object.entries(value);
   const sourceInventory = key === 'css_analytics' || [value.baseline, value.comparison].some((report) => report?.audit);
   return sourceInventory ? fields.filter(([field]) => field !== 'files') : fields;
+}
+
+function requirementFields(value) {
+  const { result, evidence } = value;
+  if (!result?.candidate) return Object.entries(value);
+  if (![result.evidence, evidence].every(Array.isArray)) return Object.entries(value);
+  const replay = new Set(result.evidence.filter((file) => file?.path).map(proofKey));
+  const originals = evidence.filter(Boolean).filter((file) => !replay.has(proofKey(file)));
+  return Object.entries({ ...value, evidence: originals });
 }
 
 function readJson(body, path) {
