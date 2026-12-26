@@ -443,7 +443,7 @@ test('a queued OpenAI discussion keeps its operator, machine and billing after a
       () => calls.length,
       (v) => v === 1
     );
-    await openAiAction(service, { machine: 'local', method: 'chatgpt', action: 'save' });
+    await openAiAction(service, { machine: 'local', action: 'select' });
     await send('second-prompt');
     const before = discuss.read(selected.id);
     assert.equal(before.queue[0].executionConnection.machine, 'remote');
