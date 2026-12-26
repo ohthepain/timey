@@ -166,7 +166,7 @@ test('closing the shared queue removes its private transport', (t) => {
     JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'issue-queue' })
   );
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({
       provider: 'github',
       repository: 'example/timey',

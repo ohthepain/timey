@@ -6,6 +6,7 @@ import { modelAgent, sessionAgent } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
+import { inlinePromptInstructions, extractInlinePrompt } from './chat-recommendations.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
 import { recordedDecision, confirmedDecisions } from './flow-decisions.mjs';
 import { singleRunMaster } from './issue-group.mjs';
@@ -65,6 +66,7 @@ import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBra
 import { runRetro } from './flow-retro.mjs';
 import {
   groupProofRequest,
+  workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
   withGroupProof,
@@ -661,12 +663,14 @@ function trackModelTurns(ctx, options, retain, folder) {
   };
 }
 
-function workFocusedResult(kind, output, checkout, head) {
-  if (kind !== 'work') return {};
-  const { focusedTests, hostedProof } = modelManifest(output) ?? {};
+function workFocusedResult(ctx, output, checkout, head) {
+  if (ctx.block.kind !== 'work') return {};
+  const manifest = modelManifest(output) ?? {};
+  const { focusedTests, hostedProof } = manifest;
   const result = {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (ctx.issue.issue_group) result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
   if (hostedProof !== undefined) {
     requireThat(
       Array.isArray(hostedProof) &&
@@ -1153,6 +1157,22 @@ function blockInstruction(ctx) {
   return isInvestigation(ctx.issue, ctx.flow) || !ctx.block.skill ? ctx.block.prompt : '';
 }
 
+function investigationComposer(attempt) {
+  if (!attempt.investigation) return '';
+  return (
+    inlinePromptInstructions +
+    ' Suggest a read-only discussion question. When useful, put it on one line in a fenced timey-suggestion block after your reply and before any final flow-result block. Otherwise omit timey-suggestion.'
+  );
+}
+
+function modelReply(attempt, output) {
+  const body = redactValue(output);
+  if (!attempt.investigation) return { text: body };
+  const reply = extractInlinePrompt(body);
+  requireThat(reply.text.trim(), 'The investigation returned a suggestion without a response.');
+  return reply;
+}
+
 function modelInstructions(ctx, workspace, outputExecution, inquiry) {
   return [
     ctx.definition.prompt,
@@ -1164,6 +1184,7 @@ function modelInstructions(ctx, workspace, outputExecution, inquiry) {
     singleRunMaster(ctx.issue) &&
       'On this single-run master, use an explicit tag after the progress marker to share an update with specific sub-issues. For example, [Progress: Editing] [Issues: first-full-issue-id, second-full-issue-id] Update text. Use only the full attached issue IDs. Leave updates about the whole run untagged.',
     blockInstruction(ctx),
+    investigationComposer(ctx.attempt),
     ctx.nightExecutionSkill &&
       ['work', 'merge', 'update-branch'].includes(ctx.block.kind) &&
       'Night Run execution skill (' +
@@ -1412,6 +1433,14 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
+  const folder = modelEvidenceDirectory(service, ctx, options);
+  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
+  if (source)
+    ctx = {
+      ...ctx,
+      sourceEvidence: source.promptValue,
+      sourceIssueEvidence: { ...source.evidence, size: source.size },
+    };
   const inquiry = modelInvestigationReads(service, ctx, owned, options);
   const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
   const sandbox =
@@ -1437,9 +1466,6 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     'The original Merge repair conversation is no longer attached. Reconcile it before retrying.'
   );
   service.issueChats?.release(ctx.issue.id);
-  const folder = modelEvidenceDirectory(service, ctx, options);
-  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
-  if (source) ctx = { ...ctx, sourceEvidence: source.promptValue };
   const related = owned.readOnlyInquiry && (await retainInvestigationMergeEvidence(service, ctx, folder));
   if (related) ctx = { ...ctx, relatedMergeEvidence: related.promptValue };
   const outputPath = join(folder, 'output.txt');
@@ -1470,6 +1496,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
   const prompt = modelPrompt(ctx, { ...options, ...scope });
   const instructions = modelInstructions(ctx, workspace, outputExecution, inquiry);
   const outputs = [];
+  let suggestion;
   const failedChecks = [];
   let workCheck;
   let repairPrompt;
@@ -1554,7 +1581,9 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       terminalObserved = true;
       ctx.signal.throwIfAborted();
       requireThat(typeof text === 'string' && text.trim(), 'The block returned no result. Reconcile its saved turn.');
-      outputs.push(redactValue(text));
+      const reply = modelReply(ctx.attempt, text);
+      suggestion = reply.suggestion;
+      outputs.push(reply.text);
       writeFileSync(outputPath, outputs.join('\n\n'), { mode: 0o600 });
       liveProof.record(outputs.at(-1));
       const check = await modelFollowup(
@@ -1583,7 +1612,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
-    const focused = workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head);
+    const focused = workFocusedResult(ctx, outputs.at(-1), workspace.checkout, head);
     const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
       ctx,
       outputs.at(-1),
@@ -1619,6 +1648,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       result: {
         threadId,
         turnId: turns.turnId,
+        suggestion,
         skill: ctx.block.skill || null,
         iterations: rounds,
         head,

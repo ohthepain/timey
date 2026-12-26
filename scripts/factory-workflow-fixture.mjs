@@ -1,23 +1,21 @@
 import { DeliveryStore } from './issue-delivery-store.mjs';
-import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { mkdirSync, writeFileSync, readFileSync, cpSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { factoryGitFixture } from './git-fixture.mjs';
+import { factoryGitFixture, gitFixture } from './git-fixture.mjs';
 import { factory } from './factory-ledger.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { digest } from './factory-ui/common.mjs';
 
 export function deliveryFixture(t, { sourceChange = false } = {}) {
-  const queue = factoryGitFixture(t, 'delivery-queue-'),
-    source = factoryGitFixture(t, 'delivery-source-');
-  for (const repo of [queue, source]) {
-    writeFileSync(join(repo.root, '.gitignore'), '.issues/\n');
-    writeFileSync(join(repo.root, 'code.js'), 'export const value = 1;\n');
-    initializeFolderSettings(repo.root);
-    repo.git('add', '.');
-    repo.git('commit', '-qm', 'source');
-    mkdirSync(join(repo.root, '.issues'), { recursive: true });
-  }
+  const queue = factoryGitFixture(t, 'delivery-queue-', 'default');
+  const source = gitFixture(t, 'delivery-source-');
+  writeFileSync(join(queue.root, '.gitignore'), '.issues/\n');
+  writeFileSync(join(queue.root, 'code.js'), 'export const value = 1;\n');
+  queue.git('add', '.');
+  queue.git('commit', '-qm', 'source');
+  source.git('fetch', '-q', queue.root, 'HEAD');
+  source.git('merge', '--ff-only', 'FETCH_HEAD');
+  mkdirSync(join(source.root, '.issues'), { recursive: true });
   const helper = join(queue.root, '.agents/skills/issues/scripts');
   mkdirSync(helper, { recursive: true });
   for (const name of ['human-input.mjs', 'human-input-version.json'])

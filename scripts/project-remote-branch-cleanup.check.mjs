@@ -16,7 +16,7 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, '.issues'));
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository, target: 'delivery', remote: 'origin' })
   );
   writeFileSync(

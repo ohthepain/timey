@@ -21,7 +21,7 @@ function fixture(t, options = {}) {
   t.after(() => rmSync(root, { force: true, recursive: true }));
   mkdirSync(join(root, '.issues'));
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository, target: 'main' })
   );
   const controller = new AbortController();

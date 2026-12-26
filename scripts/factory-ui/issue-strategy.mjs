@@ -1,3 +1,5 @@
+import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
+import { ensureProjectCoordination } from './stores/runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
@@ -969,11 +971,40 @@ async function performStrategyMerge(service, input) {
   const context = mergeContext(service, input);
   const { issue, record, work } = context;
   const provider = strategyProvider(service, work.config, work.checkout);
+  const store = service.projectStores ? service.projectStores.coordination : await ensureProjectCoordination(service);
+  requireThat(store, 'Classic Merge requires a Coordination store.');
+  const boss = new BossDelivery(store, work.config.repository, work.config.target);
+  const attempt = 'classic-' + work.runId;
+  let result;
+  try {
+    await reconcileClassic(boss, attempt, provider, work);
+    const request = { issueId: issue.id, attempt, blockId: 'merge', directMaster: true };
+    await waitForBoss(boss, request, new AbortController().signal, () => {});
+    result = await deliverClassic(service, context, provider, { boss, attempt });
+    return await recordMergedStrategyPR(service, record, issue, result);
+  } finally {
+    await boss.finish(attempt, { paused: !result, uncertain: !result, result });
+  }
+}
+
+async function reconcileClassic(boss, attempt, provider, work) {
+  await boss.recover(attempt, async (write) => {
+    requireThat(write.pr === work.pr && write.head === work.prHead, 'Reconcile the original Classic PR first.');
+    const observed = await inspectMergeReadiness(provider, work);
+    if (observed.merged) return observed.merge;
+    return observed.head === write.head ? 'rejected' : 'unknown';
+  });
+}
+
+async function deliverClassic(service, context, provider, owner) {
+  const { work } = context;
   const readiness = await inspectMergeReadiness(provider, work);
-  if (readiness.merged) return recordMergedStrategyPR(service, record, issue, readiness.merge);
-  requireThat(!work.merge, 'GitHub no longer confirms the saved merge. Reconcile the PR before updating local dev.');
-  const merged = await mergeReadyCandidate(service, context, provider, readiness);
-  return recordMergedStrategyPR(service, record, issue, merged);
+  if (readiness.merged) return readiness.merge;
+  requireThat(
+    !work.merge,
+    'GitHub no longer confirms the saved merge. Reconcile the PR before updating the local destination branch.'
+  );
+  return mergeReadyCandidate(service, context, provider, readiness, owner);
 }
 
 function mergeContext(service, input) {
@@ -1022,7 +1053,7 @@ async function inspectMergeReadiness(provider, work) {
   return provider.ready(await provider.inspect(work.pr), work.branch, work.prHead);
 }
 
-async function mergeReadyCandidate(service, context, provider, readiness) {
+async function mergeReadyCandidate(service, context, provider, readiness, { boss, attempt }) {
   const { issue, work } = context;
   service.guard(
     service.root,
@@ -1033,7 +1064,11 @@ async function mergeReadyCandidate(service, context, provider, readiness) {
   const latest = await inspectMergeReadiness(provider, work);
   if (latest.merged) return latest.merge;
   assertSharedReportsOutsideCodePR(service, work, latest.target, work.prHead);
-  return mergeOrReconcile(provider, work);
+  assertCurrentTarget(work, latest);
+  requireThat(latest.target === readiness.target, 'The Classic Merge target advanced. Verify the updated candidate.');
+  const identity = { pr: work.pr, head: work.prHead, target: latest.target };
+  await boss.grant(attempt, identity);
+  return mergeOrReconcile(provider, work, () => boss.markWrite(attempt, identity));
 }
 
 function assertSharedReportsOutsideCodePR(service, work, target, head) {
@@ -1044,9 +1079,9 @@ function assertSharedReportsOutsideCodePR(service, work, target, head) {
   );
 }
 
-async function mergeOrReconcile(provider, work) {
+async function mergeOrReconcile(provider, work, beforeMerge) {
   try {
-    return await provider.merge(work.pr, work.prHead);
+    return await provider.merge(work.pr, work.prHead, { beforeMerge, requireFreshTarget: true });
   } catch (error) {
     const reconciled = await inspectMergeReadiness(provider, work);
     if (!reconciled.merged) throw error;

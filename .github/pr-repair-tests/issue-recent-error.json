@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Most recent error shows its message and error history opens the associated block",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--recent-error"],
+  "timeoutMs": 180000,
+  "source": {
+    "attemptId": "de5b84e1-75bb-4c40-87bc-389ef7ca49c6",
+    "checkout": "7665557107946279e67c13fe2da74d2585de71fc",
+    "tree": "c14302b9dd9719f7f93142a5faf0e1ae5c20c858"
+  }
+}

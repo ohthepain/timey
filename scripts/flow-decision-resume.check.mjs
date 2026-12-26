@@ -2,8 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gitFixture } from './git-fixture.mjs';
-import { initializeFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
@@ -12,7 +11,7 @@ import { makeBlock } from './factory-ui/flow-store.mjs';
 function project(t) {
   const { root, git } = gitFixture(t, 'decision-');
   mkdirSync(join(root, '.issues'));
-  initializeFolderSettings(root);
+  configureFixtureBranch(root);
   writeFileSync(join(root, '.issues/triage-labels.md'), 'Fixture policy.');
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
   git('add', '.');
@@ -109,7 +108,15 @@ const children = [
 ];
 const answer = 'One card alongside Investigate and Review. No separate box below the dashboard.';
 
-async function seedMaster(service, flows) {
+async function seedMaster(service, flows, summary = 'Conflicting placement for Automate me. #359 and #366 disagree.') {
+  writeFileSync(
+    join(service.root, '.issues/issue-numbers.json'),
+    JSON.stringify({
+      version: 1,
+      next: 369,
+      issues: { [children[0].id]: 359, [children[1].id]: 366, [children[2].id]: 367 },
+    })
+  );
   for (const { id, title, wording } of [
     ...children,
     { id: master, title: 'Group Inbox', wording: 'Resolve dashboard placement' },
@@ -133,8 +140,7 @@ async function seedMaster(service, flows) {
     startedAt: '2026-12-23T12:01:00Z',
     endedAt: '2026-12-23T12:02:00Z',
     status: 'blocked',
-    summary: 'Conflicting placement for Automate me. #359 and #366 disagree.',
-    decision: { childIds: children.slice(0, 2).map((c) => c.id) },
+    summary,
   });
   flow.blocks = [request, update, work];
   await flows.store.save(flow, flow.revision);
@@ -183,6 +189,10 @@ for (const timing of ['before', 'after'])
     const read = () => flows.read(flows.selected(master));
     const view = await flows.view(master);
     assert.equal(view.decisions.length, 1);
+    assert.deepEqual(
+      view.decisions[0].children.map((c) => c.id),
+      children.slice(0, 2).map((c) => c.id)
+    );
     assert.deepEqual(view.answeredDecisions, []);
     assert.deepEqual(view.agentApprovals, []);
     const reply = { action: 'answer-decision', decisionId: view.decisions[0].id, answer };
@@ -262,4 +272,31 @@ test('a confirmed placement answer cannot approve a protected prerequisite', asy
   await t.waitFor(() => flows.autoplay.get(master)?.mode === 'waiting');
   assert.equal(flows.autoplay.get(master).blockId, protectedBlock.id);
   assert.deepEqual(runs, []);
+});
+
+test('ambiguous placement waits for a valid subset before asking for an answer', async (t) => {
+  const service = project(t);
+  const flows = createIssueFlows(service, { executor: captureWork(service, []) });
+  t.after(() => flows.close());
+  await seedMaster(service, flows, 'Conflicting placement for Automate me.');
+  const [question] = (await flows.view(master)).decisions;
+  assert.match(question.question, /Which sub-issues/);
+  const reply = (answer) =>
+    flows.action({
+      issueId: master,
+      action: 'answer-decision',
+      decisionId: question.id,
+      revision: flows.read(flows.selected(master)).revision,
+      answer,
+    });
+  await assert.rejects(reply('#359, #999'), /listed sub-issue/);
+  await reply('#359, #366');
+  const view = await flows.view(master);
+  assert.deepEqual(view.answeredDecisions, []);
+  assert.match(view.decisions[0].question, /Where should Automate me/);
+  assert.deepEqual(
+    view.decisions[0].children.map((c) => c.id),
+    children.slice(0, 2).map((c) => c.id)
+  );
+  await assert.rejects(reply('Both'), /question changed/);
 });
