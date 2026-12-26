@@ -4221,6 +4221,7 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
   for (const [label, responses, output, repairs, failure = timeout] of [
     ['queue removal and trace write', [removal], [timeout, trace], 0],
     ['response alone', [removal], [timeout], 0],
+    ['error code in failed response', [{ ...removal, body: '{"code":"ENOSPC"}' }], [timeout], 0],
     ['command log alone', [], [timeout, trace], 0],
     ['ordinary timeout', [], [timeout], 1],
     [
