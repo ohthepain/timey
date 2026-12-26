@@ -12,11 +12,9 @@ Clear it and save to use the folder name again.
 
 **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
-a restart request for that merge revision and destination branch. The pending
-banner appears while the installed Factory checkout still needs the revision.
-It lists the confirmed delivery PRs and their issues, including the issues in a
-Boss batch. Each PR is already merged into its destination branch. Other issues
-and batches can continue while the checkout catches up.
+a restart request for that merge revision and destination branch. Factory waits
+for the installed checkout to catch up without showing a pending banner or
+delivery list. Other issues and batches can continue during this wait.
 
 Update the installed checkout on the destination branch. Once it contains the
 confirmed merge, Factory pauses new Flow blocks and lets active work finish.
@@ -66,6 +64,11 @@ Factory saves the result for its Fixer and releases the active action so
 restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
+
+If Merge is still running when Fixer tries to resume it, that check does
+not use the retry for a later confirmed blocked result. Fixer can resume
+the same run once after storage reconnects and confirms that attempt.
+Pause, Stop and required Merge approval still take precedence.
 
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.
@@ -271,6 +274,12 @@ and before Work. Delivery can release the wait before human acceptance. A
 required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
+
+Select **Compact queue** beside **Queue** to show just the status or merge
+position, issue number and GitHub icon where applicable. Hover over a tile
+or tab to its link to read the title and any dependency details. Select
+**Expand queue** to restore inline titles and prerequisite links. The Queue
+starts expanded and remembers your choice when you reload the tab.
 
 When a Run slot opens, Boss gives eligible Retros from individual and bulk
 closures first priority. Retros can run together up to the Run limit. Running
@@ -1011,6 +1020,13 @@ bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
+Right-click the flag and choose **Dismiss** to hide it permanently for that
+request or **Postpone for 24 hours** to see it again if it still needs input.
+Project Discussion and The Boss stay pinned without the flag. Other rows
+disappear while hidden. Factory remembers the choice across devices and
+restarts. A new request in the same chat gets its own flag. Neither choice
+answers the request, grants approval or resumes work.
+
 Reading the chat keeps the flag. After the last answer, the sidebar removes
 the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
 note chats from the note’s notepad.

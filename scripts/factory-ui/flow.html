@@ -727,7 +727,15 @@
         <pre id="merge-events"></pre>
       </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
-        <strong id="factory-queue-label">Queue</strong>
+        <div class="factory-queue-heading">
+          <strong id="factory-queue-label">Queue</strong>
+          <button
+            type="button"
+            class="icon-button"
+            id="factory-queue-toggle"
+            aria-controls="factory-queue-strip"
+          ></button>
+        </div>
         <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
         <div id="factory-queue-tooltip" role="tooltip" aria-hidden="true" hidden></div>
       </div>
