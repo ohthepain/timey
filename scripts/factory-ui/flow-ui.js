@@ -1164,8 +1164,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds } =
-        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries } = await waitForFlowResponse(
+        (signal) => json('/api/flow?view=sidebar', { signal }),
+        15_000
+      );
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1177,7 +1179,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.folders = folders;
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
-      state.index.queuedIssueIds = queuedIssueIds;
+      state.index.queueEntries = queueEntries;
       render();
     } catch {
       return;
@@ -1701,30 +1703,43 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
   }
 
-  function queueIssueTile(issue) {
+  function queueIssueTile(issue, position) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
       ? 'Killed'
       : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const label = position === 'M' ? 'Merging' : 'Waiting for Merge slot ' + position?.slice(1);
+    const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
     const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
     const attributes = batch ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
-      <span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-status${indicator}>${position || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
       </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
-    const queued = new Set(state.index.queuedIssueIds);
-    const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
-    const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(
-      (a, b) => (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id)
-    );
-    $('factory-queue-row').hidden = !issues.length;
-    view.render($('factory-queue-strip'), issues.map(queueIssueTile).join(''));
+    const queued = state.index.queueEntries ?? [];
+    const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
+    const groups = { merging: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    for (const [id, group] of queued) {
+      const issue = visible.get(id);
+      if (issue) groups[group].push(issue);
+    }
+    const newestFirst = (a, b) =>
+      (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
+    const tiles = [
+      ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
+      ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
+      ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
+        rows.sort(newestFirst).map((issue) => queueIssueTile(issue))
+      ),
+    ];
+    $('factory-queue-row').hidden = !tiles.length;
+    view.render($('factory-queue-strip'), tiles.join(''));
     updateQueueTooltip();
   }
 
