@@ -1359,3 +1359,86 @@ for (const action of ['pause', 'stop']) {
     assert.equal((await savedAttempt(after.stores, interruptedIssue, originalId)).status, 'running');
   });
 }
+
+async function runningMerge(t, approval) {
+  const issue = { ...interruptedIssue, block: 'merge' };
+  const fixture = fixtureProject(t, approval ? [issue, approvalIssue] : [issue]);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const calls = [];
+  const factory = await startFactory(
+    fixture,
+    async ({ block, continuing }) => {
+      calls.push([block.kind, continuing]);
+      await gate.promise;
+      return {
+        status: 'blocked',
+        summary: 'Merge lost contact with storage.',
+        operationalBlocker: 'STORE_UNAVAILABLE',
+        ...(approval && { result: approvalIssue.approval.result }),
+      };
+    },
+    {
+      fixer: {
+        manual: true,
+        advise: () => ({ action: 'wait', findings: 'No new condition.', next: 'another observation' }),
+      },
+    }
+  );
+  const { flows, fixer } = factory.service;
+  const blocker = {
+    issueId: issue.id,
+    issueNumber: 447,
+    issueTitle: issue.title,
+    blockId: 'merge',
+    blockKind: 'merge',
+    code: 'STORE_UNAVAILABLE',
+    message: 'Store offline.',
+  };
+  const runId = 'run-447';
+  flows.autoplay.set(issue.id, { mode: 'paused', runId });
+  const id = fixer.report({ ...blocker, runId });
+  const assignment = () => fixer.assignments().find((a) => a.id === id);
+  const observed = await flows.fixerState(assignment());
+  assert.equal(observed.status, 'retryable');
+  const { attemptId } = await startBlock(factory, issue);
+  fixer.report({ ...blocker, runId, attemptId });
+  // Merge started between Fixer's route observation and its guarded resume.
+  t.mock.method(flows, 'fixerState', () => observed, { times: 1 });
+  await fixer.tick();
+  assert.equal(assignment().operations[0].receipt.status, 'running');
+  const connection = { offline: true };
+  coordinationOutage(factory.stores.records, connection);
+  gate.resolve();
+  await waitFor(() => !flows.active.has(issue.id), 'Merge to hand off its result');
+  connection.offline = false;
+  await fixer.tick();
+  const original = await savedAttempt(factory.stores, issue, attemptId);
+  assert.equal(original.status, 'blocked');
+  const state = await flows.fixerState(assignment());
+  assert.equal(state.confirmation, 'finish-' + attemptId);
+  if (approval) assert.match(state.reason, /existing approval/);
+  else assert.equal(state.condition, observed.condition);
+  return { factory, issue, calls, attemptId };
+}
+
+for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
+  test('Merge recovery #447 after a running receipt respects ' + scenario, async (t) => {
+    const { factory, issue, calls, attemptId } = await runningMerge(t, scenario === 'approval');
+    const { fixer, flows } = factory.service;
+    if (['pause', 'stop'].includes(scenario)) fixer.control(issue.id, scenario);
+    await fixer.tick();
+    await waitFor(() => !flows.active.has(issue.id), 'Merge to settle');
+    await fixer.tick();
+    await fixer.tick();
+    const { flow } = await factory.stores.readIssue(issue.id);
+    const attempts = flow.blocks.find((b) => b.kind === 'merge').attempts;
+    assert.equal(attempts[0].id, attemptId);
+    assert.equal(attempts.length, scenario === 'resume' ? 2 : 1);
+    assert.equal(calls.length, attempts.length);
+    if (scenario === 'resume') {
+      assert.deepEqual(calls[1], ['merge', true]);
+      assert.equal(attempts[1].fixerRunId, 'run-447');
+    }
+  });
+}
