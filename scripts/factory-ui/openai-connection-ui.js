@@ -8,7 +8,6 @@ window.factoryConnectionLabel = (connection) =>
   const initial = document.getElementById('openai-initial');
   if (!initial) return;
   const header = document.getElementById('openai-header');
-  header.closest('.factory-header')?.setAttribute('data-openai-ready', '');
   const dialog = document.getElementById('openai-dialog');
   const options = document.getElementById('openai-options');
   const message = document.getElementById('openai-message');
