@@ -545,6 +545,14 @@ const serverControlUI = (() => {
     }
     void refresh();
   }
+  async function checkHealth() {
+    const response = await fetch('/api/health', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => null);
+    return response?.status === 204 ? response : null;
+  }
   function watchConnection(onWaiting, onRecovered) {
     watchHeap();
     let instance = document.documentElement.dataset.factoryInstance;
@@ -560,20 +568,15 @@ const serverControlUI = (() => {
       else onRecovered();
     }
     async function probe() {
-      const response = await fetch('/api/health', {
-        cache: 'no-store',
-        credentials: 'same-origin',
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-      const healthy = response?.status === 204;
-      if (healthy && changedInstance(response.headers.get('x-factory-instance'))) {
+      const response = await checkHealth();
+      if (response && changedInstance(response.headers.get('x-factory-instance'))) {
         location.reload();
         return;
       }
-      setWaiting(!healthy);
+      setWaiting(!response);
       setTimeout(probe, 2000);
     }
     void probe();
   }
-  return { show, watchConnection, isWaitingForServer: () => waitingForServer };
+  return { show, checkHealth, watchConnection, isWaitingForServer: () => waitingForServer };
 })();
