@@ -110,7 +110,7 @@ import {
 } from './flow-delivery.mjs';
 import { blockerKey, permissionFailure, repairableBlocker } from './strategy-repair.mjs';
 import { bossTargetRequiresApproval } from './strategy-provider.mjs';
-import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
+import { mergeIssueTarget, withMergeFetches } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
@@ -191,12 +191,11 @@ function previousApproval(ctx) {
   if (approval?.token === ctx.input.mergeToken) return { ...approval, attemptId: previous.id };
 }
 
-async function fetchTarget(ctx, workspace, invoke, state, candidate) {
+async function fetchTarget(ctx, invoke, state, candidate) {
   const target = await state.timing.measure(
     'target-refresh',
     timingOf(candidate),
-    () =>
-      state.connection.read('Git fetch', () => fetchIssueTarget(workspace.checkout, deliveryTarget(ctx.flow), invoke)),
+    () => state.connection.read('Git fetch', () => ctx.fetchBranch(deliveryTarget(ctx.flow), invoke)),
     (target) => ({ target, previousTarget: candidate.target })
   );
   await state.boss.assertOwner(ctx.attempt.id, {
@@ -208,9 +207,9 @@ async function fetchTarget(ctx, workspace, invoke, state, candidate) {
   return target;
 }
 
-async function requireFreshCandidateTarget(ctx, workspace, invoke, state) {
+async function requireFreshCandidateTarget(ctx, invoke, state) {
   const { candidate } = state;
-  const nextTarget = await fetchTarget(ctx, workspace, invoke, state, candidate);
+  const nextTarget = await fetchTarget(ctx, invoke, state, candidate);
   if (nextTarget === candidate.target) return;
   state.timing.mark('merge-gate', { ...timingOf(candidate), gate: 'target-changed', nextTarget });
   throw pending('The target advanced during local checks. Preparing the candidate again.');
@@ -619,7 +618,7 @@ async function resumePausedRepair(service, ctx, workspace, provider, lookup, inv
   const pr = await lookup();
   if (!canResumePausedRepair(ctx, pr, failure.revision)) return;
   requireMergeBranch(workspace);
-  const target = await fetchTarget(ctx, workspace, invoke, state, {
+  const target = await fetchTarget(ctx, invoke, state, {
     head: state.originalHead,
     tree: treeOf(workspace),
   });
@@ -1060,7 +1059,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
         resume: resumeDeliveryWrite(ctx, 'Git push'),
         revalidate: async () => {
           await confirmMergePush(workspace, provider, pr);
-          await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+          await requireFreshCandidateTarget(ctx, invoke, state);
           requireCleanCandidate(workspace, head);
           validateRemote();
           await state.authorizeDelivery();
@@ -1076,7 +1075,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
 function fetchBatchHead(ctx, workspace, invoke, state) {
   const { remote } = deliveryTarget(ctx.flow);
   return state.connection.read('Fetch Boss integration branch', () =>
-    fetchIssueTarget(workspace.checkout, { remote, branch: workspace.branch }, invoke)
+    ctx.fetchBranch({ remote, branch: workspace.branch }, invoke)
   );
 }
 
@@ -1143,7 +1142,7 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
     assertFlowRemote(workspace, remote, provider.config.repository);
   };
   const revalidate = async () => {
-    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireFreshCandidateTarget(ctx, invoke, state);
     if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== base)
       throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
     authorize();
@@ -1597,7 +1596,7 @@ function requireMergeBranch(workspace) {
 
 async function updateMergeCandidate(ctx, workspace, invoke, state, execute, provider) {
   requireMergeBranch(workspace);
-  const target = await fetchTarget(ctx, workspace, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
+  const target = await fetchTarget(ctx, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
   const prepare = async () => {
     await synchronizeCandidateTarget(ctx, workspace, invoke, state, execute, target, provider);
     const head = headOf(workspace);
@@ -1636,7 +1635,7 @@ function resumingMerge(ctx, previous) {
 async function refreshResumedTarget(service, ctx, workspace, invoke, options, state, resuming) {
   if (!resuming) return;
   requireMergeBranch(workspace);
-  const target = await fetchTarget(ctx, workspace, invoke, state, {
+  const target = await fetchTarget(ctx, invoke, state, {
     head: state.originalHead,
     tree: treeOf(workspace),
   }).catch((error) => {
@@ -2135,7 +2134,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await stageMergeCandidate(ctx, workspace, provider, pr, invoke, state);
   acknowledgePRHead(state, pr);
   const candidate = state.candidate;
-  const refreshTarget = () => fetchTarget(ctx, workspace, invoke, state, candidate);
+  const refreshTarget = () => fetchTarget(ctx, invoke, state, candidate);
   let { readiness, readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
   const refreshed = await refreshTarget();
   if (refreshed !== target) {
@@ -2153,7 +2152,7 @@ async function checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, 
   if (!needsPublishedBatchCheck(provider, pr, state, key)) return;
   const { readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
   if (readinessError?.code === 'ci-failure') {
-    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireFreshCandidateTarget(ctx, invoke, state);
     await requireObservedChecks(ctx, provider, readinessError, pr, state);
   }
   state.precheckedBatch = key;
@@ -2186,7 +2185,7 @@ async function retargetMergeCandidate(service, ctx, workspace, provider, pr, inv
   if (!authorizedBatchSource(pr, state.sourcePR)) return pr;
   const lookup = mergePRLookup(provider, workspace, ctx.flow);
   const authorize = async () => {
-    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireFreshCandidateTarget(ctx, invoke, state);
     requireCleanCandidate(workspace, state.candidate.head);
     authorizeBatchAssignment(service, ctx, workspace, provider);
     await state.authorizeDelivery();
@@ -2341,7 +2340,7 @@ async function publishVerifiedBatch(service, ctx, workspace, provider, invoke, o
   if (head !== remoteHead)
     return updateProtectedBatch(ctx, workspace, provider, { head: { sha: remoteHead } }, invoke, state);
   return publishVerifiedPR(ctx, workspace, provider, state, async () => {
-    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireFreshCandidateTarget(ctx, invoke, state);
     if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== head)
       throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
     requireCleanCandidate(workspace, head);
@@ -2362,7 +2361,7 @@ async function publishVerifiedContribution(service, ctx, workspace, provider, in
   const { remote } = deliveryTarget(ctx.flow);
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
   const validate = async () => {
-    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireFreshCandidateTarget(ctx, invoke, state);
     requireCleanCandidate(workspace, head);
     validateRemote();
     await state.authorizeDelivery();
@@ -2520,7 +2519,7 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
     requireCleanCandidate(workspace, failure.head);
   };
   ctx.onProgress('Checking which contribution caused the combined suite failure.\n', true);
-  await ensureBatchTip(workspace, deliveryTarget(ctx.flow).remote, batch, state.invoke);
+  await ensureBatchTip(ctx, workspace, deliveryTarget(ctx.flow).remote, batch, state.invoke);
   return isolateBatchFailure({
     workspace: { ...workspace, base: failure.target },
     batch,
@@ -2744,7 +2743,15 @@ function requireStackMergeLineage(ctx, workspace, head) {
   return proof;
 }
 
-export async function mergeFlowPR(service, ctx, workspace, folder, options) {
+export function mergeFlowPR(service, ctx, workspace, folder, options) {
+  return withMergeFetches(
+    workspace.checkout,
+    (fetchBranch) => runMergeAttempt(service, { ...ctx, fetchBranch }, workspace, folder, options),
+    (error) => ctx.onProgress(error.message + '\n', true)
+  );
+}
+
+async function runMergeAttempt(service, ctx, workspace, folder, options) {
   const previous = ctx.block.attempts?.findLast(({ id, invalidatedAt }) => id !== ctx.attempt.id && !invalidatedAt);
   const timing = ctx.mergeTiming ?? mergeTiming(folder, ctx.attempt, undefined, previous);
   const execute = async () => {
@@ -2804,13 +2811,14 @@ async function prepareBehindBoss(service, ctx, workspace, basis, repository, fol
     const invoke = (command, args) =>
       mergeCommand(options.execute, {
         command,
-        args: [args[0], '--no-write-fetch-head', ...args.slice(1)],
+        args,
         cwd: workspace.checkout,
         log,
         signal: ctx.signal,
         onProgress: ctx.onProgress,
       });
     return await prepareQueuedMerge({
+      fetchBranch: ctx.fetchBranch,
       workspace,
       basis,
       remote,
@@ -2819,10 +2827,13 @@ async function prepareBehindBoss(service, ctx, workspace, basis, repository, fol
       folder,
       progress: ctx.onProgress,
     });
-  } catch {
+  } catch (error) {
     ctx.signal.throwIfAborted();
+    if (error.name === 'MergeRefConflict') throw error;
     ctx.onProgress(
-      'Local Merge preparation could not finish. Merge will check the confirmed batch tip after admission.\n',
+      'Local Merge preparation could not finish. ' +
+        error.message +
+        '. Merge will check the confirmed batch tip after admission.\n',
       true
     );
   }
@@ -2959,9 +2970,9 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
       signal: ctx.signal,
       onProgress: ctx.onProgress,
     });
-  const target = await fetchIssueTarget(workspace.checkout, destination, invoke);
-  await ensureBatchTip(workspace, destination.remote, batch, invoke);
-  await fetchImportedContributions(workspace, destination, batch, invoke);
+  const target = await ctx.fetchBranch(destination, invoke);
+  await ensureBatchTip(ctx, workspace, destination.remote, batch, invoke);
+  await fetchImportedContributions(ctx, workspace, destination, batch, invoke);
   const { head, conflict } = projectBatchHead(workspace.checkout, batch, target);
   if (conflict) ctx.onProgress(conflict + '\n', true);
   ctx.signal.throwIfAborted();
@@ -2969,19 +2980,19 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
   git(workspace.checkout, 'worktree', 'add', '-b', branch, checkout, head);
 }
 
-async function ensureBatchTip(workspace, remote, batch, invoke) {
+async function ensureBatchTip(ctx, workspace, remote, batch, invoke) {
   if (!batch.tip || publicationCommitAvailable(workspace, batch.tip)) return;
   const { branch } = batch.carriedFrom ?? batch;
-  const head = await fetchIssueTarget(workspace.checkout, { remote, branch }, invoke);
+  const head = await ctx.fetchBranch({ remote, branch }, invoke);
   const missing = `The saved Boss batch revision ${batch.tip} is missing from ${branch}. Reconcile the integration branch before retrying Merge.`;
   requireThat(publicationCommitAvailable(workspace, batch.tip), missing);
   requireThat(includesCommit(workspace, head, batch.tip), missing);
 }
 
-async function fetchImportedContributions(workspace, destination, batch, invoke) {
+async function fetchImportedContributions(ctx, workspace, destination, batch, invoke) {
   const imported = Object.values(batch.included).filter(({ importedFrom }) => importedFrom);
   for (const branch of new Set(imported.map(({ importedFrom }) => importedFrom))) {
-    const tip = await fetchIssueTarget(workspace.checkout, { remote: destination.remote, branch }, invoke);
+    const tip = await ctx.fetchBranch({ remote: destination.remote, branch }, invoke);
     requireThat(
       imported
         .filter(({ importedFrom }) => importedFrom === branch)
@@ -3009,7 +3020,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
   const state = {
     invoke,
     connection,
-    refreshRepairTarget: (candidate) => fetchTarget(ctx, workspace, invoke, state, candidate),
+    refreshRepairTarget: (candidate) => fetchTarget(ctx, invoke, state, candidate),
     workflow,
     boss,
     batch,

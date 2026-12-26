@@ -1733,7 +1733,7 @@ function mergeFixture(
       if (command === 'pnpm') return executeCommand(input);
       if (command === 'node') return browser(input);
       if (log) writeFileSync(log, '$ git ' + args.join(' ') + '\n', { flag: 'a' });
-      onGit?.(args);
+      await onGit?.(args);
       const git = (...values) =>
         execFileSync('git', ['-C', cwd, ...values], { encoding: 'utf8', stdio: 'pipe' }).trim();
       if (args[0] === 'fetch') {
@@ -1742,7 +1742,7 @@ function mergeFixture(
             ...input,
             args: ['-c', 'url.' + fetchFrom() + '.insteadOf=git@github.com:test/fixture.git', ...args],
           });
-        return git('update-ref', 'refs/remotes/origin/' + target, f.git('rev-parse', target));
+        return git('update-ref', args.at(-1).split(':')[1], f.git('rev-parse', target));
       }
       if (args[0] === 'ls-remote') {
         await onRemoteHead?.(args);
@@ -3856,10 +3856,12 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   assert.equal(publication.result.target, target);
   assert.equal(publication.result.pr, 9);
   f.flow.workspace = publication.workspace;
+  f.advanceTarget();
   const review = await f.run('merge', humanFirstMerge);
   assert.equal(review.status, 'blocked');
-  assert.ok(review.result.mergeConfirmation);
+  assert.equal(review.result.mergeConfirmation.target, f.git('rev-parse', target));
   assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+  assert.equal(f.git('rev-parse', 'refs/remotes/origin/' + target), base);
 });
 
 test('Merge requires approval of its exact commit and target', async (t) => {
@@ -3900,6 +3902,9 @@ for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
     const remote = join(f.root, '.issues', 'target.git');
     f.git('init', '--bare', remote);
     f.git('push', remote, 'dev');
+    const tracking = 'refs/remotes/origin/dev';
+    const initial = f.git('rev-parse', 'dev');
+    f.git('update-ref', tracking, initial);
     let targetAtResume;
     await f.run('understand');
     const { checkout } = f.flow.workspace;
@@ -3916,7 +3921,7 @@ for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
     f.git('push', remote, 'dev');
     targetAtResume = f.git('rev-parse', 'dev');
     if (outcome === 'advanced' || outcome === 'conflict') {
-      assert.notEqual(f.git('-C', checkout, 'rev-parse', 'refs/remotes/origin/dev'), targetAtResume);
+      assert.notEqual(initial, targetAtResume);
     }
     if (outcome === 'fetch failure') renameSync(remote, remote + '.offline');
     events.length = 0;
@@ -3948,6 +3953,7 @@ for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
         assert.equal(resumed.result.mergeConfirmation.target, targetAtResume);
       }
     }
+    assert.equal(f.git('rev-parse', tracking), initial);
   });
 }
 
@@ -3993,6 +3999,26 @@ test('Merge retry reports an actionable result when the saved PR lookup returns 
   );
 });
 
+test('Merge stops on Boss ownership loss during target refresh', async (t) => {
+  const f = mergeFixture(t, {
+    async onGit(args) {
+      if (args[0] !== 'fetch') return;
+      await boss.update((target) => {
+        assert.ok(target.holder);
+        target.holder = 'another-attempt';
+      });
+    },
+  });
+  await f.run('understand');
+  const boss = await fixtureBoss(f);
+  f.advanceTarget();
+  const before = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
+  await assert.rejects(f.run('merge'), /Merge lacks exclusive ownership/);
+  assert.equal(f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD'), before);
+  assert.deepEqual(f.observations, []);
+  assert.equal(f.git('for-each-ref', 'refs/timey/merge'), '');
+});
+
 test('Merge pushes each new candidate, then expires approval if the target moves again', async (t) => {
   let waits = 0;
   const f = mergeFixture(t, {
@@ -4019,6 +4045,11 @@ test('Merge pushes each new candidate, then expires approval if the target moves
   assert.equal(paused.holder, null);
   assert.equal(paused.queue[0].state, 'paused');
   assert.notEqual(second.result.mergeConfirmation.token, first.result.mergeConfirmation.token);
+  const { head, target } = second.result.mergeConfirmation;
+  assert.notEqual(head, first.result.mergeConfirmation.head);
+  assert.equal(target, f.git('rev-parse', 'dev'));
+  f.git('merge-base', '--is-ancestor', target, head);
+  assert.deepEqual(f.observations.at(-1), { operation: 'ready', head });
   assert.equal(
     f.observations.some(({ operation }) => operation === 'merge'),
     false
@@ -4209,6 +4240,7 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
   const name = 'Project Discuss retains independent conversations, settings and explicit controls';
   const timeout =
     "locator.waitFor: Timeout 15000ms exceeded.\n  - waiting for locator('#boss-targets').getByRole('link', { name: '20261130-boss-paused-entry' }) to be detached";
+  const assertion = 'AssertionError: expected the queue to be empty';
   const trace = 'Unable to finish the browser trace: tracing.stop: ENOSPC: no space left on device, write';
   const removal = {
     scenario: name,
@@ -4217,11 +4249,19 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
     request: '{"action":"remove-issue"}',
     body: '{"error":"ENOSPC: no space left on device, write"}',
   };
-  for (const [label, responses, output, repairs] of [
+  for (const [label, responses, output, repairs, failure = timeout] of [
     ['queue removal and trace write', [removal], [timeout, trace], 0],
     ['response alone', [removal], [timeout], 0],
+    ['error code in failed response', [{ ...removal, body: '{"code":"ENOSPC"}' }], [timeout], 0],
     ['command log alone', [], [timeout, trace], 0],
     ['ordinary timeout', [], [timeout], 1],
+    [
+      'passing ENOSPC test before assertion failure',
+      [],
+      ['ok 1 - handles ENOSPC during writes', assertion],
+      1,
+      assertion,
+    ],
     ['unrelated response', [{ ...removal, scenario: 'Earlier scenario' }], [timeout], 1],
   ]) {
     await t.test(label, async (t) => {
@@ -4232,7 +4272,7 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
           try {
             writeBrowserEvidenceFixture(input, {
               head,
-              scenarios: [{ name, passed: false, error: timeout }],
+              scenarios: [{ name, passed: false, error: failure }],
               files: { 'browser.log.json': browserLog },
             });
           } finally {
@@ -4262,8 +4302,10 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
           .filter(({ failure }) => failure);
         t.diagnostic(JSON.stringify({ message: error.message, repairs: requests.length }));
         assert.equal(requests.length, repairs);
-        if (repairs) assert.match(requests[0].failure, /locator.waitFor/);
-        else {
+        if (repairs) {
+          assert.ok(requests[0].failure.includes(failure.split('\n')[0]));
+          assert.doesNotMatch(error.message, /ran out of disk space|free space/i);
+        } else {
           assert.match(error.message, /runner.*disk.*ENOSPC/i);
           const summary = error.evidence.find(({ key }) => key === 'compatibility');
           const [check] = JSON.parse(readFileSync(summary.path)).checks;

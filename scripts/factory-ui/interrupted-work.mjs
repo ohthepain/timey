@@ -80,8 +80,7 @@ export async function interruptedWorkTurn(service, attempt, flow, blockId, obser
 async function confirmInterruption(connection, service, receipt, flow) {
   try {
     await connection.ready();
-    const checkout = connection === service.codex ? undefined : flow.workspace.checkout;
-    return await readInterruption(connection, receipt, checkout);
+    return await readInterruption(connection, receipt, flow.workspace.checkout);
   } finally {
     if (connection !== service.codex) connection.close();
   }

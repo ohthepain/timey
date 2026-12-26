@@ -2394,12 +2394,12 @@ Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from
 passing evidence.
 
-When a failed compatibility check reports `ENOSPC` in its command log or a
-failed HTTP response for the scenario, Merge retains the evidence and stops
-before requesting a code repair. Free disk space on the runner and retry Merge.
+Merge stops before requesting a code repair if a failed check logs
+`ENOSPC: no space left on device` or a failed HTTP response for the scenario
+contains `ENOSPC`. Merge retains the evidence. Free disk space on the runner and retry Merge.
 The “Merge distinguishes runner disk exhaustion from locator failures” case in
-`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts still
-start a repair.
+`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts and
+assertion failures after a passing `ENOSPC` test still start a repair.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned

@@ -15,8 +15,9 @@ restores the saved destination at mount and records subsequent navigation.
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
 reads the deployment’s folder selection and checks the edit basis before saving.
-`shared-notes.mjs` replays immutable revisions in configured folders and retains
-concurrent versions for review. The default store still uses one local file.
+`shared-notes.mjs` replays immutable revisions in configured folders. It groups
+identical records, tracks every revision key for edits and deletions, and keeps
+distinct concurrent versions for review. The default store still uses one local file.
 The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
@@ -1365,7 +1366,10 @@ refreshes can repair damaged fragments while retaining local report drafts.
 PostgreSQL records and receipts up to 1 MiB use native JSONB; larger payloads retain
 the configured Artifact store.
 See the [Update Branch measurements](../plans/update-branch-performance.md).
-`flow-merge.mjs` shares the Git fetch and merge helpers for Destination, budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
+`flow-merge.mjs` uses `withMergeFetches` in `flow-update-branch.mjs` to fetch
+each branch into a private ref for the attempt. Git ignores configured fetch
+mappings so linked worktrees can refresh the same target concurrently. Merge
+removes its refs when the attempt ends. It budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
 and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
