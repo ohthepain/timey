@@ -191,6 +191,13 @@ graceful restart. Investigate continues independent work and stays read-only.
 Factory resumes only the exact saved block after the originating runner verifies
 the replacement.
 
+When GitHub requires review, leave the repair PR open. After an eligible
+reviewer approves the current head, choose **Continue** on the linked Merge
+on the original runner. An early retry waits again. The same action can
+recover an older repair that Boss marked failed solely for that review wait.
+If the source attempt changed, inspect the current attempt on the original
+issue and resolve its blocker there. Do not restart the old repair.
+
 For an already-started Flow, Boss assigns a Fixer for other operational
 blockers. The assignment and its recovery record survive a Factory
 restart in `.issues/fixers/`, including when the store cannot accept a report.
@@ -199,7 +206,7 @@ resuming. It leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.
 
-Open the issue's Fixer chat from the Chats sidebar to see the recovery record.
+Open the Fixer conversation from the issue's Chat tab to see the recovery record.
 The Fixer can use the normal Flow for a linked Factory fix and ask Boss for
 a restart. Boss combines requests into one server drain. The Fixers recheck
 their assigned runs when Factory starts again. Their finish notices and Boss's

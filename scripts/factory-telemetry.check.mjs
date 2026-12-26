@@ -286,8 +286,13 @@ function renderedSeries(panel) {
   );
 }
 
+async function openTelemetry(page, name) {
+  await page.locator('#project-tab-home').click();
+  await page.getByRole('link', { name: 'Open ' + name, exact: true }).click();
+}
+
 async function verifyCharts(page, output) {
-  await page.getByRole('tab', { name: 'Metrics' }).click();
+  await openTelemetry(page, 'Metrics');
   const panel = page.getByRole('tabpanel', { name: 'Metrics' });
   await customDate(panel);
   await panel.locator('[data-until="2026-09-02T00:00:00.000Z"]').first().waitFor();
@@ -332,7 +337,7 @@ async function verifyCharts(page, output) {
 }
 
 async function verifyTestLayouts(page, output) {
-  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
+  await openTelemetry(page, 'Tests');
   const panel = page.getByRole('tabpanel', { name: 'Tests', exact: true });
   await customDate(panel);
   const test = panel.getByRole('button', { name: 'recovers CI' });
@@ -342,7 +347,7 @@ async function verifyTestLayouts(page, output) {
   await page.screenshot({ path: join(output, 'all-tests.png') });
   await test.click();
   await panel.getByRole('dialog').getByRole('link', { name: 'PR #7' }).first().waitFor();
-  await panel.getByRole('button', { name: 'Close', exact: true }).click();
+  await panel.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
   await panel.getByLabel('Search tests or suites').fill('recover');
   await panel.getByLabel('Failures only').check();
   await panel.getByLabel('Suspected flaky').check();
@@ -426,7 +431,6 @@ async function verifyConflictCount(page, output, store) {
     complete: true,
     tests: [{ execution: 'ci', status: 'failed' }],
   });
-  const metrics = page.getByRole('tab', { name: 'Metrics' });
   const panel = page.getByRole('tabpanel', { name: 'Metrics' });
   await panel.locator('[data-range]').selectOption('7');
   const count = (text) => panel.getByText(text, { exact: true }).waitFor();
@@ -445,8 +449,8 @@ async function verifyConflictCount(page, output, store) {
   assert.deepEqual(detected, files);
   git(checkout, 'merge', '--abort');
   assert.deepEqual(await merge((paths) => paths), files);
-  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
-  await metrics.click();
+  await openTelemetry(page, 'Tests');
+  await openTelemetry(page, 'Metrics');
   await count('Conflicted merges (1)');
   await count('Failed executions (1)');
   await panel.getByRole('heading', { name: 'GitHub Merge Conflicts' }).scrollIntoViewIfNeeded();
@@ -918,7 +922,7 @@ test('Tests Local failures filters, sorts, and opens retained observations', asy
   await store.recordLocalFailure(observation('test-one', 'snapshot-b', 'rejects invalid input', 'run-3', '2/2', 3));
   await store.recordLocalFailure(observation('test-two', 'snapshot-c', 'accepts valid input', 'run-4', '3/4', 4));
   const page = await prepare(t, output, store);
-  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
+  await openTelemetry(page, 'Tests');
   const panel = page.getByRole('tabpanel', { name: 'Tests', exact: true });
   await customDate(panel);
   await panel.getByRole('button', { name: 'Local failures' }).click();

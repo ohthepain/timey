@@ -44,15 +44,26 @@ async function readHeader(page, url, revision) {
   const header = page.getByRole('banner', { name: 'Factory' });
   const button = header.getByRole('button', { name: `Copy Factory revision ${revision}` });
   await button.waitFor();
-  const { bounds, settings, rightEdge } = await header.evaluate((element) => ({
-    bounds: element.querySelector('#factory-revision').getBoundingClientRect().toJSON(),
-    settings: element.querySelector('#project-settings').getBoundingClientRect().toJSON(),
+  const { controls, rightEdge } = await header.evaluate((element) => ({
+    controls: [
+      '#factory-revision',
+      '[aria-label="Floating Factory chat"]',
+      '#project-settings',
+      '#factory-developer',
+      '.factory-theme',
+    ].map((selector) => {
+      const { left, right, top, bottom } = element.querySelector(selector).getBoundingClientRect();
+      return { selector, left, right, center: (top + bottom) / 2 };
+    }),
     rightEdge: element.getBoundingClientRect().right - parseFloat(getComputedStyle(element).paddingRight),
   }));
-  const gap = settings.left - bounds.right;
-  assert.ok(gap >= 0 && gap < 10, 'The revision is immediately to the left of Factory settings');
-  assert.ok(Math.abs(bounds.y + bounds.height / 2 - settings.y - settings.height / 2) <= 1, 'They share a row');
-  assert.ok(Math.abs(settings.right - rightEdge) <= 1, 'Factory settings is at the right edge');
+  for (const [index, control] of controls.slice(1).entries()) {
+    const previous = controls[index];
+    const gap = control.left - previous.right;
+    assert.ok(gap >= 0 && gap < 10, `${control.selector} follows ${previous.selector}`);
+    assert.ok(Math.abs(control.center - controls[0].center) <= 1, `${control.selector} shares the revision row`);
+  }
+  assert.ok(Math.abs(controls.at(-1).right - rightEdge) <= 1, 'The theme choices are at the right edge');
   assert.equal(await header.getByText(/^flow$/i).count(), 0);
   assert.equal(await page.locator('#issue-flow-menu').count(), 1);
   const displayed = await button.innerText();

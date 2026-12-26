@@ -31,10 +31,11 @@ function operatorFixture(project, reply, respond) {
         efforts: ['high'],
       }),
       createProvider: () => ({
-        async turn(session, message) {
+        async turn(session, message, context) {
           await reply;
-          return respond(message, session);
+          return respond(message, session, context);
         },
+        async stop() {},
         close() {},
       }),
     },

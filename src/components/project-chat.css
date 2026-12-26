@@ -30,12 +30,6 @@
 .timey-project-chat header {
   border-bottom: 1px solid #394b5a;
 }
-.timey-chat-history p {
-  margin: 6px 0;
-}
-.timey-chat-history strong {
-  margin-right: 0.35em;
-}
 .timey-project-chat .chat-tools {
   display: flex;
   align-items: center;
@@ -257,19 +251,27 @@
 }
 .timey-chat-history p {
   white-space: pre-wrap;
-  padding: 6px 2px;
-  margin: 0 0 10px;
+  padding: 8px;
+  width: fit-content;
+  max-width: 88%;
+  box-sizing: border-box;
+  margin: 0 0 6px;
+}
+.timey-chat-history time {
+  font-weight: normal;
+  color: #a5bace;
 }
 .timey-chat-history strong {
-  display: block;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 20px;
   font-size: 12px;
   color: #80dec4;
-  margin-bottom: 3px;
 }
 .timey-chat-history p[data-role='user'] {
-  margin-left: 10%;
+  margin-left: auto;
   background: #273b50;
-  padding: 8px 12px;
   border-radius: 12px 12px 3px 12px;
 }
 .timey-chat-history strong[data-role='user'] {
@@ -303,15 +305,31 @@
   color: #ffc9b6;
   overflow-wrap: anywhere;
 }
+.chat-entry {
+  flex: none;
+  margin-top: auto;
+}
 .chat-input {
   background: #101a23;
   border: 1px solid #455a6d;
   border-radius: 12px;
-  flex: none;
-  margin-top: auto;
 }
 .chat-input:focus-within {
   border-color: #86bcf5;
+}
+.chat-draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat-draft > * {
+  grid-area: 1 / 1;
+}
+.chat-draft span {
+  pointer-events: none;
+  padding: 8px 10px;
+  color: #a5bace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .chat-input textarea {
   display: block;
@@ -329,12 +347,32 @@
   gap: 5px;
   flex-wrap: nowrap;
 }
-.chat-tools small {
+.chat-response {
   margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #a5bace;
+}
+[data-layout='collapsed'] > .chat-content {
+  align-items: center;
+}
+[data-layout='collapsed'] .chat-response {
+  margin: 0 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-response span {
+    display: inline-block;
+    animation: chat-dots 1.2s steps(3, end) infinite;
+  }
+}
+@keyframes chat-dots {
+  from {
+    clip-path: inset(0 68% 0 0);
+  }
+  to {
+    clip-path: inset(0 -34% 0 0);
+  }
 }
 .chat-tools .chat-send {
   background: #a6dbff;

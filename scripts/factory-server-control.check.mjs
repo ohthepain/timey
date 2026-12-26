@@ -21,7 +21,7 @@ import { ProjectLocalBranchCleanup } from './factory-ui/project-local-branch-cle
 
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 function loadServerControlDom(html = '<header></header>') {
-  const dom = new JSDOM(html, { runScripts: 'outside-only' });
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
   dom.window.eval(
     readFileSync(resolve('scripts/factory-ui/server-control-ui.js'), 'utf8') + '\nwindow.controls = serverControlUI;'
   );
@@ -582,13 +582,19 @@ test('restart and browser assets stay with the installed backend even when the i
 });
 
 test('header restart requests server-restart and hides when unsupported', async () => {
-  const dom = loadServerControlDom();
+  const dom = loadServerControlDom(readFileSync(resolve('scripts/factory-ui/flow.html'), 'utf8'));
+  const dialog = dom.window.document.querySelector('#restart-server-dialog');
+  dialog.showModal = () => (dialog.open = true);
   const value = idleServerControl();
   const { calls, finish, request } = trackingRequest(value, 'draining');
   dom.window.controls.show(value, request);
   const restart = dom.window.document.querySelector('[data-server-restart]');
   assert.equal(restart.hidden, false);
   restart.click();
+  assert.equal(dialog.open, true);
+  assert.deepEqual(calls, []);
+  assert.equal(dialog.querySelector('[name=pull]').checked, true);
+  dialog.querySelector('form').dispatchEvent(new dom.window.Event('submit'));
   assert.equal(restart.disabled, true);
   assert.deepEqual(calls, ['server-restart']);
   finish();

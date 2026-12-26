@@ -261,6 +261,9 @@
     <script src="/project-night-ui.js" defer></script>
     <script src="/project-telemetry-ui.js" defer></script>
     <link rel="stylesheet" href="/project-telemetry.css" data-issue-secondary-style />
+    <script src="/tutorial-guide.js" defer></script>
+    <script src="/review-guide.js" defer></script>
+    <script src="/design-tutorial.js" defer></script>
     <script src="/closure-review-ui.js" defer></script>
     <script src="/project-publish-ui.js" defer></script>
     <script src="/app-chat-connection.js" defer></script>
@@ -293,8 +296,18 @@
       .sidebar-folder-row .issue-folder-name {
         overflow-wrap: anywhere;
       }
-      .sidebar-github-repository {
-        max-width: 46%;
+      .sidebar-content {
+        overflow-anchor: none;
+      }
+      #github-issue-repository {
+        font-size: 1rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      #folder-workspace-title:not([data-github-backed]) + #github-issue-repository {
+        display: none;
+      }
+      .folder-toggle em.issue-folder-name {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -484,36 +497,6 @@
         >
           Review
         </a>
-        <a
-          id="project-tab-reports"
-          href="/?projectTab=reports"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-reports"
-          data-project-tab="reports"
-        >
-          Reports
-        </a>
-        <a
-          id="project-tab-metrics"
-          href="/?projectTab=metrics"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-metrics"
-          data-project-tab="metrics"
-        >
-          Metrics
-        </a>
-        <a
-          id="project-tab-tests"
-          href="/?projectTab=tests"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-tests"
-          data-project-tab="tests"
-        >
-          Tests
-        </a>
         <div class="project-inquiry-tabs">
           <a
             id="project-tab-discuss"
@@ -550,16 +533,6 @@
           data-project-tab="night"
         >
           <span aria-hidden="true">☾</span>
-        </a>
-        <a
-          id="project-tab-automate"
-          href="/?projectTab=automate"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-automate"
-          data-project-tab="automate"
-        >
-          Automate me
         </a>
         <a
           id="project-tab-admin"
@@ -708,7 +681,6 @@
           >
             0 open actions
           </button>
-          <small class="muted" id="project-run-capacity" hidden></small>
           <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
             Factory
           </button>
@@ -741,6 +713,7 @@
     <div id="auto-restart-banner" class="auto-restart-banner" hidden>
       <p data-auto-restart-message role="status"></p>
       <button class="small-button" type="button" data-auto-restart-retry hidden>Retry restart</button>
+      <button class="small-button" type="button" data-approve-push hidden>Approve push</button>
       <small data-auto-restart-error role="alert"></small>
       <ul
         class="auto-restart-deliveries"
@@ -1401,13 +1374,11 @@
             ⤢
           </button>
         </div>
-        <section id="most-recent-error" class="issue-results" aria-labelledby="most-recent-error-title" hidden>
-          <header>
-            <h2 id="most-recent-error-title">Most recent error</h2>
-            <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
-              ×
-            </button>
-          </header>
+        <section id="most-recent-error" class="issue-results recent-error" aria-label="Most recent error" hidden>
+          <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
+            ×
+          </button>
+          <strong id="most-recent-error-title">Error:</strong>
           <p id="recent-error-message"></p>
         </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
@@ -1531,7 +1502,10 @@
         </div>
         <section id="folder-workspace" class="folder-workspace" aria-labelledby="folder-workspace-title" hidden>
           <div class="folder-landing-heading">
-            <h1 id="folder-workspace-title"></h1>
+            <div>
+              <h1 id="folder-workspace-title"></h1>
+              <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
+            </div>
             <div class="folder-landing-actions">
               <button
                 id="folder-discuss-toggle"
@@ -1588,7 +1562,6 @@
               <section id="github-issue-folder" class="folder-details" aria-label="GitHub issues" hidden>
                 <a id="github-issue-back" class="small-button" hidden>Back to folder</a>
                 <div id="github-folder-toolbar" class="folder-controls">
-                  <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
                   <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
                   <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
                 </div>
@@ -1775,7 +1748,10 @@
             <summary>Discuss goals or ask about the codebase</summary>
             <div id="investigation-discussions"></div>
             <form id="investigation-discussion-form">
-              <label class="field">Your message<textarea id="investigation-message" rows="3" required></textarea></label
+              <label class="field"
+                >Your message<span class="discuss-draft-wrap">
+                  <textarea id="investigation-message" rows="3"></textarea
+                  ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
               ><button class="small-button" type="submit">Send message</button>
             </form>
           </details>
@@ -1794,7 +1770,7 @@
               <p id="home-freshness" role="status"></p>
               <p>Understand the codebase. Improve how work gets done.</p>
             </div>
-            <div class="home-operations">
+            <div class="home-operations home-menu">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
                 <h2>Investigate</h2>
@@ -1811,6 +1787,38 @@
                 <p>Review yesterday’s closed issues, choose an earlier day, or see today’s closures so far.</p>
                 <div class="home-controls">
                   <a class="primary-button" href="/?projectTab=review">Daily closure review</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">▤</span>
+                <h2>Reports</h2>
+                <p>Read findings and recommendations from your investigations.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="reports" href="/?projectTab=reports">View reports</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">☑</span>
+                <h2>Tests</h2>
+                <p>Explore GitHub Actions results and local test failures.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="tests" href="/?projectTab=tests">Open Tests</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">✦</span>
+                <h2>Automate me</h2>
+                <p>Turn recurring tasks from your project conversations into a reusable skill.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="automate" href="/?projectTab=automate">Open Automate me</a>
+                </div>
+              </article>
+              <article class="home-operation">
+                <span class="home-operation-icon" aria-hidden="true">▥</span>
+                <h2>Metrics</h2>
+                <p>Track project activity and Factory performance.</p>
+                <div class="home-controls">
+                  <a class="primary-button" data-open-page="metrics" href="/?projectTab=metrics">Open Metrics</a>
                 </div>
               </article>
             </div>
@@ -1945,25 +1953,30 @@
             id="project-reports"
             class="project-reports"
             role="tabpanel"
-            aria-labelledby="project-tab-reports"
+            aria-label="Reports"
+            data-project-page="reports"
             hidden
           ></section>
           <section
             id="project-metrics"
             class="project-telemetry"
             role="tabpanel"
-            aria-labelledby="project-tab-metrics"
+            aria-label="Metrics"
+            data-project-page="metrics"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div class="telemetry-charts" data-view></div>
           </section>
           <section
             id="project-tests"
             class="project-telemetry"
             role="tabpanel"
-            aria-labelledby="project-tab-tests"
+            aria-label="Tests"
+            data-project-page="tests"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div data-view></div>
           </section>
           <section
@@ -2122,9 +2135,11 @@
             id="project-automate"
             class="project-home-content"
             role="tabpanel"
-            aria-labelledby="project-tab-automate"
+            aria-label="Automate me"
+            data-project-page="automate"
             hidden
           >
+            <button type="button" class="small-button" data-close-page>Close</button>
             <div class="home-operations">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">✦</span>
@@ -2363,6 +2378,7 @@
               <button class="small-button" type="submit">Save feedback</button>
             </form>
           </details>
+          <section id="issue-decisions" class="issue-decisions" aria-label="Flow decisions" hidden></section>
           <div id="issue-discuss" class="project-discuss"></div>
         </section>
         <section
@@ -2578,6 +2594,17 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal" id="restart-server-dialog" aria-labelledby="restart-server-title">
+      <div class="modal-heading"><h2 id="restart-server-title">Restart server</h2></div>
+      <p>Factory pauses new work and waits for active work to finish.</p>
+      <p>
+        <label><input type="checkbox" name="pull" checked /> Pull latest changes</label>
+      </p>
+      <form method="dialog" class="modal-footer">
+        <button type="button" data-restart-cancel>Cancel</button>
+        <button type="submit" class="primary">Restart</button>
+      </form>
+    </dialog>
     <dialog class="modal" id="developer-login" aria-labelledby="developer-login-title">
       <form method="dialog">
         <div class="modal-heading"><h2 id="developer-login-title">Factory developer login</h2></div>
@@ -3087,12 +3114,9 @@
       <div id="home-automate-recommendations" data-discuss-recommendations></div>
       <form id="home-automate-reply" hidden>
         <label
-          >Your reply<textarea
-            class="home-field-control"
-            id="home-automate-message"
-            rows="3"
-            required
-          ></textarea></label
+          >Your reply<span class="discuss-draft-wrap">
+            <textarea class="home-field-control" id="home-automate-message" rows="3"></textarea
+            ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
         ><button class="small-button" type="submit">Send reply</button>
       </form>
       <section id="home-automate-review" hidden>
@@ -3246,6 +3270,7 @@
     ></template>
     <template id="report-reader-template">
       <header class="report-toolbar">
+        <a class="small-button" href="/">Back to Home</a>
         <button type="button" class="small-button" data-report-all>All reports</button
         ><a class="small-button" href="{{investigationHref}}">Open investigation</a
         ><label
@@ -3407,6 +3432,7 @@
     </template>
     <template id="report-library-template"
       ><header class="reports-heading">
+        <a class="small-button" href="/">Back to Home</a>
         <h1>Reports</h1>
         <p>Retained findings and recommendations from your investigations.</p>
       </header>

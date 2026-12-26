@@ -8,7 +8,13 @@ import { bossRunQueue } from './boss-run-queue.mjs';
 import { killBossBatch } from './boss-batch-kill.mjs';
 import { changeBossBatchMembership } from './boss-batch-membership.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
-import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
+import {
+  reviewScreens,
+  closureReviewDays,
+  closureReviewEntry,
+  markClosureReviewed,
+  updateTutorial,
+} from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { createBossAutoRestart } from './boss-auto-restart.mjs';
@@ -603,7 +609,7 @@ const localActions = new Map([
   ],
   ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
-  ['/api/closure-review', ['review', 'reopen']],
+  ['/api/closure-review', ['review', 'reopen', 'tutorial']],
 ]);
 
 function activeFlowControl(service, path, value) {
@@ -814,10 +820,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
     '/api/server-play': () => service.serverControl.play(),
-    '/api/server-restart': () => service.serverControl.request(),
-    '/api/server-auto-restart-retry': () => {
+    '/api/server-restart': () => service.serverControl.request(value.pull),
+    '/api/server-auto-restart-retry': async () => {
       requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
-      service.autoRestart.retry();
+      await service.autoRestart.retry(value.approvedRevision);
       return service.serverControl.status();
     },
     '/api/server-cancel-restart': () => service.serverControl.cancel(),
@@ -906,7 +912,7 @@ export function createFactoryServer(service, options = {}) {
     } catch (error) {
       response.statusCode = 400;
       response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify({ error: error.message, groupingReset: error.groupingReset }));
+      response.end(JSON.stringify({ error: error.message }));
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
@@ -1079,7 +1085,11 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
       : session
   );
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
-  const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
+  const pages = {
+    '/decision-prototype': 'decision-prototype.html',
+    '/native-chat': 'native-chat.html',
+    '/project-issues': 'project-issues.html',
+  };
   const name = pages[url.pathname] ?? 'flow.html';
   if (name === 'flow.html') {
     const policy = response.getHeader('Content-Security-Policy');
@@ -1350,7 +1360,10 @@ async function read(service, request, response, owner) {
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
     '/api/issue': () => issueResponse(service, owner, issue(selectedIssue)),
-    '/api/closure-review': () => readClosureReview(service),
+    '/api/closure-review': () =>
+      url.searchParams.has('screens')
+        ? reviewScreens(service.root, url.searchParams.get('screens'))
+        : readClosureReview(service),
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
@@ -1454,8 +1467,9 @@ function readClosureReview(service) {
   );
 }
 
-async function closureReviewAction(service, { id, action, comment }) {
+async function closureReviewAction(service, { id, action, comment, tutorial }) {
   service.ownServer();
+  if (action === 'tutorial') return updateTutorial(service.root, id, tutorial);
   if (action === 'review') return markClosureReviewed(service.root, id);
   requireThat(action === 'reopen', 'Choose Mark reviewed or Reopen.');
   const { issueId } = closureReviewEntry(service.root, id);
@@ -1503,7 +1517,9 @@ function issueResponse(service, owner, id) {
 function isPage(request) {
   return (
     request.method === 'GET' &&
-    ['/', '/flow', '/native-chat', '/project-issues', '/factory/reports'].includes(request.url.split('?')[0])
+    ['/', '/flow', '/decision-prototype', '/native-chat', '/project-issues', '/factory/reports'].includes(
+      request.url.split('?')[0]
+    )
   );
 }
 
@@ -1629,6 +1645,7 @@ function readResource(service, request, response, owner) {
     '/skill-select.js': 'skill-select.js',
     '/project-discuss.css': 'project-discuss.css',
     '/chat-progress.css': 'chat-progress.css',
+    '/decision-ui.js': 'decision-ui.js',
     '/flow-ui.js': 'flow-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
     '/merge-repair-history-ui.mjs': 'merge-repair-history-ui.mjs',
@@ -1637,6 +1654,9 @@ function readResource(service, request, response, owner) {
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/app-chat-connection.js': 'app-chat-connection.js',
     '/project-home-ui.js': 'project-home-ui.js',
+    '/tutorial-guide.js': 'tutorial-guide.js',
+    '/review-guide.js': 'review-guide.js',
+    '/design-tutorial.js': 'design-tutorial.js',
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',

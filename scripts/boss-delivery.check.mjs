@@ -526,7 +526,7 @@ test('status requests persist an addressed message, mirror its response, and rep
   assert.deepEqual(await mirroredBossMessages(store, { ownership: { kind: 'night', runId: 'night-a' } }), transcript);
   assert.deepEqual(await mirroredBossMessages(store, { id: 'project-discussion' }), []);
   assert.equal(transcript[1].identity.name, 'The Boss');
-  assert.match(transcript[1].text, /operation=/);
+  assert.match(transcript[1].speakerHref, /operation=/);
   await answerBoss(
     store,
     { kind: 'project', conversation: 'project-discussion' },

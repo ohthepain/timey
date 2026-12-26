@@ -11,6 +11,7 @@ const configuration = [
   provider + 'requires_openai_auth=false',
   provider + 'supports_websockets=false',
   'shell_environment_policy.exclude=["ACCESS_TOKEN"]',
+  'agents.enabled=false',
   'features.apps=false',
   'features.image_generation=false',
   'features.computer_use=false',

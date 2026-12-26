@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Compare alternatives · Factory</title>
+    <link rel="stylesheet" href="/flow.css" />
+    <link rel="stylesheet" href="/project-discuss.css" />
+    <link rel="stylesheet" href="/project-home.css" />
+    <script src="/factory-theme.js"></script>
+    <script type="module">
+      import { openComparison } from './decision-ui.js';
+      openComparison().catch(() => {
+        document.querySelector('main').textContent =
+          'This comparison is unavailable. Open Prototype from the question in this browser.';
+      });
+    </script>
+  </head>
+  <body>
+    <main class="project-home">
+      <section class="decision-controls">
+        <span class="home-eyebrow">FACTORY · PROTOTYPE</span>
+        <h1></h1>
+        <nav class="project-actions-row" aria-label="Compare alternatives"></nav>
+        <div id="refinements" aria-live="polite"></div>
+        <form class="project-actions-row">
+          <input
+            required
+            aria-label="Refine this option"
+            placeholder="Try “Rename it to …”, “Make it compact” or “Move it below”"
+          />
+          <button class="small-button">Refine</button>
+          <button type="button" class="primary-button">Use this option</button>
+        </form>
+        <span role="status">Only Reply and continue in the issue chat confirms a decision.</span>
+      </section>
+      <section class="decision-layout" aria-label="Preview"></section>
+    </main>
+  </body>
+</html>

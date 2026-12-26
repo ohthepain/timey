@@ -212,11 +212,10 @@ function messageActionMarkup({ aiSource, user, copySource, actions }, escape) {
   return { heading, menu: messageMenu(aiSource, user, escape) };
 }
 
-function chatMessageHeading(heading, { compact, meta, actions, speakerHref }, time, escape) {
-  const senderClass = compact ? ' class="visually-hidden"' : '';
-  const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
+function chatMessageHeading(heading, { meta, actions, speakerHref }, time, escape) {
+  const metadata = meta ? `<span class="muted" title="${escape(meta)}">${escape(meta)}</span>` : '';
   const name = speakerHref ? `<a href="${escape(speakerHref)}">${escape(heading)}</a>` : escape(heading);
-  return `<div class="discuss-message-heading"><div data-chat-sender><strong${senderClass}>${name}</strong>${metadata}${actions}</div>${time}</div>`;
+  return `<div class="discuss-message-heading"><div data-chat-sender><strong>${name}</strong>${metadata}${actions}</div>${time}</div>`;
 }
 
 function chatMessageMarkup(
@@ -226,7 +225,6 @@ function chatMessageMarkup(
     user,
     label,
     name,
-    compact,
     icon,
     speakerHref,
     meta = '',
@@ -243,15 +241,14 @@ function chatMessageMarkup(
   const attributes = chatAiAttributes(user, aiSource, aiKey, id);
   const role = user ? 'user' : 'assistant';
   const avatar = chatSpeaker(icon || chatAvatars[role], escape);
-  const layout = compact ? ' data-compact-chat' : '';
   const actionMarkup = messageActionMarkup({ aiSource, user, copySource, actions }, escape);
   const heading = chatMessageHeading(
     chatSpeakerName(name, label, user),
-    { compact, meta, actions: actionMarkup.heading, speakerHref },
+    { meta, actions: actionMarkup.heading, speakerHref },
     time,
     escape
   );
-  return `<article class="discuss-message ${role}"${layout} data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, actionMarkup.menu, escape)}>${avatar}${heading}<div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}${actionMarkup.menu}</article>`;
+  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, actionMarkup.menu, escape)}>${avatar}${heading}<div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}${actionMarkup.menu}</article>`;
 }
 
 async function copyChatMessage(button, text) {

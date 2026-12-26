@@ -44,6 +44,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { designTutorialChecks } from './flow-browser-design-tutorial.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
@@ -251,6 +252,9 @@ const assets = [
   'app-chat-connection.js',
   'chat-bridge-ui.js',
   'project-home-ui.js',
+  'tutorial-guide.js',
+  'review-guide.js',
+  'design-tutorial.js',
   'closure-review-ui.js',
   'closure-review.css',
   'project-night-ui.js',
@@ -408,7 +412,7 @@ let firstWorkProgress;
 const service = new FactoryUI(project);
 service.projectDiscussOptions = { skills: async () => [] };
 const deliveryConfig = { provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' };
-writeFileSync(join(project, '.issues/issue-delivery-config.json'), JSON.stringify(deliveryConfig));
+writeFileSync(join(project, '.issues/git-settings.json'), JSON.stringify(deliveryConfig));
 service.codex.ready = async () => {
   logs.modelCalls.push('ready');
   throw Error('This browser fixture must never start a model.');
@@ -936,6 +940,95 @@ function assertGraphBounds(bounds) {
   );
 }
 
+async function addSidebarLabel(issueId, label) {
+  const response = await page.request.post('/api/issue-annotation', {
+    headers: { origin: new URL(page.url()).origin, 'x-factory-action': 'manual' },
+    data: { action: 'add', type: 'label', issueId, label },
+  });
+  assert.ok(response.ok(), await response.text());
+}
+
+function observeSidebar(list) {
+  const column = list.closest('.sidebar-content');
+  const rows = [...list.querySelectorAll('a[data-issue]')];
+  const bottom = rows[9].getBoundingClientRect().bottom;
+  column.scrollTop += bottom - column.getBoundingClientRect().bottom + 6;
+  const snapshot = () => ({
+    top: column.scrollTop,
+    listTop: list.scrollTop,
+    search: document.querySelector('#issue-search').value,
+    badge: column.querySelector('[data-issue-badge-filter]').value,
+    attention: column.querySelector('[data-issue-attention-first]').checked,
+    open: [...column.querySelectorAll('details[open], [aria-expanded=true]')].map((node) => node.id || node.ariaLabel),
+    positions: rows.map((row) => row.getBoundingClientRect().top),
+    text: column.querySelector('#issue-list').innerText,
+  });
+  const initial = snapshot();
+  let frames = 0;
+  let changed;
+  function sample() {
+    frames++;
+    const current = snapshot();
+    if (JSON.stringify(current) !== JSON.stringify(initial)) changed ??= current;
+    requestAnimationFrame(sample);
+  }
+  sample();
+  window.sidebarEvidence = () => ({ frames, changed, current: snapshot() });
+  return { initial, gap: column.getBoundingClientRect().bottom - rows[9].getBoundingClientRect().bottom };
+}
+
+async function configureSidebarSelection(ids) {
+  await page.setViewportSize({ width: 1440, height: 600 });
+  for (const id of ids.slice(0, 13)) await addSidebarLabel(id, 'not-ready');
+  await page.reload();
+  const { list, toggle } = await sidebarListControls(page, 'Overflow A');
+  await toggle.click();
+  await page.locator('#inbox-filter-toggle').click();
+  const filter = page.locator('#issue-badge-controls [data-issue-badge-filter]');
+  const order = page.locator('#issue-badge-controls [data-issue-attention-first]');
+  await filter.selectOption('not-ready');
+  await order.check();
+  await page.locator('#issue-search').fill('Overflowing issue');
+  await page.locator('#blocked-status-issues summary').click();
+  const more = list.locator('..').locator('[data-sidebar-list-more]');
+  while (await more.isVisible()) await more.click();
+  const rows = list.locator('a[data-issue]');
+  assert.equal(await rows.count(), 13);
+  return { list, toggle, order, filter, rows };
+}
+
+async function checkSidebarSelection(ids) {
+  const { list, toggle, order, filter, rows } = await configureSidebarSelection(ids);
+  const { initial, gap } = await list.evaluate(observeSidebar);
+  assert.ok(initial.top > 0 && Math.abs(gap - 6) <= 1, JSON.stringify({ initial, gap }));
+  const selections = [];
+  for (const index of [8, 9]) {
+    const row = rows.nth(index);
+    const id = await row.getAttribute('data-issue');
+    const title = 'Overflowing issue ' + ids.indexOf(id);
+    await row.click();
+    await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    await list.locator('a.selected[aria-current=page][data-issue="' + id + '"]').waitFor();
+    await screenshot('sidebar-selection-' + index);
+    const observation = await page.evaluate(() => window.sidebarEvidence());
+    assert.deepEqual(observation.current, initial);
+    assert.equal(observation.changed, undefined);
+    selections.push({ id, title, frames: observation.frames });
+  }
+  await addSidebarLabel(selections[1].id, 'investigate');
+  await list.locator('a.selected [data-issue-badge="investigate"]').waitFor({ state: 'attached' });
+  const live = await page.evaluate(() => window.sidebarEvidence().current);
+  assert.equal(live.top, initial.top);
+  assert.equal(live.listTop, initial.listTop);
+  assert.deepEqual(live.open, initial.open);
+  await screenshot('sidebar-selection-live');
+  await order.uncheck();
+  await filter.selectOption('');
+  await page.locator('#inbox-filter-toggle').click();
+  await toggle.click();
+  return { initial, gap, selections, live };
+}
+
 async function seedSidebarOverflow() {
   const ids = Array.from({ length: 26 }, (_, index) => '20261120-sidebar-overflow-' + index);
   await importBrowserIssues(
@@ -1171,7 +1264,8 @@ try {
         await screenshot('sidebar-scroll-' + viewport.width);
       }
       await notes.toggle.click();
-      writeFileSync(join(output, 'sidebar-scroll.json'), JSON.stringify({ candidate, sizes }, null, 2));
+      const selection = await checkSidebarSelection(fixture.ids);
+      writeFileSync(join(output, 'sidebar-scroll.json'), JSON.stringify({ candidate, sizes, selection }, null, 2));
     } finally {
       await removeSidebarOverflow(fixture);
     }
@@ -3719,7 +3813,7 @@ try {
       await dialog.locator('#confirm-issue-closure').click();
       await entered.promise;
       await dialog.waitFor({ state: 'hidden', timeout: 2500 });
-      await page.locator('#project-tab-reports').click({ trial: true, timeout: 2500 });
+      await page.locator('#project-tab-review').click({ trial: true, timeout: 2500 });
       assert.equal(service.flows.selected(closureIssueId).location, 'open');
     } finally {
       release.resolve();
@@ -4299,6 +4393,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--retro-report'], () =>
     retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner })
+  );
+  await check(flowBrowserScenarioNames['--design-tutorial'], () =>
+    designTutorialChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })

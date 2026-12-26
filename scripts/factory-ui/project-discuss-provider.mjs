@@ -14,7 +14,12 @@ import { NativeAgentConnection } from './native-agent.mjs';
 import { agentRecovery } from './agent-recovery.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { desktopThreadWriter, isCodexWriterConflict, threadLockedMessage } from './codex-thread-writer.mjs';
-import { nextPromptInstructions, normalizeChatRecommendations } from './chat-recommendations.mjs';
+import {
+  extractInlinePrompt,
+  inlinePromptInstructions,
+  nextPromptInstructions,
+  normalizeChatRecommendations,
+} from './chat-recommendations.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
 import { extractMarkdownEdit, markdownInstructions } from './markdown-discuss.mjs';
 import { projectDiscussionSuggestions, projectSuggestionInstructions } from './discuss-recommendations.mjs';
@@ -45,7 +50,12 @@ function offersProjectSuggestions(session, message) {
 
 function recommendationInstructions(session, message) {
   const instructions =
-    'Append a fenced timey-recommendations JSON object with a recommendations array. For note discussion include grillingComplete: true once the selected grilling work is finished.';
+    'Append a fenced timey-recommendations JSON object with a recommendations array. Include needsInput as a boolean. Set it true only when waiting for the user to answer a question, grant approval or make a decision. For note discussion include grillingComplete: true once the selected grilling work is finished.';
+  if (session.ownership?.kind === 'issue')
+    return (
+      instructions +
+      ' If waiting on a specific workflow step, include inputBlock with the exact block ID or kind, or "issue-approval" for approval of the issue itself. Omit inputBlock for independent questions.'
+    );
   return offersProjectSuggestions(session, message) ? instructions + ' ' + projectSuggestionInstructions : instructions;
 }
 
@@ -86,6 +96,8 @@ function discussionPrompt(session, message, context, tools, skills) {
   if (message.reportContext) parts.push(...reportPrompt(session, message));
   parts.push(modePrompt(session, message), editorInstructions(message), 'Current request:\n' + message.text);
   parts.push(
+    inlinePromptInstructions,
+    'If worthwhile, put only this prompt on one line in a fenced timey-suggestion block after the reply and any edit block, before timey-recommendations. Otherwise omit timey-suggestion. Generate it in this turn, independently of the following button options.',
     nextPromptInstructions,
     'Available tools: ' + JSON.stringify(tools) + '. Available skills: ' + JSON.stringify(skills) + '.',
     folderRemovalInstructions(tools),
@@ -822,6 +834,8 @@ function parseRecommendations(body, capabilities) {
       recommendations: capabilities.projectSuggestions
         ? projectDiscussionSuggestions(value, recommendations)
         : recommendations,
+      needsInput: value.needsInput,
+      inputBlock: value.inputBlock,
       grillingComplete: value.grillingComplete === true,
       ...connectedDesignResult(capabilities, value),
     };
@@ -832,12 +846,7 @@ function parseRecommendations(body, capabilities) {
 
 function parseResponse(output, capabilities) {
   const { body, ...context } = parseRecommendations(String(output), capabilities);
-  const match = body.match(/\n?```timey-suggestion\s*\n([\s\S]*?)\n```\s*$/);
-  return {
-    ...context,
-    text: match ? body.slice(0, match.index).trimEnd() : body,
-    suggestion: match ? match[1].trim().slice(0, 1000) : '',
-  };
+  return { ...context, ...extractInlinePrompt(body) };
 }
 
 function deviceSkills(session, message) {

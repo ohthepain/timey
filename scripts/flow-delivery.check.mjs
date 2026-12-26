@@ -1,3 +1,6 @@
+import { runRetro } from './factory-ui/flow-retro.mjs';
+import { designBehavior } from './factory-ui/tutorials.mjs';
+import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { test } from 'node:test';
@@ -36,7 +39,7 @@ function fixture(t, { sourceChange = true } = {}) {
     remote: 'origin',
     target: 'dev',
   };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const workspace = {
     checkout: f.source.root,
     base: f.input.base,
@@ -639,6 +642,103 @@ test('Close keeps earlier Folder Chat replays outstanding until the delivered tr
   );
 });
 
+function focusedRepairFixture(t) {
+  const f = fixture(t);
+  const { flow } = f.ctx;
+  const command = ['node', '--test', 'scripts/flow-delivery.check.mjs'];
+  const browser = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  const children = ['First', 'Second', 'Third', 'Bound', 'Live', 'Verify the browser after merge.'].map(
+    (title, index) => ({ id: 'child-' + index, title, requestedProof: title })
+  );
+  const verdicts = children.map(({ id }, index) => ({
+    id,
+    status: 'passed',
+    observation: 'Work ' + id,
+    focusedTests: index === 3 ? [command, browser] : [command],
+  }));
+  const merged = closureReplayFixture(f, children, verdicts, browser);
+  const { retain, work, issue } = merged;
+  flow.workspace = f.workspace;
+  const attempt = flow.blocks.at(-1).attempts[0];
+  attempt.id = 'merge-focused';
+  work.result.liveProofRequirements = reportedLiveProofRequirements(
+    { issue, attempt: work },
+    { liveProofRequirements: [{ id: children[4].id, check: 'Observe a live transition.' }] }
+  );
+  const { head, tree } = merged.browser.candidate;
+  const revision = { commit: head, tree };
+  const rows = children.map(({ id }) => ({ id, status: 'passed', observation: 'Repair ' + id }));
+  function close({ observations = rows, candidate = revision, alter } = {}) {
+    const file = { ...retain('artifact-subIssueProof-repair.json', observations), label: 'Stacked sub-issue proof' };
+    const log = { ...retain('command.log', command.join(' ') + ' passed'), label: 'Repair command log' };
+    const result = retain('result.json', {
+      status: 'committed',
+      candidate: head,
+      repairedRevision: revision,
+      evidence: [file, log],
+    });
+    const round = {
+      round: 1,
+      failure: { revision: { commit: work.result.head, tree: work.result.tree } },
+      repairedRevision: candidate,
+      result,
+    };
+    const index = retain('repair-index.json', { attemptId: attempt.id, attempts: [round] });
+    attempt.evidence = [{ ...index, label: 'Merge repair index' }];
+    if (alter) writeFileSync({ file, log, result, index }[alter].path, '{}');
+    return merged.snapshot({}).children;
+  }
+  return { f, issue, close, rows, revision };
+}
+
+test('focused Merge repair reaches Close and Retro while browser and live checks stay open', async (t) => {
+  const { f, issue, close } = focusedRepairFixture(t);
+  const children = close();
+  assert.deepEqual(
+    children.map((row) => Boolean(row.outstandingProof)),
+    [false, false, false, true, true, true]
+  );
+  await runRetro(f.service, { ...f.ctx, issue, definition: { prompt: 'Review the repair.' } }, () => ({
+    async begin() {},
+    async ask(input) {
+      const group = JSON.parse(readFileSync(JSON.parse(input).sections.groupClosure.path));
+      assert.deepEqual(group.children, JSON.parse(JSON.stringify(children)));
+      for (const row of group.children.slice(0, 3)) {
+        assert.equal(row.verdict.tree, 'earlier-tree');
+        assert.equal(row.verdict.observation, 'Work ' + row.id);
+        assert.equal(row.repairObservation.observation, 'Repair ' + row.id);
+      }
+      return JSON.stringify({ summary: 'Reviewed.', recommendations: [] });
+    },
+    close() {},
+  }));
+});
+
+test('focused Merge repair rejects stale or altered evidence and isolates incomplete children', (t) => {
+  const { close, rows, revision } = focusedRepairFixture(t);
+  for (const options of [
+    { candidate: { ...revision, commit: 'wrong' } },
+    { candidate: { ...revision, tree: 'wrong' } },
+    ...['file', 'log', 'result', 'index'].map((alter) => ({ alter })),
+  ]) {
+    assert.ok(
+      close(options).every((row) => row.outstandingProof),
+      JSON.stringify(options)
+    );
+  }
+  const [first, ...rest] = rows;
+  for (const observations of [
+    rest,
+    [{ ...first, id: 'unknown' }, ...rest],
+    [{ ...first, status: 'failed' }, ...rest],
+    [{ ...first, nextAction: 'Repeat.' }, ...rest],
+  ]) {
+    const children = close({ observations });
+    assert.ok(children[0].outstandingProof);
+    assert.equal(children[1].outstandingProof, null);
+  }
+});
+
 test('Inbox Close applies matching repair observations and keeps the narrow Action list replay visible', (t) => {
   const f = fixture(t);
   const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
@@ -795,6 +895,41 @@ function closureReplayFixture(f, children, verdicts, command) {
     },
   };
 }
+
+test('Close generates the design tutorial from the delivered browser result', async (t) => {
+  const f = fixture(t);
+  const command = ['node', 'scripts/flow-browser.mjs', '--design-tutorial'];
+  const { browser, retain } = closureReplayFixture(f, [], [], command);
+  const { head: commit, tree } = browser.candidate;
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({ ...(await inspect(number)), mergeCommit: commit });
+  browser.results = retain('design-result.json', {
+    passed: true,
+    candidate: { revision: commit, tree, clean: true },
+    results: [{ name: designBehavior.name, passed: true }],
+  });
+  const merge = f.ctx.flow.blocks.at(-1).attempts[0].result;
+  merge.deliveryReceipt = retain('design-receipt.json', {
+    candidate: { commit, tree },
+    delivered: { commit, tree },
+    browser,
+  });
+  await f.close();
+  const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const id = issue.closure.review_id;
+  const entry = closureReviewEntry(f.root, id);
+  assert.deepEqual(entry.tutorials, [designBehavior]);
+  assert.throws(
+    () => updateTutorial(f.root, id, { behavior: designBehavior.id, target: 'another', text: 'Wrong block' }),
+    /title/
+  );
+  assert.throws(() => updateTutorial(f.root, id, { behavior: designBehavior.id, target: id, text: '  ' }), /comment/);
+  assert.deepEqual(closureReviewEntry(f.root, id), entry);
+  updateTutorial(f.root, id, { behavior: designBehavior.id, verdict: 'Unclear' });
+  assert.deepEqual(childTutorials(f.root, id, [command]), [designBehavior]);
+  assert.deepEqual(childTutorials(f.root, id, [['node', 'scripts/flow-browser.mjs', '--sidebar-scroll']]), []);
+  t.diagnostic(JSON.stringify(entry));
+});
 
 test('Close retains exact delivery evidence when the local target checkout lags', async (t) => {
   const f = fixture(t);
@@ -1278,8 +1413,8 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   const { tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const observed = f.queue.git('rev-parse', 'HEAD');
   f.source.git('fetch', f.root, observed);
-  const head = f.source.git('commit-tree', tree, '-p', observed, '-m', 'Tested issue candidate');
   const workCommit = f.workspace.base;
+  const head = f.source.git('commit-tree', tree, '-p', workCommit, '-m', 'Tested issue candidate');
   const workTree = f.source.git('rev-parse', workCommit + '^{tree}');
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   const batchHead = f.source.git('commit-tree', tree, '-p', contribution, '-m', 'Verified batch candidate');
@@ -2486,7 +2621,7 @@ test('Publish still requires a committed checkout', async (t) => {
 
 function investigationFixture(t, kind = 'understand') {
   const f = fixture(t, { sourceChange: false });
-  unlinkSync(join(f.root, '.issues/issue-delivery-config.json'));
+  unlinkSync(join(f.root, '.issues/git-settings.json'));
   const output = 'The subsystem reads saved blocks and starts only the requested block.\n';
   const path = join(f.folder, 'output.txt');
   writeFileSync(path, output);
@@ -2632,17 +2767,37 @@ for (const requested of [
   });
 }
 
-test('browser evidence reporting keeps a direct rerun alongside a classifier assertion', (t) => {
-  const { root } = gitFixture(t, 'mixed-proof-');
-  const candidate = { commit: 'mixed', tree: 'proof' };
-  const requested = 'Verify historical replay requirements remain enforced and rerun the browser check after merge.';
-  const workProof = { requested, attempts: [] };
-  const proof = deliveryFeatureProof(root, { candidate, workProof });
-  assert.deepEqual(
-    proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
-    [{ check: 'rerun the browser check after merge.', source: 'requested-browser' }]
-  );
-});
+const replayAssertion = 'Verify historical replay requirements remain enforced';
+const beforeReplay = 'Verify the browser after merge';
+const afterReplay = 'rerun the browser check after merge.';
+const mixedReplay = 'Verify the browser after merge and confirm historical replay requirements remain enforced';
+
+for (const [requested, actions] of [
+  [replayAssertion, []],
+  [mixedReplay, [beforeReplay]],
+  [beforeReplay + ' and that historical replay requirements remain enforced', [beforeReplay]],
+  [mixedReplay + ' and ' + afterReplay, [beforeReplay, afterReplay]],
+  [replayAssertion + ' and ' + afterReplay, [afterReplay]],
+  [replayAssertion + ' and open the browser after merge.', ['open the browser after merge.']],
+  [replayAssertion + ' and after merge rerun the browser check.', ['after merge rerun the browser check.']],
+  [replayAssertion + ' — inspect the browser after merge.', ['inspect the browser after merge.']],
+]) {
+  test('browser evidence reporting keeps execution instructions around a classifier assertion: ' + requested, (t) => {
+    const { root } = gitFixture(t, 'mixed-proof-');
+    const candidate = { commit: 'mixed', tree: 'proof' };
+    const focusedTests = [['node', 'scripts/flow-browser.mjs', '--folder-chat']];
+    for (const attempts of [[], [{ focusedTests }]]) {
+      const proof = deliveryFeatureProof(root, {
+        candidate,
+        workProof: { requested, attempts, hostedProof: [{ check: 'Hosted capture' }] },
+      });
+      assert.deepEqual(
+        proof.outstandingBrowser.map(({ check, source }) => ({ check, source })),
+        actions.map((check) => ({ check, source: 'requested-browser' }))
+      );
+    }
+  });
+}
 
 test('browser evidence reporting preserves hosted gaps and missing Work documentation', (t) => {
   const { root } = gitFixture(t, 'screen-proof-');

@@ -1,3 +1,4 @@
+import { verifySuggestedReply } from './chat-recommendations.mjs';
 import { inheritedIssueCaptureProfile } from './stores/settings.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -260,6 +261,7 @@ export class ProjectInvestigations {
     if (!input.issueId) return input;
     const view = this.issueView(input.issueId);
     requireThat(!view.archived && !view.needsApproval, 'Restore or approve this investigation before running it.');
+    verifySuggestedReply(input, view.suggestionId, view.suggestion);
     requireThat(!this.busyIssue(input.issueId), 'This investigation is already running.');
     requireThat(
       input.action === 'investigation-discuss' || view.reusable || !view.runs.some((run) => run.status === 'completed'),

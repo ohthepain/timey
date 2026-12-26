@@ -1,9 +1,11 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { redactValue } from './activity.mjs';
 import { digest, requireThat } from './common.mjs';
 import { readProjectS3Activity } from './diagnostic-activity.mjs';
+import { fallowInput, replayFallow } from './investigation-fallow.mjs';
+import { authRuntimeEvidence } from './investigation-runtime.mjs';
 import { investigationText } from './flow-investigation-evidence.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { linkedReportIds } from './report-discussion.mjs';
@@ -87,8 +89,8 @@ function reportBytes(root, id, { path, sha256 } = {}) {
   return verifiedReportBytes(file, sha256);
 }
 
-function verifiedReportBytes(file, sha256) {
-  const bytes = fileBytes(file, reportLimit);
+function verifiedReportBytes(file, sha256, limit = reportLimit) {
+  const bytes = fileBytes(file, limit);
   if (bytes && digest(bytes) === sha256) return { sha256, content: bytes.toString('utf8') };
 }
 
@@ -128,10 +130,20 @@ function reportExcerpt({ content, ...source }, offset) {
   };
 }
 
+function sourceReport({ issue, sourceIssueEvidence }) {
+  if (!sourceIssueEvidence) return '';
+  const { path, sha256, size } = sourceIssueEvidence;
+  const verified = verifiedReportBytes(path, sha256, size);
+  if (!verified) return '';
+  const source = z.object({ issueId: z.literal(issue.source_issue), report: z.string() });
+  return source.safeParse(JSON.parse(verified.content)).data?.report;
+}
+
 export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS3Activity } = {}) {
   const root = realpathSync(service.root);
   const ids = linkedReportIds(investigationText(ctx));
   const reads = new Map();
+  let runtime;
   const registry = {
     factory_investigation_report: tool(
       'Read an integrity-checked investigation report explicitly linked from this issue. A retained-output result is the verified original report from Generate report. Use nextOffset to read subsequent pages.',
@@ -144,6 +156,25 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       () => readS3(readStoreConfig(root).projectId)
     ),
   };
+  if (ctx.snapshot) {
+    registry.factory_fallow_runtime = tool(
+      'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
+      fallowInput,
+      (input) => {
+        const evidence = input.reportId
+          ? readLinkedReport(root, input.reportId, ids).content
+          : [investigationText(ctx), sourceReport(ctx)].join('\n');
+        return replayFallow(ctx, input, evidence ?? '');
+      }
+    );
+  }
+  if (ctx.snapshot && existsSync(join(ctx.snapshot.checkout, 'scripts/auth-fixture.py'))) {
+    registry.factory_auth_runtime = tool(
+      'Run the frozen auth fixture, Chrome browser checks, simulated Google linking and session probes on this inspected commit. Request this automatically for auth runtime evidence. Continue with prior findings and these sanitized results. Identify unverified claims and distinguish simulated responses from live Google.',
+      z.object({}).strict(),
+      () => (runtime ??= authRuntimeEvidence(ctx))
+    );
+  }
   return {
     definitions: Object.entries(registry).map(([name, { description, schema }]) => ({
       type: 'function',
@@ -158,6 +189,10 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       const result = redactValue(await run(schema.parse(input)));
       ctx.signal.throwIfAborted();
       reads.set(digest(JSON.stringify([name, result])), { name, result });
+      if (name === 'factory_fallow_runtime') {
+        const { baseline, comparison, config, baseConfig, ...summary } = result;
+        return summary;
+      }
       return result;
     },
     retain(folder) {

@@ -6,6 +6,7 @@ import { digest, git } from './factory-ui/common.mjs';
 import { bossClosureProof, bossContributionProof } from './factory-ui/boss-batch-proof.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { exportRetroThread } from './factory-ui/flow-retro-thread.mjs';
 import { gitFixture } from './git-fixture.mjs';
@@ -264,7 +265,7 @@ async function deliveryRetro(t, blocks, setup = () => ({})) {
     codex: { async ready() {}, async call() {} },
   };
   const flow = { blocks };
-  Object.assign(service, setup({ root, service, flow, id }));
+  Object.assign(service, await setup({ root, service, flow, id }));
   const result = await runRetro(
     service,
     {
@@ -479,7 +480,7 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
     };
     flow.target = { branch: 'dev' };
     flow.bossBatch = 'batch';
-    retroFile(join(root, '.issues/issue-delivery-config.json'), { provider: 'github', repository: 'owner/repo' });
+    retroFile(join(root, '.issues/git-settings.json'), { provider: 'github', repository: 'owner/repo' });
     return {
       projectStores: {
         coordination: {
@@ -655,6 +656,109 @@ test('Retro exports each Boss batch repair turn once with its issue links and ev
     JSON.stringify({ repairs, issueLinks: histories.map(({ issueId, batch }) => [issueId, batch.issueId]) })
   );
 });
+
+function retainedDelivery(root, number, head, passed) {
+  const directory = join(root, '.issues/factory-ui/flow-evidence', String(number));
+  const candidate = { commit: head, tree: head + '-tree' };
+  const delivered = { commit: 'merge-' + number, tree: candidate.tree };
+  const results = retroFile(join(directory, 'results.json'), {
+    passed,
+    candidate: { revision: head, tree: candidate.tree, clean: true },
+    results: [{ name: 'Delivery', passed }],
+  });
+  const log = retroFile(join(directory, 'browser.log'), String(passed));
+  const browser = { candidate: { head, tree: candidate.tree }, exit: passed ? 0 : 1, log, results };
+  const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
+    candidate,
+    delivered,
+    browser,
+    browserReplays: [browser],
+    jobs: [{ conclusion: passed ? 'SUCCESS' : 'FAILURE' }],
+  });
+  const source = join(directory, 'merged-delivery.json');
+  return {
+    source,
+    ...retroFile(source, {
+      number,
+      head,
+      candidateTree: candidate.tree,
+      mergeCommit: delivered.commit,
+      deliveredMergeRevision: delivered.commit,
+      delivered,
+      browser,
+      deliveryReceipt,
+    }),
+  };
+}
+
+async function saveDeliveryClose({ root, service, flow, id }, order) {
+  const source = retainedDelivery(root, 461, 'source', false);
+  const current = retainedDelivery(root, 464, 'current', true);
+  const evidence = order === 'source first' ? [source, current] : [current, source];
+  if (order === 'missing') evidence.shift();
+  if (order === 'wrong PR') evidence.splice(0, 1, retainedDelivery(root, 462, 'current', false));
+  const accepted_result = { revision: order === 'wrong revision' ? 'other' : 'current', evidence };
+  const path = join(root, '.issues', id + '.md');
+  writeFileSync(
+    path,
+    readFileSync(path, 'utf8').replace(
+      'state: backlog',
+      'state: backlog\naccepted_result: ' + JSON.stringify(accepted_result)
+    )
+  );
+  flow.merged = { pr: 464, head: 'current', revision: 'merge-464' };
+  flow.closing = { id: 'closing' };
+  const flows = createIssueFlows(service);
+  flows.selected = () => ({ id, closed: true, accepted_result });
+  flows.read = () => flow;
+  flows.githubClaims.acquire = async () => {};
+  flows.finishClosureGroup = async () => {};
+  flows.store.save = async () => {
+    flow.closing.complete = true;
+  };
+  await flows.advanceClosure(id);
+  assert.ok(evidence.includes(source));
+  assert.equal(JSON.parse(readFileSync(source.path)).browser.exit, 1);
+}
+
+for (const order of ['source first', 'current first', 'missing', 'wrong PR', 'wrong revision']) {
+  test('Close and Retro select the accepted delivery with ' + order, async (t) => {
+    const close = { kind: 'close', attempts: [] };
+    const sections = await deliveryRetro(t, [close], (context) => saveDeliveryClose(context, order));
+    const result = sections('closeDelivery');
+    const [attempt] = close.attempts;
+    t.diagnostic(
+      JSON.stringify({
+        close: attempt.summary,
+        source: attempt.evidence[0]?.source,
+        ci: result.issueCI?.jobs,
+        pr: result.issueCI?.pr,
+        head: result.testedIssueCandidate,
+        merge: result.deliveredMergeRevision,
+        browser: result.browser?.exit,
+        unavailable: result.unavailable,
+      })
+    );
+    if (order !== 'source first' && order !== 'current first') {
+      assert.deepEqual(attempt.evidence, []);
+      assert.match(attempt.summary, /no matching/i);
+      assert.ok(result.unavailable);
+      return;
+    }
+    const saved = JSON.parse(readFileSync(attempt.evidence[0].path));
+    assert.equal(saved.number, 464);
+    assert.equal(saved.head, 'current');
+    assert.equal(saved.deliveredMergeRevision, 'merge-464');
+    assert.equal(saved.browser.exit, 0);
+    assert.equal(JSON.parse(readFileSync(saved.deliveryReceipt.path)).jobs[0].conclusion, 'SUCCESS');
+    assert.deepEqual(JSON.parse(readFileSync(result.manifest.path)), saved);
+    assert.equal(result.issueCI.pr, 464);
+    assert.equal(result.issueCI.jobs[0].conclusion, 'SUCCESS');
+    assert.equal(result.testedIssueCandidate.commit, 'current');
+    assert.equal(result.deliveredMergeRevision, 'merge-464');
+    assert.equal(result.browser.exit, 0);
+  });
+}
 
 test('Retro shows the tested issue, delivered batch and observed checkout from legacy Close evidence', async (t) => {
   const close = { id: 'close-attempt', evidence: [] };

@@ -37,7 +37,7 @@ function fixture(t, behavior = {}) {
     JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'issue-queue', sharedIssueQueueDirect: true })
   );
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', remote: 'origin', target: 'dev', repository: 'example/timey' })
   );
   writeFileSync(join(root, '.gitignore'), '/.issues/**\n');

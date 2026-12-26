@@ -47,7 +47,7 @@ test('folder settings migration preserves explicit project defaults and issue ov
   );
   const local = { defaults: { model: 'gpt-6-astra', effort: 'high' }, issues: { special: { model: 'gpt-6.1-terra' } } };
   writeFileSync(join(root, '.issues/model-settings.json'), JSON.stringify(local));
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify({ target: 'release' }));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify({ target: 'release' }));
   const initialized = initializeFolderSettings(root);
   assert.equal(initialized.kind, 'project');
   assert.equal(initialized.settings.branch.value, 'release');
@@ -80,7 +80,7 @@ test('folder settings resolve each field through filesystem parents and project 
   assert.equal(resolved.values.branch, 'next-release');
   assert.notEqual(resolved.basis, before);
   save(root, root, { branch: 'default' });
-  assert.equal(resolveFolderSettings(root, null).values.branch, 'dev');
+  assert.equal(resolveFolderSettings(root, null).values.branch, '');
   assert.equal(resolveFolderSettings(root, null).sources.branch, 'Factory built-in');
 });
 

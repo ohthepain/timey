@@ -26,7 +26,9 @@ function createAuth() {
     baseURL: url.origin,
     trustedOrigins: [url.origin],
     database: drizzleAdapter(drizzle({ client: pool }), { provider: 'pg', schema }),
-    ...(google ? { socialProviders: { google }, account: { accountLinking: googleAccountLinking } } : {}),
+    ...(google
+      ? { socialProviders: { google }, account: { accountLinking: googleAccountLinking, encryptOAuthTokens: true } }
+      : {}),
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,

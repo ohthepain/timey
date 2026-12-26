@@ -11,7 +11,8 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
-import { closureBrowserBehaviors } from './closure-review.mjs';
+import { requireReviewTutorial, verifiedChecks, verifiedWalkthroughs } from './review-walkthrough.mjs';
+import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { bossBatchTarget, contributionOrigin, directMaster } from './boss-batches.mjs';
@@ -28,9 +29,9 @@ import {
   startingPoint,
   upstreamBlocks,
 } from './flow-block-data.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
@@ -207,6 +208,7 @@ export function publicationCommitAvailable(workspace, revision) {
 }
 
 async function publicationTargetBlocker(workspace, target, revision, repository, connection) {
+  if (!revision) return 'The destination commit is unavailable. Refresh Destination and retry Publish.';
   if (publicationCommitAvailable(workspace, revision)) return null;
   assertFlowRemote(workspace, target.remote, repository, 'fetch');
   try {
@@ -344,7 +346,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     status: pr && !changes.push && !changes.rename ? 'current' : 'confirm',
     token: digest(JSON.stringify(changes)),
   };
-  return { preview, candidate, provider, pr, remote, identity, connection };
+  return { preview, candidate, provider, pr, remote, identity, connection, destinationRevision: branches.get(target) };
 }
 
 async function preparePublicationAttempt(service, ctx, workspace, options) {
@@ -417,6 +419,18 @@ function publishedPR(prepared, published) {
   };
 }
 
+// Only replace the original dev-only hook. Leave custom hooks and repository settings intact.
+function publicationEnvironment(checkout, revision) {
+  const environment = { TIMEY_FACTORY_DESTINATION: revision ?? '' };
+  const hook = resolve(checkout, git(checkout, 'rev-parse', '--git-path', 'hooks/pre-push'));
+  if (hook !== resolve(checkout, '.githooks/pre-push') || !existsSync(hook)) return environment;
+  if (digest(readFileSync(hook)) !== 'edc6281d0d5b6858f9fc33a449adde6bc4dec4c242b1aa324fbbb59bd42ce9a3')
+    return environment;
+  const hooks = resolve(import.meta.dirname, '../../.githooks');
+  accessSync(join(hooks, 'pre-push'), constants.X_OK);
+  return { ...environment, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
+}
+
 async function pushPublication(ctx, workspace, options, prepared, log) {
   const { preview, candidate, provider, remote, connection } = prepared;
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
@@ -430,6 +444,8 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
         command,
         args,
         cwd: workspace.checkout,
+        environment:
+          args[0] === 'push' ? publicationEnvironment(workspace.checkout, prepared.destinationRevision) : undefined,
         log,
         signal: ctx.signal,
         onProgress: ctx.onProgress,
@@ -945,6 +961,17 @@ function closureDeliveryReceipt(ctx, candidate, delivered, boss) {
   });
 }
 
+function closureWalkthroughs(ctx, workspace, candidate, record, read) {
+  const recordings = verifiedWalkthroughs(read, record.featureProof?.current);
+  if (ctx.flow.bossBatch) return recordings;
+  const files =
+    record.batchDelivery || !record.changedFiles
+      ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
+      : record.changedFiles;
+  requireReviewTutorial(ctx.issue, deliveryWorkProof(ctx, candidate, record.delivered?.tree), files, recordings);
+  return recordings;
+}
+
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, replayBossProof) {
   const candidate = {
     head: delivered.head,
@@ -1038,6 +1065,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
+  const walkthroughs = closureWalkthroughs(ctx, workspace, candidate, record, read);
   const retained = closeReceiptProof(ctx, deliveryReceipt, read);
   const snapshot = { ...record, ...retained.recovered };
   const proofRevisions = deliveryProofRevisions(read, snapshot, retained.receipt);
@@ -1050,11 +1078,15 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     delivered: identity,
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
-    reviewBehaviors: closureBrowserBehaviors(
-      browser ?? (featureProof?.current?.status === 'passed' ? featureProof.current : null)
-    ),
+    verifiedChecks: verifiedChecks(featureProof?.current),
+    walkthroughs,
+    ...deliveryBehaviors(browser ? retainedBrowserReplay(read, browser) : verifiedFeatures(featureProof)),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };
+}
+
+function verifiedFeatures(proof) {
+  if (proof?.current?.status === 'passed') return proof.current;
 }
 
 function closureBatchRecord(boss) {

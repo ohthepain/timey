@@ -2,6 +2,7 @@ import { connectedDesignSkills, designSuggestions, withDesignSkills } from './de
 import { DesignShares } from '../design-shares.mjs';
 import { DesignLibrary, galleryEntry } from '../design-library.mjs';
 import { readStoreConfig } from './stores/config.mjs';
+import { storeUnavailable } from './stores/availability.mjs';
 import { designApprovalAction } from '../design-approval.mjs';
 import { DesignSessions } from '../design-session.mjs';
 import { modelAgent } from './agent-models.mjs';
@@ -13,7 +14,7 @@ import {
   requireSavedOperatorConnection,
 } from './openai-operator.mjs';
 import { chatContext, contextUsage } from './chat-context.mjs';
-import { answerBoss, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
+import { answerBoss, bossMessages, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
 import { fileURLToPath } from 'node:url';
@@ -229,6 +230,28 @@ function text(value, empty = false) {
 function containsMessage(session, id) {
   return [...session.messages, ...session.queue].some((message) => message.id === id);
 }
+function checkInlineSuggestion(session, input) {
+  if (input.suggestionId == null) return;
+  const reply = session.messages.at(-1) ?? {};
+  const current = [
+    session.status === 'idle',
+    !session.activeMessageId,
+    !session.queue.length,
+    !session.approvals.length,
+    reply.role === 'assistant',
+    reply.status === 'completed',
+    reply.id === input.suggestionId,
+    reply.suggestion === input.text,
+    Boolean(input.text),
+    !input.recommendationId,
+    !input.attachments?.length,
+    !input.settings?.skills?.includes('dnextnote'),
+    input.text !== '/dnextnote',
+    !isAddressedToBoss(input),
+  ];
+  requireThat(current.every(Boolean), 'This inline suggestion is no longer available. Check the latest reply.');
+}
+
 function dismissFailedReply(session) {
   if (session.activeMessageId) return false;
   const latest = session.messages.findLast(({ role }) => role === 'assistant');
@@ -238,18 +261,90 @@ function dismissFailedReply(session) {
 }
 
 function chatKind(session) {
+  const { ownership = {} } = session;
+  if (session.id === projectDiscussionId) return 'project';
   if (session.fixerAssignmentId) return 'fixer';
-  return session.noteContext ? 'note' : session.ownership?.kind;
+  return session.noteContext ? 'note' : ownership.kind;
+}
+
+function requestsAnswer({ role, status, text = '', needsInput } = {}) {
+  if (role !== 'assistant' || status !== 'completed') return false;
+  if (typeof needsInput === 'boolean') return needsInput;
+  const prompt = discussionPreview(text)
+    .replace(/\n\n\[[^\]]+\]\([^)]*\)$/, '')
+    .trimEnd();
+  return /[?？]$|^(?:please (?:approve|choose|confirm|decide|select)|(?:approval|decision|input) (?:required|needed)\b)/im.test(
+    prompt
+  );
+}
+
+function endsQuestion(message = {}) {
+  return (
+    message.role === 'user' ||
+    (message.role === 'assistant' && message.status === 'completed' && message.needsInput === false)
+  );
+}
+
+function inputBlock(message) {
+  if (typeof message.inputBlock === 'string') return message.inputBlock.toLowerCase();
+  const text = discussionPreview(message.text);
+  if (/\bapprove (?:this |the )?issue\b/i.test(text)) return 'issue-approval';
+  return /\b(?:resume|retry|restart|rerun|approve)\s+(?:the )?[`*_]*(merge|work|request|verify|publish|plan|review)\b/i
+    .exec(text)?.[1]
+    .toLowerCase();
+}
+
+function pendingInputs({ approvals = [], messages }) {
+  const [request] = approvals;
+  if (request) return [{ id: request.requestId ?? request.id }];
+  const lastAnswer = messages.findLastIndex(endsQuestion);
+  return messages
+    .filter(
+      (message, index) => requestsAnswer(message) && (index > lastAnswer || inputBlock(message) === 'issue-approval')
+    )
+    .reverse()
+    .map((message) => ({ id: message.id, at: message.createdAt, block: inputBlock(message) }));
+}
+
+function resolvedAfter(attempt, at) {
+  const completed = attempt.status === 'completed' && attempt.endedAt;
+  const dates = [attempt.decisionAnswer?.answeredAt, attempt.invalidatedAt, completed];
+  return dates.some((date) => date && (!at || Date.parse(date) >= Date.parse(at)));
+}
+
+function workflowPending(flows, owner, { block, at }) {
+  const issue = flows.issues(owner)[0];
+  if (!issue || issue.closed) return false;
+  if (block === 'issue-approval') return issue.state === 'needs-approval';
+  return blockPending(flows.read(issue), block, at);
+}
+
+function blockPending(flow, block, at) {
+  const exact = flow.blocks.find((item) => item.id.toLowerCase() === block);
+  const matches = exact ? [exact] : flow.blocks.filter((item) => item.kind === block);
+  if (matches.length !== 1) return true;
+  return !matches[0].attempts.some((attempt) => resolvedAfter(attempt, at));
+}
+
+function currentChat({ inputs, ...chat }, flows) {
+  const linked = chat.owner && flows?.issues;
+  const pending = inputs.find((input) => !(linked && input.block) || workflowPending(flows, chat.owner, input));
+  if (pending) {
+    const { block, ...input } = pending;
+    chat.input = input;
+  }
+  return chat;
 }
 
 function recentChat(session) {
   const kind = chatKind(session);
-  if (session.closedAt || !['issue', 'note', 'fixer'].includes(kind)) return null;
+  if (session.closedAt || !['issue', 'note', 'fixer', 'project'].includes(kind)) return null;
   const { id, title, updatedAt, ownership = {} } = session;
   return {
     id,
     updatedAt,
     kind,
+    inputs: pendingInputs(session),
     owner: ownership.issueId,
     title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
   };
@@ -267,7 +362,13 @@ async function chatSummary(path, previous = {}) {
   const body = await readFile(path, 'utf8').catch(ignoreMissingConversation);
   if (body === undefined) return;
   const session = JSON.parse(body);
-  return { generation, createdAt: session.createdAt, chat: recentChat(session) };
+  const chat = recentChat(session);
+  const lastReply = lastUserReply(session.messages);
+  return { generation, createdAt: session.createdAt, chat, lastReply };
+}
+
+function lastUserReply(messages) {
+  return messages.findLast(({ role }) => role === 'user')?.createdAt;
 }
 
 function chatSummaryOrder(a, b) {
@@ -291,10 +392,73 @@ async function collectChatIndex(discuss, index) {
     if (summary) summaries.set(path, summary);
   }
   index.summaries = summaries;
-  return [...summaries.values()]
-    .filter(({ chat }) => chat)
-    .sort(chatSummaryOrder)
-    .map(({ chat }) => chat);
+  return inboxChats(discuss, index);
+}
+
+async function inboxChats(discuss, index) {
+  await refreshBossInput(discuss.service.projectStores?.coordination, index);
+  const chats = recentConversations(index.summaries, discuss.options.flows?.());
+  addDecisionChats(chats, discuss.options);
+  if (index.bossInput) chats.push({ kind: 'boss', input: index.bossInput });
+  return chats.sort((a, b) => Number(Boolean(b.input)) - Number(Boolean(a.input)));
+}
+
+function addDecisionChats(chats, options) {
+  const entries = options.flows?.()?.decisionChats?.() ?? [];
+  for (const entry of entries) {
+    attachDecision(chats, entry);
+  }
+}
+function attachDecision(chats, entry) {
+  const current = chats.find((chat) => chat.kind === 'issue' && chat.owner === entry.owner);
+  if (current) Object.assign(current, entry);
+  else chats.push({ ...entry, kind: 'issue', id: 'issue-' + entry.owner });
+}
+
+function recentConversations(summaries, flows) {
+  const recent = [...summaries.values()].filter(({ chat }) => chat).sort(chatSummaryOrder);
+  const replies = new Map(
+    recent
+      .filter(({ chat, lastReply }) => chat.kind === 'issue' && lastReply)
+      .sort((a, b) => a.lastReply.localeCompare(b.lastReply))
+      .map(({ chat, lastReply }) => [chat.owner, lastReply])
+  );
+  return recent
+    .map(({ chat: summary }) => {
+      const chat = currentChat(summary, flows);
+      if (chat.kind === 'fixer' && replies.get(chat.owner) > chat.input?.at) return { ...chat, input: undefined };
+      return { ...chat };
+    })
+    .filter((chat) => chat.kind !== 'project' || chat.input);
+}
+
+function bossThread(scope) {
+  return scope.issueId ?? scope.conversation ?? projectDiscussionId;
+}
+
+function unanswered(answered, thread, message) {
+  return !answered.has(thread) && requestsAnswer(message);
+}
+
+async function refreshBossInput(store, index) {
+  try {
+    index.bossInput = await bossInput(store);
+  } catch (error) {
+    if (!storeUnavailable(error)) throw error;
+  }
+}
+
+function answersThread(type, message) {
+  return type === 'status-request' || endsQuestion(message);
+}
+
+async function bossInput(store) {
+  const answered = new Set();
+  for (const { type, scope, message } of (await bossMessages(store)).reverse()) {
+    const thread = bossThread(scope);
+    if (answersThread(type, message)) answered.add(thread);
+    if (unanswered(answered, thread, message)) return { id: message.id };
+  }
 }
 
 function discussionOwnerMatches(session, ownership) {
@@ -321,6 +485,7 @@ function publicEvent(event) {
 }
 
 function exposeAssistant(message) {
+  message.needsInput ??= requestsAnswer(message);
   message.identity ??= assistantIdentity(message.settings);
   message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
@@ -386,6 +551,8 @@ function setCompletedPreview(response, { item }) {
 }
 
 function retainRecommendations(session, response, result) {
+  response.needsInput = result.needsInput;
+  response.inputBlock = result.inputBlock;
   response.recommendations = result.recommendations ?? [];
   if (session.noteContext && result.grillingComplete === true) session.noteContext.grilled = true;
 }
@@ -1058,6 +1225,11 @@ export class ProjectDiscuss {
   }
   async send(session, input, context) {
     const clientId = checkedId(input.clientId || randomUUID());
+    if (containsMessage(session, clientId)) return;
+    checkInlineSuggestion(session, input);
+    return this.routeMessage(session, input, clientId, context);
+  }
+  async routeMessage(session, input, clientId, context) {
     if (isAddressedToBoss(input) && this.bossScope(session, context)) {
       await this.sendToBoss(session, input, clientId, context);
       return;
@@ -1083,7 +1255,6 @@ export class ProjectDiscuss {
     });
   }
   enqueue(session, input, clientId, context) {
-    if (containsMessage(session, clientId)) return;
     const message = this.envelope(session, {
       ...this.recommendedMessage(session, input),
       clientId,

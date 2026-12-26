@@ -109,7 +109,17 @@ function showConversationControls(session) {
 
 export function discussionRecommendations(root, session, skills) {
   const controls = showConversationControls(session) ? baseRecommendations(root, session, skills) : [];
-  return [...contextualPrompts(session), ...controls];
+  return [...threadPrompts(session), ...controls];
+}
+
+function threadPrompts(session) {
+  const prompts = contextualPrompts(session);
+  if (!session.noteContext && session.ownership?.kind !== 'issue') return prompts;
+  const catchUp = recommendation('context-catch-up', 'Catch up', '$catch-up');
+  const suggestions = prompts.filter(
+    ({ label, prompt }) => label.toLowerCase() !== 'catch up' && prompt !== catchUp.prompt
+  );
+  return [...suggestions, catchUp];
 }
 
 function noteDirection(id) {

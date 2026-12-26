@@ -1,3 +1,5 @@
+import { newFlow } from './factory-ui/flow-store.mjs';
+import { flowTarget } from './factory-ui/flow-observer.mjs';
 import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
@@ -203,6 +205,7 @@ function fixture(t, options = {}) {
     git,
     service,
     executor,
+    provider: options.provider,
     connection,
     calls,
     attempts,
@@ -704,6 +707,30 @@ test('read-only request and understanding need no legacy lifecycle configuration
   assert.equal(f.calls.filter((call) => call.method === 'turn').length, 2);
 });
 
+test('inline suggestion is kept separate from the investigation evidence and terminal manifest', async (t) => {
+  const suggestion = 'Which input bypasses validation?';
+  const manifest = '\n```flow-result\n{"values":{}}\n```';
+  const f = fixture(t, {
+    respond: () => 'Observed findings.\n```timey-suggestion\n' + suggestion + '\n```' + manifest,
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.request_type = 'investigation';
+  const result = await f.run('investigate', {
+    attempt: { investigation: { mode: 'discussion' } },
+    definition: {
+      usable: true,
+      prompt: 'Investigate only.',
+      artifacts: [{ key: 'response', kind: 'file', label: 'Block response' }],
+    },
+  });
+  const start = f.calls.find(({ method }) => method === 'start');
+  assert.equal(start.sandbox, 'read-only');
+  assert.match(start.instructions, /timey-suggestion/);
+  assert.equal(result.result.suggestion, suggestion);
+  assert.equal(result.output, 'Observed findings.' + manifest);
+  assert.equal(readFileSync(result.artifacts.files.response.path, 'utf8'), result.output);
+});
+
 test('investigations inspect committed snapshots, retain proof, and remove temporary files without Git worktrees', async (t) => {
   const f = fixture(t);
   f.flow.routeType = 'investigation';
@@ -980,7 +1007,7 @@ void test('Investigate receives coordinator Merge evidence for named attempts an
   );
   const observations = join(f.root, '.issues/store-runtime/github-observations');
   mkdirSync(observations, { recursive: true });
-  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ repository: 'example/factory' }));
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify({ repository: 'example/factory' }));
   writeFileSync(
     join(observations, digest('delivery-batch') + '.json'),
     JSON.stringify({
@@ -1111,7 +1138,7 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics']
+        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
       );
       const read = await invoke('github_actions_read', request);
       if (read.status === 'retrying')
@@ -1123,7 +1150,7 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   });
   f.flow.routeType = 'investigation';
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
+    join(f.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'example/factory' })
   );
   const result = await f.run('investigate');
@@ -1133,6 +1160,35 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.notEqual(result.status, 'blocked');
   assert.match(result.output, /Independent fixture checks passed[\s\S]+run passed/);
   assert.equal(reads, 2);
+});
+
+test('Investigate admits a candidate from a source report supplied by reference', async (t) => {
+  const candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const f = fixture(t, {
+    async respond(prompt) {
+      const { sourceIssue } = JSON.parse(prompt);
+      assert.ok(sourceIssue.evidence.sha256);
+      assert.equal(sourceIssue.report, undefined);
+      const result = await f.connection.blockTools.invoke('factory_fallow_runtime', {
+        candidate,
+        base: '00000000',
+      });
+      assert.equal(result.candidate?.commit, candidate);
+      assert.match(result.stage, /mismatched base/);
+      return 'Verified the recorded candidate.';
+    },
+  });
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+  writeFileSync(join(f.root, '.git/objects/info/alternates'), objects);
+  f.flow.routeType = 'investigation';
+  f.issue.source_issue = 'comparison';
+  mkdirSync(join(f.root, '.issues/closed'));
+  writeFileSync(
+    join(f.root, '.issues/closed/comparison.md'),
+    '---\nid: comparison\ntitle: Comparison\nstate: closed\n---\n' + 'History.\n'.repeat(8000) + candidate
+  );
+  const result = await f.run('investigate');
+  assert.match(result.output, /Verified the recorded candidate/);
 });
 
 void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
@@ -1149,7 +1205,7 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['factory_investigation_report', 'factory_s3_diagnostics']
+        ['factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
       );
       const report = await invoke('factory_investigation_report', { reportId });
       assert.equal(report.status, 'retained-output');
@@ -1616,6 +1672,7 @@ test('stop reaches explicit command execution and preserves its log', async (t) 
 function mergeFixture(
   t,
   {
+    target = 'dev',
     merged = false,
     onWait,
     repair,
@@ -1651,7 +1708,7 @@ function mergeFixture(
     state: merged ? 'closed' : 'open',
     merged_at: merged ? '2026-11-16T00:00:00Z' : null,
     head: { sha: publishedHead || f.flow.workspace.base, ref: branch, repo: { full_name: 'test/fixture' } },
-    base: { ref: 'dev', sha: f.git('rev-parse', 'dev'), repo: { full_name: 'test/fixture' } },
+    base: { ref: target, sha: f.git('rev-parse', target), repo: { full_name: 'test/fixture' } },
   });
   const f = fixture(t, {
     repair,
@@ -1677,7 +1734,7 @@ function mergeFixture(
             ...input,
             args: ['-c', 'url.' + fetchFrom() + '.insteadOf=git@github.com:test/fixture.git', ...args],
           });
-        return git('update-ref', 'refs/remotes/origin/dev', f.git('rev-parse', 'dev'));
+        return git('update-ref', 'refs/remotes/origin/' + target, f.git('rev-parse', target));
       }
       if (args[0] === 'ls-remote') {
         await onRemoteHead?.(args);
@@ -1697,14 +1754,14 @@ function mergeFixture(
       assert.fail('Merge must use GitHub checks without invoking local verification.');
     },
     provider: {
-      config: { repository: 'test/fixture', target: 'dev' },
+      config: { repository: 'test/fixture', target },
       async gh(args, outputPath) {
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
             sha: 'actual-merge',
             tree: { sha: mergeTree ? mergeTree() : f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}') },
-            parents: [f.git('rev-parse', 'dev'), publishedHead].map((sha) => ({ sha })),
+            parents: [f.git('rev-parse', target), publishedHead].map((sha) => ({ sha })),
           });
         }
         if (github) {
@@ -1725,7 +1782,7 @@ function mergeFixture(
         return {
           head,
           merged,
-          target: f.git('rev-parse', 'dev'),
+          target: f.git('rev-parse', target),
           checks: readyChecks?.() ?? [
             {
               name: 'Verify',
@@ -1753,8 +1810,8 @@ function mergeFixture(
   });
   f.git('remote', 'add', 'origin', 'git@github.com:test/fixture.git');
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
-    JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' })
+    join(f.root, '.issues/git-settings.json'),
+    JSON.stringify({ provider: 'github', repository: 'test/fixture', remote: 'origin', target })
   );
   return {
     ...f,
@@ -3541,6 +3598,50 @@ async function assertBossOwns(boss, issue) {
   assert.equal(value.queue.find(({ attempt }) => attempt === value.holder).issue, issue);
 }
 
+test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target', async (t) => {
+  const target = 'number_2';
+  let published = false;
+  const f = mergeFixture(t, {
+    target,
+    onLookup: (pr) => (published ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        : target + '\t' + f.git('rev-parse', target),
+    respond(prompt, cwd) {
+      assert.equal(JSON.parse(prompt).destinationRevision, base);
+      writeFileSync(join(cwd, 'source.txt'), 'Ordinary change.\n');
+      f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
+    },
+  });
+  f.git('checkout', '-b', target);
+  writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
+  f.git('add', 'folder.md');
+  f.git('commit', '-m', 'Select project branch');
+  const base = f.git('rev-parse', target);
+  f.git('update-ref', 'refs/remotes/origin/' + target, base);
+  const connection = { provider: 'github', repository: 'test/fixture', remote: 'origin' };
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(connection));
+  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ ...connection, target: 'dev' }));
+  Object.assign(f.flow, newFlow(f.issue, flowTarget(f.root)));
+  assert.equal(f.flow.target.branch, target);
+  const work = await f.run('work');
+  assert.equal(work.workspace.base, base);
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async () => {
+    published = true;
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  const publication = await f.run('publish', { input: { automaticPublication: true } });
+  assert.equal(publication.result.target, target);
+  assert.equal(publication.result.pr, 9);
+  f.flow.workspace = publication.workspace;
+  const review = await f.run('merge', humanFirstMerge);
+  assert.equal(review.status, 'blocked');
+  assert.ok(review.result.mergeConfirmation);
+  assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+});
+
 test('Merge requires approval of its exact commit and target', async (t) => {
   const f = mergeFixture(t);
   await f.run('understand');
@@ -3776,6 +3877,22 @@ test('Merge repairs a target conflict before requesting GitHub readiness', async
 
 test('Merge runs focused compatibility checks on the combined candidate before pushing it', async (t) => {
   const runs = [];
+  const replay = ['node', 'scripts/flow-browser.mjs', '--issue-header'];
+  const tutorial = {
+    surface: 'Factory',
+    steps: [
+      {
+        before: '/9j/AA==',
+        after: '/9j/BB==',
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        instruction: 'Open the issue with a long title.',
+        expected: 'The header wraps and the block controls remain visible.',
+      },
+    ],
+  };
   let repaired = false;
   const f = mergeFixture(t, {
     browser(input) {
@@ -3796,7 +3913,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
         head,
         tree,
         scenarios: [{ name: 'Compatibility fixture', passed, error: passed ? undefined : 'Header wraps incorrectly.' }],
-        files: { 'fixture.png': 'Rendered fixture' },
+        files: { 'fixture.png': 'Rendered fixture', 'tutorial-header.json': JSON.stringify(tutorial) },
       });
     },
   });
@@ -3811,7 +3928,18 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   change(checkout, 'scripts/factory-ui/http.mjs', 'Retire a workspace route.\n');
   change(checkout, 'scripts/factory-server-control.check.mjs', '// Outage check fixture.\n');
   change(checkout, 'scripts/factory-ui/project-discuss.mjs', 'Update temporary Discuss.\n');
+  change(
+    checkout,
+    'scripts/browser-scenario-policy.mjs',
+    "const flowBrowserScenarioNames = { '--issue-header': 'Compatibility fixture' };"
+  );
   const workHead = f.git('-C', checkout, 'rev-parse', 'HEAD');
+  const tree = f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}');
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [{ status: 'completed', result: { head: workHead, tree, focusedTests: [replay] } }],
+  });
   change(f.root, 'scripts/factory-ui/flow.html', 'A narrower issue header.\n');
   const target = f.git('rev-parse', 'dev');
   const turn = f.connection.turn.bind(f.connection);
@@ -3836,6 +3964,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
       .filter(([script]) => script === 'scripts/flow-browser.mjs')
       .map((args) => args.slice(1)),
     Array.from({ length: 2 }, () => [
+      replay.slice(2),
       ['--ci-part=1a', '--master-issues'],
       ['--ci-part=1b', '--sidebar-labels'],
       ['--ci-part=1b', '--interface-state', '--sidebar-labels'],

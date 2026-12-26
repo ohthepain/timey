@@ -193,11 +193,7 @@ function readRepairCheck(checkout, head, manifest, { record, plan } = readCompat
     `${manifest} must declare a single-line check name.`
   );
   const command = normalizeRepairCommand(record, candidateBrowserTestPolicy(checkout, head));
-  const [tool, script, ...args] = command;
-  requireThat(
-    tool === 'node' && ['--test', 'scripts/flow-browser.mjs', 'scripts/verify.mjs'].includes(script),
-    `${manifest} must declare a focused Node or Flow browser check or a Work checkpoint.`
-  );
+  const [, script, ...args] = command;
   const check = {
     name: record.name,
     plan,

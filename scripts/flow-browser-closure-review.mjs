@@ -111,6 +111,7 @@ async function firstReview(page) {
 
 async function reopenAndConfirmComment(page) {
   const entry = entries(page, repeat);
+  assert.equal(await entry.locator('[data-review-guide]').count(), 0);
   await entry.getByText('Reopen', { exact: true }).click();
   await entry.getByLabel('Comment').fill(comment);
   await entry.getByRole('button', { name: 'Reopen issue' }).click();
@@ -192,7 +193,7 @@ async function checkGroupedReview(page, root, date, screenshot) {
   assert.ok((await nested.boundingBox()).x > (await rows.nth(1).boundingBox()).x);
   await nested.getByRole('button', { name: 'Mark reviewed' }).click();
   await nested.getByText('Reviewed', { exact: true }).waitFor();
-  assert.equal(await status(rows.nth(1)).innerText(), 'Unreviewed');
+  assert.equal(await status(rows.nth(1)).count(), 0);
   await screenshot('closure-review-group');
   return [master, child, later];
 }

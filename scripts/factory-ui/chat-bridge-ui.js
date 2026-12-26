@@ -1,11 +1,12 @@
 (() => {
   const files = (attachments = []) => attachments.map(({ id, name, mime }) => ({ id, name, mime }));
   const messages = (entries) =>
-    entries.map(({ id, role, text, body, status, attachments }) => ({
+    entries.map(({ id, role, text, body, status, createdAt, attachments }) => ({
       id,
       role,
       text: text || body || '',
       status,
+      createdAt,
       attachments: files(attachments),
     }));
 
@@ -41,6 +42,7 @@
           action: 'send',
           clientId: payload.clientId,
           text: payload.text,
+          suggestionId: payload.suggestionId,
           source: payload.source,
           ids: payload.ids,
           attachments: payload.attachments,
@@ -53,6 +55,57 @@
     return chatView(selected, conversations);
   };
 
+  function runningStatus({ progress, text }) {
+    if (!progress) return text ? 'Working' : 'Thinking…';
+    return progressStatus(progress);
+  }
+
+  function progressStatus(progress) {
+    const { label, milestones, commands } = progress;
+    const milestone = milestones.at(-1);
+    const detail = [progress.text, label === 'Working' ? '' : label, milestone?.text].find(Boolean);
+    if (![commands.length, detail].some(Boolean)) return 'Thinking…';
+    return ['Working', detail].filter(Boolean).join(' · ');
+  }
+
+  function responseStatus({ messages, status, approvals, queue, paused }) {
+    if (status === 'interrupted') return 'Interrupted';
+    if (approvals?.length) return 'Waiting for input';
+    const reply = messages.findLast((entry) => entry.role === 'assistant');
+    return turnStatus(reply, status, queue, paused);
+  }
+
+  function turnStatus(reply, status, queue, paused) {
+    if (status === 'running') return runningStatus(reply);
+    if (queue.length && !paused) return 'Thinking…';
+    return replyStatus(reply, status);
+  }
+
+  function replyStatus(reply, status) {
+    if (!reply) return status;
+    const labels = {
+      completed: reply.needsInput ? 'Waiting for input' : 'Reply complete',
+      stopped: 'Cancelled',
+      interrupted: 'Interrupted',
+      failed: 'Failed',
+    };
+    return labels[reply.status] || status;
+  }
+
+  function inlineSuggestion(session) {
+    const { approvals = [] } = session;
+    const blocked = [
+      session.status !== 'idle',
+      session.queue.length,
+      approvals.length,
+      session.threadLock,
+      session.flowLocked,
+    ];
+    if (blocked.some(Boolean)) return;
+    const { role, status, suggestion } = session.messages.at(-1) ?? {};
+    if ([role === 'assistant', status === 'completed'].every(Boolean)) return suggestion;
+  }
+
   function chatView(selected, conversations) {
     return {
       id: selected.id,
@@ -63,6 +116,8 @@
       guidelines: selected.guidelines,
       mode: selected.mode || 'Chat',
       status: selected.status,
+      response: responseStatus(selected),
+      suggestion: inlineSuggestion(selected),
       draft: { text: selected.draft.text, attachments: files(selected.draft.attachments) },
       messages: messages(selected.messages),
       queue: messages(selected.queue),

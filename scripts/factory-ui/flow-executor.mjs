@@ -6,7 +6,9 @@ import { modelAgent, sessionAgent } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
+import { inlinePromptInstructions, extractInlinePrompt } from './chat-recommendations.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
+import { recordedDecision, confirmedDecisions } from './flow-decisions.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
@@ -54,6 +56,7 @@ import { decisionBasis } from './recorded-result.mjs';
 import { readQueue } from './data.mjs';
 import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { commandFailureMessage } from './flow-command-error.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
@@ -566,6 +569,7 @@ function blockInput(ctx, extra = {}) {
     {
       block: ctx.block.label || ctx.block.kind,
       responseHandling: artifactInstructions(ctx.definition),
+      confirmedDecisions: confirmedDecisions(ctx.flow).concat(ctx.input?.stacked?.confirmedDecisions ?? []),
       details: (ctx.attempt.details ?? []).map(({ key, value }) => ({ key, value: value ?? null })),
       notes: (ctx.block.comments || []).slice(-20).map((comment) => comment.text),
       ...(ctx.sourceEvidence && { sourceIssue: ctx.sourceEvidence }),
@@ -584,6 +588,7 @@ function artifactInstructions(definition) {
   return (
     'Factory automatically saves your final response as the Block response artifact, including on read-only blocks. You do not need to create a proof file to retain your response. Cite observed evidence and state what is unavailable. Never claim unavailable evidence was obtained. ' +
     `Check each declared evidence file before returning. Factory can retain files up to ${modelEvidenceLimitMiB} MB each. Keep the original logs and traces in the checkout and declare a compact evidence file if an archive exceeds the limit. ` +
+    'Finish independent work first. If a human judgment blocks progress, explain the conflict and affected work in failure. Include "blocker":"human-input" and a top-level decision object with question, subject (the affected control or feature), options (distinct strings), recommendation (name one option and explain why), childIds (affected issue IDs), and visual (true for layout or interaction comparisons). Ask once for conflicting children. Apply confirmedDecisions to their affected work. Never treat a decision as plan, candidate, command or delivery approval. Use dedicated controls for approvals and handle ordinary technical failures independently. ' +
     'End your response with a flow-result fenced JSON object when you publish declared artifacts or report a failure. Use values and files as maps keyed by the declared artifact names. File paths must be inside the saved issue checkout. Finish available work and collect requested proof before returning. Use failure only when a concrete blocker prevents further authorized work. An uncollected check or measurement you can perform is unfinished work. Include only actual results. Declared artifacts: ' +
     JSON.stringify(available)
   );
@@ -733,7 +738,7 @@ function modelArtifacts(ctx, output, workspace, response) {
     evidence: [response, ...Object.values(files).filter((item) => item !== response)],
     ...(failure ? { status: 'blocked', summary: failure.slice(0, 1200) } : {}),
     ...(factoryBug && { factoryBug }),
-    ...(recorded?.blocker === 'human-input' ? { blocker: 'human-input' } : {}),
+    ...recordedDecision(recorded ?? {}),
   };
   retainInquiryGroupProof(ctx, recorded, retained, dirname(response.path));
   return retained;
@@ -1149,6 +1154,22 @@ function blockInstruction(ctx) {
   return isInvestigation(ctx.issue, ctx.flow) || !ctx.block.skill ? ctx.block.prompt : '';
 }
 
+function investigationComposer(attempt) {
+  if (!attempt.investigation) return '';
+  return (
+    inlinePromptInstructions +
+    ' Suggest a read-only discussion question. When useful, put it on one line in a fenced timey-suggestion block after your reply and before any final flow-result block. Otherwise omit timey-suggestion.'
+  );
+}
+
+function modelReply(attempt, output) {
+  const body = redactValue(output);
+  if (!attempt.investigation) return { text: body };
+  const reply = extractInlinePrompt(body);
+  requireThat(reply.text.trim(), 'The investigation returned a suggestion without a response.');
+  return reply;
+}
+
 function modelInstructions(ctx, workspace, outputExecution, inquiry) {
   return [
     ctx.definition.prompt,
@@ -1160,6 +1181,7 @@ function modelInstructions(ctx, workspace, outputExecution, inquiry) {
     singleRunMaster(ctx.issue) &&
       'On this single-run master, use an explicit tag after the progress marker to share an update with specific sub-issues. For example, [Progress: Editing] [Issues: first-full-issue-id, second-full-issue-id] Update text. Use only the full attached issue IDs. Leave updates about the whole run untagged.',
     blockInstruction(ctx),
+    investigationComposer(ctx.attempt),
     ctx.nightExecutionSkill &&
       ['work', 'merge', 'update-branch'].includes(ctx.block.kind) &&
       'Night Run execution skill (' +
@@ -1408,6 +1430,14 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
+  const folder = modelEvidenceDirectory(service, ctx, options);
+  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
+  if (source)
+    ctx = {
+      ...ctx,
+      sourceEvidence: source.promptValue,
+      sourceIssueEvidence: { ...source.evidence, size: source.size },
+    };
   const inquiry = modelInvestigationReads(service, ctx, owned, options);
   const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
   const sandbox =
@@ -1433,9 +1463,6 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     'The original Merge repair conversation is no longer attached. Reconcile it before retrying.'
   );
   service.issueChats?.release(ctx.issue.id);
-  const folder = modelEvidenceDirectory(service, ctx, options);
-  const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
-  if (source) ctx = { ...ctx, sourceEvidence: source.promptValue };
   const related = owned.readOnlyInquiry && (await retainInvestigationMergeEvidence(service, ctx, folder));
   if (related) ctx = { ...ctx, relatedMergeEvidence: related.promptValue };
   const outputPath = join(folder, 'output.txt');
@@ -1466,6 +1493,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
   const prompt = modelPrompt(ctx, { ...options, ...scope });
   const instructions = modelInstructions(ctx, workspace, outputExecution, inquiry);
   const outputs = [];
+  let suggestion;
   const failedChecks = [];
   let workCheck;
   let repairPrompt;
@@ -1550,7 +1578,9 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       terminalObserved = true;
       ctx.signal.throwIfAborted();
       requireThat(typeof text === 'string' && text.trim(), 'The block returned no result. Reconcile its saved turn.');
-      outputs.push(redactValue(text));
+      const reply = modelReply(ctx.attempt, text);
+      suggestion = reply.suggestion;
+      outputs.push(reply.text);
       writeFileSync(outputPath, outputs.join('\n\n'), { mode: 0o600 });
       liveProof.record(outputs.at(-1));
       const check = await modelFollowup(
@@ -1615,6 +1645,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       result: {
         threadId,
         turnId: turns.turnId,
+        suggestion,
         skill: ctx.block.skill || null,
         iterations: rounds,
         head,
@@ -1947,6 +1978,7 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
               exitCode: timedOut ? 124 : code,
               terminationSignal: termination,
               commandOutput: output,
+              commandSummary: commandFailureMessage({ command, args, cwd, output, log, code, termination, timedOut }),
               evidence: [{ path: log, label: 'Failed command output' }],
             }
           )

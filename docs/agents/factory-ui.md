@@ -28,15 +28,28 @@ them before choosing **Retry restart**.
 Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-deployed-factory-host)
 to verify protected merges and both announcements on a deployed candidate.
 
-**Restart server** pauses new Flow blocks immediately and restarts after active
-work finishes. Both restart paths preserve pending Run requests and continue
-playing routes from their saved Flow progress after verification.
+**Restart server** pauses new Flow blocks immediately and lets active work
+finish. **Pull latest changes** starts checked and remembers your last choice
+in this browser. Clear it to reload the installed checkout without fetching.
 
-**Update** is a saved General setting for a local Factory checkout. It starts
-off. When enabled, **Restart server** fetches the installed branch’s configured
-upstream and fast-forwards to it before restarting. A manual restart can still
-reload the current checkout when the upstream has no newer commit.
+Closing a verified prerequisite with **Require Factory restart after merge**
+schedules a local pull even if both Auto-restart and the manual checkbox are
+off. Factory combines pending deliveries and checks each commit on the new
+listener before continuing eligible saved routes. Hosted deployments still
+use the operator deployment path.
 
+Factory fetches the installed branch’s configured upstream. It stashes staged,
+unstaged and untracked edits during installation and reapplies them with their
+index. If restoration conflicts, recover the named stash and resolve conflicts
+before retrying. Factory uses a clean worktree when local edits are present.
+Codex proposes conflict resolutions in an isolated merge. If judgment is
+needed, resolve the merge in the installed checkout and retry. Review the listed
+local commits before choosing **Approve push**. A normal push runs alongside
+startup. A rejected push keeps work paused. After correcting permissions or
+reconciling the branch, choose **Retry restart**. A failed startup restores the
+previous revision and records diagnostics in `.issues/factory-ui/server-restart.log`.
+
+**Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
 It restarts automatically only to load a newer upstream commit. A dirty or
@@ -118,8 +131,14 @@ one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
 
+On Project home, choose **View reports**, **Open Tests**, **Open Automate me**
+or **Open Metrics**.
+Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
+and Automate me, **Close** returns to the previous workspace. If you opened
+the page directly, **Close** returns to Project home.
+
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
+immediately after **Night Run**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
 appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
@@ -273,8 +292,11 @@ The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Attaching a proposal marked **Needs approval**
 by dragging or choosing **Approve and attach** approves it without starting Work.
-Factory keeps completed Request clarification. Other attempts, a checkout or a
-pull request still prevent attachment until the run is reset. Drop a sub-issue onto a sidebar folder
+Creating a master follows the same approval rules. Factory attaches unstarted
+issues directly and rewinds Request-only runs automatically. If an issue has
+progressed beyond Request, confirm its rewind separately. Cancel to keep the
+work and leave the issue unattached. Factory rejects running issues and leaves
+their runs alone. Standalone **Rewind** still asks for confirmation. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
 the Issue and Coordination stores to support the same transaction. On a combined
@@ -358,10 +380,25 @@ A new run after a pause keeps the earlier report and counts only worker attempts
 it starts. **Unknown** means the run has insufficient timing evidence. A
 recorded duration of zero displays as **0 ms**.
 
-Discussion suggestions come from the latest completed reply. They can propose
+An empty chat composer can show one faint next prompt from the latest
+assistant reply. Press Return or click Send to send the visible text once.
+Press Tab to edit it first. Typing hides the prompt. Clearing your draft
+brings it back if the same reply still applies. At a natural stopping point
+the composer stays empty. This works in Discuss, notes, issue and folder
+chats, Night Run, report and Markdown chats, the pinned and floating
+composers, investigation discussions and Automate me. Sending a prompt
+uses the usual permission checks. It cannot approve work or apply a skill.
+
+The separate suggestion buttons come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
-controls remain available in the note's action row.
+controls remain available in the note's action row. Note and issue chats always
+offer **Catch up**, even when the last reply has no suggestions. It shares a row
+with the suggested prompts whenever they fit. When a row fills, the last suggestion
+and **Catch up** move together if they fit on the next row. Narrower buttons wrap
+to the next row and long labels can break within a button. One click sends
+`$catch-up` with the full Factory skill in the current thread. The shortcut
+leaves approvals and Factory ownership unchanged.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list
@@ -625,15 +662,20 @@ The chat checks the same default-folder and assigned-issue rules as the sidebar.
 Removing a GitHub-backed folder removes its local configuration. The repository
 and its GitHub issues remain on GitHub.
 
+In local folders, **Open issues** and **Closed issues** follow the current
+catalog location for regular issues and Investigations. An older copy of a
+closed report in the open directory does not put it back on the open list.
+
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
 A GitHub icon precedes each GitHub folder name. Choose **New folder** or
 **New GitHub folder** above the list to create a folder and its `folder.md`.
-For GitHub folders, confirm the repository in the creation dialog. Factory
-shows that repository beside the folder name. Use **＋** beside a GitHub
-folder to draft a new issue for its repository.
+For GitHub folders, confirm the repository in the creation dialog. Hover over
+a truncated name to see the full folder name. Use **＋** beside a GitHub
+folder to draft a new issue for its repository. Open the folder to find the
+GitHub link below its title.
 
 Open the folder to see **Open issues** by default. Choose **Closed issues** under
 **Show** to switch lists. **Select all** applies to the visible list and switching
@@ -662,7 +704,10 @@ Hover over an issue row inside a GitHub Issues or Factory Issues sidebar folder,
 or focus the row with the keyboard, to reveal **Chat** and **Play**. Chat opens
 that issue's conversation. Play starts or resumes its planned route on the
 current page and requires the same approvals as the issue's Start and Resume
-controls.
+controls. If Play needs to update the branch before retrying Work, it retries
+the same attempt once after the update succeeds and the prerequisites still
+pass. If Work fails again, the route pauses. Use **Reply and continue** to
+confirm a pending answer. An issue comment grants no answer or approval.
 
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
@@ -901,10 +946,35 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 
 ## Persistent issue conversation
 
-The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
-chats. The recent list starts at five rows and scrolls independently. Drag its
+Reading a chat leaves **Needs input** unchanged. A reply or a completed
+response that explicitly clears the question removes the conversational flag.
+Optional suggestions alone do not set it. A successful retry clears the request
+for that step. Independent questions and pending approvals remain visible.
+
+Chats shows Needs input for unresolved product decisions on blocked attempts,
+including older summaries. Open the flag to review the question in its owning
+issue. For conflicting sub-issues, reply once in the master chat. Select an
+option or type an answer. Prototype opens a comparison in another tab and keeps
+its preview and refinements in this browser. When comparing how to open the
+editor, Tab appears in workspace navigation and Button appears beside Save in
+a sample Markdown editor. Dashboard placements show a card, a separate box or
+both. Refinements apply only to the displayed option. Use this option drafts an
+answer. Only Reply and continue records it against the current flow revision.
+Eligible retries use normal Continue checks. Plan and candidate approvals still
+require their own controls.
+
+The sidebar keeps Project Discussion and The Boss pinned above chats that
+need input. The list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
+
+Choose **Needs input** to jump to a pending question, approval or decision.
+Reading the chat keeps the flag. After the last answer, the sidebar removes
+the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
+note chats from the note’s notepad.
+If coordination storage goes offline, pending local chats remain visible.
+The issue’s **Chat** tab still links to local Fixer conversations. The sidebar
+keeps the last known Boss flag until it can check again.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens the discussion for an
@@ -919,12 +989,15 @@ hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. The **Errors** tab lists retained issue blockers and all failed,
 blocked, or uncertain block attempts, including failures replaced by later
 retries. It shows each error's time, status, and resolution method when the flow
-recorded one. **Most recent error** shows the message. To open its block, select
-**Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
-removing a block marks its failures Handled. A badge counts unresolved
-errors. The dismissible **Most recent error** banner retains the latest error
-without a navigation action. Use the corresponding Errors entry to open block
-details. Permission and live verification blockers remain visible with their
+recorded one. Select **Open block details** on an entry to open its block.
+Successful retries mark earlier failures Fixed. Skipping or removing a block
+marks its failures Handled. A badge counts unresolved errors.
+
+The **Error:** banner shows the latest failure. Select **×** to dismiss it.
+Starting or resuming work also dismisses it once Factory accepts the action.
+A rejected action leaves it visible. The browser remembers dismissal across
+reloads and visits. A new failure appears even if the message repeats.
+Dismissing a banner keeps the failure in **Errors**. Permission and live verification blockers remain visible with their
 required actions.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
@@ -1180,8 +1253,8 @@ heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
 The server controls reserve a stable space for the reading as its value changes.
 
-The header shows how many Boss Run slots are in use across runners and how many
-actions and temporary chats are open on this server. The Action list shows when
+The header counts open actions and temporary chats on this server.
+The Boss Run queue shows usage across runners and the configured limit. The Action list shows when
 a Flow action has released its Run slot while waiting, for example for a Merge
 slot or a check. Factory still tracks those actions until they finish. Select
 **Play Factory** to dispatch saved Boss Run requests as slots become available. **Pause Factory**
@@ -1590,13 +1663,40 @@ open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
 past date or choose **Today** for a partial review. Only closures from the
 selected UTC day appear, newest first. Empty days stay empty.
 Sub-issues closed by a master appear indented directly below its matching
-closure. A sub-issue stays visible on its own if that report is unavailable. Each closure has its own
-report and **Mark reviewed** control, even when the same issue closes twice.
+closure. A sub-issue stays visible on its own if that report is unavailable.
+Numbered group headings link to the original issue. Only standalone issues
+and children count toward the day's outstanding reviews. Each retains its
+own status and evidence, even when the same issue closes twice.
 
-The report uses saved passing observations, verified checklist criteria and
-passing browser scenarios from the accepted result. A report with no recorded
-behavior evidence says so. Factory starts recording at its first new closure
-and skips Boss batch issues.
+Choose **Show me** to practice a visible change on disposable Factory or
+Timey screens. Click the highlighted control and compare the result with
+the expected change. **Review later**, exiting and finishing leave the
+review status unchanged. **Reopen with feedback** saves your explanation
+on an eligible issue.
+
+Previously, Daily offered Review even when a check had never saved a
+recording. Reusing a passing Work check could skip capture, and a generic
+one-step exercise obscured the gap. Factory now checks changed interface
+files and focused checks during verification and Close. Capture the actual
+controls with `captureTutorial` in the focused check. For groups, pass
+the child issue ID. Missing required captures block delivery verification
+and closure until a passing check supplies them. Daily looks for older
+recordings in verified Close attachments and matching group recordings.
+If a known recording is unavailable, Daily identifies the gap.
+
+Choose **Open investigation report** to read published findings directly.
+Other changes show saved observations and passing checks inline. Missing
+behavior evidence is explicit. Boss batch issues stay out of Daily.
+
+When a passing delivery check includes a tutorial, **Show me** walks through
+the verified steps. **Verify this** asks for a separate human judgment after
+the walkthrough. Choose **Clear**, **Unclear** or **Defer** to save that
+answer on the closure. Only **Mark reviewed** changes review status.
+
+The design walkthrough uses a disposable practice block by default. Exit to
+discard practice comments. The tab remembers completed walkthroughs for the
+session. Select **Use project data** to save a comment on the closure title
+instead. Project comments and explicit verdicts persist on the serving project.
 
 Choose **Open original issue** to open the saved issue. On the current eligible
 closure, choose **Reopen** and enter a comment to save with the decision. Factory
@@ -1606,6 +1706,11 @@ serving project. Archiving or deleting the issue preserves these records.
 Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
 disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
+
+### Sidebar selection
+
+While filtering, you can collapse a status section until the search or badge
+changes. Opening an issue keeps your scroll position and filters in place.
 
 ### GitHub issue refresh
 

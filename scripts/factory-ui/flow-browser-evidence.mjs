@@ -86,10 +86,7 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   copyFileSync(source, path);
   const results = retainedFile(path, 'Focused browser results');
   const files = data.attachmentIndex
-    ? retainBrowserResultAttachments(results, source).map((file) => ({
-        ...file,
-        label: basename(file.path),
-      }))
+    ? retainedBrowserFiles(results, source, data.files, output, folder)
     : retainLegacyBrowserFiles(workspace, folder, { data, output, source, results });
   return {
     scenarios: data.results,
@@ -99,6 +96,15 @@ function collectBrowserResult(workspace, folder, candidate, output) {
     results,
     files,
   };
+}
+
+function retainedBrowserFiles(results, source, files = [], output, folder) {
+  const attachments = retainBrowserResultAttachments(results, source).map((file) => ({
+    ...file,
+    label: basename(file.path),
+  }));
+  const tutorials = files.filter(({ name }) => /^tutorial-.*\.json$/.test(name));
+  return [...attachments, ...copyBrowserFiles(output, tutorials, folder)];
 }
 
 function retainLegacyBrowserFiles(workspace, folder, { data, output, source, results }) {
@@ -136,6 +142,7 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
     environment: {
       ...environment,
       TIMEY_FLOW_BROWSER_OUTPUT: output,
+      TIMEY_FOCUSED_TEST_OUTPUT: output,
       TIMEY_FLOW_BROWSER_TRACE: '1',
     },
   }).then(
