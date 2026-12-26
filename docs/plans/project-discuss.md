@@ -105,11 +105,16 @@ These ordinary query results do not import issue conversations or establish
 ongoing updates.
 
 Chat message editing and retries are independent of issue execution.
-A failed response pauses queued work and preserves its error. Sending a new
-message explicitly continues the chat with that message's current settings,
-ahead of the older queue. Reading or refreshing never resumes failed work.
-Explicit Stop and uncertain interrupted turns retain their existing Resume/Retry
-requirements.
+Stop pauses the queue and keeps the partial reply. A failed reply also pauses
+the queue and keeps its error. Once either reply settles, sending a new message
+runs it once with the current settings, then runs older queued messages in order.
+Opening or refreshing the chat leaves the queue paused. Resume runs the queue
+without replaying the previous message. Retry repeats the selected message with
+its original settings.
+
+A server shutdown during a response requires explicit recovery. If the turn
+settled during shutdown, use Resume or Retry. If the saved turn is still marked
+active, use Retry to reconcile it before queued work can run.
 
 If Codex refuses to reopen a saved conversation because it already has a writer,
 Discuss shows the lock and identifies the ChatGPT desktop app when Factory can

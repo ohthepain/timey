@@ -1006,6 +1006,13 @@ bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
+Right-click the flag and choose **Dismiss** to hide it permanently for that
+request or **Postpone for 24 hours** to see it again if it still needs input.
+Project Discussion and The Boss stay pinned without the flag. Other rows
+disappear while hidden. Factory remembers the choice across devices and
+restarts. A new request in the same chat gets its own flag. Neither choice
+answers the request, grants approval or resumes work.
+
 Reading the chat keeps the flag. After the last answer, the sidebar removes
 the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
 note chats from the note’s notepad.
