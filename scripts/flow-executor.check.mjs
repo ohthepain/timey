@@ -4209,6 +4209,7 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
   const name = 'Project Discuss retains independent conversations, settings and explicit controls';
   const timeout =
     "locator.waitFor: Timeout 15000ms exceeded.\n  - waiting for locator('#boss-targets').getByRole('link', { name: '20261130-boss-paused-entry' }) to be detached";
+  const assertion = 'AssertionError: expected the queue to be empty';
   const trace = 'Unable to finish the browser trace: tracing.stop: ENOSPC: no space left on device, write';
   const removal = {
     scenario: name,
@@ -4217,11 +4218,18 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
     request: '{"action":"remove-issue"}',
     body: '{"error":"ENOSPC: no space left on device, write"}',
   };
-  for (const [label, responses, output, repairs] of [
+  for (const [label, responses, output, repairs, failure = timeout] of [
     ['queue removal and trace write', [removal], [timeout, trace], 0],
     ['response alone', [removal], [timeout], 0],
     ['command log alone', [], [timeout, trace], 0],
     ['ordinary timeout', [], [timeout], 1],
+    [
+      'passing ENOSPC test before assertion failure',
+      [],
+      ['ok 1 - handles ENOSPC during writes', assertion],
+      1,
+      assertion,
+    ],
     ['unrelated response', [{ ...removal, scenario: 'Earlier scenario' }], [timeout], 1],
   ]) {
     await t.test(label, async (t) => {
@@ -4232,7 +4240,7 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
           try {
             writeBrowserEvidenceFixture(input, {
               head,
-              scenarios: [{ name, passed: false, error: timeout }],
+              scenarios: [{ name, passed: false, error: failure }],
               files: { 'browser.log.json': browserLog },
             });
           } finally {
@@ -4262,8 +4270,10 @@ test('Merge distinguishes runner disk exhaustion from locator failures', async (
           .filter(({ failure }) => failure);
         t.diagnostic(JSON.stringify({ message: error.message, repairs: requests.length }));
         assert.equal(requests.length, repairs);
-        if (repairs) assert.match(requests[0].failure, /locator.waitFor/);
-        else {
+        if (repairs) {
+          assert.ok(requests[0].failure.includes(failure.split('\n')[0]));
+          assert.doesNotMatch(error.message, /ran out of disk space|free space/i);
+        } else {
           assert.match(error.message, /runner.*disk.*ENOSPC/i);
           const summary = error.evidence.find(({ key }) => key === 'compatibility');
           const [check] = JSON.parse(readFileSync(summary.path)).checks;
