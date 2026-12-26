@@ -56,7 +56,7 @@ import { decisionBasis } from './recorded-result.mjs';
 import { readQueue } from './data.mjs';
 import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.mjs';
 import { redactValue } from './activity.mjs';
-import { commandFailureMessage } from './flow-command-error.mjs';
+import { commandError, commandFailureMessage } from './flow-command-error.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
@@ -66,6 +66,7 @@ import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBra
 import { runRetro } from './flow-retro.mjs';
 import {
   groupProofRequest,
+  workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
   withGroupProof,
@@ -662,12 +663,14 @@ function trackModelTurns(ctx, options, retain, folder) {
   };
 }
 
-function workFocusedResult(kind, output, checkout, head) {
-  if (kind !== 'work') return {};
-  const { focusedTests, hostedProof } = modelManifest(output) ?? {};
+function workFocusedResult(ctx, output, checkout, head) {
+  if (ctx.block.kind !== 'work') return {};
+  const manifest = modelManifest(output) ?? {};
+  const { focusedTests, hostedProof } = manifest;
   const result = {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (ctx.issue.issue_group) result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
   if (hostedProof !== undefined) {
     requireThat(
       Array.isArray(hostedProof) &&
@@ -1609,7 +1612,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
-    const focused = workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head);
+    const focused = workFocusedResult(ctx, outputs.at(-1), workspace.checkout, head);
     const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
       ctx,
       outputs.at(-1),
@@ -1921,6 +1924,7 @@ function commandResult(service, ctx, result, summary, evidence = []) {
 export function executeCommand({ command, args, cwd, log, signal, onProgress, environment, timeoutMs }) {
   signal.throwIfAborted();
   return new Promise((resolveResult, reject) => {
+    const startedAt = Date.now();
     const child = spawn(command, args, {
       cwd,
       env: { ...cleanEnvironment(), ...environment },
@@ -1978,8 +1982,20 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
               exitCode: timedOut ? 124 : code,
               terminationSignal: termination,
               commandOutput: output,
-              commandSummary: commandFailureMessage({ command, args, cwd, output, log, code, termination, timedOut }),
-              evidence: [{ path: log, label: 'Failed command output' }],
+              commandSummary: commandFailureMessage({
+                startedAt,
+                command,
+                args,
+                cwd,
+                output,
+                log,
+                code,
+                termination,
+                timedOut,
+              }),
+              evidence: [
+                { path: log, label: 'Failed command output', commandError: commandError(output.slice(-32768)) },
+              ],
             }
           )
         );

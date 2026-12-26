@@ -21,6 +21,7 @@ import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
+import { mergeDiagnostics } from './merge-diagnostics.mjs';
 import { BossDelivery, bossQueueWait, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
 import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
@@ -55,7 +56,13 @@ import { execFile } from 'node:child_process';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { issueStorageDirectory, migrateClosedIssues, storedIssuePath } from './issue-report-storage.mjs';
-import { listIssueStorage, moveIssueStorage, readIssueStorageReport, storedIssueId } from './issue-storage-actions.mjs';
+import {
+  displayNumbers,
+  listIssueStorage,
+  moveIssueStorage,
+  readIssueStorageReport,
+  storedIssueId,
+} from './issue-storage-actions.mjs';
 import { outputHistory } from './output-history.mjs';
 import { changePriority } from './issue-priority.mjs';
 import { changeImplementationOrder } from './implementation-order-route.mjs';
@@ -297,7 +304,7 @@ const pauseSafeActions = {
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
-  '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
+  '/api/local-notes-action': ['configure', 'create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -608,7 +615,7 @@ const localActions = new Map([
     ],
   ],
   ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
-  ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
+  ['/api/local-notes-action', ['configure', 'create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen', 'tutorial']],
 ]);
 
@@ -1119,9 +1126,15 @@ function pageHtml(service, name, params) {
     '<!-- factory-revision -->',
     revisionButton(service)
   );
-  if (name !== 'flow.html') return source;
+  if (!['flow.html', 'project-issues.html'].includes(name)) return source;
+  const numbers = JSON.stringify(displayNumbers(service.root)).replaceAll('<', '\\u003c');
+  const page = source.replace(
+    '</head>',
+    () => '<script type="application/json" id="factory-issue-numbers">' + numbers + '</script></head>'
+  );
+  if (name !== 'flow.html') return page;
   const initial = initialIssueScript(service, params);
-  const html = source.replace('<!-- factory-initial-issue -->', () => initial);
+  const html = page.replace('<!-- factory-initial-issue -->', () => initial);
   return initial ? html.replaceAll(' data-issue-secondary-style', ' data-issue-secondary-style media="print"') : html;
 }
 
@@ -1226,12 +1239,13 @@ async function read(service, request, response, owner) {
         projectDiscuss(service),
         new InvestigationReports(service.root).read(url.searchParams.get('report'))
       ),
-    '/api/local-notes': () => new LocalNotes(service.root).view(),
+    '/api/local-notes': () => new LocalNotes(service.root).sidebar(),
     '/api/project-worktree-cleanup': () => worktreeCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
+    '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams.has('history')),
     '/api/boss-chat': () => bossView(service),
     '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => issueDiscussView(service, issue(selectedIssue), conversation),
@@ -1689,6 +1703,7 @@ function readResource(service, request, response, owner) {
     '/investigation-followups-ui.js': 'investigation-followups-ui.js',
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
+    '/issue-links.js': 'issue-links.js',
     '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',
@@ -1773,23 +1788,34 @@ async function bossView(service) {
   const store = service.projectStores?.coordination;
   if (!store) return { targets: [], messages: [], status: 'sleeping' };
   const [targets, messages, run] = await Promise.all([
-    store.list('boss/targets/', ({ value }) => (value.managed ? value : undefined)),
+    store.list('boss/targets/', ({ value }) => value),
     bossMessages(store),
     bossRunQueue(store).read(),
   ]);
+  const views = targets.map((target) => bossTargetView(service.root, target, store.now()));
+  await showLegacyOwners(store, views);
   const projectName = bossProjectName(service.root);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
   const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
   return {
     run: { limit: run.limit, entries: runEntries },
-    targets: withBatchQueues(
-      targets.map((target) => bossTargetView(service.root, target, store.now())),
-      runEntries
-    ),
+    targets: withBatchQueues(views, runEntries),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, projectName) })),
     status: awake ? 'awake' : 'sleeping',
   };
+}
+
+async function showLegacyOwners(store, targets) {
+  const legacy = targets.flatMap((target) =>
+    target.active.filter((attempt) => attempt !== target.holder).map((attempt) => ({ target, attempt }))
+  );
+  if (!legacy.length) return;
+  const owners = await store.list('claims/', ({ value }) => value);
+  for (const { target, attempt } of legacy) {
+    const owner = owners.find((item) => item.attemptId === attempt);
+    if (owner) target.queue.push({ issue: owner.issueId, attempt, state: 'Needs reconciliation', removable: false });
+  }
 }
 
 function closedBossIssue(root, issueId) {
@@ -1827,7 +1853,7 @@ function bossTargetWorking({ active, handoff, batches }) {
 }
 
 const bossControls = {
-  enable: (boss) => boss.enable(),
+  enable: (boss) => boss.enable({ batching: false }),
   'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>
     boss.update((target) => {

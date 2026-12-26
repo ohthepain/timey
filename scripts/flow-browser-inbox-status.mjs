@@ -16,7 +16,7 @@ const fixtures = [
   {
     name: 'implemented-merge',
     status: 'implemented-waiting-merge',
-    label: 'Implemented · waiting for Merge slot.',
+    label: 'Waiting for Merge slot',
     completedWork: true,
   },
   { name: 'boss', status: 'implemented', label: 'Implemented', completedWork: true },
@@ -96,7 +96,7 @@ async function checkHoverAndFocus(page, row, { status, label }) {
   await tip.waitFor({ state: 'visible' });
 }
 
-async function checkSelection(page, fixture) {
+async function checkSelection(page, fixture, service) {
   await page.goto('/');
   const selector = inboxRowSelector(fixture);
   const row = await revealInboxRow(page, fixture);
@@ -105,7 +105,7 @@ async function checkSelection(page, fixture) {
   const queued = ['run', 'merge', 'implemented-merge'].includes(fixture.name);
   assert.equal(await queueTile.count(), Number(queued));
   assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
-  assert.equal(await row.getAttribute('href'), '?issue=' + encodeURIComponent(fixture.id));
+  assert.equal(await row.getAttribute('href'), '?issue=' + service.flows.selected(fixture.id).issueNumber);
   await checkHoverAndFocus(page, row, fixture);
   await page.keyboard.press('Enter');
   await page.locator('#issue-title').getByText(fixture.title).waitFor();
@@ -122,7 +122,7 @@ async function setUpQueues({ run, mergeBoss, batchBoss, service, hold }) {
   await mergeBoss.enable();
   assert.equal(await mergeBoss.admission(hold, hold), true);
   for (const { id } of [merge, implementedMerge]) assert.equal(await mergeBoss.admission(id, id + '-merge'), false);
-  await batchBoss.enable();
+  await batchBoss.enable({ batching: true });
   assert.equal(await batchBoss.admission(contribution.id, contribution.id + '-merge'), true);
   await batchBoss.finish(contribution.id + '-merge', {
     result: { pr: 114, head: 'contribution-head', revision: 'integrated-contribution' },
@@ -157,7 +157,7 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     await page.clock.install();
     const contribution = await setUpQueues({ run, mergeBoss, batchBoss, service, hold });
     const observed = {};
-    for (const fixture of fixtures) observed[fixture.name] = await checkSelection(page, fixture);
+    for (const fixture of fixtures) observed[fixture.name] = await checkSelection(page, fixture, service);
     assert.deepEqual(observed.boss, observed.work);
     assert.equal(observed.run.shape, observed.merge.shape);
     assert.equal(observed.run.shape, observed['implemented-merge'].shape);
@@ -182,7 +182,7 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     observed.liveDelivery = await checkPair(page, delivered);
     assert.notEqual(observed.liveDelivery.shape, observed.boss.shape);
     assert.notEqual(observed.liveDelivery.color, observed.boss.color);
-    observed.delivered = await checkSelection(page, delivered);
+    observed.delivered = await checkSelection(page, delivered, service);
     await screenshot('inbox-delivered');
     writeFileSync(
       join(output, 'inbox-execution-status.json'),

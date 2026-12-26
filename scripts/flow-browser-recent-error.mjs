@@ -46,22 +46,26 @@ async function checkBanner(banner, wrapped) {
   assert.equal(await banner.getByRole('heading').count(), 0);
   const button = await banner.getByRole('button').boundingBox();
   const label = await banner.getByText('Error:', { exact: true }).boundingBox();
-  const left = button.x - (await banner.boundingBox()).x;
-  assert.ok(left >= 0 && left < 20);
-  assert.ok(button.x + button.width <= label.x);
+  const box = await banner.boundingBox();
+  const right = box.x + box.width - button.x - button.width;
+  assert.ok(right >= 0 && right < 20, `Dismiss button is ${right}px from the right edge`);
+  assert.ok(button.y >= box.y);
+  assert.ok(button.y - box.y < 20);
   const lines = await banner.locator('p').evaluate((node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
-    const starts = new Map();
-    for (const { x, y } of range.getClientRects()) {
-      if (!starts.has(y)) starts.set(y, { x, y });
+    const rows = new Map();
+    for (const { x, y, right } of range.getClientRects()) {
+      if (!rows.has(y)) rows.set(y, { x, y, right });
+      rows.get(y).right = Math.max(rows.get(y).right, right);
     }
-    return [...starts.values()];
+    return [...rows.values()];
   });
   assert.equal(lines.length > 1, wrapped);
   assert.ok(label.x + label.width <= lines[0].x && lines[0].x - label.x - label.width < 12);
   assert.ok(Math.abs(button.y - lines[0].y) < 5 && Math.abs(label.y - lines[0].y) < 5);
   assert.ok(lines.every((line) => line.x === lines[0].x));
+  assert.ok(lines.every((line) => line.right <= button.x));
 }
 
 async function rejectResume(page) {

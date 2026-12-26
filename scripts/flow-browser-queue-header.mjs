@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -82,7 +83,8 @@ function queueRows(strip) {
       const status = link.querySelector('[data-queue-status]');
       const logo = title.querySelector('svg[aria-label="GitHub issue"]');
       return {
-        id: new URL(link.href).searchParams.get('issue'),
+        id: link.dataset.queueIssue,
+        reference: new URL(link.href).searchParams.get('issue'),
         number: link.querySelector('[data-queue-number]').innerText,
         nickname: nickname.innerText,
         status: status.innerText,
@@ -184,6 +186,74 @@ async function observeBatchName(page, strip, screenshot) {
   return { hover, focus, description, dismissedWithEscape: true };
 }
 
+async function checkMergePositions({ service, page, strip, coordination, run, session, output, screenshot }) {
+  const boss = new BossDelivery(coordination, 'test/fixture', 'queue-header-fixture');
+  const request = (number) => boss.admission(issueId(number), 'merge-' + number);
+  const history = {};
+  const observe = async (event, expected) => {
+    service.flowChanges.notify('inbox');
+    const snapshot = await page.waitForFunction((expected) => {
+      const entries = [...document.querySelectorAll('[data-queue-issue]')].map((link) => {
+        const number = link.querySelector('[data-queue-number]').innerText;
+        const status = link.querySelector('[data-queue-status]').innerText;
+        return (status === 'Waiting for Run slot' ? '' : status) + number;
+      });
+      return entries.join() === expected.join() && entries;
+    }, expected);
+    history[event] = await snapshot.jsonValue();
+    assert.deepEqual(history[event], expected);
+    await screenshot('queue-' + event);
+  };
+  await run.configure(3);
+  for (const number of [98, 110]) {
+    const id = issueId(number);
+    assert.ok(await run.grant(await run.find(id), session));
+    const flow = service.flows.read(service.flows.selected(id));
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    work.attempts.push({ id: 'work-' + number, status: 'running', startedAt: '2026-12-08T11:10:00Z', result: {} });
+    await service.flows.store.save(flow, flow.revision);
+  }
+  const running = ['Working#110', 'Working#98'];
+  const runs = [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8'];
+  try {
+    assert.ok(await request(20));
+    assert.equal(await request(8), false);
+    assert.equal(await request(116), false);
+    await observe('mixed', ['M#20', 'M1#8', 'M2#116', ...running, '#143', '#126', '#112', '#105']);
+    const control = strip.locator('[data-queue-issue]').first();
+    await captureTutorial(
+      'Factory',
+      [
+        {
+          screen: page.locator('#factory-queue-row'),
+          control,
+          instruction: 'Open the issue marked M. M1 and M2 show which issues are next.',
+          expected: 'The active merge issue opens.',
+          async act() {
+            await control.click();
+            await page.locator('#issue-title').filter({ hasText: 'Search filters' }).waitFor();
+          },
+        },
+      ],
+      undefined,
+      process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+    );
+    await boss.finish('merge-20');
+    await observe('completed', ['M1#8', 'M2#116', ...running, '#143', '#126', '#112', '#105', '#20']);
+    assert.ok(await request(8));
+    await observe('promoted', ['M#8', 'M1#116', ...running, '#143', '#126', '#112', '#105', '#20']);
+    await boss.finish('merge-8', { paused: true });
+    await observe('paused', ['M1#116', ...running, '#143', '#126', '#112', '#105', '#20', '#8']);
+    assert.ok(await request(116));
+    await observe('resumed', ['M#116', ...running, '#143', '#126', '#112', '#105', '#20', '#8']);
+    await boss.finish('merge-116', { paused: true, uncertain: true });
+    await observe('failed', runs);
+    writeFileSync(join(output, 'queue-positions.json'), JSON.stringify(history));
+  } finally {
+    for (const number of [20, 8, 116]) await boss.finish('merge-' + number);
+  }
+}
+
 export async function queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate }) {
   const { coordination } = await ensureProjectStores(service);
   const boss = new BossDelivery(coordination, 'test/fixture', bossBatchTarget);
@@ -229,11 +299,12 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     const darkRows = await queueRows(strip);
     assert.deepEqual(
-      darkRows.map(({ id, number, nickname, status }) => ({ id, number, nickname, status })),
+      darkRows.map(({ id, reference, number, nickname, status }) => ({ id, reference, number, nickname, status })),
       fixture
         .toSorted((a, b) => b.number - a.number)
         .map(({ id, number, nickname }) => ({
           id,
+          reference: String(number),
           number: '#' + number,
           nickname,
           status: 'Waiting for Run slot',
@@ -271,6 +342,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     assert.equal(await service.flows.runCapacity.cancel(themePicker), true);
     await updatedTile.waitFor({ state: 'detached' });
     await revealInboxRow(page, { id: themePicker });
+    await checkMergePositions({ service, page, strip, coordination, run, session, output, screenshot });
     writeFileSync(
       join(output, 'queue-header-proof.json'),
       JSON.stringify(

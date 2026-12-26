@@ -1,3 +1,4 @@
+import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
 import { reorderedBlocks } from './flow-order.mjs';
@@ -26,7 +27,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function readDestination() {
     const params = new URL(location.href).searchParams;
-    const issue = params.get('issue');
+    const issue = window.issueLinks.id(params.get('issue'));
     const root = params.get('fileRoot');
     const path = params.get('filePath') || '';
     return {
@@ -381,17 +382,22 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { issue, autoplay, runRequest, grouping, closurePreview, flow } = snapshot ?? {};
     const blocks = flow?.blocks || [];
     const location = issue?.location;
-    const closed = location === 'closed' || issue?.status === 'closed';
+    const closed = [location, issue?.status].includes('closed');
     const playing = ['playing', 'waiting'].includes(autoplay?.mode);
+    if (issue?.disconnected) return 'hidden';
     if (playing || runRequest?.state === 'queued') return 'pause';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
-    if (canPlay && !autoplay?.userPaused && blocks.some((block) => runningStatuses.has(status(block, snapshot))))
-      return 'pause';
+    if (canPlay && needsBlockPause(snapshot)) return 'pause';
     if (!closed && issue.github && closurePreview?.resolved) return 'close';
     if (routeComplete(blocks, snapshot)) return closed || flow.routeType === 'investigation' ? 'archive' : 'close';
     if (!canPlay) return 'hidden';
     return blocks.some((block) => routeWasStarted(block, flow.reopen)) ? 'resume' : 'start';
+  }
+
+  function needsBlockPause(snapshot) {
+    if (snapshot.autoplay?.userPaused) return false;
+    return snapshot.flow?.blocks.some((block) => runningStatuses.has(status(block, snapshot)));
   }
 
   function routeWasStarted(block, reopen) {
@@ -461,12 +467,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   const executionStatuses = {
+    disconnected: { label: 'Interrupted · review ownership', icon: 'hourglass' },
     implemented: { label: 'Implemented', icon: 'check' },
     delivered: { label: 'Delivered', icon: 'ribbon' },
     'waiting-dependency': { label: 'Queued', icon: 'hourglass' },
     'waiting-run': { label: 'Waiting for Run slot', icon: 'hourglass' },
     'waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
-    'implemented-waiting-merge': { label: 'Implemented · waiting for Merge slot.', icon: 'hourglass' },
+    'implemented-waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
+    working: { label: 'Working', icon: 'hourglass' },
+    merging: { label: 'Merging', icon: 'hourglass' },
   };
   const executionIcons = {
     check: '<path d="m3.5 8 3 3 6-6"/>',
@@ -521,13 +530,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderErrors();
   }
 
+  function unavailableMessage() {
+    const reference = window.issueLinks.reference(state.issueId);
+    return /^\d+$/.test(reference)
+      ? 'Issue #' + reference + ' not found'
+      : 'This issue is unavailable. Use Back or choose a saved issue.';
+  }
+
   function renderErrors() {
     const waiting = serverControlUI.isWaitingForServer();
     const storage = state.index?.storeStatus || state.view?.storeStatus;
     const message = waiting
       ? 'Waiting for server…'
       : state.error ||
-        (state.issueUnavailable ? 'This issue is unavailable. Use Back or choose a saved issue.' : '') ||
+        (state.issueUnavailable ? unavailableMessage() : '') ||
         (missingFolder() ? 'This folder is unavailable. Use Back or choose a saved folder.' : '') ||
         state.connectionError ||
         (storeUnavailable() && storage?.phase !== 'refreshing'
@@ -603,6 +619,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         status: response.status,
       });
     }
+    if (result && url.startsWith('/api/flow')) window.issueLinks.observe(result);
     return result;
   }
 
@@ -1155,8 +1172,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds } =
-        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries } = await waitForFlowResponse(
+        (signal) => json('/api/flow?view=sidebar', { signal }),
+        15_000
+      );
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1168,7 +1187,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.folders = folders;
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
-      state.index.queuedIssueIds = queuedIssueIds;
+      state.index.queueEntries = queueEntries;
       render();
     } catch {
       return;
@@ -1183,6 +1202,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   let knownCatalog;
   async function readFlowSnapshot(issue, refresh, signal) {
+    if (/^\d+$/.test(issue)) return { result: await json('/api/flow', { signal }), issueUnavailable: true };
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
     if (refresh) query.set('refresh', 'true');
@@ -1344,6 +1364,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function setBusy(busy) {
+    $('pause-current-block').disabled = busy;
     $('inspect-github-claim').disabled = busy;
     $('kill-boss-batch').disabled = busy || Boolean(state.view?.issue?.localOwner);
     document.querySelectorAll('[data-remove-boss-batch-issue]').forEach((button) => {
@@ -1518,6 +1539,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     button.disabled = busy || !playback || (routeAction && pending) || Boolean(startBlocker);
     const unavailableAction = mode === 'close' ? 'close' : mode === 'archive' ? 'archive' : 'start or resume';
     button.title = !playback ? `Restart the Timey server to ${unavailableAction} this issue` : startBlocker || '';
+    if (mode === 'pause') button.title = 'Pause the issue after its current block finishes.';
+    if (starting && state.view?.flow.blocks.some((item) => latest(item)?.pauseRequestedAt && isRunning(item)))
+      button.disabled = true;
     updateRewindAvailability(mode, busy);
   }
 
@@ -1565,7 +1589,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
-      issue,
+      issue: window.issueLinks.reference(issue),
       block,
       folder,
       githubIssue: null,
@@ -1688,30 +1712,43 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
   }
 
-  function queueIssueTile(issue) {
+  function queueIssueTile(issue, position) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
       ? 'Killed'
       : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const label = position === 'M' ? 'Merging' : 'Waiting for Merge slot ' + position?.slice(1);
+    const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
     const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
     const attributes = batch ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
-      <span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-status${indicator}>${position || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
       </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
-    const queued = new Set(state.index.queuedIssueIds);
-    const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
-    const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(
-      (a, b) => (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id)
-    );
-    $('factory-queue-row').hidden = !issues.length;
-    view.render($('factory-queue-strip'), issues.map(queueIssueTile).join(''));
+    const queued = state.index.queueEntries ?? [];
+    const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
+    const groups = { merging: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    for (const [id, group] of queued) {
+      const issue = visible.get(id);
+      if (issue) groups[group].push(issue);
+    }
+    const newestFirst = (a, b) =>
+      (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
+    const tiles = [
+      ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
+      ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
+      ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
+        rows.sort(newestFirst).map((issue) => queueIssueTile(issue))
+      ),
+    ];
+    $('factory-queue-row').hidden = !tiles.length;
+    view.render($('factory-queue-strip'), tiles.join(''));
     updateQueueTooltip();
   }
 
@@ -3459,7 +3496,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : '';
   }
 
+  function finishingPause(block) {
+    return state.view?.issue?.localOwner && latest(block)?.pauseRequestedAt && status(block) === 'stopped';
+  }
+
   function operationPaused(block) {
+    if (finishingPause(block)) return true;
     const destination = state.view?.destination;
     return (
       state.view?.issue?.github?.state === 'closed' ||
@@ -4343,6 +4385,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     blockContents = new Map(
       event.detail.filter((entry) => entry.document).map((entry) => [entry.id.split('/').at(-1), entry])
     );
+    if ($('graph').dataset.issue !== state.issueId) return;
     for (const block of state.view?.flow?.blocks ?? []) {
       const key = block.definition ?? block.kind;
       const entry = blockContent(block);
@@ -4685,6 +4728,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             : retrying
               ? 'Retry'
               : '▷ Run';
+    if (status(block) === 'stopped' && latest(block)?.pauseRequestedAt) runButton.textContent = 'Resume block';
     runButton.classList.toggle('danger-button', running);
   }
 
@@ -4846,6 +4890,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return '';
   }
 
+  function renderBlockPause(blocks) {
+    const button = $('pause-current-block');
+    const block = blocks.find((item) => ['work', 'merge'].includes(item.kind) && status(item) === 'running');
+    const attempt = latest(block);
+    button.hidden = !state.view?.issue?.localOwner || !attempt || Boolean(attempt.pauseRequestedAt);
+    if (button.hidden) return;
+    button.textContent = block.kind === 'merge' ? 'Pause Merge' : 'Pause Work';
+    button.title =
+      'Interrupt this attempt and keep its progress. A merge already sent to GitHub must finish confirming.';
+    button.dataset.block = block.id;
+    button.dataset.attempt = attempt.id;
+  }
+
   function renderPlaybackButton(mode) {
     const labels = { start: 'Start', resume: 'Resume', pause: 'Pause', close: 'Close', archive: 'Archive' };
     const issueState = playbackIssueState();
@@ -4870,8 +4927,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
 
+  function pausedPlaybackLabel(blocks) {
+    const current = blocks.find(isRunning);
+    if (!current) return 'Paused';
+    return latest(current)?.pauseRequestedAt ? 'Pausing…' : 'Pausing after this block';
+  }
+
   function renderPlaybackStatus(blocks, playback, playing) {
     const run = state.view?.runRequest;
+    if (state.view?.issue?.disconnected) {
+      $('stop-queued-run').hidden = true;
+      $('playback-status').textContent = 'Interrupted. Review ownership before releasing the claim.';
+      return;
+    }
     $('stop-queued-run').hidden = run?.state !== 'queued' || Boolean(state.view?.issue?.ownership);
     if (run?.state === 'queued' && !playback?.userPaused) {
       view.render($('playback-status'), runWaitMarkup(state.issueId, run));
@@ -4879,7 +4947,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const retry = blockerRetryProgress();
     const status = playback?.userPaused
-      ? 'Paused'
+      ? pausedPlaybackLabel(blocks)
       : run?.reason || [retry?.label, retry?.text].filter(Boolean).join(' · ');
     $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback, playing);
   }
@@ -4890,6 +4958,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const mode = playbackAction();
     const waiting = blocks.find((block) => playback?.mode === 'waiting' && playback.blockId === block.id);
     renderPlaybackButton(mode);
+    renderBlockPause(blocks);
     const waitingButton = $('waiting-block');
     waitingButton.hidden = !waiting;
     waitingButton.textContent = waiting ? waiting.label + ' needs confirmation' : '';
@@ -5287,6 +5356,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  function renderSubtitle(execution, details) {
+    $('issue-subtitle-summary').textContent = execution && details ? ' · ' + details : details;
+  }
+
   function render() {
     renderQueueHeader();
     renderSidebar();
@@ -5331,12 +5404,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issueStatus = execution ? '' : issueHeadingStatus(issue);
     const summary = issue ? issueStatus + closureLabel(issue) : '';
     const attached = Boolean(state.view?.masterRun?.child);
-    $('issue-subtitle-summary').textContent =
+    const details =
       issue && !attached
         ? [summary, completed && `${completed} completed`, running && `${running.label} running`]
             .filter(Boolean)
             .join(' · ')
         : summary;
+    renderSubtitle(execution, details);
     renderPlayback(blocks);
     renderSharedQueue();
     $('flow-footer-label').parentElement.hidden = attached;
@@ -5468,7 +5542,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (investigation) {
       $('issue-type-label').textContent = 'Investigation ·';
       const format = state.view.issue.reusable ? 'Reusable' : 'One-time';
-      $('issue-subtitle-summary').textContent = state.view.issue.executionStatus ? ' · ' + format : format;
+      renderSubtitle(state.view.issue.executionStatus, format);
     }
   }
 
@@ -6335,7 +6409,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function useSidebarIssueShortcut(link, playButton) {
     const destination = new URL(link.href).searchParams;
-    let issueId = destination.get('issue');
+    let issueId = window.issueLinks.id(destination.get('issue'));
     const page = location.href;
     if (playButton) {
       if (state.pending) return;
@@ -6993,7 +7067,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
     event.preventDefault();
     $('issue-report-dialog').close();
-    selectIssue(new URL(link.href).searchParams.get('issue'));
+    selectIssue(window.issueLinks.id(new URL(link.href).searchParams.get('issue')));
   });
 
   $('issue-archive-menu').addEventListener('change', async (event) => {
@@ -7254,6 +7328,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('github-claim-dialog').close();
     if (reviewedGitHubClaim.issueId === state.issueId && playbackAction() === 'resume')
       void playIssueRoute(state.view, 'resume');
+  });
+  $('pause-current-block').addEventListener('click', async ({ currentTarget }) => {
+    const { block, attempt } = currentTarget.dataset;
+    if (await action('stop', { blockId: block, pauseAttemptId: attempt })) await load(true);
   });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });

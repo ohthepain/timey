@@ -1,3 +1,4 @@
+import { warnCredentialUpgrades } from './factory-ui/credential-upgrades.mjs';
 import { monitorProviders } from './factory-ui/provider-runtime.mjs';
 import { initializeProviderConfig } from './factory-ui/provider-config.mjs';
 import { handoffRestart, waitForPrevious } from './factory-ui/restart-process.mjs';
@@ -7,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { recordFactoryFatalErrors } from './factory-ui/heap-crash.mjs';
-import { writeJson } from './factory-ui/common.mjs';
+import { acquireProjectWriter } from './factory-ui/project-writer.mjs';
+import { migrateDeliverySettings } from './migrate-delivery-settings.mjs';
+import { git, writeJson } from './factory-ui/common.mjs';
 import { cleanProjectAssetUploads, ensureProjectCoordination } from './factory-ui/stores/runtime.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplacement } from './factory-workspace.mjs';
@@ -16,18 +19,21 @@ import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplace
 async function main() {
   await waitForPrevious(Number(optionValue('--after-pid') || 0));
   const { project, port } = options();
-  if (process.env.FACTORY_HOSTED === '1' && process.env.CODEX_HOME)
+  const preview = process.argv.includes('--preview');
+  if (!preview && process.env.FACTORY_HOSTED === '1' && process.env.CODEX_HOME)
     mkdirSync(process.env.CODEX_HOME, { recursive: true, mode: 0o700 });
-  if (!process.argv.includes('--preview')) {
+  if (!preview) {
+    prepareLiveProject(project);
     recordFactoryFatalErrors(project);
-    initializeProviderConfig(project);
+    const { providers } = initializeProviderConfig(project);
+    warnCredentialUpgrades(project, providers);
   }
   const service = new FactoryUI(project, {
-    preview: process.argv.includes('--preview'),
+    preview,
     authoritativeUrl: optionValue('--authoritative-url'),
   });
   service.hosted = process.env.FACTORY_HOSTED === '1';
-  if (service.hosted) {
+  if (service.hosted && !preview) {
     clearPreviousDrain(service.root);
     if (!reconcileReplacement(service.root).admit) service.deploymentDraining = true;
   }
@@ -40,22 +46,22 @@ async function main() {
   const host = bindHost();
   server.listen(port, host, () => {
     if (service.reviewMode === 'live' && host === '127.0.0.1') publishDiscovery(service.root, server);
-    void configureHostedRunLimit(service);
+    if (!preview) void configureHostedRunLimit(service);
     const printed =
       host === '0.0.0.0' ? process.env.FACTORY_PUBLIC_ORIGIN : `http://127.0.0.1:${server.address().port}/`;
     console.log(
       `Factory UI: ${printed}\nProject: ${service.root}\nOpening or refreshing the page does not launch work.`
     );
   });
-  const stopProviderMonitoring = monitorProviders(service.root);
+  const stopProviderMonitoring = preview ? null : monitorProviders(service.root);
   const assetCleanup = setInterval(() => {
     if (service.reviewMode === 'live') void cleanProjectAssetUploads(service, { idleOnly: true }).catch(() => {});
   }, 60_000);
   assetCleanup.unref();
   const close = () => {
-    if (service.hosted) noteShutdown(service.root);
+    if (service.hosted && !preview) noteShutdown(service.root);
     clearInterval(assetCleanup);
-    stopProviderMonitoring();
+    stopProviderMonitoring?.();
     service.close();
     server.closeAllConnections();
     server.close(() => process.exit(0));
@@ -70,6 +76,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(error.message);
     process.exitCode = 1;
   }
+}
+
+function prepareLiveProject(root) {
+  const writer = acquireProjectWriter(root);
+  try {
+    migrateDeliverySettings(root);
+  } catch (error) {
+    writer.close();
+    throw Error(
+      `Delivery migration failed in ${root}. ${error.message} Preserve the originals and restart Factory after correcting the problem.`
+    );
+  }
+  process.once('exit', () => writer.close());
 }
 
 function publishDiscovery(project, server) {
@@ -109,7 +128,7 @@ function options() {
   const project = projectIndex < 0 ? process.cwd() : resolve(args[projectIndex + 1]);
   const port = portIndex < 0 ? 0 : Number(args[portIndex + 1]);
   validatePort(port);
-  return { project, port };
+  return { project: git(project, 'rev-parse', '--show-toplevel'), port };
 }
 
 function validatePort(port) {

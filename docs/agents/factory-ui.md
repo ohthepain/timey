@@ -67,6 +67,13 @@ restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
 
+If Factory loses contact with Work before saving a result, Fixer checks the
+pending attempt’s progress journal and reads the original provider turn.
+A failed command counts as finished. Fixer can mark Work failed and retry
+in the saved checkout only when the owner and turn match, the provider
+confirms interruption, and no command remains open. Pause and Stop still
+prevent recovery.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
@@ -193,6 +200,12 @@ forces a new read. Save and Run always use the current stored state.
 The `flow` entry in the response's `Server-Timing` header measures milliseconds
 from the start of the API read through encoding, before network transfer.
 
+Share a Factory issue by copying its link or address, for example `/?issue=421`.
+Factory uses its saved issue number across Open, Closed and Archive. Older
+links containing the report ID open the same issue and update the address
+without adding a history entry. An unknown number shows “Issue #421 not found”
+for that number. API requests and storage still use the report ID.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is
@@ -256,8 +269,10 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
-Each tile shows the current status to the left of the issue
-title. Tiles open with the newest issue numbers first. Scroll right or tab
+The active merge appears first with **M** beside the issue title. Waiting
+merges follow in merge order, starting at **M1** even when the slot is idle.
+Running issues come next, then issues waiting to run. Each Run group shows
+the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
@@ -398,7 +413,8 @@ with the suggested prompts whenever they fit. When a row fills, the last suggest
 and **Catch up** move together if they fit on the next row. Narrower buttons wrap
 to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
-leaves approvals and Factory ownership unchanged.
+leaves approvals and Factory ownership unchanged. Asking for context keeps
+**Needs input** on unanswered requests in the chat and its related Fixer chat.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list
@@ -549,6 +565,10 @@ Search at the top of the left column matches saved note text, issue titles and
 issue numbers across folders, including closed and archived issues and saved
 GitHub issues. An exact issue number comes first. Clear Search to return to
 your folders and Inbox filters.
+
+In Local notes, use the checkbox on the left to complete a note. Click the
+text to edit it. Drag the handle on the right or focus it and press Alt+Up
+or Alt+Down to reorder the note.
 
 The lists below Search scroll together. Local notes and each issue folder
 also have their own scroll region. Drag the bottom-right grip or focus it and use
@@ -953,7 +973,10 @@ for that step. Independent questions and pending approvals remain visible.
 
 Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
-issue. For conflicting sub-issues, reply once in the master chat. Select an
+issue. For conflicting sub-issues, reply once in the master chat. If Factory
+cannot identify the affected issues, first enter their displayed numbers
+(for example, `#359, #366`) or full IDs. Check the linked issues before you
+answer the original question. Only those issues receive the answer. Select an
 option or type an answer. Prototype opens a comparison in another tab and keeps
 its preview and refinements in this browser. When comparing how to open the
 editor, Tab appears in workspace navigation and Button appears beside Save in
@@ -1303,6 +1326,17 @@ For a disconnected strategy still preparing with no worker thread, use **Cancel*
 to cancel that exact attempt. Factory keeps its history and any checkout. If a
 newer attempt owns the issue, its progress stays in place.
 
+On an issue running locally, **Pause Work** or **Pause Merge** interrupts the
+current attempt and pauses the route. Factory keeps partial output and checkout
+edits. A merge already being sent to GitHub must finish confirmation. If the
+outcome is uncertain, reconcile it before continuing. **Resume** continues the
+route, while **Resume block** continues only the selected block using its saved
+context. **Resume block** becomes available once the paused attempt releases the issue. Interrupted commands may run again. The ordinary **Pause** waits for
+the current block to finish. A disconnected runner has no live block to pause.
+Use **Release claim** only after checking the runner and outstanding operations.
+Confirmed recovery also clears the same attempt’s legacy reservation if it has
+no queue entry, delivery slot or pending write. Other reservations stay in place.
+
 **Restart server** in the header uses the same restart path as deployment and
 maintenance: it drains current work, permission replies, temporary chats and
 coordinator locks before handing the installed listener to a replacement on the
@@ -1455,6 +1489,8 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 
 On a [private server configured for Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), run `node scripts/factory-chatgpt.mjs` on the browser computer. Select **Remote → ChatGPT → Continue with ChatGPT** and paste the helper's receipt into Factory. If the browser cannot reach `127.0.0.1:14555`, paste the entire address from that tab into the receipt field within five minutes. Keep both the address and receipt private. Choose **Save settings**. The computer can go offline after sign-in. Use **Manage usage** to check your plan limits. This connection has no live Codex allowance reading or Factory credit override. You can still select **API key** for new work.
 
+For another Remote ChatGPT subscription, run the helper again and choose **Add account**. Account numbers distinguish similar masked addresses. **Switch account** selects a saved login. Adding, switching or signing in takes effect immediately for new Remote ChatGPT work on this private server. **Save settings** changes the method. **Sign out** affects only that account. Its existing work may pause until you use **Sign in again** with the original identity.
+
 ### Monitor Codex usage
 
 Open **Pulse** and choose **Codex by issue**, **Codex by project** or **Codex by night run**. Each view shows up to 500 recently active groups from this installation. Totals include paired turns once the server accepts their terminal report. Disconnected work may appear late. Unattributed turns remain separate. Resetting Codex history clears all three totals on this installation.
@@ -1467,8 +1503,17 @@ Credits are off by default. The override requires a positive reported balance an
 
 ### Upgrade an existing installation
 
-Rename the entries in the owning project's `.env` or deployment secret
-configuration before starting the upgraded Factory.
+At each live start, including the first start after an upgrade, check the
+server log for **Factory credentials** before the listening address. Factory
+checks saved GitHub connections, GitHub-backed folders, shared queue publication,
+enabled provider models and Postgres destinations. It reports missing names
+and obsolete store references without printing values or changing files.
+These checks do not contact providers. Native sign-in can still work without
+an API key.
+
+Set the missing names in the owning project's private `.env` or its bound
+deployment secrets, then restart Factory. Keep application and personal keys
+separate. Use dedicated Factory credentials for each integration.
 
 | Previous name                                        | New name                         |
 | ---------------------------------------------------- | -------------------------------- |
@@ -1625,13 +1670,18 @@ master to resume work.
 
 ## Issue relationships and pull requests
 
+Timey disables new Boss batches with `"bossBatches": false` in
+`factory.config.json`. Restart Factory after changing it. New issues use
+their own PR and wait for the shared Merge slot. Existing contributions and
+deferred work keep their batch route. Manual additions are disabled.
+
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
 Masters publish and merge directly into their destination. Factory excludes
-them from new Boss batch assignments. Drag an eligible issue from the sidebar
+them from new Boss batch assignments. When batching is enabled, drag an eligible issue from the sidebar
 onto an open Boss batch to assign it. Pending
 assignments appear under **Assigned issues**. Use the trash button next to a
 member and confirm to remove it from the batch. Factory keeps the issue,
@@ -1679,7 +1729,11 @@ recording. Reusing a passing Work check could skip capture, and a generic
 one-step exercise obscured the gap. Factory now checks changed interface
 files and focused checks during verification and Close. Capture the actual
 controls with `captureTutorial` in the focused check. For groups, pass
-the child issue ID. Missing required captures block delivery verification
+the child issue ID. In the Work result, include a `tutorialRequirements`
+entry for every attached child, including those awaiting live checks.
+Use the child's `id` and the exact focused `command` that captured its
+controls. Set `command` to `null` for nonvisual work. Merge and Close check
+each recording against its child and command. Missing required captures block delivery verification
 and closure until a passing check supplies them. Daily looks for older
 recordings in verified Close attachments and matching group recordings.
 If a known recording is unavailable, Daily identifies the gap.

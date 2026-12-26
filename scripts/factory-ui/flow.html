@@ -703,6 +703,16 @@
           >Publish</a
         >
       </div>
+      <div id="merge-warning" role="alert" hidden>
+        <strong>Merge safety warning</strong>
+        <a href="/api/merge-diagnostics?history" id="merge-report-link">Open diagnostic report</a>
+        <div id="merge-reasons"></div>
+      </div>
+      <dialog id="merge-report" aria-labelledby="merge-report-title">
+        <form method="dialog"><button class="small-button">Close</button></form>
+        <h2 id="merge-report-title">Merge diagnostic report</h2>
+        <pre id="merge-events"></pre>
+      </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <strong id="factory-queue-label">Queue</strong>
         <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
@@ -770,6 +780,10 @@
                   rows="2"
                   required
                 ></textarea>
+                <div id="local-note-recovery" hidden>
+                  <span></span>
+                  <button type="button" class="small-button">Save as new note</button>
+                </div>
                 <div class="local-note-editor-actions">
                   <button
                     id="local-note-float"
@@ -1204,6 +1218,7 @@
             <div class="issue-playback">
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="pause-current-block" type="button" hidden></button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
@@ -2184,6 +2199,7 @@
             </div>
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
+              <p>Every target allows one Merge at a time. Manage a target to set holds and morning handoffs.</p>
               <form id="boss-enable">
                 <div class="boss-settings-row">
                   <label
@@ -2192,7 +2208,7 @@
                       <option value="" disabled selected>Choose a branch</option>
                     </select></label
                   >
-                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                  <p>Boss coordination is always on. Only one Merge can update each target at a time.</p>
                 </div>
                 <div class="boss-settings-row">
                   <label>Reason <input name="reason" maxlength="500" /></label>

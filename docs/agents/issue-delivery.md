@@ -12,11 +12,22 @@ they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
-destination. On a managed target, Merge waits for the Boss delivery slot and
+destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
 
+The Coordination store records the owner by repository, branch, issue, attempt
+and runner. A Run checkpoint frees capacity while the same Merge keeps its
+delivery slot. A review pause releases ownership and retains queue priority.
+If a GitHub operation has an uncertain outcome, reconcile its original write
+before another delivery can start. Elapsed time never transfers ownership.
+The Factory header links to the saved incident history when ownership conflicts
+or coordination cannot be confirmed. Check the recorded attempts and GitHub
+outcome before resuming. A successful admission alone does not authorize writes.
+
+Boss coordination is always on. Batching defaults to off, including on
+`number_2`. Existing batch assignments continue to delivery.
 For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip
@@ -166,15 +177,26 @@ selected issue's authority; worker completion grants no publication permission.
 
 ## Configure delivery and migrate an existing project
 
-Stop local Factory writers. From the project root, run
-`node scripts/migrate-delivery-settings.mjs` once before starting the updated
-Factory. The importer reads `.issues/issue-delivery-config.json`, fills missing
-GitHub connection fields in `.issues/git-settings.json`, and preserves existing
-values. It imports the old target and its decision only when neither a current
-Git settings file nor a project branch exists. It keeps the original beside it
-with a `.retired` suffix. Repeating the command after migration does nothing.
-If validation fails, correct the connection and retry. Keep both copies if an
-unrelated backup exists. Runtime readers and setup use only current settings.
+Stop older writers before upgrading. Start Factory normally for each project.
+Cold starts and replacement servers run pending migrations at the Git root
+before accepting work. A second live server for the same project must wait
+until the first exits. Preview skips migration and can run alongside it.
+
+Factory fills missing GitHub connection fields in `.issues/git-settings.json`
+from `.issues/issue-delivery-config.json`. It keeps explicit values and imports
+the old target and decision only if neither current settings nor a project
+branch exists. An existing PR keeps its saved destination even if the imported
+target differs. The original survives as `issue-delivery-config.json.retired`.
+A failed replacement can roll back to the previous Project Settings reader
+using the migrated connection. Leave both current settings and backup in place.
+
+If migration fails, Factory stops before accepting work. The server log names
+the failed step and file. Preserve both files before correcting invalid input.
+For a failed settings write, check free space and write access to `.issues`.
+Leave the original and its backup in place so Factory can retry the write.
+If an unrelated retired file exists, move it to a separate safe name after
+reviewing both copies. Restart normally. An interrupted migration can resume
+with its original hard link intact. Avoid editing either hard link in place.
 
 Check **Project Settings → GitHub**. The repository must match the checkout's
 Git remote. New connections use `origin`. Saving a changed **Default PR target**

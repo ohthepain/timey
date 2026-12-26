@@ -66,12 +66,13 @@ function readCompleteRegistry(file, ids) {
   return hasAllNumbers(saved, ids) ? saved : null;
 }
 
-function readRegistry(file) {
-  const current = existsSync(file)
-    ? registrySchema.parse(JSON.parse(readFileSync(file, 'utf8')))
-    : { version: 1, next: 1, issues: {} };
+export function parseIssueRegistry(raw) {
+  const current = registrySchema.parse(JSON.parse(raw));
   assertUniqueNumbers(current.issues);
   return current;
+}
+function readRegistry(file) {
+  return existsSync(file) ? parseIssueRegistry(readFileSync(file, 'utf8')) : { version: 1, next: 1, issues: {} };
 }
 
 function tryCreateLock(lock) {
@@ -127,4 +128,8 @@ function readIssueNumbers(file, ids) {
 
 export function issueNumberLabel(issue) {
   return Number.isSafeInteger(issue.issueNumber) ? `#${issue.issueNumber}` : issue.id;
+}
+
+export function issueUrl(issue = {}, id = issue.id) {
+  return '/?issue=' + encodeURIComponent(issue.factoryIssueNumber ?? issue.issueNumber ?? id);
 }

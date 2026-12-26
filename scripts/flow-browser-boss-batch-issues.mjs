@@ -441,13 +441,13 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   const links = page.getByRole('region', { name: 'Included issues', exact: true }).getByRole('link');
   const rendered = await links.evaluateAll((elements) =>
     elements.map((link) => ({
-      id: new URL(link.href).searchParams.get('issue'),
+      reference: new URL(link.href).searchParams.get('issue'),
       label: link.innerText.trim(),
     }))
   );
   assert.deepEqual(
     rendered,
-    contributions.map(({ id, number, title }) => ({ id, label: `#${number} ${title}` }))
+    contributions.map(({ number, title }) => ({ reference: String(number), label: `#${number} ${title}` }))
   );
   const review = await page.request.get('/api/issue-closure?kind=boss-close&issue=' + encodeURIComponent(batch.id));
   assert.ok(review.ok(), await review.text());
@@ -460,7 +460,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await restoreBatchIssueType(page, service);
 
   await links.last().click();
-  await page.waitForURL((url) => url.searchParams.get('issue') === regularIssue.id);
+  await page.waitForURL((url) => url.searchParams.get('issue') === String(regularIssue.number));
   await page.locator('#issue-title').filter({ hasText: regularIssue.title }).waitFor();
   await heading.waitFor({ state: 'hidden' });
   const deliveryPR = page.locator('#issue-pr-label');
@@ -481,7 +481,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await page.locator('#block-form').getByLabel('Name', { exact: true }).waitFor();
   await page.locator('#block-form').getByLabel('Parallel lane').waitFor();
   const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', bossBatchTarget);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const tip = git(project, 'rev-parse', 'HEAD');
   await boss.update((target) => {
     target.hold = { reason: 'The browser fixture must not start a batch delivery.' };
@@ -503,7 +503,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await page.reload();
   const batchLink = page.getByRole('link', { name: `Integrated · Boss batch #${batch.number}`, exact: true });
   await batchLink.click();
-  await page.waitForURL((url) => url.searchParams.get('issue') === batch.id);
+  await page.waitForURL((url) => url.searchParams.get('issue') === String(batch.number));
   await heading.waitFor({ state: 'visible' });
   const sidebarRow = await revealInboxRow(page, regularIssue);
   const sidebarStatus = sidebarRow.locator('[data-execution-status="implemented"]');

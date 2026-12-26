@@ -8,10 +8,11 @@ import {
   readFileSync,
   unlinkSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { digest, git, requireThat, writeJson } from './common.mjs';
+import { mergeNotes, readShared, regularFile, saveShared } from './shared-notes.mjs';
 import { savedIssueNumbers } from './issue-numbers.mjs';
 
 const noteText = z
@@ -68,25 +69,73 @@ function moveNote(notes, index, { targetId, direction }) {
   notes.splice(target, 0, moved);
 }
 
+const selection = z.object({ folder: z.string().refine(isAbsolute), marker: z.uuid() }).strict();
+function readSelection(path) {
+  return regularFile(path) ? selection.parse(JSON.parse(readFileSync(path, 'utf8'))) : { folder: '' };
+}
+
+function checkDirectory(directory, folder, marker) {
+  const entry = lstatSync(directory, { throwIfNoEntry: false });
+  requireThat(
+    entry ? entry.isDirectory() : !folder,
+    'Local notes need an available regular local folder. Reconnect it or change Project Settings.'
+  );
+  if (marker)
+    requireThat(
+      regularFile(join(directory, 'factory-store-' + marker)),
+      'Local notes folder unavailable. Restore the original folder or check synchronization.'
+    );
+}
+function storeState(directory, path, { folder, marker }) {
+  checkDirectory(directory, folder, marker);
+  const notes = regularFile(path) ? z.array(note).parse(JSON.parse(readFileSync(path, 'utf8'))) : [];
+  const state = folder ? readShared(directory, notes, note) : { notes, conflicts: [] };
+  return { ...state, folder, basis: digest(JSON.stringify([folder, marker, state.parents, state.notes])) };
+}
+
+function selectedFolder(value, defaultDirectory) {
+  const folder = value.trim();
+  if (!folder) return '';
+  requireThat(isAbsolute(folder), 'Enter an absolute Local notes folder path.');
+  const path = resolve(folder);
+  if (path === defaultDirectory) return '';
+  requireThat(
+    basename(path).toLowerCase() !== '.local-notes',
+    'The .local-notes name is reserved for default storage. Choose a separate shared folder.'
+  );
+  return path;
+}
+
 export class LocalNotes {
   constructor(root) {
     this.root = projectRoot(root);
     this.directory = join(this.root, '.local-notes');
     this.path = join(this.directory, 'notes.json');
+    this.settings = join(this.root, '.issues/factory-ui/local-notes.json');
+  }
+  state(config = readSelection(this.settings)) {
+    const { folder } = config;
+    return storeState(folder || this.directory, folder ? join(folder, 'notes.json') : this.path, config);
   }
   read() {
-    for (const path of [this.directory, this.path]) {
-      const entry = lstatSync(path, { throwIfNoEntry: false });
-      requireThat(!entry?.isSymbolicLink(), 'Local notes must use a regular local folder and file.');
-    }
-    return existsSync(this.path) ? z.array(note).parse(JSON.parse(readFileSync(this.path, 'utf8'))) : [];
+    return this.state().notes;
   }
-  view() {
-    const notes = this.read();
+  sidebar() {
+    const config = readSelection(this.settings);
+    try {
+      return this.view(config);
+    } catch (error) {
+      return { folder: config.folder, error: 'Cannot read Local notes. ' + error.message };
+    }
+  }
+  view(config) {
+    const { notes, basis, folder, conflicts } = this.state(config);
     const linkedIds = notes.map(({ issueId }) => issueId).filter(Boolean);
     return {
       notes,
-      basis: digest(JSON.stringify(notes)),
+      basis,
+      folder,
+      conflicts,
       issueNumbers: linkedIds.length ? savedIssueNumbers(this.root, linkedIds) : {},
     };
   }
@@ -102,16 +151,24 @@ export class LocalNotes {
       return;
     }
     requireThat(
-      !git(this.root, 'ls-files', '--', '.local-notes').trim(),
+      !git(this.root, 'ls-files', '--', '.local-notes', '.issues/factory-ui/local-notes.json').trim(),
       'Remove local notes from Git tracking before saving.'
     );
     const exclude = resolve(this.root, git(this.root, 'rev-parse', '--git-path', 'info/exclude'));
     mkdirSync(dirname(exclude), { recursive: true });
     const content = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-    if (!content.split(/\r?\n/).includes('/.local-notes/')) appendFileSync(exclude, '\n/.local-notes/\n');
+    const ignored = new Set(content.split(/\r?\n/));
+    const missing = [
+      '/.local-notes/',
+      '/.issues/factory-ui/local-notes.json',
+      'factory-notes-????????-????-????-????-????????????.json',
+      'factory-store-????????-????-????-????-????????????',
+    ].filter((pattern) => !ignored.has(pattern));
+    if (missing.length) appendFileSync(exclude, '\n' + missing.join('\n') + '\n');
   }
-  update(basis, edit) {
-    this.read();
+  locked(run) {
+    const entry = lstatSync(this.directory, { throwIfNoEntry: false });
+    requireThat(!entry || entry.isDirectory(), 'Local notes must use a regular local folder.');
     this.ensureLocal();
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const lock = join(this.directory, 'write.lock');
@@ -123,18 +180,51 @@ export class LocalNotes {
       throw error;
     }
     try {
-      const current = this.view();
-      requireThat(
-        basis === undefined || basis === current.basis,
-        'Local notes changed. Refresh before saving this edit.'
-      );
-      edit(current.notes);
-      writeJson(this.path, z.array(note).parse(current.notes));
-      return this.view();
+      return run(readSelection(this.settings));
     } finally {
       closeSync(handle);
       unlinkSync(lock);
     }
+  }
+  save(current, notes) {
+    const parsed = z.array(note).parse(notes);
+    if (current.folder) saveShared(current.folder, current, parsed);
+    else writeJson(this.path, parsed);
+  }
+  select(folder) {
+    mkdirSync(dirname(this.settings), { recursive: true });
+    if (!folder) return unlinkSync(this.settings);
+    const marker = randomUUID();
+    writeJson(join(folder, 'factory-store-' + marker), { version: 1 });
+    writeJson(this.settings, { folder, marker });
+  }
+  configure({ folder, merge, previousFolder }) {
+    return this.locked((active) => {
+      requireThat(previousFolder === active.folder, 'Local notes folder changed. Reopen Project Settings.');
+      folder = selectedFolder(folder, this.directory);
+      if (folder === active.folder) return this.view();
+      const destination = this.state({ folder });
+      if (merge) {
+        const notes = destination.notes.slice();
+        mergeNotes(notes, this.state(active).notes);
+        this.save(destination, notes);
+      }
+      this.select(folder);
+      return this.view();
+    });
+  }
+  update(basis, edit) {
+    return this.locked((config) => {
+      const current = this.state(config);
+      requireThat(
+        basis === undefined || basis === current.basis,
+        'Local notes changed. Refresh before saving this edit.'
+      );
+      const notes = structuredClone(current.notes);
+      edit(notes);
+      this.save(current, notes);
+      return this.view();
+    });
   }
   action(value) {
     const input = localNoteActionSchema.parse(value);
@@ -163,6 +253,13 @@ export class LocalNotes {
         notes[index].updatedAt = new Date().toISOString();
       }
     });
+  }
+  deleteDiscussed(source, context, basis) {
+    requireThat(
+      source.id === context?.id && source.text === context.text,
+      'Open the current note again before deleting it.'
+    );
+    this.action({ action: 'delete', id: source.id, basis });
   }
   link(id, issueId, basis) {
     return this.update(basis, (notes) => {

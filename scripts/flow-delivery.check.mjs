@@ -2767,13 +2767,38 @@ for (const requested of [
   });
 }
 
+const classificationProof =
+  '#401 • Add “Verify the browser after merge and ensure historical replay requirements remain enforced” to the classification cases in scripts/flow-delivery.check.mjs around line 2770. Confirm the leading action survives with and without prior browser commands, actions on both sides remain visible and a standalone classification assertion creates no browser obligation.';
 const replayAssertion = 'Verify historical replay requirements remain enforced';
 const beforeReplay = 'Verify the browser after merge';
 const afterReplay = 'rerun the browser check after merge.';
 const mixedReplay = 'Verify the browser after merge and confirm historical replay requirements remain enforced';
 
 for (const [requested, actions] of [
+  [classificationProof, []],
+  [beforeReplay, [beforeReplay]],
+  [classificationProof + ' ' + beforeReplay, [beforeReplay]],
+  [
+    classificationProof + ' ' + beforeReplay + ' and ensure historical replay requirements remain enforced',
+    [beforeReplay],
+  ],
+  [
+    'Add "Verify the browser after merge" to the classification tests and verify the browser after merge.',
+    ['verify the browser after merge.'],
+  ],
+  [
+    beforeReplay +
+      ' and add “Verify the browser after merge. Check the browser again.” to the classification cases and ' +
+      afterReplay,
+    [beforeReplay, afterReplay],
+  ],
   [replayAssertion, []],
+  ['Ensure historical replay requirements remain enforced', []],
+  ['Verify the browser after merge and ensure historical replay requirements remain enforced', [beforeReplay]],
+  [
+    beforeReplay + ' and ensure historical replay requirements remain enforced and ' + afterReplay,
+    [beforeReplay, afterReplay],
+  ],
   [mixedReplay, [beforeReplay]],
   [beforeReplay + ' and that historical replay requirements remain enforced', [beforeReplay]],
   [mixedReplay + ' and ' + afterReplay, [beforeReplay, afterReplay]],

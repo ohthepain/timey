@@ -14,7 +14,9 @@ restores the saved destination at mount and records subsequent navigation.
 
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
-keeps notes excluded from Git, and serializes writes with stale-edit protection.
+reads the deployment’s folder selection and checks the edit basis before saving.
+`shared-notes.mjs` replays immutable revisions in configured folders and retains
+concurrent versions for review. The default store still uses one local file.
 The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
@@ -43,9 +45,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
 returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
-`boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
-existing target refresh, focused checks, repair, and protected GitHub merge.
-For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+`boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
+write markers against its exclusive owner. The same store transaction saves the
+redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
+Factory header warning and its diagnostic report.
+`flow-merge.mjs` holds the slot through target refresh, focused checks, repair
+and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
+For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
@@ -247,6 +253,11 @@ all affected users' history and clears content references, returning success onl
 `src/components/deleteContent.ts` shares the confirmation and cache reset across
 MethodsAdminPage, ModuleList and BeatViewer. See the
 [deletion proof and concurrency tradeoff](../../AUTH_SETUP.md#ordinary-author-deletion-verification).
+
+Live startup in `scripts/factory-ui.mjs` waits for the previous process,
+takes the project writer lock in `factory-ui/project-writer.mjs` and runs
+`scripts/migrate-delivery-settings.mjs` before constructing the service.
+See [upgrade recovery](issue-delivery.md#configure-delivery-and-migrate-an-existing-project).
 
 The local queue/issue interface is `scripts/factory-ui.mjs`; its HTTP, CLI,
 human-input and result-checking modules are in `scripts/factory-ui/`. See
@@ -837,6 +848,8 @@ active strategy run, the exact verified head and current PR target; the issue
 label remains display identity only.
 `github-app.mjs` owns repository-scoped installation authentication, in-memory token
 refresh and project-local credential configuration shared with worktree providers.
+`factory-ui.mjs` calls `credential-upgrades.mjs` before constructing the live service.
+`factory-credential-startup.check.mjs` checks warnings and recovery across restarts.
 The issue screen shows strategy/status, keeps a configured-target merge action visible
 throughout issue work, and collapses legacy roles into disabled history. The action
 continues the saved strategy in the owning chat so target conflicts stay with that
@@ -1208,7 +1221,10 @@ bulk controls. `project-settings-ui.js` edits profile names, pairs, retirement,
 and defaults. Project mode is read-only. Retained move operations can resume their
 original pair after a profile edit or retirement. See the
 [setup and migration guide](issue-stores.md).
-The following modules support the legacy Git queue before verified bootstrap.
+During Git coordination activation, `stores/runtime.mjs` runs a read-only
+check through `stores/git-activation.mjs` before admitting writers.
+`stores/providers/git-queue-check.mjs` checks the branch and its pinned tree.
+The following modules support the legacy Git queue and explicit recovery.
 `shared-issue-paths.mjs` validates claim documents and their canonical paths.
 `shared-issue-git.mjs` owns private-index commits, App pushes, and claim snapshots. `shared-issue-claims.mjs` stores version 2 claim files
 on the queue branch. Its expected-tip updates preserve unrelated metadata and
@@ -1366,7 +1382,9 @@ bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
 on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
-bounded text from retained command logs and explains known errors in Progress.
+the failed command’s output and its matching verification report for Progress.
+It checks the pending merge for unresolved files. The full log retains earlier
+commands, including conflicts resolved before a commit hook failed.
 
 `factory-ui/block-catalog.mjs` resolves and renders block Markdown from the
 bundled and project directories and fingerprints the effective definition. Each directory's `catalog.json` holds skill
