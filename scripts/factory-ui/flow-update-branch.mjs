@@ -23,7 +23,8 @@ const status = (checkout) => git(checkout, 'status', '--porcelain', '--untracked
 const gitPath = (checkout, name) => git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', name);
 
 export async function startingBranchUpstream(flow, readGit) {
-  const { remote, branch } = flow.target;
+  const { remote } = flow.target;
+  const branch = flow.destination?.pr ? flow.destination.branch : flow.target.branch;
   const ref = flow.startingPoint?.ref ?? `refs/remotes/${remote}/${branch}`;
   const remoteRef = /^refs\/remotes\/([^/]+)\/(.+)$/.exec(ref);
   if (remoteRef) return { remote: remoteRef[1], branch: remoteRef[2], tracking: ref };

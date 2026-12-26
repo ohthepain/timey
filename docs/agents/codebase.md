@@ -1335,7 +1335,7 @@ conversations or retained input rejections before a manual update can release
 their ownership. It starts no model turn and preserves the failed attempts.
 `codex-input.mjs` rejects oversized text before provider dispatch.
 `flow-update-branch.mjs` owns the local branch update used by the Branch button
-and the Update Branch block, using the starting branch’s upstream. Conflict resolution makes up to three attempts in the owning conversation, retaining each failure for the next attempt. Unresolved merges feed the issue header’s Fix Branch state and its guarded update retry. Update Branch fetches before recovering a pending merge. When the commit hook reports
+and the Update Branch block, using the starting branch’s upstream. When no starting point was saved, a linked PR’s base takes precedence over the issue target. Conflict resolution makes up to three attempts in the owning conversation, retaining each failure for the next attempt. Unresolved merges feed the issue header’s Fix Branch state and its guarded update retry. Update Branch fetches before recovering a pending merge. When the commit hook reports
 a dependency mismatch and the lockfile is staged, it installs frozen dependencies
 and retries the commit once after verifying the branch, both parents and staged tree.
 Other Git operations remain guarded. `flow-merge-state.mjs` reads the pending local merge for the header

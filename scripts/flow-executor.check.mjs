@@ -4932,6 +4932,18 @@ test('Update Branch fetches first and silently saves full local changes only whe
   );
 });
 
+test('Update Branch follows a linked PR base when the issue has no saved starting point', async (t) => {
+  const f = await branchUpdateFixture(t);
+  f.flow.startingPoint = null;
+  f.flow.destination = { pr: 466, branch: 'number_2' };
+  f.git('switch', '-c', 'number_2');
+  const target = f.advance();
+  const update = await f.run('update-branch');
+  assert.equal(update.result.upstream, 'origin/number_2');
+  assert.equal(update.result.fetchedCommit, target);
+  assert.equal(f.work('rev-parse', 'HEAD'), target);
+});
+
 test('Update Branch uses the local starting branch upstream independently of Destination', async (t) => {
   const f = await branchUpdateFixture(t);
   const base = f.work('rev-parse', 'HEAD');
