@@ -52,9 +52,11 @@ previous revision and records diagnostics in `.issues/factory-ui/server-restart.
 **Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
-It restarts automatically only to load a newer upstream commit. A dirty or
-diverged checkout leaves the local files and branch intact and shows an error
-in the header. Live permission prompts and active operations delay shutdown.
+It restarts automatically only to load a newer upstream commit. If the installed
+branch also has local commits, Update merges the two histories locally and
+restarts on the merge commit. It never pushes those commits. Uncommitted
+changes or merge conflicts leave the files and branch intact. The header
+shows the error. Live permission prompts and active operations delay shutdown.
 The replacement restores saved Flow approval waits and per-issue pauses.
 If the operator paused Factory itself, playing routes resume when they press
 **Play Factory**.
