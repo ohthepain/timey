@@ -295,6 +295,16 @@ resumed Codex conversation, repeated inputs, failure and store timings, durable
 counts beyond retention, reset with a turn in flight, and quota
 windows for ChatGPT versus API key sessions. It starts no model turn.
 
+## Persisted formats
+
+When Factory drops support for a persisted format, require a regression
+that starts the normal live server with only the previous format and exercises
+its consumer. Include replacement, rollback and retry. Calling a converter
+directly or seeding its output cannot establish upgrade compatibility.
+For delivery settings, run `node --test scripts/factory-startup.check.mjs`
+and the Work and Publish regression in `scripts/flow-executor.check.mjs`
+with `--test-name-pattern=number_2`.
+
 ## Commands and evidence
 
 The Verify workflow runs factory checks in **Non-browser tests 1** through
@@ -1667,7 +1677,14 @@ commands, assertions and dumps. Existing Compose databases are not targets.
 Database-session acceptance and profile recovery are exercised independently of
 designated-admin authorization and other pending cutover work.
 
-Run `pnpm run test:auth -- --browser` for the separate app-native `/auth/` screen
+For authentication delivery, include `["pnpm","run","test:auth:browser"]`
+and `["pnpm","run","test:auth:saved"]` in `focusedTests` when both pass.
+Merge replays each named check against the candidate tree. The saved check
+runs the session renewal and sign-out fixture with `--saved-auth`.
+The saved checkout verifier uses the configured `PLAYWRIGHT_BROWSERS_PATH`
+or installs missing Chromium in its disposable directory.
+
+Run `pnpm run test:auth:browser` for the separate app-native `/auth/` screen
 slice against that uniquely isolated PostgreSQL cluster and local SMTP capture.
 This uses actual signup/login/reset forms in two browser sessions, validates
 remember-me/reload/logout cookies and password-reset delivery, expiry, reuse,
@@ -2511,7 +2528,7 @@ to zero so Boss can merge under the rules. Use a required check you can hold
 and release on the final PR.
 
 Configure the Factory GitHub App and the installed checkout's `origin` for the
-disposable repository. Verify Boss automatically manages `number_2` and give the
+disposable repository. Verify Boss automatically coordinates Merge on `number_2`, explicitly enable batching with `boss.enable({ batching: true })`, and give the
 project its own stores and listener port. Give the Factory process access to an
 audio output that you can record. Factory uses `say` on macOS and `espeak` on
 other hosts.
@@ -2723,6 +2740,8 @@ locked Playwright installation. The fixture uses loopback PostgreSQL, mail
 capture and a local application. The tool returns once per attempt and shares
 the result across repeated calls. Factory retains the observations with
 the other investigation reads. Raw fixture files stay in disposable storage.
+
+Each version probe and `pnpm store path` has a 30-second deadline. Cancellation and timeout diagnostics name the interrupted command and omit its output.
 
 Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
 The linking probe substitutes Google responses at the provider boundary.

@@ -4,7 +4,7 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Boss Merge local target|^cutoff finishes the active contribution|^Auto-restart receives|^Auto-restart names the issue|^Merge stops before a GitHub write when Boss coordination storage is missing|^Merge reports the outstanding Folder Chat proof|^Merge retries an uncertain successful merge",
+    "--test-name-pattern=^Boss Merge local target|^cutoff finishes the active contribution|^Auto-restart receives|^Auto-restart names the issue|^Merge stops before a GitHub write when Boss coordination storage is missing$|^Merge reports the outstanding Folder Chat proof|^Merge retries an uncertain successful merge",
     "scripts/boss-batch.check.mjs",
     "scripts/flow-executor.check.mjs"
   ],

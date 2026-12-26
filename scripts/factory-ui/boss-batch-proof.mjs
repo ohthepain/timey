@@ -173,13 +173,14 @@ const replayClaim =
 function replayInstructions(sentence) {
   if (!replayClaim.test(sentence)) return [{ check: sentence }];
   const clauses = sentence.split(
-    /(?:\s*[,;:\p{Dash_Punctuation}]|\s+(?:and|then))\s+(?=(?:verify|confirm|assert|test|check|that|historical replay)\b)/iu
+    /(?:\s*[,;:\p{Dash_Punctuation}]|\s+(?:and|then))\s+(?=(?:verify|confirm|ensure|assert|test|check|that|historical replay)\b)/iu
   );
   return clauses.flatMap((clause) => replayClause(clause, clauses.length > 1));
 }
 
 function replayClause(check, attached) {
-  if (!attached && !/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|assert|test|check)\b/i.test(check)) return [{ check }];
+  if (!attached && !/^\s*(?:[-*]|\d+[.)])?\s*(?:verify|confirm|ensure|assert|test|check)\b/i.test(check))
+    return [{ check }];
   const [, ...tails] = check.split(replayClaim);
   if (!tails.length) return [{ check, attached }];
   return tails.map((tail) => ({

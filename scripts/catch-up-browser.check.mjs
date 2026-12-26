@@ -29,13 +29,15 @@ function recordTurns(service, turns) {
     async turn(id, cwd, prompt, schema, inputs, settings, receipt) {
       turns.push({ id, prompt, inputs, settings });
       receipt.accepted({ turnId: 'turn-' + turns.length });
+      const needsInput = turns.filter((turn) => turn.id === id).length === 1;
       const suggestion = { label: 'Inspect status', prompt: 'Inspect the current status.' };
       return (
         'Recorded turn ' +
         turns.length +
+        (needsInput ? '\n\nWhat should I inspect?' : '') +
         '\n\n```timey-recommendations\n' +
         JSON.stringify({
-          needsInput: true,
+          needsInput,
           recommendations:
             turns.length % 3 === 2
               ? [suggestion, { label: followUp, prompt: followUp }]
@@ -123,6 +125,32 @@ async function checkLayout(form, chat, narrow) {
   for (const button of await prompts.all()) await button.click({ trial: true });
 }
 
+async function revisitQuestion(page, request) {
+  await page.reload();
+  const control = page.locator('#sidebar-chats').getByRole('button', { name: 'Needs input' });
+  await control.waitFor();
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('body'),
+        control,
+        instruction: 'After Catch up, click Needs input in Chats.',
+        expected: 'The chat focuses the question you still need to answer.',
+        act: async () => {
+          await control.click();
+          const target = page.locator(`[data-discuss-message="${request.id}"]:focus`);
+          await target.waitFor();
+          assert.ok(await target.evaluate((node) => node === document.activeElement));
+          assert.match(await target.innerText(), /What should I inspect/);
+        },
+      },
+    ],
+    '20261224T040409201-9168e07682296ed5'
+  );
+  return control;
+}
+
 async function exercise(page, discuss, id, turns, chat) {
   const start = turns.length;
   const form = page.locator('.discuss-composer:visible');
@@ -146,7 +174,7 @@ async function exercise(page, discuss, id, turns, chat) {
         },
       },
     ],
-    '20261223T193954338-a7f532147a531a06'
+    '20261224T040409201-9168e07682296ed5'
   );
   const session = discuss.read(id);
   assert.equal(session.messages.at(-1).needsInput, true);
@@ -192,8 +220,13 @@ async function exercise(page, discuss, id, turns, chat) {
     assert.equal(turn.inputs.length, 1);
     assert.ok(turn.inputs[0].text.endsWith(skill));
   }
+  assert.equal(discuss.read(id).messages.at(-1).needsInput, false);
+  const flag = await revisitQuestion(page, session.messages.at(-1));
   await other.click();
   await page.getByText('Recorded turn ' + (start + 3), { exact: true }).waitFor();
+  await page.reload();
+  await page.locator('#sidebar-chat-list a').first().waitFor();
+  assert.equal(await flag.count(), 0);
   assert.equal(turns.at(-1).id, thread);
   assert.deepEqual(turns.at(-1).settings.skills, []);
   assert.deepEqual(

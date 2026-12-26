@@ -1,3 +1,4 @@
+import { checkGitMove } from './git-activation.mjs';
 import { groupChildScopes } from '../issue-group.mjs';
 import { requireThat } from '../common.mjs';
 import { safeStoreView, writeStoreConfig, readStoreConfig, requireStore } from './config.mjs';
@@ -263,6 +264,10 @@ async function moveRole(service, input, stores) {
     'Choose a destination compatible with the project storage mode.'
   );
   const roleKey = selectedRole === 'artifact' ? 'artifacts' : 'coordination';
+  if (roleKey === 'coordination') await checkGitMove(stores, config, destination, input.operationId);
+  return migrateRole(service, input, stores, roleKey);
+}
+function migrateRole(service, input, stores, roleKey) {
   return stores.moveProjectStore({
     role: roleKey,
     storeId: input.storeId,

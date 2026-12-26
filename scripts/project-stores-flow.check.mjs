@@ -124,7 +124,7 @@ test('a managed master starts Work on the delivery target and keeps its own Publ
     JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
   );
   const boss = new BossDelivery(f.project.coordination, repository, branch);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const issue = f.flows.selected(id);
   const saved = f.flows.read(issue);
   await f.flows.action(
@@ -156,7 +156,7 @@ test('managed first Work receives its durable Boss batch and fetched commit befo
     JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
   );
   const boss = new BossDelivery(f.project.coordination, repository, branch);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const refs = new Map([[branch, head]]);
   f.flows.deliveryOptions = {
     provider: {

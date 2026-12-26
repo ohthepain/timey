@@ -683,6 +683,16 @@
           >Publish</a
         >
       </div>
+      <div id="merge-warning" role="alert" hidden>
+        <strong>Merge safety warning</strong>
+        <a href="/api/merge-diagnostics?history" id="merge-report-link">Open diagnostic report</a>
+        <div id="merge-reasons"></div>
+      </div>
+      <dialog id="merge-report" aria-labelledby="merge-report-title">
+        <form method="dialog"><button class="small-button">Close</button></form>
+        <h2 id="merge-report-title">Merge diagnostic report</h2>
+        <pre id="merge-events"></pre>
+      </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <strong id="factory-queue-label">Queue</strong>
         <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
@@ -2156,6 +2166,7 @@
             </div>
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
+              <p>Every target allows one Merge at a time. Manage a target to set holds and morning handoffs.</p>
               <form id="boss-enable">
                 <div class="boss-settings-row">
                   <label

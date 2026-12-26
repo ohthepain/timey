@@ -405,7 +405,8 @@ with the suggested prompts whenever they fit. When a row fills, the last suggest
 and **Catch up** move together if they fit on the next row. Narrower buttons wrap
 to the next row and long labels can break within a button. One click sends
 `$catch-up` with the full Factory skill in the current thread. The shortcut
-leaves approvals and Factory ownership unchanged.
+leaves approvals and Factory ownership unchanged. Asking for context keeps
+**Needs input** on unanswered requests in the chat and its related Fixer chat.
 
 Destination uses the issue's resolved target branch by default. Starting point
 remains a separate choice. Open the destination picker to list
@@ -955,7 +956,10 @@ for that step. Independent questions and pending approvals remain visible.
 
 Chats shows Needs input for unresolved product decisions on blocked attempts,
 including older summaries. Open the flag to review the question in its owning
-issue. For conflicting sub-issues, reply once in the master chat. Select an
+issue. For conflicting sub-issues, reply once in the master chat. If Factory
+cannot identify the affected issues, first enter their displayed numbers
+(for example, `#359, #366`) or full IDs. Check the linked issues before you
+answer the original question. Only those issues receive the answer. Select an
 option or type an answer. Prototype opens a comparison in another tab and keeps
 its preview and refinements in this browser. When comparing how to open the
 editor, Tab appears in workspace navigation and Button appears beside Save in
@@ -1482,8 +1486,17 @@ Credits are off by default. The override requires a positive reported balance an
 
 ### Upgrade an existing installation
 
-Rename the entries in the owning project's `.env` or deployment secret
-configuration before starting the upgraded Factory.
+At each live start, including the first start after an upgrade, check the
+server log for **Factory credentials** before the listening address. Factory
+checks saved GitHub connections, GitHub-backed folders, shared queue publication,
+enabled provider models and Postgres destinations. It reports missing names
+and obsolete store references without printing values or changing files.
+These checks do not contact providers. Native sign-in can still work without
+an API key.
+
+Set the missing names in the owning project's private `.env` or its bound
+deployment secrets, then restart Factory. Keep application and personal keys
+separate. Use dedicated Factory credentials for each integration.
 
 | Previous name                                        | New name                         |
 | ---------------------------------------------------- | -------------------------------- |
@@ -1699,7 +1712,11 @@ recording. Reusing a passing Work check could skip capture, and a generic
 one-step exercise obscured the gap. Factory now checks changed interface
 files and focused checks during verification and Close. Capture the actual
 controls with `captureTutorial` in the focused check. For groups, pass
-the child issue ID. Missing required captures block delivery verification
+the child issue ID. In the Work result, include a `tutorialRequirements`
+entry for every attached child, including those awaiting live checks.
+Use the child's `id` and the exact focused `command` that captured its
+controls. Set `command` to `null` for nonvisual work. Merge and Close check
+each recording against its child and command. Missing required captures block delivery verification
 and closure until a passing check supplies them. Daily looks for older
 recordings in verified Close attachments and matching group recordings.
 If a known recording is unavailable, Daily identifies the gap.
