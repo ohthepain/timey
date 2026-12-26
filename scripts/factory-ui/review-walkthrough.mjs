@@ -92,10 +92,13 @@ export function requiresTutorial(files = [], commands = []) {
   );
 }
 
-function childReviews({ children, attempts, groupAttempts = [] }) {
-  const requirements = new Map(
-    attempts.flatMap(({ tutorialRequirements = [] }) => tutorialRequirements.map(({ id, command }) => [id, command]))
-  );
+function decisions({ attempts, tutorialRequirements }) {
+  return tutorialRequirements ?? attempts.flatMap((attempt) => attempt.tutorialRequirements ?? []);
+}
+
+function childReviews(work) {
+  const { children, groupAttempts = [] } = work;
+  const requirements = new Map(decisions(work).map(({ id, command }) => [id, command]));
   const checks = new Map(
     groupAttempts
       .filter(({ invalidatedAt }) => !invalidatedAt)
@@ -116,9 +119,15 @@ function interfaceChange(work, files) {
   );
 }
 
+function standaloneReview(work, files) {
+  const saved = decisions(work).at(-1);
+  if (!saved) return interfaceChange(work, files);
+  return saved.command !== null || !saved.reason?.trim();
+}
+
 export function requiresReviewTutorial(work, files) {
   const { children = [] } = work;
-  if (!children.length) return interfaceChange(work, files);
+  if (!children.length) return standaloneReview(work, files);
   const reviews = childReviews(work);
   if (reviews.some(({ command }) => Array.isArray(command))) return true;
   return reviews.some(({ command }) => command === undefined) && interfaceChange(work, files);
@@ -140,9 +149,13 @@ function missingChildTutorials(work, recordings) {
     .map(({ title }) => title);
 }
 
-function tutorialGaps(issue, work, recordings) {
-  if (work.children?.length) return missingChildTutorials(work, recordings);
-  return recordings.some((item) => !item.issueId || item.issueId === issue.id) ? [] : [issue.title];
+function standaloneGaps(issue, work, recordings) {
+  const saved = decisions(work).at(-1);
+  const own = recordings.filter((item) => !item.issueId || item.issueId === issue.id);
+  const matches = saved
+    ? own.some((item) => JSON.stringify(item.command) === JSON.stringify(saved.command))
+    : own.length;
+  return matches ? [] : [issue.title];
 }
 
 export function requireReviewTutorial(issue, work, files, recordings) {
@@ -154,4 +167,9 @@ export function requireReviewTutorial(issue, work, files, recordings) {
         missing.join(', ') +
         '. Capture the changed controls on disposable data with captureTutorial and rerun the focused check.'
     );
+}
+
+function tutorialGaps(issue, work, recordings) {
+  if (work.children?.length) return missingChildTutorials(work, recordings);
+  return standaloneGaps(issue, work, recordings);
 }

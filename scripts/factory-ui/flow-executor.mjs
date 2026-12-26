@@ -670,7 +670,7 @@ function workFocusedResult(ctx, output, checkout, head) {
   const result = {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
-  if (ctx.issue.issue_group) result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
+  result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
   if (hostedProof !== undefined) {
     requireThat(
       Array.isArray(hostedProof) &&
@@ -969,6 +969,8 @@ function modelPrompt(ctx, options) {
     return blockInput(ctx, {
       workExecution: {
         issueId: ctx.issue.id,
+        tutorialRequirements:
+          'In the successful flow-result include one tutorialRequirements entry per attached child or for this issue. Give its id and the exact focused command array capturing a meaningful interaction. Otherwise give command null and a short reason.',
         existingChanges:
           'Review the existing issue changes against the current request. Remove changes that only served an earlier version of the request and preserve unrelated edits.',
         task:

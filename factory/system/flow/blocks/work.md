@@ -47,6 +47,14 @@ changed by formatting or hooks. Preserve unrelated changes; if they prevent a
 clean result, report the concrete blocker. A no-change result may reuse HEAD.
 Factory checks formatting, Fallow, and checkout cleanliness after the response.
 
+Include a top-level tutorialRequirements array in every successful flow-result.
+Use one entry per attached child or one for the standalone issue. Use its full
+issue ID as id. For a meaningful user-facing interaction, set command to the
+exact focusedTests argument array that records it. Otherwise set command to null
+and explain briefly in reason why there is no interaction to demonstrate.
+Decide from the delivered behavior. A UI filename or browser check alone
+does not establish an interaction.
+
 For interactive Factory and Timey changes, capture the verified controls for
 Daily review in a focused Node browser check with `captureTutorial` from
 `scripts/capture-tutorial.mjs`. Pass the surface ('Factory' or 'Timey'), an
