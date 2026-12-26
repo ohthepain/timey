@@ -3,6 +3,10 @@ import { LocalNotes } from './local-notes.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { requireThat } from './common.mjs';
 
+const configure = z
+  .object({ action: z.literal('configure'), folder: z.string(), merge: z.boolean(), previousFolder: z.string() })
+  .strict();
+
 const handoff = z
   .object({
     action: z.enum(['discuss', 'link']),
@@ -18,6 +22,7 @@ const handoff = z
 export async function localNoteAction(service, value, discuss) {
   service.ownServer();
   const notes = new LocalNotes(service.root);
+  if (value.action === 'configure') return notes.configure(configure.parse(value));
   if (!['discuss', 'link'].includes(value.action)) return notes.action(value);
   const input = handoff.parse(value);
   if (input.action === 'link') {
