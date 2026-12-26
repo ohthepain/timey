@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -213,6 +215,40 @@ void test('finalization waits for an in-flight flush and retains progress append
   assert.deepEqual(running.uploads, [prefix, journal.subarray(prefix.length)]);
   assert.deepEqual(await download(t, running, outcome.evidence[0]), journal);
 });
+
+for (const log of ['✔ passed tests/startup.test.mjs', 'passed startup.test.mjs']) {
+  test(`inline output leaves passed verification complete without file lookups: ${log}`, async (t) => {
+    const f = await fixture(t);
+    const directory = join(f.stores.root, '.issues');
+    const report = join(directory, 'startup.json');
+    writeFileSync(report, JSON.stringify({ checks: [{ log }] }));
+    const outcome = {
+      status: 'completed',
+      result: { verification: { status: 'passed' } },
+      evidence: [{ path: report }],
+    };
+    const lookup = t.mock.method(fs, 'realpath');
+    syncBuiltinESMExports();
+    try {
+      await prepareAttemptCommit(f.flows, f.issue, f.owner, outcome, f.block);
+    } finally {
+      lookup.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const paths = lookup.mock.calls.map((call) => call.arguments[0]);
+    assert.ok(paths.includes(report));
+    const manifest = (await f.records.get(evidenceKey(f))).value;
+    assert.deepEqual(
+      {
+        lookups: paths.filter((path) => path === join(directory, log)).length,
+        gaps: manifest.gaps.length,
+        status: outcome.status,
+        verification: outcome.result.verification.status,
+      },
+      { lookups: 0, gaps: 0, status: 'completed', verification: 'passed' }
+    );
+  });
+}
 
 test('inline verification logs leave a passed attempt complete while missing or changed proof blocks it', async (t) => {
   const f = await fixture(t);
