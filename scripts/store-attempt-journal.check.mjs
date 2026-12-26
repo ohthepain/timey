@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -214,20 +216,62 @@ void test('finalization waits for an in-flight flush and retains progress append
   assert.deepEqual(await download(t, running, outcome.evidence[0]), journal);
 });
 
+for (const log of ['✔ passed tests/startup.test.mjs', 'passed startup.test.mjs', 'passed startup.log']) {
+  test(`inline output leaves passed verification complete without file lookups: ${log}`, async (t) => {
+    const f = await fixture(t);
+    const directory = join(f.stores.root, '.issues');
+    const report = join(directory, 'startup.json');
+    writeFileSync(report, JSON.stringify({ checks: [{ log }] }));
+    const outcome = {
+      status: 'completed',
+      result: { verification: { status: 'passed' } },
+      evidence: [{ path: report }],
+    };
+    const lookup = t.mock.method(fs, 'realpath');
+    syncBuiltinESMExports();
+    try {
+      await prepareAttemptCommit(f.flows, f.issue, f.owner, outcome, f.block);
+    } finally {
+      lookup.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const paths = lookup.mock.calls.map((call) => call.arguments[0]);
+    assert.ok(paths.includes(report));
+    const manifest = (await f.records.get(evidenceKey(f))).value;
+    assert.deepEqual(
+      {
+        lookups: paths.filter((path) => path === join(directory, log)).length,
+        gaps: manifest.gaps.length,
+        status: outcome.status,
+        verification: outcome.result.verification.status,
+      },
+      { lookups: 0, gaps: 0, status: 'completed', verification: 'passed' }
+    );
+  });
+}
+
 test('inline verification logs leave a passed attempt complete while missing or changed proof blocks it', async (t) => {
   const f = await fixture(t);
   const directory = join(f.stores.root, '.issues');
   const report = join(directory, 'startup.json');
-  const absolute = join(directory, 'absolute.log');
+  const absolute = join(directory, 'absolute output.log');
+  const declared = join(directory, 'passed startup.test.mjs');
   const relative = join(directory, 'build output.log');
   const attachment = join(directory, 'attachment');
   const sha256 = createHash('sha256').update('original').digest('hex');
   writeFileSync(relative, 'relative');
+  writeFileSync(declared, 'explicit');
   writeFileSync(absolute, 'absolute');
   writeFileSync(attachment, 'original');
   const proof = {
     before: { log: '(node:123) ExperimentalWarning: SQLite\n✔ startup passed\n' },
-    checks: [{ log: '✔ all tests passed' }, { log: 'build output.log' }, { log: absolute }],
+    checks: [
+      { log: '✔ all tests passed' },
+      { log: 'build output.log' },
+      { log: absolute },
+      { log: { path: 'passed startup.test.mjs' } },
+      { log: { text: 'missing.log' } },
+    ],
     attachments: [{ path: 'attachment', sha256 }],
   };
   const verify = async () => {
@@ -243,9 +287,12 @@ test('inline verification logs leave a passed attempt complete while missing or 
   assert.equal((await verify()).status, 'completed');
   const manifest = (await f.records.get(evidenceKey(f))).value;
   assert.deepEqual(manifest.gaps, []);
-  assert.deepEqual(manifest.files.map((file) => file.path).sort(), [report, relative, absolute, attachment].sort());
+  assert.deepEqual(
+    manifest.files.map((file) => file.path).sort(),
+    [report, relative, absolute, declared, attachment].sort()
+  );
 
-  proof.checks.push({ log: 'missing.log' });
+  proof.checks.push({ log: 'missing.log' }, { log: { path: 'missing report.txt' } });
   writeFileSync(attachment, 'changed');
   const blocked = await verify();
   assert.equal(blocked.status, 'blocked');
@@ -253,6 +300,7 @@ test('inline verification logs leave a passed attempt complete while missing or 
     blocked.evidenceGaps.map(({ path, reason }) => [path, reason]),
     [
       [attachment, 'digest-mismatch'],
+      [join(directory, 'missing report.txt'), 'missing'],
       [join(directory, 'missing.log'), 'missing'],
     ]
   );

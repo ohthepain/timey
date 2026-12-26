@@ -1175,6 +1175,11 @@ supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
+In nested reports, use `log: { text }` for inline output and `log: { path }`
+with an optional `sha256` for files. Older reports use strings for both.
+For a bare relative string with spaces, the collector checks the first
+component against the report directory. Use an explicit path to ensure
+a missing file with spaces still produces an evidence gap.
 `stores/postgres-connection.mjs` tests access to an existing target or the
 Postgres maintenance database, then idempotently creates a missing dedicated
 database only through the explicit Postgres settings setup action. The PostgreSQL
