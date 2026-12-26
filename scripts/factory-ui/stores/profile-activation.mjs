@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { assertStoreState, sealCoordination, inputDigest } from './coordination.mjs';
 import { readStoreConfig, writeStoreConfig, requireStore } from './config.mjs';
 
-function validateCatalog(config, catalogs, artifactStoreId) {
+export function validateCatalog(config, catalogs, artifactStoreId) {
   for (const { value } of catalogs) {
     if (value.state === 'deleted') continue;
     assertStoreState(
@@ -34,15 +34,18 @@ function effectiveHome(issue, artifactStoreId) {
   return { storeId: issue.storeId, artifactStoreId: issue.artifactStoreId || artifactStoreId };
 }
 function validateChild(issue, child, artifactStoreId) {
-  assertStoreState(child, 'STORE_GROUP_MISMATCH', 'Resolve missing sub-issues before activating profiles.');
+  assertStoreState(
+    child,
+    'STORE_GROUP_MISMATCH',
+    `Resolve missing sub-issues of ${issue.id} before activating profiles.`
+  );
   assertStoreState(
     inputDigest(effectiveHome(child, artifactStoreId)) === inputDigest(effectiveHome(issue, artifactStoreId)),
     'STORE_GROUP_MISMATCH',
     'Resolve master and sub-issue storage differences before activating profiles.'
   );
 }
-async function validateGroups(project, artifactStoreId) {
-  const issues = await project.listIssues();
+export function validateGroups(issues, artifactStoreId) {
   const homes = new Map(issues.map((issue) => [issue.id, issue]));
   for (const issue of issues)
     for (const child of attachedChildren(issue)) validateChild(issue, homes.get(child.id), artifactStoreId);
@@ -65,7 +68,7 @@ export async function activateStorageProfiles(project, config) {
   const existing = await project.records.get('operations/' + encodeURIComponent(operationId));
   const artifactStoreId = existing?.value.input.artifactStoreId || config.artifacts;
   validateCatalog(config, await project.records.list('catalog/'), artifactStoreId);
-  await validateGroups(project, artifactStoreId);
+  validateGroups(await project.listIssues(), artifactStoreId);
   const operation = await project.coordination.operation(operationId, 'activate-storage-profiles', { artifactStoreId });
   const seal = await sealCoordination(project.coordination, {
     id: operation.value.token,
@@ -75,7 +78,7 @@ export async function activateStorageProfiles(project, config) {
   });
   const catalogs = await project.records.list('catalog/');
   validateCatalog(config, catalogs, artifactStoreId);
-  await validateGroups(project, artifactStoreId);
+  validateGroups(await project.listIssues(), artifactStoreId);
   await backfillCatalogs(project, catalogs, artifactStoreId, seal, operationId);
   const gate = await project.records.get('project/migration');
   const current = await project.records.get(operation.key);

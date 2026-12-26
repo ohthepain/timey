@@ -4,8 +4,8 @@
   "command": ["node", "scripts/flow-browser.mjs", "--issue-annotations", "--investigation-flows"],
   "environment": { "CI": "true" },
   "source": {
-    "attemptId": "e5941460-f7d7-4be2-8ef8-63cd59601dfd",
-    "checkout": "adc148ffc4302fe6afc57eff6581d4534705a1e1",
-    "tree": "e7987dfd69a154dc0c6fa683fd0b2dac6d6c2944"
+    "attemptId": "3d9d660b-b6a5-4652-947c-a4f2d2b611b7",
+    "checkout": "afc6a7f77e038e2a6ed9fae0d6ac58204a50b7b8",
+    "tree": "ca8d497a9df4681cf7ea8aa56d97ed9f0834796f"
   }
 }

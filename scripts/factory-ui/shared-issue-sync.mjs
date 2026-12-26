@@ -40,7 +40,11 @@ function runGit(root, args, transport) {
   return result.stdout;
 }
 
-function issueFiles(root, revision) {
+export function readQueueBlob(root, revision, name) {
+  return runGit(root, ['show', revision + ':.issues/' + name]);
+}
+
+export function issueFiles(root, revision) {
   const entries = [
     runGit(root, ['ls-tree', '-z', revision, '.issues/']),
     runGit(root, ['ls-tree', '-rz', revision, '.issues/closed/']),

@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "name": "Boss Merge outage, published revision conflicts and store contracts",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss batch Merge recovers its exact claim after a suite outage and runner replacement|Published Merge revision conflict: up to date|Published Merge revision conflict: optional update|Published Merge revision conflict: behind|Published Merge revision conflict: merged during recovery|Published Merge revision conflict: superseded|git: shared record and issue contract|the environment S3 diagnostic lists the configured bucket without saving or owning the project)$",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-executor.check.mjs",
+    "scripts/store-records.check.mjs",
+    "scripts/store-settings.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss batch Merge recovers its exact claim after a suite outage and runner replacement",
+    "Published Merge revision conflict: up to date",
+    "Published Merge revision conflict: optional update",
+    "Published Merge revision conflict: behind",
+    "Published Merge revision conflict: merged during recovery",
+    "Published Merge revision conflict: superseded",
+    "git: shared record and issue contract",
+    "the environment S3 diagnostic lists the configured bucket without saving or owning the project",
+    "confirmed landing"
+  ],
+  "source": {
+    "attemptId": "96a08443-85f7-4932-aa0f-5e8cbb3e90e0",
+    "checkout": "7fa1ccb2252dfe3cb186c4625b37e9dfc7f9e0ea",
+    "tree": "5eec8f70a4fedd500defc846651a6f89888a0d84"
+  }
+}

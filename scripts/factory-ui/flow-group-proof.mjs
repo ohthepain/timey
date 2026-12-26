@@ -2,7 +2,7 @@ import { confirmedDecisions } from './flow-decisions.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { digest } from './common.mjs';
+import { digest, requireThat } from './common.mjs';
 import { latestCurrentAttempt, modelManifest, upstreamBlocks } from './flow-block-data.mjs';
 import { isInvestigation } from './investigation-records.mjs';
 import { issueNumberLabel, savedIssueNumbers } from './issue-numbers.mjs';
@@ -32,8 +32,37 @@ function attachedProofChildren({ issue, attempt }) {
   return groupChildren(issue).filter(({ id }) => !attempt.groupIssueIds || attempt.groupIssueIds.includes(id));
 }
 
+const tutorialTask =
+  ' For each attached child, read its original requirements and acceptance checks even when requested proof is generic. Include a top-level tutorialRequirements array in flow-result, including children awaiting live proof. Each entry has id and command. For an interactive Factory or Timey change, set command to the exact focusedTests argument array that records this child with captureTutorial. Include that command in the child’s focusedTests when reporting a verdict. Set command to null only for a nonvisual change.';
+
+function hasTutorialReport(failure, rows, commands) {
+  return !failure && (rows !== undefined || commands !== undefined);
+}
+
+export function workTutorialRequirements(ctx, { tutorialRequirements: rows, failure }, commands) {
+  if (!hasTutorialReport(failure, rows, commands)) return;
+  const parsed = parseTutorialRequirements(attachedProofChildren(ctx), rows ?? []);
+  const focused = new Set((commands ?? []).map((command) => JSON.stringify(command)));
+  requireThat(
+    parsed.every(({ command }) => command === null || focused.has(JSON.stringify(command))),
+    'Each tutorial command must match a focused Work check.'
+  );
+  return parsed;
+}
+
+function parseTutorialRequirements(children, rows) {
+  const parsed = z.array(z.object({ id: z.string(), command: z.array(z.string()).min(1).nullable() })).parse(rows);
+  const ids = new Set(parsed.map(({ id }) => id));
+  requireThat(
+    ids.size === parsed.length && ids.size === children.length && children.every(({ id }) => ids.has(id)),
+    'Record one tutorial requirement for each attached child.'
+  );
+  return parsed;
+}
+
 function proofTask(kind, inquiry) {
   if (inquiry) return inquiryProofTask;
+  if (kind === 'work') return fileProofTask + tutorialTask;
   if (supportedBlocks.has(kind)) return fileProofTask;
 }
 

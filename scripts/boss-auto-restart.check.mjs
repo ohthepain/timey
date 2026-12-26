@@ -19,6 +19,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createFactoryServer } from './factory-ui/http.mjs';
+import { readProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { handoffRestart, waitForPrevious } from './factory-ui/restart-process.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -82,6 +83,7 @@ server.on('error', (error) => {
   process.send?.({ error: error.message });
   process.exitCode = 1;
 });
+if (!process.send) appendFileSync(logs + '.connections', JSON.stringify(readProjectGitSettings(service.root)) + '\n');
 const replay = logs + '.replay';
 if (!process.send && existsSync(replay)) service.autoRestart.enqueue(JSON.parse(readFileSync(replay, 'utf8')));
 server.listen(Number(option('--port')), '127.0.0.1', () => {
@@ -221,6 +223,7 @@ async function startFixture(t) {
     send,
     instance: started.instance,
     speech: () => records(speechFile),
+    connections: () => records(speechFile + '.connections'),
     blocks: () => records(speechFile + '.blocks'),
     release: (name) => writeFileSync(speechFile + '.' + name, ''),
     replayOnBoot: (request) => writeFileSync(speechFile + '.replay', JSON.stringify(request)),
@@ -533,12 +536,17 @@ async function blocked(f) {
 test('failed startup restores previous listener, retains local files and retries a corrected upstream', async (t) => {
   const f = await startFixture(t);
   useLocalUpstream(f);
-  const broken = updateFile(
-    f.upstream,
-    'scripts/factory-ui.mjs',
-    'throw Error("fixture boot failure");',
-    'Broken startup'
-  );
+  const connection = { provider: 'github', repository, remote: 'origin' };
+  const legacy = join(f.project, '.issues/issue-delivery-config.json');
+  const original = JSON.stringify({ ...connection, target: 'dev' });
+  git(f.project, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  writeFileSync(join(f.project, 'folder.md'), '---\nbranch: number_2\n---\n');
+  writeFileSync(legacy, original);
+  const entry = 'scripts/factory-ui.mjs';
+  const live = readFileSync(resolve(entry), 'utf8');
+  const failure =
+    'import { Server } from "node:http"; Server.prototype.listen = () => { throw Error("fixture boot failure"); };\n';
+  const broken = updateFile(f.upstream, entry, failure + live, 'Fail after migration before listening');
   writeFileSync(join(f.checkout, 'draft'), 'private');
   await f.send({ required: [broken] });
   const failed = await blocked(f);
@@ -546,9 +554,17 @@ test('failed startup restores previous listener, retains local files and retries
   const restored = await replacement(f, f.initial, 'paused');
   assert.equal(restored.sourceChanged, false);
   assert.match(readFileSync(join(f.project, '.issues/factory-ui/server-restart.log'), 'utf8'), /fixture boot failure/);
-  const fixed = updateFile(f.upstream, 'scripts/factory-ui.mjs', launcher, 'Repair startup');
+  assert.deepEqual(f.connections(), [{ ...connection, target: branch }]);
+  assert.equal(readFileSync(legacy + '.retired', 'utf8'), original);
+  t.diagnostic(
+    `Restored ${restored.revision} read ${repository} on origin targeting ${branch} after ${broken} failed.`
+  );
+  const fixed = updateFile(f.upstream, entry, live, 'Repair startup');
   await post(f, '/api/server-auto-restart-retry', {});
   await replacement(f, fixed);
+  assert.equal(readFileSync(legacy + '.retired', 'utf8'), original);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.project, '.issues/git-settings.json'), 'utf8')), connection);
+  t.diagnostic(`Retry served ${fixed} with the original backup and migrated connection intact.`);
   assert.equal(readFileSync(join(f.checkout, 'draft'), 'utf8'), 'private');
   assert.equal(f.requests()[0].phase, 'completed');
 });

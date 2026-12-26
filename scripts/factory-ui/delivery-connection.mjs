@@ -38,7 +38,38 @@ function reportUnavailable(error, operation, uncertain) {
   return error;
 }
 
-export function deliveryConnection({ signal = new AbortController().signal, onProgress = () => {} }, wait = delay) {
+function protectUpdate(boss, attempt, operation, request) {
+  let marked = false;
+  async function begin() {
+    await boss.beginUpdate(attempt, { operation, ...request.update });
+    marked = true;
+  }
+  async function end() {
+    if (!marked) return;
+    await boss.endUpdate(attempt);
+    marked = false;
+  }
+  return {
+    ...request,
+    async observe() {
+      const observed = await request.observe();
+      await end();
+      return observed;
+    },
+    async write() {
+      if (!request.beforeMerge) await begin();
+      const result = await request.write(begin);
+      await end();
+      return result;
+    },
+  };
+}
+
+export function deliveryConnection(
+  { signal = new AbortController().signal, onProgress = () => {}, attempt },
+  wait = delay,
+  boss
+) {
   async function retry(operation, request, uncertain = () => false, index = 0) {
     signal.throwIfAborted();
     try {
@@ -61,7 +92,13 @@ export function deliveryConnection({ signal = new AbortController().signal, onPr
     await wait(milliseconds, undefined, { signal });
   }
 
-  function reconcile(operation, { write, observe, validate = () => {}, resume = false }) {
+  function reconcile(operation, request) {
+    const {
+      write,
+      observe,
+      validate = () => {},
+      resume = false,
+    } = boss && request.update ? protectUpdate(boss, attempt.id, operation, request) : request;
     let uncertain = resume;
     return retry(
       operation,
@@ -124,10 +161,11 @@ async function readRemoteHead(invoke, url, branch) {
 
 export function recoverDeliveryPush(
   connection,
-  { workspace, remote, before, head, invoke, revalidate, validateRemote, resume }
+  { workspace, remote, before, head, invoke, revalidate, validateRemote, resume, target, pr }
 ) {
   const branch = workspace.branch;
   return connection.reconcile('Git push', {
+    update: { branch, head, before, target, pr },
     resume,
     validate: revalidate,
     write: () => invoke('git', ['push', remote, `${head}:refs/heads/${branch}`]),

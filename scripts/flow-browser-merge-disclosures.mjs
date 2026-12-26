@@ -6,12 +6,23 @@ async function copyPromptPassage(page) {
   await page.locator('.system-prompt > summary').click();
   const prompt = page.getByRole('textbox', { name: 'Prompt text' });
   await page.bringToFront();
-  await prompt.focus();
-  await prompt.press('ControlOrMeta+Home');
-  for (let index = 0; index < 'Select'.length; index++) await prompt.press('Shift+ArrowRight');
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+  await prompt.click();
+  assert.equal(await prompt.evaluate((field) => field.readOnly && field === document.activeElement), true);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('ArrowLeft');
+  assert.deepEqual(
+    await prompt.evaluate((field) => [
+      field.selectionStart,
+      field.selectionEnd,
+      field.value.slice(0, 6),
+      field === document.activeElement,
+    ]),
+    [0, 0, 'Select', true]
+  );
+  for (let index = 0; index < 'Select'.length; index++) await page.keyboard.press('Shift+ArrowRight');
   assert.equal(await prompt.evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), 'Select');
-  await prompt.press('ControlOrMeta+C');
+  await page.keyboard.press('ControlOrMeta+C');
   await page.waitForFunction(async () => (await navigator.clipboard.readText()) === 'Select');
 }
 

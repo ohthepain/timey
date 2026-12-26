@@ -1,3 +1,4 @@
+import { gitCoordination, readStoreConfig } from './stores/config.mjs';
 import {
   constants,
   copyFileSync,
@@ -42,6 +43,7 @@ function withSharedProgress(report, status) {
 export function createSharedIssueQueue(service, options = {}) {
   if (service.reviewMode === 'preview') return null;
   const root = service.root;
+  if (!gitCoordination(readStoreConfig(root))) return null;
   const queueConfig = sharedIssueQueueConfig(root);
   if (!queueConfig) return null;
   const transport = createSharedIssueTransport(root, queueConfig.remote);

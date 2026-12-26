@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { captureTutorial } from './capture-tutorial.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { flowChromeFixture, issuePage, savedIssue } from './flow-chrome-fixture.mjs';
+
+async function refresh(page) {
+  const pending = page.waitForResponse((response) => response.url().endsWith('/api/merge-diagnostics'));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  return (await pending).json();
+}
+
+test('The Factory header distinguishes coordination failures from optional batching and links to incident history', async (t) => {
+  const app = await flowChromeFixture(t);
+  const issue = await savedIssue(app.service, 'delivery');
+  const { page, errors } = await issuePage(app, issue);
+  const store = app.service.projectStores.coordination;
+  const repository = 'example/demo';
+  const branch = 'number_2';
+  const boss = new BossDelivery(store, repository, branch);
+  const warning = page.locator('#merge-warning');
+  const target = {
+    repository,
+    branch,
+    managed: false,
+    batching: false,
+    active: [],
+    queue: [],
+    holder: null,
+    writes: {},
+  };
+  await store.commit(randomUUID(), [{ key: boss.key, revision: null }], [{ key: boss.key, value: target }]);
+  assert.deepEqual((await refresh(page)).warnings, []);
+  assert.ok(await warning.isHidden());
+  for (const status of ['disabled', 'unavailable', 'indeterminate']) {
+    store.status = status;
+    await refresh(page);
+    await warning.getByText('Merge coordination ' + status, { exact: false }).waitFor();
+  }
+  delete store.status;
+  const read = await store.get(boss.key);
+  target.active = ['attempt-one', 'attempt-two'];
+  await store.commit(randomUUID(), [{ key: boss.key, revision: read.revision }], [{ key: boss.key, value: target }]);
+  await assert.rejects(boss.beginUpdate('attempt-two', { operation: 'Git push', pr: 42 }), { code: 'BOSS_NOT_OWNER' });
+  await refresh(page);
+  await warning.getByText(/example\/demo.*number_2/).waitFor();
+  for (const id of target.active) assert.ok((await warning.innerText()).includes(id));
+  const control = warning.getByRole('link', { name: 'Open diagnostic report' });
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Open the diagnostic report in the Merge safety warning.',
+      expected: 'The report identifies the affected target and shows the saved incident timeline.',
+      async act() {
+        await control.click();
+        const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
+        await dialog.getByText('Git push', { exact: false }).waitFor();
+        assert.match(await dialog.innerText(), /number_2/);
+      },
+    },
+  ]);
+  assert.deepEqual(errors, []);
+});

@@ -75,7 +75,8 @@ test('stacked work surfaces the child decision to the master before repair or de
   requireStackDecision(child, failure, master);
   const attempt = {
     ...failure,
-    summary: 'Conflicting placements. Choose between a card or a box below the dashboard.',
+    summary:
+      'Conflicting placements for Below dashboard and Alongside review. Choose between a card or a box below the dashboard.',
   };
   assert.throws(
     () => requireStackDecision(child, attempt, master),
@@ -95,4 +96,26 @@ test('stacked work surfaces the child decision to the master before repair or de
       return true;
     }
   );
+});
+
+test('number references exclude detached children and ambiguous references request clarification', () => {
+  const children = [
+    { id: 'first', issueNumber: 359, title: 'Editor' },
+    { id: 'second', issueNumber: 366, title: 'Editor' },
+    { id: 'third', issueNumber: 3590, title: 'Export', detachedAt: 'yesterday' },
+  ];
+  const request = (summary) =>
+    flowDecisions(flow({ id: 'attempt', status: 'blocked', summary: 'Conflicting requirements for ' + summary }), {
+      issue_group: { children },
+    })[0];
+  assert.deepEqual(request('#3590 and #366').children, [{ id: 'second', title: 'Editor' }]);
+  assert.deepEqual(
+    request('first and second').children.map((c) => c.id),
+    ['first', 'second']
+  );
+  for (const summary of ['Editor', '#359 and #999', 'two children']) {
+    const decision = request(summary);
+    assert.equal(decision.clarifyScope, true);
+    assert.deepEqual(decision.children, []);
+  }
 });

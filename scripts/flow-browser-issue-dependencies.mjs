@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startFactory, waitFor } from './factory-deploy-transport.mjs';
 import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
-import { providerConfigPath } from './factory-ui/provider-config.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 
 function installFactory(root, checkout) {
@@ -45,19 +43,19 @@ async function withRunner({ checkout, project, output, label, page }, run) {
 }
 
 export async function factoryVersionBrowserChecks(context) {
-  const { project, root } = context;
-  const paths = [providerConfigPath(project), join(project, '.issues/factory-discovery.json')];
-  const startupFiles = paths.map((path) => ({ path, content: existsSync(path) ? readFileSync(path) : null }));
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), 'timey-dependency-runner-')));
+  const { project, root, output } = context;
+  const fixture = mkdtempSync(join(output, 'dependency-runner-'));
+  const checkout = join(fixture, 'installation');
+  const snapshot = join(fixture, 'project');
   try {
+    cpSync(project, snapshot, {
+      recursive: true,
+      filter: (path) => path !== join(project, '.issues/factory-ui-server.lock'),
+    });
     installFactory(root, checkout);
-    return await observeFactoryVersions({ ...context, checkout });
+    return await observeFactoryVersions({ ...context, checkout, project: snapshot });
   } finally {
-    rmSync(checkout, { recursive: true, force: true });
-    for (const { path, content } of startupFiles) {
-      if (content === null) rmSync(path, { force: true });
-      else writeFileSync(path, content);
-    }
+    rmSync(fixture, { recursive: true, force: true });
   }
 }
 

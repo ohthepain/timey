@@ -714,18 +714,22 @@ export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays)
 
 function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candidateTree) {
   const file = attempt?.artifacts?.files?.proof;
-  const tree = attempt?.result?.tree;
+  const { status, id } = attempt ?? {};
+  const result = attempt?.result ?? {};
+  const completed = status === 'completed' ? result : {};
+  const { tree } = result;
   const record = {
     blockId,
-    attemptId: attempt?.id,
-    head: attempt?.result?.head,
+    attemptId: id,
+    head: result.head,
     tree,
-    checkout: attempt?.result?.checkout ?? flow.workspace?.checkout,
-    uncommitted: attempt?.result?.uncommitted,
-    orderedBrowserReplay: attempt?.result?.orderedBrowserReplay,
-    focusedTests: attempt?.status === 'completed' ? attempt.result?.focusedTests : undefined,
+    checkout: result.checkout ?? flow.workspace?.checkout,
+    uncommitted: result.uncommitted,
+    orderedBrowserReplay: result.orderedBrowserReplay,
+    tutorialRequirements: completed.tutorialRequirements,
+    focusedTests: completed.focusedTests,
   };
-  if (attempt?.status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
+  if (status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
   try {
     if (digest(readFileSync(evidencePath(root, file.path, file.sha256))) === file.sha256)
       return { ...record, status: tree === candidateTree ? 'retained' : 'different-tree', file };

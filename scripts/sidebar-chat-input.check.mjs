@@ -158,6 +158,10 @@ test('Questions, approvals and decisions stay pinned or prioritized until answer
   );
   t.diagnostic(JSON.stringify(await sidebarLayout(page)));
   await inboxScreenshot(page.locator('#sidebar-chats'), 'flagged');
+  discuss.change(issueId, (s) =>
+    s.messages.push(reply('context-request', '$catch-up', 'user'), reply('summary', 'Here is the current status.'))
+  );
+  await page.reload();
   await visitFlags(page);
   await answerNote(page, answers);
   discuss.change(issueId, (s) => s.messages.push(reply('answer', 'Yes', 'user')));

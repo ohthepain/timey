@@ -212,30 +212,58 @@ window.factoryConnectionLabel = (connection) =>
   function helperCommand() {
     return element('code', 'node scripts/factory-chatgpt.mjs');
   }
+  function renderPlanAccount(section, account) {
+    const row = element('div', '');
+    row.append(element('p', accountDescription(account)));
+    renderAccountActions(row, account);
+    section.append(row);
+  }
+  function accountDescription(account) {
+    const status = account.available ? 'Signed in' : 'Signed out';
+    return (account.active ? 'Selected · ' : '') + account.label + ' · ' + status;
+  }
+  function renderAccountActions(row, account) {
+    if (account.available) {
+      if (!account.active) actionButton(row, 'Switch account', () => changePlan('plan-switch', account.id));
+      actionButton(row, 'Sign out', () => changePlan('plan-disconnect', account.id));
+    } else actionButton(row, 'Sign in again', () => startPlan('plan-start', account.id));
+  }
   function renderPlan(section, credential) {
-    section.append(element('p', loginDescription(credential)));
-    if (credential.available) {
-      section.append(manageUsage());
-      actionButton(section, 'Disconnect ChatGPT', disconnectPlan);
-      return;
-    }
+    if (credential.message) return section.append(element('p', credential.message));
+    renderPlanPicker(section, credential.accounts ?? []);
+  }
+  function renderPlanPicker(section, accounts) {
+    for (const account of accounts) renderPlanAccount(section, account);
+    if (accounts.length)
+      section.append(
+        element(
+          'p',
+          'Adding, signing in or switching selects the account immediately for new Remote ChatGPT work. Signing out can pause work using that account.'
+        ),
+        manageUsage()
+      );
     section.append(
-      element(
-        'p',
-        'Use your ChatGPT Plus or Pro plan for eligible requests on this private server. On this computer, open a terminal in your checkout and run this command before each sign-in.'
-      ),
+      element('p', 'Before each sign-in, run this command in your checkout on this computer.'),
       helperCommand(),
       element('p', 'Wait for “Ready” and leave the terminal open. Continue within five minutes.')
     );
-    actionButton(section, 'Continue with ChatGPT', startPlan);
+    actionButton(section, accounts.length ? 'Add account' : 'Continue with ChatGPT', () => startPlan('plan-add'));
   }
-  async function disconnectPlan() {
-    const ticket = generation;
-    const { revoked } = await connection('plan-disconnect', 'remote');
-    const view = await connection('inspect', 'remote');
-    if (ticket !== generation) return;
+  function showRemotePlan(view) {
     show(view);
     if (selected.selected === 'remote') renderHeader(view);
+  }
+  async function changePlan(action, accountId) {
+    const ticket = generation;
+    const { revoked } = await connection(action, 'remote', { accountId });
+    const view = await connection('inspect', 'remote');
+    if (ticket !== generation) return;
+    showRemotePlan(view);
+    if (action === 'plan-switch') {
+      options.querySelector('[value=chatgpt]').click();
+      message.textContent = 'Account switched for new Remote ChatGPT work.';
+      return;
+    }
     message.textContent = revoked
       ? 'ChatGPT disconnected.'
       : 'Local credentials cleared. Revocation was not confirmed. Disconnect Factory in ChatGPT settings.';
@@ -246,12 +274,12 @@ window.factoryConnectionLabel = (connection) =>
     popup.opener = null;
     return popup;
   }
-  async function startPlan() {
+  async function startPlan(action, accountId) {
     const ticket = generation;
     const popup = openConsentTab();
     planPending = true;
     try {
-      const { url } = await connection('plan-start', 'remote');
+      const { url } = await connection(action, 'remote', { accountId });
       if (ticket !== generation) return popup.close();
       popup.location.replace(url);
       renderReceipt(new URL(url).searchParams);
@@ -335,7 +363,7 @@ window.factoryConnectionLabel = (connection) =>
       element('h3', 'Your ChatGPT plan is connected'),
       element(
         'p',
-        'After you save ChatGPT as your connection, eligible new requests use your plan. Review or change limits in ChatGPT settings.'
+        'This account is selected for new Remote ChatGPT work. Review or change limits in ChatGPT settings.'
       ),
       manageUsage()
     );
@@ -346,7 +374,7 @@ window.factoryConnectionLabel = (connection) =>
     const ticket = ++generation;
     const view = await connection('inspect', 'remote');
     if (ticket !== generation) return;
-    show(view);
+    showRemotePlan(view);
     options.querySelector('[value=chatgpt]').click();
     message.textContent =
       'Save settings to use ChatGPT for new work. Existing conversations keep their original connection.';

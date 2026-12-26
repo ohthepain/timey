@@ -72,7 +72,7 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
       cleanProjectAssetUploads(service, { only, authorize })
     )
   );
-  const targets = await coordination.list('boss/targets/', ({ value }) => checkpointTarget(value, config.repository));
+  const targets = await coordinatedTargets(coordination, config);
   for (const target of targets) {
     const boss = new BossDelivery(coordination, target.repository, target.branch);
     dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows });
@@ -93,13 +93,14 @@ async function tickRestarts(service, openFlows, url, signal) {
   });
 }
 
-function checkpointTarget(value, repository) {
-  if (value.repository !== repository.toLowerCase()) return;
-  if (trackedTarget(value)) return value;
-}
-
-function trackedTarget(value) {
-  return Boolean(value.handoff || value.queue.length || usesBossBatches(value));
+async function coordinatedTargets(store, { repository, target }) {
+  const targets = await store.list('boss/targets/', ({ value }) =>
+    value.repository === repository.toLowerCase() ? value : undefined
+  );
+  if (target && !targets.some((entry) => entry.branch === target)) targets.push({ branch: target, repository });
+  for (const entry of targets.filter((item) => !item.managed))
+    await new BossDelivery(store, repository, entry.branch).enable();
+  return targets.filter((entry) => entry.managed && (entry.handoff || entry.queue.length || usesBossBatches(entry)));
 }
 
 function dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows }) {

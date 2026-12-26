@@ -31,14 +31,14 @@ function busyDeliveryQueue(target, issue) {
   return entry && [entry.batchFinal, entry.state !== 'paused', target.writes[entry.attempt]].some(Boolean);
 }
 
-export function bossBatchMembershipView(target, batch, flow, issues, { claims, runRequests }) {
+export function bossBatchMembershipView(target, batch, flow, issues, { claims, runRequests, bossBatches }) {
   if (!batch) return;
   const idle = (id) => idleIssue(target, claims, runRequests, id);
   const canEdit = editableBatch(batch, flow) && idle(batch.issue);
   const assignedIds = visiblePendingIds(batch);
   const ids = editableMemberIds(batch, canEdit, assignedIds);
   return {
-    canAdd: canEdit && !batch.closing,
+    canAdd: [bossBatches !== false, canEdit, !batch.closing].every(Boolean),
     assignedIssues: assignedIds.map((id) => assignedIssue(issues, id)),
     removableIssueIds: ids.filter(idle),
     pendingCarryoverIssueIds: carryoverIssueIds(batch),
@@ -129,6 +129,11 @@ export async function changeBossBatchMembership(service, { action, batchIssueId,
   validIdentity(batchIssueId, 'Boss batch issue');
   validIdentity(issueId);
   requireConfirmedMembershipEdit(action, confirmed);
+  assertStoreState(
+    action !== 'add' || service.flows?.bossBatches !== false,
+    'BOSS_BATCH_DISABLED',
+    'Boss batches are disabled for this project.'
+  );
   const boss = membershipBoss(service);
   const edit = { action, batchIssueId, issueId };
   while (!(await saveMembership(service, boss, edit))) {}

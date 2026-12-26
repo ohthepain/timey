@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -59,7 +59,7 @@ function stop(pid, signal) {
 }
 
 export async function runtimeCommand(cwd, signal, command, args, options = {}) {
-  const { stderr = 'ignore', output = 'ignore', timeoutMs = 15 * 60_000, tmpdir = cwd, accept = [0] } = options;
+  const { stderr = 'ignore', output = 'ignore', timeoutMs, tmpdir = cwd, accept = [0] } = options;
   signal.throwIfAborted();
   const child = spawn(command, args, {
     cwd,
@@ -70,33 +70,48 @@ export async function runtimeCommand(cwd, signal, command, args, options = {}) {
   return waitForExit(child, signal, timeoutMs, accept);
 }
 
-async function waitForExit(child, signal, timeoutMs, accept) {
+function monitorChild(child, signal, timeoutMs) {
   let timer;
   let timedOut = false;
   const cancel = () => {
     if (timer || !child.pid) return;
     stop(child.pid, 'SIGTERM');
-    timer = setTimeout(() => stop(child.pid, 'SIGKILL'), 30000);
+    timer = setTimeout(() => stop(child.pid, 'SIGKILL'), timeoutMs === undefined ? 30000 : 1000);
   };
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    cancel();
-  }, timeoutMs);
+  const timeout = setTimeout(
+    () => {
+      timedOut = true;
+      cancel();
+    },
+    timeoutMs ?? 15 * 60_000
+  );
   signal.addEventListener('abort', cancel, { once: true });
+  return {
+    check() {
+      signal.throwIfAborted();
+      if (timedOut) throw Object.assign(Error('Process timed out'), { name: 'TimeoutError', code: 'ETIMEDOUT' });
+    },
+    dispose() {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+      clearTimeout(timer);
+      if (child.pid) stop(child.pid, 'SIGKILL');
+    },
+  };
+}
+
+async function waitForExit(child, signal, timeoutMs, accept = [0]) {
+  const monitor = monitorChild(child, signal, timeoutMs);
   try {
     const exit = await new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('exit', resolve);
+      child.once('close', resolve);
     });
-    signal.throwIfAborted();
-    if (timedOut) throw Object.assign(Error('Process timed out'), { code: 'ETIMEDOUT' });
+    monitor.check();
     if (!accept.includes(exit)) throw Object.assign(Error('Process failed'), { exit });
     return exit;
   } finally {
-    signal.removeEventListener('abort', cancel);
-    clearTimeout(timer);
-    clearTimeout(timeout);
-    if (child.pid) stop(child.pid, 'SIGKILL');
+    monitor.dispose();
   }
 }
 
@@ -104,14 +119,31 @@ function readProbe(out, name, schema) {
   return schema.parse(JSON.parse(readFileSync(join(out, name + '.json'), 'utf8')));
 }
 
-function prerequisites(cwd) {
+async function prerequisites(cwd, signal, result, timeoutMs) {
   for (const tool of ['python3', 'pnpm', 'npm', 'initdb', 'psql', 'pg_ctl', 'pg_dump']) {
-    try {
-      execFileSync(tool, ['--version'], { cwd, env: environment(cwd), stdio: 'ignore' });
-    } catch {
-      return tool + ' missing or unable to run --version';
-    }
+    result.stage = tool + ' --version';
+    await runtimeCommand(cwd, signal, tool, ['--version'], { timeoutMs });
   }
+  result.stage = 'pnpm store path';
+  return storeDirectory(cwd, signal, timeoutMs);
+}
+
+async function storeDirectory(tmpdir, signal, timeoutMs) {
+  signal.throwIfAborted();
+  const child = spawn('pnpm', ['store', 'path'], {
+    env: { ...process.env, TMPDIR: tmpdir },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    if (output.length <= 4096) output += chunk;
+  });
+  await waitForExit(child, signal, timeoutMs);
+  if (output.length > 4096) throw Error('Invalid store path');
+  const store = output.trim();
+  if (!store.startsWith('/') || store.includes('\n')) throw Error('Invalid store path');
+  return dirname(store);
 }
 
 function fixtureOutput(cwd) {
@@ -158,30 +190,24 @@ async function runFixture(cwd, signal, result) {
 }
 
 export async function installFrozen(cwd, signal, tmpdir = cwd) {
-  signal.throwIfAborted();
-  const store = execFileSync('pnpm', ['store', 'path'], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    env: { ...process.env, TMPDIR: tmpdir },
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim();
+  const storeDir = await storeDirectory(tmpdir, signal, 30_000);
+  await installWorkspace(cwd, signal, tmpdir, storeDir);
+}
+
+async function installWorkspace(cwd, signal, tmpdir, storeDir) {
   await runtimeCommand(
     cwd,
     signal,
     'pnpm',
-    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', dirname(store)],
+    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', storeDir],
     { tmpdir }
   );
 }
 
-async function prepare(cwd, signal, result) {
-  const missing = prerequisites(cwd);
-  if (missing) {
-    result.stage = missing;
-    return;
-  }
+async function prepare(cwd, signal, result, timeoutMs) {
+  const storeDir = await prerequisites(cwd, signal, result, timeoutMs);
   result.stage = 'pnpm install --frozen-lockfile';
-  await installFrozen(cwd, signal);
+  await installWorkspace(cwd, signal, cwd, storeDir);
   result.stage = 'nested auth runtime missing better-auth';
   accessSync(join(cwd, 'src/server/auth-runtime/node_modules/better-auth/package.json'));
   result.frozenWorkspaceInstalled = true;
@@ -205,7 +231,7 @@ function matchesRevision(cwd, { commit, tree }) {
   );
 }
 
-export async function authRuntimeEvidence({ snapshot, issue, attempt, signal }) {
+export async function authRuntimeEvidence({ snapshot, issue, attempt, signal, prerequisiteTimeoutMs = 30_000 }) {
   const result = {
     issueId: issue.id,
     attemptId: attempt.id,
@@ -225,12 +251,18 @@ export async function authRuntimeEvidence({ snapshot, issue, attempt, signal }) 
     const cwd = runtime.checkout;
     if (!matchesRevision(cwd, result)) return result;
     result.cleanCheckout = true;
-    await prepare(cwd, signal, result);
+    await prepare(cwd, signal, result, prerequisiteTimeoutMs);
   } catch (error) {
-    signal.throwIfAborted();
-    if (Number.isInteger(error.exit)) result.exit = error.exit;
+    if (signal.aborted) throw new DOMException('Cancelled during ' + result.stage, 'AbortError');
+    recordSetupFailure(result, error);
   } finally {
     removeInvestigationSnapshot(runtime);
   }
   return result;
+}
+
+function recordSetupFailure(result, error) {
+  if (error.name === 'TimeoutError') result.stage += ' timed out';
+  if (error.code === 'ENOENT') result.stage += ' missing or unable to run';
+  if (Number.isInteger(error.exit)) result.exit = error.exit;
 }

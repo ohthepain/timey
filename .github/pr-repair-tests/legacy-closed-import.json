@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Legacy import refuses tracked and duplicate reports before writing",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^activation stops before changing legacy reports \\((tracked|duplicate)\\)$",
+    "scripts/legacy-closed-import.check.mjs"
+  ],
+  "source": {
+    "attemptId": "0df9864b-6f5f-4f92-8090-48af4b893b3e",
+    "checkout": "8e8499a1846d909020b4a1f2c59cfaea05ee08d9",
+    "tree": "83a988f20dfdbaf0de1e9b1cc33ad89cfc942e7f"
+  },
+  "expectedTests": [
+    "activation stops before changing legacy reports (tracked)",
+    "activation stops before changing legacy reports (duplicate)"
+  ]
+}

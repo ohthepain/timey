@@ -90,6 +90,7 @@ export async function publishBatchRepair(
   await recorder.measure('push', candidate, () =>
     recoverDeliveryPush(connection, {
       workspace: { ...workspace, branch },
+      target: base,
       remote,
       head,
       invoke,
@@ -104,6 +105,7 @@ export async function publishBatchRepair(
     candidate,
     () =>
       connection.reconcile(operation, {
+        update: { branch, head, target: base },
         resume: resumeDeliveryWrite(ctx, operation),
         observe: async () => {
           const current = await find();
@@ -148,19 +150,23 @@ export async function mergeBatchRepair(provider, ctx, pr, connection, base, auth
   };
   if (pr.merged_at) return pr.merge_commit_sha;
   const operation = 'Merge Boss batch repair PR';
-  const beforeMerge = async () => {
+  const beforeMerge = async (begin) => {
     const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
     requireThat(!current.merged_at, 'Refresh the already merged Boss batch repair PR.');
     await recordRepairReadiness(provider, current, base, recorder, { ...identity, pr: number });
     await authorize();
+    await begin?.();
   };
   const result = await connection.reconcile(operation, {
+    beforeMerge: true,
+    update: { pr: number, head: head.sha, target: base, branch: provider.config.target },
     resume: resumeDeliveryWrite(ctx, operation),
     observe: async () => {
       const revision = await observe();
       return revision && { revision };
     },
-    write: () => provider.merge(number, head.sha, { beforeMerge, requireFreshTarget: true }),
+    write: (begin) =>
+      provider.merge(number, head.sha, { beforeMerge: () => beforeMerge(begin), requireFreshTarget: true }),
   });
   return result.revision;
 }
@@ -244,6 +250,7 @@ async function ensureBatchBranch(provider, ctx, connection, { branch, base }, ta
   const operation = 'Create Boss batch branch';
   return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
+    update: { branch, head: sha },
     observe,
     validate: authorize,
     async write() {
@@ -273,6 +280,7 @@ export function retargetBatchPR(provider, ctx, connection, lookup, pr, authorize
   const operation = 'Retarget batch contribution PR';
   return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
+    update: { branch, pr: pr.number, head: pr.head.sha },
     async observe() {
       const current = await lookup(pr.number);
       requireThat(current?.head.sha === pr.head.sha, 'The PR head changed during batch assignment. Retry Merge.');

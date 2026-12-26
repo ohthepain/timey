@@ -77,7 +77,7 @@ test('a playing Boss issue holds its batch continuously from Work into Merge', {
     return { status: 'blocked', summary: 'Waiting for Factory to restart.' };
   });
   const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   assert.equal(await boss.admission('landed', 'landed-merge'), true);
   await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
   const batch = await boss.reserveWorkBatch('working', 'work-generation');
@@ -132,7 +132,7 @@ test('answering the last Work question restores the hold on the batch', { timeou
     return { status: 'blocked', summary: 'Stopped after the answer.' };
   });
   const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   await boss.admission('landed', 'landed-merge');
   await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
   const batch = await boss.reserveWorkBatch('working', 'work-generation');
@@ -201,7 +201,7 @@ test('two runners race for one slot and share one request per issue', async (t) 
 test('a queued Merge leaves its Run checkpoint before preparing for the holder', { timeout: 10_000 }, async (t) => {
   const { queue } = await fixture(t);
   const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
-  await boss.enable();
+  await boss.enable({ batching: true });
   const batch = await boss.reserveWorkBatch('holder', 'work-holder');
   const request = { issueId: 'next', attempt: 'next-merge', batchBranch: batch.branch, blockId: 'merge' };
   assert.equal(await boss.admission('holder', 'holder-merge'), true);

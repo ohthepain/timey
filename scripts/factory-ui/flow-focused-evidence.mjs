@@ -7,8 +7,12 @@ import { digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 
+export const authBrowserCommand = ([tool, mode, script]) =>
+  tool === 'pnpm' && mode === 'run' && ['test:auth:browser', 'test:auth:saved'].includes(script);
 export const flowBrowserCommand = ([tool, script]) => tool === 'node' && script === 'scripts/flow-browser.mjs';
-export function browserCommand([tool, mode, ...args]) {
+export function browserCommand(command) {
+  if (authBrowserCommand(command)) return true;
+  const [tool, mode, ...args] = command;
   if (tool !== 'node') return false;
   const files = mode === '--test' ? args : [mode];
   return files.some((file) => /^(?:\.\/)?scripts\/[\w-]+-browser(?:\.check)?\.mjs$/.test(file));

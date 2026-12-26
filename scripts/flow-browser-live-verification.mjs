@@ -153,7 +153,7 @@ function inquiryConnection(proposal, sandboxes) {
       assert.match(instructions, /Investigate is read-only/);
       assert.deepEqual(
         tools?.map(({ name }) => name),
-        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics']
+        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
       );
       sandboxes.push(sandbox);
       retain({ status: 'ready', threadId: 'live-verification-inquiry-' + sandboxes.length });

@@ -14,7 +14,14 @@ export function mergeGitHubProvider(provider, ctx, connection) {
         const actual = await observePR(provider);
         requireThat(actual, 'The existing PR is no longer available.');
         requireThat(actual.base.ref === provider.config.target, 'The linked PR target changed. Review Merge again.');
-        if (!actual.merged_at) return null;
+        if (!actual.merged_at) {
+          requireThat(
+            actual.state === 'open' && actual.head.sha === head,
+            'Reconcile the changed PR before retrying Merge.'
+          );
+          await settings.rejected();
+          return null;
+        }
         const { merge } = await provider.ready(actual, actual.head.ref, head);
         return { ...merge, mergeOrigin: 'observed-merged' };
       },

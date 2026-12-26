@@ -1,3 +1,5 @@
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
@@ -76,4 +78,23 @@ export async function admitMergeFixture(f, pr = 42, workspace) {
     expectedRevision: saved.revision,
     operationId: 'start-merge',
   });
+}
+
+export async function fixtureCoordination(root) {
+  const records = await openRecordStore({ id: 'boss-delivery', kind: 'files' }, { root, projectId: 'fixture' });
+  return createCoordination(records);
+}
+
+export function fixtureFlowExecutor(service, options) {
+  const standalone = Object.create(service);
+  const executor = createFlowExecutor(standalone, options);
+  return {
+    ...executor,
+    async run(ctx) {
+      if (ctx.block.kind === 'merge' && !standalone.projectStores) {
+        standalone.projectStores = { coordination: await fixtureCoordination(service.root) };
+      }
+      return executor.run(ctx);
+    },
+  };
 }

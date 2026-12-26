@@ -292,7 +292,7 @@ merge commit and parents.
    Factory App. The final target must likewise enforce its strict checks
    without a merge bypass for the App. Factory checks these requirements
    before retargeting or merging.
-3. Enable Boss coordination for `number_2` after the disposable checks pass.
+3. Verify automatic Boss coordination for `number_2` in the disposable checks.
    To suppress Verify's full suite before assignment, set the Actions
    repository variable `BOSS_BATCH_APP_LOGIN` to the Factory App's bot login.
    Factory prefixes a direct Master PR body with `<!-- timey:direct-master -->`

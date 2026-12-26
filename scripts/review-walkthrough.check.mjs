@@ -38,11 +38,19 @@ test('Daily requires a verified capture for a visible change and accepts a repai
 });
 
 test('Group tutorials must belong to each interactive child and its verified command', () => {
-  const children = [issue, { id: 'sort', title: 'Sort button' }, { id: 'guard', title: 'Check manifest' }];
-  const group = { ...work, children, groupAttempts: [{ verdicts: [{ id: issue.id, focusedTests: [command] }] }] };
+  const children = [issue, { id: 'sort', title: 'Sort button' }, { id: 'guard', title: 'Store browser logs' }];
+  const tutorialRequirements = children.map(({ id }) => ({ id, command: id === 'guard' ? null : command }));
+  const group = {
+    attempts: [{ focusedTests: [command], tutorialRequirements }],
+    children,
+    groupAttempts: [{ verdicts: [{ id: issue.id, focusedTests: [command] }] }],
+  };
   const screens = children.slice(0, 2).map(({ id }) => ({ ...recording, issueId: id, command }));
   assert.throws(() => requireReviewTutorial(issue, group, files, screens.slice(0, 1)), /Sort button/);
   requireReviewTutorial(issue, group, files, screens);
+  assert.throws(() => requireReviewTutorial(issue, group, [], screens.slice(1)), /Search by name/);
+  assert.throws(() => requireReviewTutorial(issue, { ...work, children }, files, screens), /tutorialRequirements/);
+  requireReviewTutorial(issue, { ...group, children: children.slice(2) }, files, []);
   assert.throws(
     () => requireReviewTutorial(issue, group, files, [{ ...screens[0], command: ['wrong'] }, screens[1]]),
     /Search by name/

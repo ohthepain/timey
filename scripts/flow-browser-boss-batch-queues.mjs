@@ -17,7 +17,7 @@ const otherDelivery = 'other-batch-delivery';
 const queued = 'Queued · Waiting for Run capacity.';
 
 async function prepareBatches(boss) {
-  await boss.enable();
+  await boss.enable({ batching: true });
   const other = await boss.reserveWorkBatch(otherRun, otherRun);
   assert.equal(await boss.admission('other-batch-landed', 'other-batch-landed'), true);
   await boss.finish('other-batch-landed', { result: { revision: 'other-batch-tip' } });

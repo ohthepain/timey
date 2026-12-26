@@ -2774,6 +2774,12 @@ const mixedReplay = 'Verify the browser after merge and confirm historical repla
 
 for (const [requested, actions] of [
   [replayAssertion, []],
+  ['Ensure historical replay requirements remain enforced', []],
+  ['Verify the browser after merge and ensure historical replay requirements remain enforced', [beforeReplay]],
+  [
+    beforeReplay + ' and ensure historical replay requirements remain enforced and ' + afterReplay,
+    [beforeReplay, afterReplay],
+  ],
   [mixedReplay, [beforeReplay]],
   [beforeReplay + ' and that historical replay requirements remain enforced', [beforeReplay]],
   [mixedReplay + ' and ' + afterReplay, [beforeReplay, afterReplay]],

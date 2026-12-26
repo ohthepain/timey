@@ -331,7 +331,7 @@ retaining ownership of the attempt and any Merge slot.
 
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update or merge its pull request on a
-managed repository and target branch.
+repository and target branch. Every Factory delivery needs this exclusive slot, regardless of Run capacity or batching.
 
 **Boss batch**:
 A temporary integration branch and the issues that merged into it. A new

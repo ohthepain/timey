@@ -1,7 +1,7 @@
 import { isPlanProfile, planIdentity, planVersion } from './chatgpt-plan-store.mjs';
 import { planAuthentication } from './chatgpt-plan-runtime.mjs';
 import { isolatedHostedCodex } from './codex-host-isolation.mjs';
-import { codexProfileHome, savedCodexLogin } from './codex-profile-home.mjs';
+import { credentialReference, codexProfileHome, savedCodexLogin } from './codex-profile-home.mjs';
 import { digest, requireThat } from './common.mjs';
 import { factoryCredential, owningProjectRoot } from './project-env.mjs';
 import { readProviderConfig } from './provider-config.mjs';
@@ -37,16 +37,7 @@ export function codexCredentialRef(root, profile) {
   if (!Object.hasOwn(identities, profile.method)) return null;
   const identity = identities[profile.method](root);
   if (!identity) return null;
-  return digest(
-    JSON.stringify([
-      owningProjectRoot(root),
-      profile.projectId,
-      profile.runnerId,
-      profile.operatorId,
-      profile.method,
-      identity,
-    ])
-  );
+  return credentialReference(root, profile, identity);
 }
 
 export function defaultCodexCredentialVersion(root) {

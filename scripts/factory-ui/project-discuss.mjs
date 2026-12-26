@@ -278,9 +278,17 @@ function requestsAnswer({ role, status, text = '', needsInput } = {}) {
   );
 }
 
+function isCatchUp(message) {
+  return message?.role === 'user' && message.text?.trim() === '$catch-up';
+}
+
+function isUserReply(message) {
+  return message.role === 'user' && !isCatchUp(message);
+}
+
 function endsQuestion(message = {}) {
   return (
-    message.role === 'user' ||
+    isUserReply(message) ||
     (message.role === 'assistant' && message.status === 'completed' && message.needsInput === false)
   );
 }
@@ -297,7 +305,9 @@ function inputBlock(message) {
 function pendingInputs({ approvals = [], messages }) {
   const [request] = approvals;
   if (request) return [{ id: request.requestId ?? request.id }];
-  const lastAnswer = messages.findLastIndex(endsQuestion);
+  const lastAnswer = messages.findLastIndex(
+    (message, index) => endsQuestion(message) && !(message.role === 'assistant' && isCatchUp(messages[index - 1]))
+  );
   return messages
     .filter(
       (message, index) => requestsAnswer(message) && (index > lastAnswer || inputBlock(message) === 'issue-approval')
@@ -368,7 +378,7 @@ async function chatSummary(path, previous = {}) {
 }
 
 function lastUserReply(messages) {
-  return messages.findLast(({ role }) => role === 'user')?.createdAt;
+  return messages.findLast(isUserReply)?.createdAt;
 }
 
 function chatSummaryOrder(a, b) {

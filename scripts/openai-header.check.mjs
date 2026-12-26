@@ -117,6 +117,9 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   authorization.search = new URLSearchParams({ state: 'expected', redirect_uri: callback });
   let available = false;
   let method = 'apiKey';
+  const accounts = [];
+  const signedOut = new Set();
+  let active;
   const profile = () => ({
     machine: 'remote',
     selected: 'remote',
@@ -128,7 +131,17 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
     version: String(available),
     credentials: {
       apiKey: { available: true },
-      chatgpt: { plan: true, available, maskedIdentity: 'p•••@example.org' },
+      chatgpt: {
+        plan: true,
+        available,
+        maskedIdentity: 'p•••@example.org',
+        accounts: accounts.map((id) => ({
+          id,
+          active: id === active,
+          available: !signedOut.has(id),
+          label: 'Account ' + id + ' · p•••@example.org',
+        })),
+      },
     },
   });
   await page.route('https://factory.example/', (route) =>
@@ -151,7 +164,7 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await page.route('https://factory.example/api/openai-connection', async (route) => {
     const input = route.request().postDataJSON();
     calls.push(input.action);
-    if (input.action === 'plan-start') return route.fulfill({ json: { url: authorization.href } });
+    if (input.action === 'plan-add') return route.fulfill({ json: { url: authorization.href } });
     if (input.action === 'plan-finish') {
       if (input.receipt === 'expired') return route.fulfill({ status: 400, json: { error: 'Receipt expired.' } });
       assert.deepEqual(JSON.parse(Buffer.from(input.receipt, 'base64url').toString()), {
@@ -160,11 +173,14 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
         client_id: 'oaiapp_fixture',
       });
       available = true;
+      active = accounts.push(accounts.length + 1);
       return route.fulfill({ json: { connected: true, firstUse: true } });
     }
     if (input.action === 'save') method = input.method;
+    if (input.action === 'plan-switch') active = input.accountId;
     if (input.action === 'plan-disconnect') {
-      available = false;
+      signedOut.add(input.accountId);
+      available = !signedOut.has(active);
       return route.fulfill({ json: { revoked: true } });
     }
     await route.fulfill({ json: profile() });
@@ -174,7 +190,7 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   const click = (name) => panel.getByRole('button', { name, exact: true }).click({ timeout: 5000 });
   const settings = page.getByRole('button', { name: /OpenAI settings/ });
   await page.evaluate(() => window.openFactoryConnection(true));
-  assert.ok(!calls.includes('plan-start'));
+  assert.ok(!calls.includes('plan-add'));
   await panel.getByText('node scripts/factory-chatgpt.mjs').waitFor({ timeout: 5000 });
   await panel.getByText(/Wait for .*Ready/).waitFor({ timeout: 5000 });
   await click('Continue with ChatGPT');
@@ -203,7 +219,7 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await field.fill(returned);
   await click('Finish sign-in');
   await click('Got it');
-  await panel.getByText(/Signed in · p/).waitFor({ timeout: 5000 });
+  await panel.getByText(/Selected · Account 1 .*Signed in/).waitFor({ timeout: 5000 });
   assert.equal(await panel.getByRole('checkbox').count(), 0);
   assert.equal(
     await panel.getByRole('link', { name: 'Manage usage' }).getAttribute('href'),
@@ -214,7 +230,18 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await click('Save settings');
   await settings.getByText('ChatGPT plan').waitFor({ timeout: 5000 });
   await settings.click();
-  await click('Disconnect ChatGPT');
+  await click('Add account');
+  await field.fill(returned);
+  await click('Finish sign-in');
+  await click('Got it');
+  await panel.getByText(/Selected · Account 2/).waitFor({ timeout: 5000 });
+  await click('Switch account');
+  await panel.getByText(/Selected · Account 1/).waitFor({ timeout: 5000 });
+  await panel.getByRole('button', { name: 'Sign out', exact: true }).last().click();
+  await panel.getByText(/Account 2 .*Signed out/).waitFor({ timeout: 5000 });
+  assert.equal(active, 1);
+  assert.equal(available, true);
+  await click('Sign out');
   await panel.getByText('ChatGPT disconnected.').waitFor({ timeout: 5000 });
   await panel.getByRole('radio', { name: 'API key' }).check();
   await click('Save settings');

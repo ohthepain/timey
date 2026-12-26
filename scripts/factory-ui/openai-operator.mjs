@@ -220,6 +220,7 @@ export function openAiView(service, machine) {
           maskedIdentity: credential.maskedIdentity,
           expired: credential.expired,
           plan: credential.plan,
+          accounts: credential.plan ? credential.accounts : undefined,
           canSignIn: credential.canSignIn,
           message: credential.message,
         },
@@ -294,7 +295,9 @@ export async function openAiAction(service, input) {
   };
   const invoke = (action, payload) =>
     service.codexDevices.invoke(operator.operatorId, operator.browserId, action, payload);
-  if (['plan-start', 'plan-cancel', 'plan-finish', 'plan-disconnect'].includes(input.action)) {
+  if (
+    ['plan-start', 'plan-add', 'plan-switch', 'plan-cancel', 'plan-finish', 'plan-disconnect'].includes(input.action)
+  ) {
     requireThat(isPlanProfile(service.root, profile), isolation);
     return planAction(service.root, profile, operator.browserId, input);
   }

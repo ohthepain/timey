@@ -64,6 +64,11 @@ arrays without shell syntax or environment assignments. Supported commands
 include `["node","--test","scripts/example.check.mjs"]`,
 `["node","scripts/flow-browser.mjs","--project-discuss"]`, a named focused
 `pnpm run test:…` script, and `pnpm exec vp test run` with specific test paths.
+For `pnpm run`, pass only a named script with no trailing arguments.
+Use `["pnpm","run","test:auth:browser"]` for the browser fixture and
+`["pnpm","run","test:auth:saved"]` for saved authentication.
+If a script needs extra flags, keep it out of `focusedTests`, record the full
+command and result separately in proof and identify the replay gap.
 Use `"focusedTests": []` when no focused automated tests apply, and explain why.
 List any outstanding hosted scenarios from Requested proof in a top-level
 `hostedProof` array of descriptions. Include checks that still need a hosted

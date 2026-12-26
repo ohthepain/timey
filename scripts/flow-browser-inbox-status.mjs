@@ -16,7 +16,7 @@ const fixtures = [
   {
     name: 'implemented-merge',
     status: 'implemented-waiting-merge',
-    label: 'Implemented · waiting for Merge slot.',
+    label: 'Waiting for Merge slot',
     completedWork: true,
   },
   { name: 'boss', status: 'implemented', label: 'Implemented', completedWork: true },
@@ -122,7 +122,7 @@ async function setUpQueues({ run, mergeBoss, batchBoss, service, hold }) {
   await mergeBoss.enable();
   assert.equal(await mergeBoss.admission(hold, hold), true);
   for (const { id } of [merge, implementedMerge]) assert.equal(await mergeBoss.admission(id, id + '-merge'), false);
-  await batchBoss.enable();
+  await batchBoss.enable({ batching: true });
   assert.equal(await batchBoss.admission(contribution.id, contribution.id + '-merge'), true);
   await batchBoss.finish(contribution.id + '-merge', {
     result: { pr: 114, head: 'contribution-head', revision: 'integrated-contribution' },
