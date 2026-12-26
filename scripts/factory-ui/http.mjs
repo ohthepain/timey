@@ -304,7 +304,7 @@ const pauseSafeActions = {
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
-  '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
+  '/api/local-notes-action': ['configure', 'create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -615,7 +615,7 @@ const localActions = new Map([
     ],
   ],
   ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
-  ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
+  ['/api/local-notes-action', ['configure', 'create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen', 'tutorial']],
 ]);
 
@@ -1239,7 +1239,7 @@ async function read(service, request, response, owner) {
         projectDiscuss(service),
         new InvestigationReports(service.root).read(url.searchParams.get('report'))
       ),
-    '/api/local-notes': () => new LocalNotes(service.root).view(),
+    '/api/local-notes': () => new LocalNotes(service.root).sidebar(),
     '/api/project-worktree-cleanup': () => worktreeCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
