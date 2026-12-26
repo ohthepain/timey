@@ -993,7 +993,12 @@ async function configureSidebarSelection(ids) {
   const order = page.locator('#issue-badge-controls [data-issue-attention-first]');
   await filter.selectOption('not-ready');
   await order.check();
-  await page.locator('#issue-search').fill('Overflowing issue');
+  const search = page.getByRole('searchbox', { name: 'Search notes and issues' });
+  await search.fill('Overflowing issue');
+  await page.getByRole('navigation', { name: 'Search results' }).getByRole('link').first().waitFor();
+  await search.clear();
+  assert.equal(await filter.inputValue(), 'not-ready');
+  assert.ok(await order.isChecked());
   await page.locator('#blocked-status-issues summary').click();
   const more = list.locator('..').locator('[data-sidebar-list-more]');
   while (await more.isVisible()) await more.click();

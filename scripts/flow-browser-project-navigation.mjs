@@ -631,24 +631,53 @@ async function checkSidebarSearch({ page, project, service, screenshot }, first)
   const text = `Reminder. Check login for ${issueNumber}`;
   store.action({ action: 'create', id, text });
   try {
-    const search = page.locator('#issue-search');
-    const results = page.getByRole('navigation', { name: 'Search results' });
-    await search.fill('LOGIN');
+    await page.goto('/');
+    await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
+    const screen = page.locator('.sidebar');
+    const search = screen.getByRole('searchbox', { name: 'Search notes and issues' });
+    const results = screen.getByRole('navigation', { name: 'Search results' });
     const note = results.getByRole('button', { name: 'Note · ' + text });
-    await note.waitFor();
-    await results.getByRole('link', { name: `#${issueNumber} - Fix login`, exact: true }).waitFor();
-    const shared = await results.innerText();
-    await screenshot('sidebar-search-shared');
-    await search.fill(String(issueNumber));
-    await note.waitFor();
-    const numeric = await results.innerText();
-    assert.equal(numeric.split('\n')[0], `#${issueNumber} - Fix login`);
-    await screenshot('sidebar-search-number');
+    const title = `#${issueNumber} - Fix login`;
+    const observations = {};
+    await captureTutorial(
+      'Factory',
+      [
+        {
+          screen,
+          control: search,
+          instruction: 'Type LOGIN in Search at the top of the left column.',
+          expected: 'The reminder note and the Fix login issue appear together.',
+          async act() {
+            await search.click();
+            await search.fill('LOGIN');
+            await note.waitFor();
+            await results.getByRole('link', { name: title, exact: true }).waitFor();
+            observations.shared = await results.innerText();
+            await screenshot('sidebar-search-shared');
+          },
+        },
+        {
+          screen,
+          control: search,
+          instruction: `Replace LOGIN with the issue number ${issueNumber}.`,
+          expected: 'The matching issue comes first, above the note containing that number.',
+          async act() {
+            await search.click();
+            await search.fill(String(issueNumber));
+            await note.waitFor();
+            observations.numeric = await results.innerText();
+            assert.equal(observations.numeric.split('\n')[0], title);
+            await screenshot('sidebar-search-number');
+          },
+        },
+      ],
+      '20261208T101957000-e260e34a09e547b2'
+    );
     await note.click();
     await page.locator('#local-note-text').waitFor();
     assert.equal(await page.locator('#local-note-text').inputValue(), text);
     await page.locator('#local-note-edit-cancel').click();
-    return { shared, numeric };
+    return observations;
   } finally {
     store.action({ action: 'delete', id, basis: store.view().basis });
   }
@@ -657,7 +686,6 @@ async function checkSidebarSearch({ page, project, service, screenshot }, first)
 async function checkNativeHistory({ page, poll, tablist, project, service, screenshot }) {
   const fixtures = await navigationFixtures(project, service);
   const { first, second, investigation, request, work } = fixtures;
-  await page.goto('/');
   const search = await checkSidebarSearch({ page, project, service, screenshot }, first);
   await page.evaluate(() => {
     // Exercise history eviction even when this scenario runs on its own.
