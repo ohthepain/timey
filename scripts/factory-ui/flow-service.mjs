@@ -1649,7 +1649,7 @@ class IssueFlows {
       ],
       ...this.issueFolderIndex(folderSettings),
       issues: index,
-      queuedIssueIds: [...queued],
+      queueEntries: [...queued],
       runCapacity: queues.runCapacity,
     };
     if (sidebarOnly) return sidebar;
@@ -6622,8 +6622,22 @@ function killableBossBatch(batch) {
 }
 
 function bossQueuedIssues({ runRequests, mergeTargets }) {
-  const merges = [...mergeTargets.values()].flatMap(({ queue }) => queue.map(({ issue }) => issue));
-  return new Set([...runRequests.keys(), ...merges]);
+  const queued = new Map();
+  for (const { queue, holder } of mergeTargets.values()) {
+    for (const { issue, attempt, state } of queue) {
+      if (state === 'active' && holder && attempt === holder) queued.set(issue, 'merging');
+      else if (state === 'waiting' && queued.get(issue) !== 'merging') queued.set(issue, 'waiting-merge');
+    }
+  }
+  for (const [id, run] of runRequests) {
+    if (!queued.has(id)) queued.set(id, run.state === 'queued' ? 'queued' : 'running');
+  }
+  for (const { queue } of mergeTargets.values()) {
+    for (const { issue } of queue) {
+      if (!queued.has(issue)) queued.set(issue, 'paused');
+    }
+  }
+  return queued;
 }
 
 function runCapacityUsage(run) {

@@ -208,13 +208,13 @@
         (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>
       ${current.conflicts?.includes(note.id) ? '<strong>Sync conflict · review both versions</strong>' : ''}
       <div class="local-note-row">
-      <button type="button" class="icon-button" draggable="true" data-note-drag="${note.id}" aria-label="Reorder note" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder or press Alt+Up or Alt+Down"></button>
       <input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}>
       <button type="button" class="local-note-title" data-note-action="edit" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button>
       <div data-note-controls>
       <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" draggable="false" /></button>
       ${issueControl(note)}
-      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button></div></div></li>`
+      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button>
+      <button type="button" class="icon-button" draggable="true" data-note-drag="${note.id}" aria-label="Reorder note" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder or press Alt+Up or Alt+Down"></button></div></div></li>`
       )
       .join('');
     window.sidebarListResize.updateList(list);
