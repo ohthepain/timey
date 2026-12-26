@@ -1,13 +1,15 @@
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
-import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
+import {
+  projectFlowFixture,
+  admitMergeFixture,
+  fixtureFlowExecutor,
+  fixtureCoordination,
+} from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
-import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
-import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
@@ -35,7 +37,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
@@ -136,7 +138,7 @@ function fixture(t, options = {}) {
       calls.push({ method: 'guard', args });
     },
   };
-  const executor = createFlowExecutor(service, {
+  const executor = fixtureFlowExecutor(service, {
     verifyWork: async () => ({ evidence: [] }),
     createConnection({ onEvent }) {
       emit = onEvent;
@@ -167,7 +169,8 @@ function fixture(t, options = {}) {
   const progress = [];
   const attempts = [];
   let n = 0;
-  function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+    if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
     attempts.push(attempt);
     const block = {
@@ -1756,6 +1759,11 @@ function mergeFixture(
     provider: {
       config: { repository: 'test/fixture', target },
       async gh(args, outputPath) {
+        if (args[1] === 'repos/test/fixture/git/ref/heads/' + f.flow.workspace.branch)
+          return JSON.stringify({
+            ref: 'refs/heads/' + f.flow.workspace.branch,
+            object: { sha: pullRequest().head.sha },
+          });
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
@@ -3045,6 +3053,142 @@ async function verifyDeliveredBrowserRetrospective(f, merge, proof, coordination
   };
 }
 
+const headingsChild = {
+  id: '20261224T143504509-51faf39a00948748',
+  title: 'Show issue numbers and make groups headings in Daily closure review',
+  wording:
+    'Show issue numbers and make groups headings in Daily closure review\n\n## Requirements\n- Prefix every standalone issue, group heading and sub-issue title with its display number, as in `#1234 Fix login errors`.\n- Keep each group’s title and original issue link above its sub-issues. Omit the Reviewed/Unreviewed badge, Review and Mark reviewed controls, and the entire Verified behavior section, including any recorded behaviors or empty message.\n- Exclude groups from outstanding review counts and completion requirements. Reviewing all sub-issues completes the group’s review without a separate action.\n- Preserve standalone and sub-issue evidence, review actions and individual statuses. Apply these rules to both historical and new closures without deleting retained evidence.\n\n## Acceptance checks\n- Check a historical day and a new day with standalone and grouped closures. Verify the numbers, hierarchy and original issue links.\n- Check groups with and without recorded behaviors. Neither displays a report or review controls. Individual issues still show their reports or empty message.\n- Verify outstanding counts with partially reviewed children, after reviewing the final child and after reload. An outstanding standalone issue still counts independently.',
+  requestedProof: 'Demonstrate the behavior requested in the original issue.',
+};
+
+test('Work binds grouped Daily recordings to the attached children and passing commands', async (t) => {
+  const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
+  const visual = { id: headingsChild.id, command };
+  const storage = { id: 'storage', command: null };
+  const manifest = { focusedTests: [command], tutorialRequirements: [visual, storage] };
+  const f = fixture(t, {
+    prepareWorkDependencies: async () => {},
+    respond() {
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    },
+  });
+  f.issue.issue_group = { children: [headingsChild, { id: 'storage', title: 'Store logs' }] };
+  const work = await f.run('work');
+  assert.deepEqual(work.result.tutorialRequirements, [visual, storage]);
+  manifest.tutorialRequirements = [storage];
+  await assert.rejects(f.run('work'), /one tutorial requirement for each attached child/);
+  manifest.tutorialRequirements = [storage, { ...visual, command: ['node', '--test', 'scripts/other.check.mjs'] }];
+  await assert.rejects(f.run('work'), /must match a focused Work check/);
+});
+
+async function groupedTutorialFixture(t, includeHeadings) {
+  const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
+  const children = [headingsChild, { id: 'sort', title: 'Sort entries' }, { id: 'storage', title: 'Store logs' }];
+  const tutorialRequirements = children.map(({ id }) => ({ id, command: id === 'storage' ? null : command }));
+  const walkthroughs = children.slice(includeHeadings ? 0 : 1, 2).map(({ id, title }) => ({
+    issueId: id,
+    command,
+    surface: 'Factory',
+    steps: [
+      {
+        before: '/9j/AA==',
+        after: '/9j/BB==',
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        instruction: 'Open Daily',
+        expected: title,
+      },
+    ],
+  }));
+  const f = mergeFixture(t, {
+    browser({ args, log, environment }) {
+      assert.deepEqual(args, command.slice(1));
+      writeFileSync(log, 'ok 1 - Daily recordings\n');
+      for (const item of walkthroughs)
+        writeFileSync(
+          join(environment.TIMEY_FOCUSED_TEST_OUTPUT, 'tutorial-' + item.issueId + '.json'),
+          JSON.stringify(item)
+        );
+    },
+  });
+  await f.run('understand');
+  f.issue.issue_group = { children };
+  const { checkout } = f.flow.workspace;
+  const git = (...args) => f.git('-C', checkout, ...args);
+  mkdirSync(join(checkout, 'scripts/factory-ui'), { recursive: true });
+  writeFileSync(join(checkout, 'scripts/factory-ui/daily.js'), 'export const daily = true;');
+  writeFileSync(join(checkout, command.at(-1)), "import 'node:test';");
+  git('add', 'scripts');
+  git('commit', '-m', 'Change Daily headings');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const retain = (name, value) => {
+    const path = join(f.root, '.issues', name);
+    const bytes = JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const verdicts = children.map(({ id }) => ({
+    id,
+    status: 'passed',
+    observation: 'Focused check passed',
+    focusedTests: [command],
+  }));
+  const files = { proof: retain('daily.json', { walkthroughs }), subIssueProof: retain('children.json', verdicts) };
+  const result = { head, tree, focusedTests: [command], tutorialRequirements };
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [{ id: 'daily-work', status: 'completed', result, artifacts: { files } }],
+  });
+  f.publishHead(head);
+  return { f, head };
+}
+
+async function checkDailyClose({ f, head }) {
+  const { workspace } = f.flow;
+  const provider = {
+    config: { repository: 'test/fixture', target: 'dev' },
+    async findByBranch() {
+      return { number: 9 };
+    },
+    async inspectExternalDelivery(number) {
+      return {
+        number,
+        head,
+        branch: workspace.branch,
+        target: 'dev',
+        targetRevision: head,
+        mergedAt: '2026-12-01T10:00:00Z',
+        mergeCommit: head,
+      };
+    },
+  };
+  return flowClosureArtifact(
+    f.service,
+    { issue: f.issue, flow: f.flow, block: {}, input: { confirmed: true }, signal: new AbortController().signal },
+    workspace,
+    join(f.root, '.issues'),
+    { provider }
+  );
+}
+
+for (const operation of ['Merge', 'Close']) {
+  test(operation + ' checks grouped Daily recordings for #413 and its visual sibling', async (t) => {
+    const run = async (includeHeadings) => {
+      const fixture = await groupedTutorialFixture(t, includeHeadings);
+      return operation === 'Merge' ? fixture.f.run('merge') : checkDailyClose(fixture);
+    };
+    await assert.rejects(
+      run(false),
+      /Missing verified Daily tutorial for Show issue numbers and make groups headings in Daily closure review\./
+    );
+    await run(true);
+  });
+}
+
 test('Merge uses GitHub readiness for a master without starting another verification turn', async (t) => {
   const f = mergeFixture(t);
   await f.run('understand');
@@ -3583,8 +3727,7 @@ function approveMerge(f, result) {
 }
 
 async function fixtureBoss(f) {
-  const files = await openFilesRecords({ id: 'boss-delivery' }, { root: f.root, projectId: 'fixture' });
-  const coordination = createCoordination(recordStore(files, null));
+  const coordination = await fixtureCoordination(f.root);
   f.service.projectStores = { coordination };
   const boss = new BossDelivery(coordination, 'test/fixture', 'dev');
   await boss.enable();
@@ -3614,6 +3757,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
       f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
     },
   });
+  f.service.flows = { active: new Map(), bossBatches: false };
   f.git('checkout', '-b', target);
   writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
   f.git('add', 'folder.md');
@@ -7041,6 +7185,7 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     const original = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
     f.publishHead(original);
     const storage = await projectFlowFixture(t, (ctx) => f.executor.run(ctx), 'files', undefined, f);
+    f.service.projectStores = storage.project;
     const { flow, owner } = await admitMergeFixture(storage, 9, f.flow.workspace);
     await storage.project.refresh();
     const issue = storage.flows.selected(storage.id);

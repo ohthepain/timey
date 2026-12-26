@@ -3,6 +3,7 @@
   grid-template-areas:
     'project tabs settings'
     'tools tools tools'
+    'warning warning warning'
     'queue queue queue'
     'status status status';
   align-items: center;
@@ -126,6 +127,7 @@
       'project settings'
       'tools tools'
       'tabs tabs'
+      'warning warning'
       'queue queue'
       'status status';
     row-gap: 4px;
@@ -167,6 +169,7 @@
       'settings settings'
       'tools tools'
       'tabs tabs'
+      'warning warning'
       'queue queue'
       'status status';
   }
@@ -252,4 +255,32 @@
 }
 :where(#factory-queue-strip) [data-run-wait] {
   padding: 3px 8px 0;
+}
+
+:where(#merge-warning) {
+  grid-area: warning;
+  background: #8d281e;
+  color: white;
+  padding: 8px 12px;
+  margin-top: 6px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  max-height: 9rem;
+  overflow: auto;
+  white-space: pre-line;
+}
+:where(#merge-warning) a {
+  color: white;
+  margin-left: 1rem;
+  text-decoration: underline;
+}
+:where(#merge-report) {
+  max-width: min(54rem, 95vw);
+}
+:where(#merge-report) pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:where(#merge-report) form {
+  float: right;
 }

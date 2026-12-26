@@ -427,7 +427,11 @@ const executor = {
     logs.execution.push({ number, kind: block.kind, blockId: block.id, issueId: issue.id, at: Date.now() });
     onStep('pnpm test');
     onProgress('Fixture output for explicit attempt ' + number + '.\n');
-    if (issue.id === playbackIssueId && block.kind === 'work') await playbackWork.promise;
+    if (issue.id === playbackIssueId && block.kind === 'work')
+      await Promise.race([
+        playbackWork.promise,
+        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+      ]);
     if (holdFirstWork(number, block, issue)) {
       firstWorkProgress = { onProgress, onStep };
       await new Promise((_, reject) => {
@@ -3655,7 +3659,8 @@ try {
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
     const menu = page.locator('#issue-pr-menu');
     await menu.waitFor();
-    await menu.locator('summary').click({ force: true });
+    await page.locator('#environment-status').getByText('Checking Git…').waitFor({ state: 'hidden' });
+    await menu.locator('summary').click();
     const link = menu.locator('#issue-pr-link');
     await link.waitFor();
     assert.equal(await link.getAttribute('href'), url);
@@ -3702,6 +3707,20 @@ try {
       'Work did not start.'
     );
     assert.equal((await view()).autoplay.mode, 'paused');
+    await clickAction(page.getByRole('button', { name: 'Pause Work', exact: true }));
+    await poll(
+      view,
+      (data) => data.flow.blocks.find((item) => item.id === 'work').attempts.at(-1)?.status === 'stopped',
+      'Work did not pause mid-block.'
+    );
+    await page.reload();
+    await block('work');
+    await clickAction(page.getByRole('button', { name: 'Resume block', exact: true }));
+    await poll(
+      view,
+      (data) => data.flow.blocks.find((item) => item.id === 'work').attempts.at(-1)?.status === 'running',
+      'Work did not resume.'
+    );
     await page.getByRole('button', { name: 'Pause issue' }).waitFor({ timeout: 3000 });
     await clickAction(page.getByRole('button', { name: 'Pause issue' }));
     await clickAction(page.getByRole('button', { name: 'Resume issue' }));
@@ -3715,7 +3734,7 @@ try {
     await discard.waitFor();
     page.once('dialog', (dialog) => dialog.dismiss());
     await discard.click();
-    assert.equal((await view()).flow.blocks.find(({ id }) => id === 'work').attempts.length, 1);
+    assert.equal((await view()).flow.blocks.find(({ id }) => id === 'work').attempts.length, 2);
     await page.locator('#issue-playback[data-playback-mode="resume"]').click();
     await poll(view, (data) => data.autoplay.mode === 'playing', 'Resume did not continue during Work.');
     await discard.waitFor({ state: 'hidden' });
