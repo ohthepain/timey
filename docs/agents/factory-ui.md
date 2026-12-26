@@ -200,6 +200,12 @@ forces a new read. Save and Run always use the current stored state.
 The `flow` entry in the response's `Server-Timing` header measures milliseconds
 from the start of the API read through encoding, before network transfer.
 
+Share a Factory issue by copying its link or address, for example `/?issue=421`.
+Factory uses its saved issue number across Open, Closed and Archive. Older
+links containing the report ID open the same issue and update the address
+without adding a history entry. An unknown number shows “Issue #421 not found”
+for that number. API requests and storage still use the report ID.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is

@@ -350,11 +350,19 @@ function openForBossWait(target) {
   return !target?.cutoff || usesBossBatches(target);
 }
 
+function blockingAttempt({ holder, incident, active }, writeAttempt) {
+  if (incident) return holder;
+  return [holder, active[0], writeAttempt].find(Boolean) ?? null;
+}
+
 function deliveryBlocker(target, now) {
+  const { incident } = target;
   const writeAttempt = Object.keys(target.writes)[0];
-  const ownerAttempt = [target.holder, target.active[0], writeAttempt].find(Boolean) ?? null;
+  const ownerAttempt = blockingAttempt(target, writeAttempt);
   const ownerIssue = target.queue.find(({ attempt }) => attempt === ownerAttempt)?.issue ?? null;
-  const operation = blockingOperation(target, now, ownerAttempt, writeAttempt);
+  const operation = incident
+    ? `Merge suspended by ownership incident ${incident.reason} for attempt ${incident.attempt}. See the diagnostic report (/api/merge-diagnostics?history)`
+    : blockingOperation(target, now, ownerAttempt, writeAttempt);
   return { ownerAttempt, ownerIssue, operation };
 }
 
