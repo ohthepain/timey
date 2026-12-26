@@ -15,7 +15,8 @@ import {
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { parse } from 'yaml';
+import { git } from '../common.mjs';
+import { closedIssueState } from '../data.mjs';
 import { checkGitCheckout, checkRunner, queueReports, checkImportGroups } from './git-activation.mjs';
 import { gitCoordination, requireProfile, readStoreConfig, writeStoreConfig } from './config.mjs';
 import { openIssueStore, openRecordStore } from './providers.mjs';
@@ -23,9 +24,9 @@ import { openArtifactStore } from './artifacts.mjs';
 import { backfillSequentialMemberships } from './sequential-membership.mjs';
 import { createProjectStores } from './project-stores.mjs';
 import { createArtifactRouter, inputDigest, assertStoreState as assertStore } from './coordination.mjs';
-import { registerProjectStores } from './report-access.mjs';
+import { registerProjectStores, registeredProjectStores } from './report-access.mjs';
 import { readSnapshot } from './snapshots.mjs';
-import { listStoredIssues } from '../issue-report-storage.mjs';
+import { listStoredIssues, moveStoredIssue, reportMetadata } from '../issue-report-storage.mjs';
 import { queueIssueNumbers } from '../issue-numbers.mjs';
 import { sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
 import {
@@ -352,12 +353,22 @@ function legacyReports(root) {
       );
       used.add(id);
       const report = readFileSync(path, 'utf8');
-      const metadata = parse(report.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] || '');
+      const metadata = reportMetadata(report);
       assertStore(metadata?.id === id, 'STORE_INVALID_REPORT', 'A legacy report identity differs from its filename.');
       const flowPath = join(root, '.issues/flows', id, 'flow.json');
       const flowBytes = existsSync(flowPath) ? readFileSync(flowPath, 'utf8') : null;
       const flow = flowBytes ? JSON.parse(flowBytes) : null;
-      reports.push({ id, number: numbers?.[id], location, report, flow, path, flowPath, flowBytes });
+      reports.push({
+        id,
+        number: numbers?.[id],
+        state: metadata.state,
+        location,
+        report,
+        flow,
+        path,
+        flowPath,
+        flowBytes,
+      });
     }
   return reports;
 }
@@ -386,7 +397,32 @@ function hasLiveAttempt(flow) {
   );
 }
 
-async function prepareLegacy(runtime) {
+function reconcileLegacyLocations(root, reports, locked) {
+  const closed = closedIssueState(root);
+  assertStore(
+    !reports.some(({ location, state }) => location === 'closed' && (!closed || state !== closed)),
+    'STORE_IMPORT_CONFLICT',
+    'Reconcile the lifecycle state of reports in Closed before enabling stores.'
+  );
+  const misplaced = reports.filter(({ location, state }) => location === 'open' && closed && state === closed);
+  if (!misplaced.length) return reports;
+  assertStore(
+    !locked && !sharedIssueQueueEnabled(root) && !registeredProjectStores(root),
+    'STORE_IMPORT_CONFLICT',
+    'Reconcile closed reports in the original queue before resuming the import.'
+  );
+  const tracked = new Set(git(root, 'ls-files', '-z', '--', '.issues/').split('\0'));
+  for (const { id } of misplaced)
+    assertStore(
+      !tracked.has('.issues/' + id + '.md') && !tracked.has('.issues/closed/' + id + '.md'),
+      'STORE_IMPORT_CONFLICT',
+      'Move tracked report ' + id + ' to Closed through review before enabling stores.'
+    );
+  for (const { id, report } of misplaced) moveStoredIssue(root, id, 'open', 'closed', { expectedContent: report });
+  return legacyReports(root);
+}
+
+async function prepareLegacy(runtime, marker) {
   const service = runtime.service;
   assertStore(
     !service.flows?.active.size && !service.lifecycleTasks?.size,
@@ -409,6 +445,9 @@ async function prepareLegacy(runtime) {
   const local = legacyReports(service.root);
   const seedReports = queueReports(service.root, runtime.seed, local);
   const reports = seedReports ?? local;
+  for (const source of reports) {
+    if (source.remoteOnly) source.state = reportMetadata(source.report).state;
+  }
   if (gitCoordination(runtime.config))
     checkImportGroups(reports, requireProfile(runtime.config, runtime.config.profileDefault));
   assertStore(
@@ -421,7 +460,11 @@ async function prepareLegacy(runtime) {
     'STORE_BUSY',
     'Recover existing remote claims before enabling shared stores.'
   );
-  return { reports, seeded: Boolean(seedReports) };
+  if (runtime.readOnly) return;
+  return {
+    reports: reconcileLegacyLocations(service.root, reports, marker || seedReports),
+    seeded: Boolean(seedReports),
+  };
 }
 
 function reserveLegacyNumbers(root, reports) {
@@ -436,7 +479,7 @@ async function importLegacy(runtime) {
   const records = runtime.project.records;
   let marker = await records.get(bootstrapKey);
   if (marker?.value.status === 'confirmed') return;
-  const { reports, seeded } = await prepareLegacy(runtime);
+  const { reports, seeded } = await prepareLegacy(runtime, marker);
   if (!marker && !seeded) reserveLegacyNumbers(runtime.service.root, reports);
   const manifest = inputDigest(
     reports.map(({ id, number, location, report, flow }) => ({ id, number: number ?? null, location, report, flow }))

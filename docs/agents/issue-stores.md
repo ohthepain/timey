@@ -15,7 +15,14 @@ migration that is outside the initial profile implementation.
 
 Adding credentials or a configured destination does not move existing data.
 
-At the start of a new legacy import, Factory reserves display numbers for the
+Before the first import, Factory moves untracked local reports in the configured
+Closed state from the open directory to `.issues/closed/`. It keeps the report
+bytes intact. Move tracked reports and reports on a shared queue through review
+before importing. Reconcile duplicate IDs and reports in Closed with conflicting
+states first. A pending import requires its original snapshot. A confirmed
+catalog skips this migration.
+
+Factory reserves display numbers for the
 local reports before it starts writing the shared catalog. The import and local
 issue list then use the same numbers if a list request arrives during import.
 Keep the Coordination number counter and the complete local number registry when

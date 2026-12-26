@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { assertStoreState } from './coordination.mjs';
 import { openGitRecords } from './providers/git.mjs';
 import { parseIssueRegistry } from '../issue-numbers.mjs';
 import { git, readJson, requireThat } from '../common.mjs';
@@ -63,8 +64,9 @@ export async function checkGitCheckout(root, config) {
   const tracked = git(root, 'ls-files', '-z', '--', '.issues/').split('\0');
   const committed = git(root, 'ls-tree', '-rz', '--name-only', 'HEAD', '--', '.issues/').split('\0');
   const conflict = [...tracked, ...committed].find(queueMetadataPath);
-  requireThat(
+  assertStoreState(
     !conflict,
+    'STORE_IMPORT_CONFLICT',
     `Verify ${conflict} against the dedicated queue, run scripts/detach-issue-reports.mjs with the verified ref and commit the cutover before starting writers.`
   );
   checkReceipts(root, 'shared-issue-claims', 'claim');
