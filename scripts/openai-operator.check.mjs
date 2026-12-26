@@ -41,7 +41,9 @@ test('hosted preferences isolate operators and browsers and pin attempts to a ru
   const local = await run('one', 'first', async () => {
     assert.equal(openAiView(service).selected, 'remote');
     const before = currentOperatorConnection(service);
-    const local = await openAiAction(service, { machine: 'local', action: 'save', method: 'chatgpt' });
+    await openAiAction(service, { machine: 'local', action: 'save', method: 'chatgpt' });
+    assert.deepEqual(currentOperatorConnection(service), before);
+    const local = await openAiAction(service, { machine: 'local', action: 'select' });
     assert.equal(local.selectedMethod, 'chatgpt');
     assert.equal(local.allowCredits, false);
     const optIn = { machine: 'local', action: 'save', method: 'chatgpt', allowCredits: true };
