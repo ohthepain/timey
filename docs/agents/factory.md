@@ -246,7 +246,10 @@ focused command or named check needs passing retained evidence on the final
 PR candidate commit and tree. Several results can cover different checks. Close
 shows the retained full-suite and required CI results alongside the contribution
 checks. Opening Close restores retained evidence from the batch and its
-contributions. Proof links identify the issue that owns the file and verify its
+contributions. When a check lists both original evidence and final replay files,
+Close archives the originals with the contribution revision. The replay results,
+logs and screenshots keep the commit and tree recorded by the replay.
+Proof links identify the issue that owns the file and verify its
 saved digest when opened. Missing or changed evidence leaves its check outstanding.
 Outstanding contribution checks pause automatic Close. To close the batch
 anyway, select **Close with outstanding child proof** and enter a reason.

@@ -180,7 +180,7 @@ export async function discussDispositionBrowserChecks({
         .locator('#discuss-messages')
         .getByRole('link', { name: 'the issue' })
         .getAttribute('href');
-      assert.equal(link, '/?issue=' + approved.id);
+      assert.equal(link, '/?issue=' + approved.issueNumber);
       const { closed, closure } = approvedView();
       assert.ok(closed && inClosed(approved));
       assert.equal(closure.reason, 'duplicate');

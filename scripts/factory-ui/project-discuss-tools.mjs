@@ -1,3 +1,4 @@
+import { issueUrl } from './issue-numbers.mjs';
 import { nightPlanToolDefinitions } from './night-run-planner.mjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -364,7 +365,7 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issue_control: {
       description:
-        'Invoke an existing issue control when explicitly requested. To start or resume an issue’s planned route, query issues_list for its revision and use action play; the center-column control is labeled Start or Resume and runs the Request block before continuing the saved route through its existing guards. Use action start only for a specifically selected runnable non-Request block, with its blockId from issues_list. Never start the Request block directly. Existing approval, verification and ownership guards apply. Returns a command receipt; use the issue page for later progress. Never duplicate issue execution in this chat.',
+        'Invoke an existing issue control when explicitly requested. To start or resume an issue’s planned route, query issues_list for its revision and use action play; the center-column control is labeled Start or Resume and runs the Request block before continuing the saved route through its existing guards. Use action start only for a specifically selected runnable non-Request block, with its blockId from issues_list. Never start the Request block directly. An explicit start approves only that issue once admitted. Later approval, verification and ownership guards apply. Returns a command receipt; use the issue page for later progress. Never duplicate issue execution in this chat.',
       schema: z
         .object({
           action: z.enum(['play', 'pause', 'start', 'continue', 'stop', 'rename-issue', 'approve-issue']),
@@ -376,7 +377,7 @@ export function createProjectDiscussTools(service, options = {}) {
         })
         .strict(),
       path: '/api/flow-action',
-      run: async (input) => receipt(await flows().action(input), input.action),
+      run: async (input) => receipt(await flows().action(input, { manual: !options.remote }), input.action),
     },
     issue_archive: {
       description:
@@ -454,7 +455,7 @@ function listedIssue(issue) {
     issueNumber: issue.issueNumber,
     state: issue.state,
     folderId: issue.folderId,
-    url: '/?issue=' + encodeURIComponent(issue.id),
+    url: issueUrl(issue),
   };
 }
 
@@ -508,7 +509,7 @@ function receipt(result, action) {
   return {
     action,
     status: result?.error ? 'failed' : 'accepted',
-    ...(issueId ? { issueId, url: '/?issue=' + encodeURIComponent(issueId) } : {}),
+    ...(issueId ? { issueId, url: issueUrl(result.issue, issueId) } : {}),
     ...(result?.session?.id ? { sessionId: result.session.id } : {}),
     ...(result?.error ? { error: result.error } : {}),
   };

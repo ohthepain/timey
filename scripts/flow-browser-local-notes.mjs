@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -218,9 +219,8 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const field = page.locator('#local-note-text');
   const quick = page.locator('#local-note-quick');
   const row = page.locator(`[data-note-id="${second.id}"]`);
-  const controls = await checkSidebarControls({ page, quick, field, shortcut, poll });
-  await row.getByRole('checkbox').check();
-  await poll(() => notes.get(second.id).done, Boolean, 'Note completion');
+  const controls = await checkSidebarControls({ output, page, quick, field, shortcut, poll });
+  await checkCompletion({ page, row, notes, second, poll, output });
   await page.reload();
   await row.waitFor();
   assert.equal(await row.getByRole('checkbox').isChecked(), true);
@@ -269,7 +269,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const linkedIcon = sidebarLink.locator('img');
   assert.equal(await linkedIcon.isVisible(), true);
   const href = await sidebarLink.getAttribute('href');
-  assert.equal(href, '/?issue=' + encodeURIComponent(issueId));
+  assert.equal(href, '/?issue=' + issueNumber);
   await screenshot('local-note-issue-number');
   const [issueTab] = await Promise.all([page.context().waitForEvent('page'), linkedIcon.click({ button: 'middle' })]);
   try {
@@ -280,7 +280,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   }
   await linkedIcon.click();
   await page.locator('#issue-heading:not([hidden])').waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), String(issueNumber));
   assert.equal(await page.locator('#issue-number').textContent(), `#${issueNumber}`);
   assert.equal(await page.locator('#issue-title').innerText(), 'An issue from the quick note');
   writeFileSync(
@@ -360,7 +360,76 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   ];
 }
 
-async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
+async function checkCompletion({ page, row, notes, second, poll, output }) {
+  const checkbox = row.getByRole('checkbox');
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('#local-notes'),
+        control: checkbox,
+        instruction: 'Click the checkbox on the left to complete the note.',
+        expected: 'The note is checked and its text is crossed out.',
+        async act() {
+          await checkbox.click();
+          await poll(() => notes.get(second.id).done, Boolean, 'Note completion');
+          await poll(
+            () => row.locator('[data-note-edit]').evaluate((el) => getComputedStyle(el).textDecorationLine),
+            (value) => value === 'line-through',
+            'Completed note style'
+          );
+        },
+      },
+    ],
+    undefined,
+    process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+  );
+}
+
+async function openNoteEditor({ page, preview, field, newText, output }) {
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('#local-notes'),
+        control: preview,
+        instruction: 'Click the note text to edit it.',
+        expected: 'The editor opens with the full note.',
+        async act() {
+          await preview.click();
+          assert.equal(await field.inputValue(), newText);
+        },
+      },
+    ],
+    undefined,
+    process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+  );
+}
+
+async function checkNoteLayout(page, temporary, output) {
+  const screen = page.locator('#local-notes');
+  await screen.evaluate((element) => (element.style.width = '240px'));
+  const layout = await temporary.evaluate((row) => {
+    const column = row.closest('#local-notes').getBoundingClientRect();
+    const rect = (selector) => row.querySelector(selector).getBoundingClientRect();
+    const text = rect('[data-note-edit]');
+    return {
+      width: column.width,
+      checkbox: rect('input').left - column.left,
+      start: text.left - column.left,
+      textWidth: text.width,
+      handle: rect('[data-note-drag]').left - column.left,
+    };
+  });
+  await screen.screenshot({ path: join(output, 'note-layout.png') });
+  writeFileSync(join(output, 'note-layout.json'), JSON.stringify(layout));
+  assert.equal(layout.width, 240);
+  assert.ok(layout.checkbox < layout.start && layout.start < 59);
+  assert.ok(layout.textWidth > 115 && layout.handle >= layout.start + layout.textWidth);
+  await screen.evaluate((element) => element.style.removeProperty('width'));
+}
+
+async function checkSidebarControls({ output, page, quick, field, shortcut, poll }) {
   const text = 'Disposable note for the sidebar controls check.';
   await quick.click();
   await field.fill(text);
@@ -368,6 +437,7 @@ async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
   const rows = page.locator('#local-note-list > li');
   const temporary = rows.filter({ has: page.getByRole('button', { name: text, exact: true }) });
   await temporary.waitFor();
+  await checkNoteLayout(page, temporary, output);
   const visibleButtons = ['Discuss note', 'Reorder note', 'Delete note'];
   for (const row of await rows.all()) {
     assert.equal(await row.getByRole('checkbox').isVisible(), true);
@@ -387,18 +457,45 @@ async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
     await page.reload();
     return poll(previews, matches, description + ' after reload');
   };
-  await handle.dragTo(rows.last());
-  const pointerOrder = await verifyOrder([middle, last, text], 'Pointer order');
-  await handle.press('Alt+ArrowUp');
-  await poll(
-    () =>
-      handle.evaluate(
-        (element) => document.activeElement === element && element.closest('li').matches(':nth-child(2)')
-      ),
-    Boolean,
-    'Keyboard focus follows the moved note'
+  let pointerOrder, keyboardOrder;
+  const screen = page.locator('#local-notes');
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen,
+        control: handle,
+        instruction: 'Drag the right-hand grip to the last note.',
+        expected: 'The first note moves to the bottom.',
+        async act() {
+          await handle.click();
+          await handle.dragTo(rows.last());
+          pointerOrder = await verifyOrder([middle, last, text], 'Pointer order');
+        },
+      },
+      {
+        screen,
+        control: handle,
+        instruction: 'Focus the grip and press Alt+Up.',
+        expected: 'The note moves up one place.',
+        async act() {
+          await handle.click();
+          await handle.press('Alt+ArrowUp');
+          await poll(
+            () =>
+              handle.evaluate(
+                (element) => document.activeElement === element && element.closest('li').matches(':nth-child(2)')
+              ),
+            Boolean,
+            'Keyboard focus follows the moved note'
+          );
+          keyboardOrder = await verifyOrder([middle, text, last], 'Keyboard order');
+        },
+      },
+    ],
+    undefined,
+    process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
   );
-  const keyboardOrder = await verifyOrder([middle, text, last], 'Keyboard order');
   await temporary.getByRole('button', { name: text, exact: true }).click();
   assert.equal(await field.inputValue(), text);
   await clickNoteDelete(temporary.getByRole('button', { name: 'Delete note', exact: true }));
@@ -497,8 +594,7 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   assert.ok(created);
   assert.equal(await field.isVisible(), false);
 
-  await preview.click();
-  assert.equal(await field.inputValue(), newText);
+  await openNoteEditor({ page, preview, field, newText, output });
   const editedText = 'Edited second thought.\nKeep the line break.';
   await field.fill(editedText);
   await save.click();

@@ -200,6 +200,12 @@ forces a new read. Save and Run always use the current stored state.
 The `flow` entry in the response's `Server-Timing` header measures milliseconds
 from the start of the API read through encoding, before network transfer.
 
+Share a Factory issue by copying its link or address, for example `/?issue=421`.
+Factory uses its saved issue number across Open, Closed and Archive. Older
+links containing the report ID open the same issue and update the address
+without adding a history entry. An unknown number shows “Issue #421 not found”
+for that number. API requests and storage still use the report ID.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is
@@ -263,8 +269,17 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
-Each tile shows the current status to the left of the issue
-title. Tiles open with the newest issue numbers first. Scroll right or tab
+When a Run slot opens, Boss gives eligible Retros from individual and bulk
+closures first priority. Retros can run together up to the Run limit. Running
+work continues, and regular requests can use any remaining slots. If a Retro
+fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
+
+The active merge appears first with **M** beside the issue title. Eligible
+merges follow in Boss admission order, starting at **M1** even when the slot is idle.
+A batch waiting for child work stays visible without a merge number. Queue
+assigns its position automatically when Boss can admit the final merge.
+Running issues come next, then issues waiting to run. Each Run group shows
+the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
@@ -553,7 +568,16 @@ Unmatched assignment kinds stay visible under Other work.
 
 ### Files and issue folders
 
-The left column scrolls as a whole. Inside it, Local notes and each issue folder
+Search at the top of the left column matches saved note text, issue titles and
+issue numbers across folders, including closed and archived issues and saved
+GitHub issues. An exact issue number comes first. Clear Search to return to
+your folders and Inbox filters.
+
+In Local notes, use the checkbox on the left to complete a note. Click the
+text to edit it. Drag the handle on the right or focus it and press Alt+Up
+or Alt+Down to reorder the note.
+
+The lists below Search scroll together. Local notes and each issue folder
 also have their own scroll region. Drag the bottom-right grip or focus it and use
 the Up and Down arrow keys to change that list's height. Each height is saved
 across browser sessions. The column's width handle stays at its outer edge.
@@ -745,11 +769,19 @@ inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
 
-Every manual and automatic GitHub issue run acquires a claim in the issue’s
-repository and reads it back before starting. The claim identifies the run and
-the Timey instance. It stays in place during pauses and approval waits. Timey
-releases it when the run finishes. If GitHub cannot confirm ownership, the run
-stays unstarted and Factory shows the reason.
+Every GitHub issue run verifies ownership before starting. With **Issue coordination**
+set to PostgreSQL, Factory stores the claim in the project's Coordination store
+under `github-run-claims/`, keyed by the GitHub issue node ID digest. Other
+coordination providers use a branch in the issue's repository. The Issue store
+selection alone has no effect on ownership. If verification fails, the run stays
+unstarted. Factory releases the claim when the run finishes.
+
+Before switching, drain active runs and update every runner for the repository
+to use the same PostgreSQL database, project ID and Coordination store ID.
+Older runners cannot see PostgreSQL claims. Factory checks GitHub for existing
+claim branches before acquiring a PostgreSQL claim. Wait for the old runner to
+release its branch or review it in **Ownership** and confirm recovery if eligible.
+Factory never automatically replaces a branch when using PostgreSQL.
 
 Choose **Ownership** to see the runner, its last check-in, the current block
 and GitHub status. **Refresh** checks again. Use **Stop paused run** to release
@@ -769,7 +801,8 @@ legacy or protected release. Recovery does not stop another machine or change
 GitHub’s closure reason. Recover retained attempts in Issue settings first.
 A changed claim requires a fresh inspection.
 
-GitHub credentials need Contents write access, and repository rules must permit
+Checking for existing branches requires Contents read access. For branch-based
+claims and manual branch recovery, credentials need Contents write access and rules must permit
 Timey to create and delete the reserved `timey-issue-claims/*` branches. The
 claim commit contains a run ID and a runner identifier that includes the host
 name. These identifiers are visible to readers of the repository.
@@ -1389,7 +1422,11 @@ closure to reach the shared queue.
 
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
-keeps the item in its folder and restores normal controls. **Delete** names the
+keeps the item in its folder without starting work. **Start**, **Resume**, running
+a block, and an explicit start in Factory chat approve the selected issue when
+its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+Night Runs and other automated starts require prior approval. Later confirmations
+still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
 Factory checks and removes the proposal and its exclusively owned evidence.
 Work and pending operations for other issues can stay in progress. If the
@@ -1466,7 +1503,9 @@ then choose **Refresh models and quota** to check the selected sign-in.
 
 In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
 
-**OpenAI settings** names the machine. Select **ChatGPT** or **API key**, then **Save settings**. The header remembers the choice for this operator, project and browser. New work uses that choice. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+**OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+
+If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 

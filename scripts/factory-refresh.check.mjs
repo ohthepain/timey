@@ -13,6 +13,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     runScripts: 'outside-only',
   });
   const { window } = dom;
+  window.issueLinks = { id: (value) => value, reference: (value) => value };
   const document = window.document;
   const $ = (id) => document.getElementById(id);
   const snapshot = (id) => ({

@@ -150,10 +150,8 @@ export function currentNoteRecommendation(root, { recommendation: operation }) {
 export async function executeNoteRecommendation(root, message, visit, noteContext) {
   if (!['delete', 'dnextnote', 'next', 'prev'].includes(message.recommendation?.id)) return null;
   const { operation, notes, basis, source, target } = currentNoteRecommendation(root, message);
+  const remove = () => notes.deleteDiscussed(source, noteContext, basis);
   if (operation.id === 'dnextnote') {
-    if (source.id !== noteContext?.id || source.text !== noteContext.text)
-      throw Error('Open the current note again before deleting it.');
-    const remove = () => notes.action({ action: 'delete', id: source.id, basis });
     if (!target) {
       remove();
       return { text: 'Deleted the current note. There is no next note.' };
@@ -162,7 +160,7 @@ export async function executeNoteRecommendation(root, message, visit, noteContex
     return { text: 'Deleted the current note and opened the next note discussion.' };
   }
   if (operation.id === 'delete') {
-    notes.action({ action: 'delete', id: source.id, basis });
+    remove();
     return { text: 'Deleted the source note.' };
   }
   await visit(target);

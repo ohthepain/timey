@@ -431,10 +431,17 @@ function publicationEnvironment(checkout, revision) {
   return { ...environment, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
 }
 
+function rejectedPublicationAudit(error, branch, before) {
+  const output = error.commandOutput ?? '';
+  const check = output.match(/^Checking refs\/heads\/(\S+) before push against ([a-f0-9]{40,64})$/m);
+  if (!check || check[1] !== branch || (before && check[2] !== before)) return false;
+  return /^FAIL fallow: /m.test(output);
+}
+
 async function pushPublication(ctx, workspace, options, prepared, log) {
   const { preview, candidate, provider, remote, connection } = prepared;
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
-  await recoverDeliveryPush(connection, {
+  const request = {
     workspace,
     remote,
     head: candidate.head,
@@ -458,7 +465,18 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       await prepared.authorize();
     },
     resume: resumeDeliveryWrite(ctx, 'Git push'),
-  });
+  };
+  try {
+    await recoverDeliveryPush(connection, request);
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    if (!rejectedPublicationAudit(error, workspace.branch, preview.previousHead)) throw error;
+    ctx.onProgress(
+      'The pre-push Fallow audit failed. Rechecking the branch and retrying once with the same commit.\n',
+      true
+    );
+    await recoverDeliveryPush(connection, { ...request, resume: true });
+  }
 }
 
 function requirePublicationHead(workspace, head) {

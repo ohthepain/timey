@@ -671,9 +671,6 @@ test('independent delivery observations stop bypasses and retain the original ow
   await assert.rejects(waitForBoss(bypass, { issueId: 'other', attempt: 'intruder' }, new AbortController().signal), {
     code: 'BOSS_NOT_OWNER',
   });
-  await assert.rejects(bypass.beginUpdate('intruder', { operation: 'Git push', secret: 'never-store-this' }), {
-    code: 'BOSS_NOT_OWNER',
-  });
   await assert.rejects(bypass.grant('holder', write), { code: 'BOSS_NOT_OWNER' });
   assert.deepEqual((await read()).writes, {});
   await boss.update((target) => target.active.push('intruder'));
@@ -681,9 +678,29 @@ test('independent delivery observations stop bypasses and retain the original ow
   await boss.grant('holder', write);
   await boss.markWrite('holder', write);
   await assert.rejects(boss.markWrite('holder', write), { code: 'BOSS_UNCERTAIN_MERGE' });
+  await assert.rejects(bypass.beginUpdate('unauthorized', { operation: 'Git push', secret: 'never-store-this' }), {
+    code: 'BOSS_NOT_OWNER',
+  });
   await boss.finish('holder', { result: { ...write, revision: 'merged' } });
   assert.equal(await boss.admission('queued', 'next'), false);
   await bypass.recover('intruder', () => assert.fail());
+  assert.equal(await boss.admission('queued', 'next'), false);
+  const controller = new AbortController();
+  const request = { issueId: 'queued', attempt: 'next', blockId: 'merge' };
+  let message;
+  const waiting = waitForBoss(boss, request, controller.signal, (progress) => {
+    message = progress;
+    controller.abort();
+  });
+  await assert.rejects(waiting, { name: 'AbortError' });
+  assert.match(message, /suspended/i);
+  assert.match(message, /ownership incident/i);
+  assert.match(message, /BOSS_NOT_OWNER/);
+  assert.match(message, /attempt unauthorized/);
+  assert.match(message, /diagnostic report/i);
+  assert.ok(message.includes('/api/merge-diagnostics?history'));
+  await bypass.recover('unauthorized', () => assert.fail());
+  assert.deepEqual(mergeWarnings(await read()), []);
   assert.ok(await boss.admission('queued', 'next'));
   await boss.finish('next');
   const restarted = await open();

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { redactValue } from './activity.mjs';
 import { requireThat } from './common.mjs';
+import { runClaimClient } from './github-coordinated-claims.mjs';
 import { githubIssuesClient } from './github-issues-client.mjs';
 
 export class GitHubRunClaims {
@@ -30,7 +31,7 @@ export class GitHubRunClaims {
 
   client(source) {
     const connect = this.service.githubIssueFolders?.client ?? githubIssuesClient;
-    return connect(this.service.root, source.repository);
+    return runClaimClient(this.service, connect(this.service.root, source.repository));
   }
 
   local(issue) {
@@ -176,7 +177,9 @@ export class GitHubRunClaims {
       requireThat(!claim.activity || expired(claim), 'The runner is still checking in. Refresh Ownership.');
       const blocker = await recoveryBlocker(this.service, issue);
       requireThat(!blocker, blocker);
-      const next = await client.releaseRunClaim(source.id, claim.oid);
+      const next = claim.repositoryClaim
+        ? await client.releaseRepositoryClaim(source.id, claim.oid)
+        : await client.releaseRunClaim(source.id, claim.oid);
       requireThat(!next, 'Ownership changed. Refresh Ownership.');
       await reconcile(claim);
       return { claim: null, status: 'Available' };

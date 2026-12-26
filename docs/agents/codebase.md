@@ -14,7 +14,10 @@ restores the saved destination at mount and records subsequent navigation.
 
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
-keeps notes excluded from Git, and serializes writes with stale-edit protection.
+reads the deployment’s folder selection and checks the edit basis before saving.
+`shared-notes.mjs` replays immutable revisions in configured folders. It groups
+identical records, tracks every revision key for edits and deletions, and keeps
+distinct concurrent versions for review. The default store still uses one local file.
 The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
@@ -1172,6 +1175,11 @@ supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
+In nested reports, use `log: { text }` for inline output and `log: { path }`
+with an optional `sha256` for files. Older reports use strings for both.
+For a bare relative string with spaces, the collector checks the first
+component against the report directory. Use an explicit path to ensure
+a missing file with spaces still produces an evidence gap.
 `stores/postgres-connection.mjs` tests access to an existing target or the
 Postgres maintenance database, then idempotently creates a missing dedicated
 database only through the explicit Postgres settings setup action. The PostgreSQL
@@ -1252,6 +1260,7 @@ locations. `folder-settings-ui.js` renders the shared settings form and repair U
 Issue store, and `github-issues-client.mjs` calls GitHub's issue APIs.
 `github-ownership.mjs` evaluates check-ins and recovery eligibility.
 `github-workflow-claims.mjs` renews owned runs and guards delivery.
+`github-coordinated-claims.mjs` uses PostgreSQL Coordination record revisions for GitHub run ownership.
 `github-run-claim-transport.mjs` replaces the exact observed GitHub ref.
 Flow capture saves the selected folder ID on each new report.
 The issue read path projects older reports without membership into Inbox using
@@ -1334,12 +1343,16 @@ conversations or retained input rejections before a manual update can release
 their ownership. It starts no model turn and preserves the failed attempts.
 `codex-input.mjs` rejects oversized text before provider dispatch.
 `flow-update-branch.mjs` owns the local branch update used by the Branch button
-and the Update Branch block, using the starting branch’s upstream. Conflict resolution makes up to three attempts in the owning conversation, retaining each failure for the next attempt. Unresolved merges feed the issue header’s Fix Branch state and its guarded update retry. An explicit
-update aborts a pending merge before fetching and retains the other Git-operation
-guards. `flow-merge-state.mjs` reads the pending local merge for the header
+and the Update Branch block, using the starting branch’s upstream. When no starting point was saved, a linked PR’s base takes precedence over the issue target. Conflict resolution makes up to three attempts in the owning conversation, retaining each failure for the next attempt. Unresolved merges feed the issue header’s Fix Branch state and its guarded update retry. Update Branch fetches before recovering a pending merge. When the commit hook reports
+a dependency mismatch and the lockfile is staged, it installs frozen dependencies
+and retries the commit once after verifying the branch, both parents and staged tree.
+Other Git operations remain guarded. `flow-merge-state.mjs` reads the pending local merge for the header
 control, whose explicit abort action is guarded by the flow service.
 Confirmed Flow saves notify subscribed readers directly through the existing
 flow-change channel. Filesystem watching remains the fallback for external writes.
+When a manual operation settles, `stores/owned-operation.mjs` removes only that
+attempt from the local running list, even if recording completion failed. An
+unconfirmed shared claim still requires ownership recovery.
 Manual owned operations and Update Branch blocks publish admission and completion
 through `stores/providers/git-transaction.mjs`. `git-read-set.mjs` checks record
 and list dependencies before retrying disjoint peer changes without replaying work.
@@ -1358,7 +1371,10 @@ refreshes can repair damaged fragments while retaining local report drafts.
 PostgreSQL records and receipts up to 1 MiB use native JSONB; larger payloads retain
 the configured Artifact store.
 See the [Update Branch measurements](../plans/update-branch-performance.md).
-`flow-merge.mjs` shares the Git fetch and merge helpers for Destination, budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
+`flow-merge.mjs` uses `withMergeFetches` in `flow-update-branch.mjs` to fetch
+each branch into a private ref for the attempt. Git ignores configured fetch
+mappings so linked worktrees can refresh the same target concurrently. Merge
+removes its refs when the attempt ends. It budgets recovery per blocker, stops repeated failing source trees, waits for GitHub checks, and binds approval to the exact issue commit
 and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
@@ -1380,7 +1396,9 @@ bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
 on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
-bounded text from retained command logs and explains known errors in Progress.
+the failed command’s output and its matching verification report for Progress.
+It checks the pending merge for unresolved files. The full log retains earlier
+commands, including conflicts resolved before a commit hook failed.
 
 `factory-ui/block-catalog.mjs` resolves and renders block Markdown from the
 bundled and project directories and fingerprints the effective definition. Each directory's `catalog.json` holds skill

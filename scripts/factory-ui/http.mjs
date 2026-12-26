@@ -33,7 +33,7 @@ import { createFlowChanges } from './flow-changes.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { userInfo } from 'node:os';
 import { getHeapStatistics } from 'node:v8';
-import { openAiAction, openAiOperator, openAiView, operatorQuota } from './openai-operator.mjs';
+import { openAiAction, openAiOperator, checkedOpenAiView, operatorQuota } from './openai-operator.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import {
   assertProviderActive,
@@ -56,7 +56,13 @@ import { execFile } from 'node:child_process';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { issueStorageDirectory, migrateClosedIssues, storedIssuePath } from './issue-report-storage.mjs';
-import { listIssueStorage, moveIssueStorage, readIssueStorageReport, storedIssueId } from './issue-storage-actions.mjs';
+import {
+  displayNumbers,
+  listIssueStorage,
+  moveIssueStorage,
+  readIssueStorageReport,
+  storedIssueId,
+} from './issue-storage-actions.mjs';
 import { outputHistory } from './output-history.mjs';
 import { changePriority } from './issue-priority.mjs';
 import { changeImplementationOrder } from './implementation-order-route.mjs';
@@ -298,7 +304,7 @@ const pauseSafeActions = {
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
-  '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
+  '/api/local-notes-action': ['configure', 'create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -609,7 +615,7 @@ const localActions = new Map([
     ],
   ],
   ['/api/project-settings', ['save-git', 'test-git', 'test-github-issues', 'save-run-capacity', 'save-auto-restart']],
-  ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
+  ['/api/local-notes-action', ['configure', 'create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen', 'tutorial']],
 ]);
 
@@ -747,7 +753,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       service.ownServer();
       return viewSources(service).edit(value.id, value.revision, value.label);
     },
-    '/api/flow-action': () => flows(service).action(value, { storesReady: true }),
+    '/api/flow-action': () => flows(service).action(value, { storesReady: true, manual: true }),
     '/api/native-chat-prepare': () => {
       service.ownServer();
       return prepareNativeChat(service.root, value);
@@ -959,10 +965,10 @@ function browserOperator(request) {
   };
 }
 
-function operatorStatus(service, panel) {
+async function operatorStatus(service, panel) {
   if (!openAiOperator.getStore()) return {};
-  const result = { openAi: openAiView(service) };
-  if (panel && panel !== result.openAi.machine) result.panel = openAiView(service, panel);
+  const result = { openAi: await checkedOpenAiView(service) };
+  if (panel && panel !== result.openAi.machine) result.panel = await checkedOpenAiView(service, panel);
   return result;
 }
 function remoteIssueControls(service) {
@@ -1065,7 +1071,15 @@ async function respondToAction(service, request, response, path) {
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
 }
-function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
+async function withOperatorConnection(service, html) {
+  const initial = JSON.stringify(await checkedOpenAiView(service)).replaceAll('<', '\\u003c');
+  return html.replace(
+    '<!-- operator-connection -->',
+    () => '<script type="application/json" id="openai-initial">' + initial + '</script>'
+  );
+}
+
+async function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
   const url = new URL(request.url, actionOrigin);
   if (url.pathname === '/factory/reports') {
     url.searchParams.set('projectTab', 'reports');
@@ -1102,13 +1116,7 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
   );
   const connectionPage =
     operator && name === 'flow.html' && service.reviewMode !== 'preview'
-      ? html.replace(
-          '<!-- operator-connection -->',
-          () =>
-            '<script type="application/json" id="openai-initial">' +
-            JSON.stringify(openAiView(service)).replaceAll('<', '\\u003c') +
-            '</script>'
-        )
+      ? await withOperatorConnection(service, html)
       : html;
   if (!accountOrigin) return response.end(connectionPage);
   const query = new URLSearchParams({ factoryOrigin: actionOrigin });
@@ -1120,9 +1128,15 @@ function pageHtml(service, name, params) {
     '<!-- factory-revision -->',
     revisionButton(service)
   );
-  if (name !== 'flow.html') return source;
+  if (!['flow.html', 'project-issues.html'].includes(name)) return source;
+  const numbers = JSON.stringify(displayNumbers(service.root)).replaceAll('<', '\\u003c');
+  const page = source.replace(
+    '</head>',
+    () => '<script type="application/json" id="factory-issue-numbers">' + numbers + '</script></head>'
+  );
+  if (name !== 'flow.html') return page;
   const initial = initialIssueScript(service, params);
-  const html = source.replace('<!-- factory-initial-issue -->', () => initial);
+  const html = page.replace('<!-- factory-initial-issue -->', () => initial);
   return initial ? html.replaceAll(' data-issue-secondary-style', ' data-issue-secondary-style media="print"') : html;
 }
 
@@ -1190,7 +1204,7 @@ async function read(service, request, response, owner) {
     '/api/markdown-file-location': () => markdownFileLocation(service, Object.fromEntries(url.searchParams)),
     '/api/ai-provider-status': async () => ({
       ...(readProviderConfig(service.root) ? await providerSettings(service.root) : { providers: [] }),
-      ...operatorStatus(service, url.searchParams.get('panel')),
+      ...(await operatorStatus(service, url.searchParams.get('panel'))),
     }),
     '/api/ai-providers': () => ({
       ...providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
@@ -1227,7 +1241,7 @@ async function read(service, request, response, owner) {
         projectDiscuss(service),
         new InvestigationReports(service.root).read(url.searchParams.get('report'))
       ),
-    '/api/local-notes': () => new LocalNotes(service.root).view(),
+    '/api/local-notes': () => new LocalNotes(service.root).sidebar(),
     '/api/project-worktree-cleanup': () => worktreeCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
@@ -1691,6 +1705,7 @@ function readResource(service, request, response, owner) {
     '/investigation-followups-ui.js': 'investigation-followups-ui.js',
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
+    '/issue-links.js': 'issue-links.js',
     '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',

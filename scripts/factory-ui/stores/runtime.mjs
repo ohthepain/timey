@@ -148,7 +148,7 @@ function lazyProvider(runtime, kind, config) {
   const proxy = {
     id: config.id,
     ...(kind !== 'artifact' && config.kind === 'postgres' && { indexedRetention: true }),
-    ...(kind === 'artifact' && { kind: config.kind }),
+    ...(kind !== 'issue' && { kind: config.kind }),
     ...(kind === 'issue' && { supportsCoordinatedCommit: true }),
   };
   const role = { issue: 'issue', records: 'coordination', artifact: 'artifact' }[kind];

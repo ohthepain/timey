@@ -146,7 +146,10 @@ function childRequest({ requestedProof }, { nextAction, observation } = {}) {
 
 export function legacyBrowserProofRequirements({ requested, attempts = [], openBrowserReplays = [] }) {
   if (typeof requested !== 'string') return [];
-  const sentences = requested.split(/(?<=[.!?])\s+/).flatMap(replayInstructions);
+  const sentences = requested
+    .split(classificationExample)
+    .flatMap((instruction) => instruction.split(/(?<=[.!?])\s+/))
+    .flatMap(replayInstructions);
   const historical = sentences.filter(({ check }) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
@@ -167,8 +170,11 @@ export function legacyBrowserProofRequirements({ requested, attempts = [], openB
   ];
 }
 
+const classificationExample =
+  /(?:\s+(?:and|then)\s+)?\b(?:add|include|use)\s+(?:“[^”]+”|"[^"]+"|'[^']+'|‘[^’]+’)\s+(?:to|in) (?:the )?classification (?:cases?|tests?|examples?)\b(?:\s+(?:and|then)\s+)?/i;
+
 const replayClaim =
-  /\b(?:creates? no (?:outstanding )?browser replay|historical replay (?:requirements?|requests?)\b.*?\bremains? (?:enforced|visible)|browser (?:checks?|reruns?) requires? matching (?:delivery )?evidence)\b/i;
+  /\b(?:creates? no (?:outstanding )?browser (?:replay|obligation)|historical replay (?:requirements?|requests?)\b.*?\bremains? (?:enforced|visible)|browser (?:checks?|reruns?) requires? matching (?:delivery )?evidence)\b/i;
 
 function replayInstructions(sentence) {
   if (!replayClaim.test(sentence)) return [{ check: sentence }];

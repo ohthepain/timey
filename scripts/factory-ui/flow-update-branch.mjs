@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { formatArgs, formattingFiles } from '../format-files.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
-import { recordLocalMergeConflict, unresolvedMergePaths as conflicts } from './flow-merge-state.mjs';
+import {
+  recordLocalMergeConflict,
+  stagedTargetMergeTree,
+  unresolvedMergePaths as conflicts,
+} from './flow-merge-state.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 
 const gitOperations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
@@ -19,7 +23,8 @@ const status = (checkout) => git(checkout, 'status', '--porcelain', '--untracked
 const gitPath = (checkout, name) => git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', name);
 
 export async function startingBranchUpstream(flow, readGit) {
-  const { remote, branch } = flow.target;
+  const { remote } = flow.target;
+  const branch = flow.destination?.pr ? flow.destination.branch : flow.target.branch;
   const ref = flow.startingPoint?.ref ?? `refs/remotes/${remote}/${branch}`;
   const remoteRef = /^refs\/remotes\/([^/]+)\/(.+)$/.exec(ref);
   if (remoteRef) return { remote: remoteRef[1], branch: remoteRef[2], tracking: ref };
@@ -196,6 +201,35 @@ function conflictRetryMessage(error, attempt) {
   return error.message;
 }
 
+async function finishMerge(workspace, target, { invoke, signal }, merge) {
+  const { checkout, branch } = workspace;
+  const identity = { branch, head: head(checkout), target };
+
+  try {
+    return await merge();
+  } catch (error) {
+    if (
+      !/^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
+        error.commandOutput ?? ''
+      )
+    )
+      throw error;
+    signal.throwIfAborted();
+    const tree = stagedTargetMergeTree(checkout, identity);
+    if (!tree) throw error;
+    requireFullyStaged(checkout);
+    await invoke('pnpm', ['install', '--frozen-lockfile']);
+    signal.throwIfAborted();
+    requireFullyStaged(checkout);
+    requireThat(
+      stagedTargetMergeTree(checkout, identity) === tree,
+      'The staged merge changed during dependency installation. Review it before retrying.'
+    );
+    await invoke('git', ['commit', '--no-edit']);
+    return error.evidence ?? [];
+  }
+}
+
 async function commitConflictResolution(checkout, result, invoke, signal) {
   try {
     requireStagedResolution(checkout, result);
@@ -258,13 +292,66 @@ async function resolveConflicts({ checkout, branch: issueBranch }, target, files
   }
 }
 
-export async function fetchIssueTarget(checkout, { remote, branch: targetBranch, tracking }, invoke) {
+export async function withMergeFetches(checkout, run, reportCleanupError = console.warn) {
+  const scope = 'refs/timey/merge/' + randomUUID();
+  const refs = new Map();
+  const fetchBranch = async ({ remote, branch }, invoke) => {
+    validateFetchBranch(checkout, remote, branch);
+    const key = remote + '/' + branch;
+    if (!refs.has(key)) refs.set(key, scope + '/' + refs.size);
+    const ref = refs.get(key);
+    try {
+      await invoke('git', [
+        'fetch',
+        '--no-tags',
+        '--no-write-fetch-head',
+        '--refmap=',
+        remote,
+        '+refs/heads/' + branch + ':' + ref,
+      ]);
+    } catch (error) {
+      const output = [error.message, error.stderr, error.commandOutput].join('\n');
+      if (
+        error.name !== 'AbortError' &&
+        /incorrect old value|cannot lock ref|is at [a-f0-9]+ but expected/i.test(output)
+      ) {
+        error.name = 'MergeRefConflict';
+        error.message = `Git could not update private Merge ref ${ref} for ${key}. Check for competing writers or a stale lock on that ref. ${error.message}`;
+        error.commandSummary = error.message;
+      }
+      throw error;
+    }
+    return git(checkout, 'rev-parse', '--verify', ref);
+  };
+  try {
+    return await run(fetchBranch);
+  } finally {
+    for (const ref of refs.values()) {
+      try {
+        git(checkout, 'update-ref', '-d', ref);
+      } catch (cause) {
+        const error = new Error(`Could not remove private Merge ref ${ref}. ${cause.message}`, { cause });
+        try {
+          await reportCleanupError(error);
+        } catch {
+          console.warn(error.message);
+        }
+      }
+    }
+  }
+}
+
+function validateFetchBranch(checkout, remote, targetBranch) {
   requireThat(targetBranch, 'Choose a destination branch before updating the issue branch.');
   requireThat(
     /^(?!-)[\w.-]+$/.test(remote ?? ''),
     'Configure a valid destination remote before updating the issue branch.'
   );
   git(checkout, 'check-ref-format', '--branch', targetBranch);
+}
+
+export async function fetchIssueTarget(checkout, { remote, branch: targetBranch, tracking }, invoke) {
+  validateFetchBranch(checkout, remote, targetBranch);
   const refspec = fetchBranchRefspec(targetBranch, tracking ?? 'refs/remotes/' + remote + '/' + targetBranch);
   await invoke('git', ['fetch', '--no-tags', remote, refspec]);
   return git(checkout, 'rev-parse', '--verify', refspec.split(':')[1] ?? 'FETCH_HEAD');
@@ -510,7 +597,11 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   );
   const operations = { invoke, repair, signal, upstream: JSON.stringify(upstream), fetchedTarget: target };
   if (pending) await recordLocalMergeConflict(telemetry, checkout);
-  const recovered = pending ? await reconcileBranchMerge(workspace, pending, operations, answer ?? undefined) : [];
+  const recovered = pending
+    ? await finishMerge(workspace, pending, operations, () =>
+        reconcileBranchMerge(workspace, pending, operations, answer ?? undefined)
+      )
+    : [];
   signal.throwIfAborted();
   requireIdleCheckout(workspace);
   const beforeUpdate = head(checkout);
@@ -522,16 +613,18 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   requireIdleCheckout(workspace);
   requireThat(!status(checkout), 'Files changed while saving local work. Review the issue worktree before updating.');
   const savedHead = head(checkout);
-  const evidence = await mergeIssueTarget(
-    checkout,
-    target,
-    invoke,
-    (files, error) => {
-      if (error.name === 'AbortError') throw error;
-      signal.throwIfAborted();
-      return resolveConflicts(workspace, target, files, operations);
-    },
-    telemetry
+  const evidence = await finishMerge(workspace, target, operations, () =>
+    mergeIssueTarget(
+      checkout,
+      target,
+      invoke,
+      (files, error) => {
+        if (error.name === 'AbortError') throw error;
+        signal.throwIfAborted();
+        return resolveConflicts(workspace, target, files, operations);
+      },
+      telemetry
+    )
   );
   const result = head(checkout);
   requireThat(containsTarget(checkout, target, result), 'The issue branch does not contain the fetched commit.');

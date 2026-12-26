@@ -410,7 +410,7 @@ async function checkRunningRow(dialog, flows, id, label = 'Work') {
   const card = summary.locator('xpath=ancestor::article');
   assert.equal(await card.count(), 1);
   const issueHref = await summary.getAttribute('href');
-  assert.equal(issueHref, `/?issue=${encodeURIComponent(id)}`);
+  assert.equal(issueHref, `/?issue=${issueNumber}`);
   assert.equal(await card.locator('h3').count(), 0);
   assert.equal(await card.getByRole('link').count(), 2);
   assert.equal(await card.locator('button:enabled').count(), label === 'Merge' ? 1 : 0);

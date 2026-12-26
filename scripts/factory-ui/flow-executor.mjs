@@ -56,7 +56,7 @@ import { decisionBasis } from './recorded-result.mjs';
 import { readQueue } from './data.mjs';
 import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.mjs';
 import { redactValue } from './activity.mjs';
-import { commandFailureMessage } from './flow-command-error.mjs';
+import { commandError, commandFailureMessage } from './flow-command-error.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
@@ -1924,6 +1924,7 @@ function commandResult(service, ctx, result, summary, evidence = []) {
 export function executeCommand({ command, args, cwd, log, signal, onProgress, environment, timeoutMs }) {
   signal.throwIfAborted();
   return new Promise((resolveResult, reject) => {
+    const startedAt = Date.now();
     const child = spawn(command, args, {
       cwd,
       env: { ...cleanEnvironment(), ...environment },
@@ -1981,8 +1982,20 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
               exitCode: timedOut ? 124 : code,
               terminationSignal: termination,
               commandOutput: output,
-              commandSummary: commandFailureMessage({ command, args, cwd, output, log, code, termination, timedOut }),
-              evidence: [{ path: log, label: 'Failed command output' }],
+              commandSummary: commandFailureMessage({
+                startedAt,
+                command,
+                args,
+                cwd,
+                output,
+                log,
+                code,
+                termination,
+                timedOut,
+              }),
+              evidence: [
+                { path: log, label: 'Failed command output', commandError: commandError(output.slice(-32768)) },
+              ],
             }
           )
         );

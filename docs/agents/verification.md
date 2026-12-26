@@ -317,7 +317,7 @@ The Factory smoke opens the workspace, checks that opening starts no work, and
 captures an issue from a folder. The required `test` job verifies that both smoke
 scenarios passed on the exact candidate.
 
-The **Factory browser regression** workflow runs all five Flow shards
+The **Factory browser regression** workflow runs all six Flow shards
 independently on each push to `dev`, including merges. It tests the combined
 commit on `dev` and reports its own results. The Verify checks still gate staging
 deployment. For a replay, manually dispatch the regression workflow on the
@@ -327,12 +327,17 @@ branch you want to test. The suite IDs map to these runner parts.
 | -------------------------- | ------------------------ |
 | `flow-browser-1-workspace` | `--ci-part=1a-workspace` |
 | `flow-browser-1`           | `--ci-part=1a-inbox`     |
-| `flow-browser-1b`          | `--ci-part=1b`           |
+| `flow-browser-1b-project`  | `--ci-part=1b-project`   |
+| `flow-browser-1b`          | `--ci-part=1b-issues`    |
 | `flow-browser-2`           | `--ci-part=2a`           |
 | `flow-browser-2b`          | `--ci-part=2b`           |
 
+The original `--ci-part=1b` selector still combines both groups for ordered replays.
+CI runs Project Discuss through Storage separately from AI text through Request
+so each group has its own browser and 20-minute command deadline.
+
 Run `node scripts/verify.mjs --stack-browser-parts --base <revision>` to
-require the five ordered shards locally. A shard stops at its first failing
+require the six ordered shards locally. A shard stops at its first failing
 scenario. Count only observed failures. The result and timing files label
 Playwright timeout errors as `timeout` and other exceptions as `error`.
 A timeout points to the wait that expired. Use the trace and server log to check
@@ -384,7 +389,8 @@ leave independent browser and live checks open. A passing fixture run with a
 dirty parent checkout stays in the repair history with that qualification.
 
 Close skips instructions to record browser evidence or test how Factory
-classifies replay requests. A direct request to run a browser check after
+classifies replay requests. Quoted inputs to classification tests create no
+browser requirement. A direct request to run a browser check after
 merge or verify a historical replay still requires matching evidence, even
 when it comes before or after a classification assertion in the same sentence.
 
@@ -593,6 +599,10 @@ and Resume. It verifies hover reveals sidebar shortcuts, then hovers the row
 again after scrolling Play into view before clicking it. The focused GitHub
 workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
+
+`node --test scripts/factory-postgres-github-claims.check.mjs scripts/github-ownership.check.mjs`
+races two PostgreSQL runners, verifies stale-owner rejection and covers
+recovery of existing GitHub branches.
 
 `node --test scripts/github-workflow-queue.check.mjs` races manual Start and
 automatic route playback in separate Factory processes against one GitHub claim
@@ -1577,6 +1587,11 @@ tracking ref and fall back to the root commit. The hook ignores tags and
 deletions. The verifier keeps full Fallow JSON in the evidence directory and
 prints a short failure summary.
 
+When the local pre-push Fallow audit fails, Publish PR retries once with
+the same commit. It checks the remote branch again and repeats the publication
+checks before another push. The hook runs in full. A second failure blocks
+publication and leaves both audit runs in the publication log.
+
 For an existing issue checkout with the original dev-only hook, restart Factory
 on the corrected revision and retry Publish PR through the usual confirmation
 flow. Factory recognizes that exact repository hook by its digest and selects
@@ -2088,8 +2103,8 @@ Background polling retains action errors. The running-Work browser scenario also
 checks that both Update Branch entry points are disabled while a block is active;
 opening the worktree remains available.
 
-`node --test --test-name-pattern='Update Branch stops conflict retries when dependency preflight' scripts/flow-executor.check.mjs`
-checks that a resolved merge stops after one worker turn and one commit-hook failure
+`node --test --test-name-pattern='Update Branch (stops conflict retries when dependency preflight|retries a staged lockfile)' scripts/flow-executor.check.mjs`
+checks that a staged lockfile change triggers one frozen install and a guarded commit retry. A concurrent index edit stops the retry. Without a staged lockfile change, the resolved merge stops after one worker turn and one commit-hook failure
 when installed dependencies are stale or their installed lock is missing. The
 failure retains the install command and staged merge. These fixtures use a failing
 Git hook and an injected conflict worker; they install no dependencies.
@@ -2378,6 +2393,13 @@ verification.
 Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from
 passing evidence.
+
+Merge stops before requesting a code repair if a failed check logs
+`ENOSPC: no space left on device` or a failed HTTP response for the scenario
+contains `ENOSPC`. Merge retains the evidence. Free disk space on the runner and retry Merge.
+The “Merge distinguishes runner disk exhaustion from locator failures” case in
+`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts and
+assertion failures after a passing `ENOSPC` test still start a repair.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned

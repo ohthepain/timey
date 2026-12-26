@@ -1,3 +1,4 @@
+import { issueUrl } from './factory-ui/issue-numbers.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -44,7 +45,7 @@ async function createIssueOnServer(project, address, input) {
     requestId: request.requestId,
     issueId: result.issue.id,
     issueNumber: result.issue.issueNumber,
-    url: runtime.url + '/?issue=' + encodeURIComponent(result.issue.id),
+    url: runtime.url + issueUrl(result.issue),
     started: false,
   };
 }

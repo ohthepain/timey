@@ -1,5 +1,6 @@
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import { importBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { storedIssueId } from './factory-ui/issue-storage-actions.mjs';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -276,7 +277,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(await page.locator('#issue-playback').isVisible(), true);
   await checkInvestigationToolbarLayout(page);
   await screenshot('investigation-toolbar-layout');
-  const issueId = new URL(page.url()).searchParams.get('issue');
+  const issueId = storedIssueId(service.root, new URL(page.url()).searchParams.get('issue'));
   const owner = service.projectHome.investigations;
   await checkInvestigationSettings(page, owner, issueId, poll, screenshot);
   const inquiry = await runInvestigationBlock(page, service, issueId, 'investigate', poll);
@@ -328,10 +329,10 @@ async function checkReportIssueLinks(page, firstReport, secondReport, createdIss
   const issuesTab = page.getByRole('tab', { name: 'Created issues' });
   await issuesTab.click();
   const section = page.getByRole('tabpanel', { name: 'Created issues' });
-  for (const { id, title } of createdIssues) {
+  for (const { issueNumber, title } of createdIssues) {
     const link = section.getByRole('link', { name: title, exact: true });
     await link.waitFor();
-    assert.equal(await link.getAttribute('href'), '/?issue=' + id);
+    assert.equal(await link.getAttribute('href'), '/?issue=' + issueNumber);
   }
   assert.equal(await section.getByRole('link').count(), createdIssues.length);
   await screenshot('investigation-report-created-issues');
