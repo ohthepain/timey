@@ -18,7 +18,7 @@ import { batchBranchPrefix, bossBatchTarget, directDelivery, sealedBatchMembersh
 import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membership.mjs';
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
-import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
+import { BossDelivery, bossContributionForIssue, eligibleWaiting } from './boss-delivery.mjs';
 import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -1299,8 +1299,15 @@ class IssueFlows {
             return [];
           }),
     ]);
+    const waitingFinal = targets?.some((target) =>
+      target.queue.some((entry) => entry.batchFinal && entry.state === 'waiting')
+    );
     return {
       runCapacity: runCapacityUsage(run),
+      batchRuns:
+        waitingFinal && run
+          ? await new BossDelivery(queue.store, repository, bossBatchTarget).batchRuns({ value: run })
+          : [],
       runRequests: new Map(
         run?.entries.filter((entry) => !implicitRunRequest(entry)).map((entry) => [entry.issueId, entry])
       ),
@@ -6621,12 +6628,14 @@ function killableBossBatch(batch) {
   if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
 }
 
-function bossQueuedIssues({ runRequests, mergeTargets }) {
+function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
   const queued = new Map();
-  for (const { queue, holder } of mergeTargets.values()) {
-    for (const { issue, attempt, state } of queue) {
-      if (state === 'active' && holder && attempt === holder) queued.set(issue, 'merging');
-      else if (state === 'waiting' && queued.get(issue) !== 'merging') queued.set(issue, 'waiting-merge');
+  for (const target of mergeTargets.values()) {
+    for (const entry of target.queue) {
+      const { issue, attempt, state } = entry;
+      if (state === 'active' && target.holder && attempt === target.holder) queued.set(issue, 'merging');
+      else if (eligibleWaiting(target, entry, batchRuns) && queued.get(issue) !== 'merging')
+        queued.set(issue, 'waiting-merge');
     }
   }
   for (const [id, run] of runRequests) {
