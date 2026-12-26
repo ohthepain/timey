@@ -40,7 +40,10 @@ async function fixture(t, machine) {
   };
   const service = { root, codexDevices: { local: () => device } };
   const action = (input) => openAiOperator.run(operator, () => openAiAction(service, { machine, ...input }));
-  if (machine === 'local') await action({ action: 'save', method: 'apiKey' });
+  if (machine === 'local') {
+    await action({ action: 'save', method: 'apiKey' });
+    await action({ action: 'select' });
+  }
   function upgrade(required) {
     if (machine === 'local')
       device.credentials.upgrade = required ? 'Install or upgrade Codex CLI on the paired computer.' : undefined;
