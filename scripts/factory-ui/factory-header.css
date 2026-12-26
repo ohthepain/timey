@@ -48,6 +48,29 @@
   background: var(--queue-surface);
   font-size: 12px;
 }
+.factory-queue-heading {
+  display: flex;
+  align-items: center;
+}
+.factory-queue-heading .icon-button {
+  background: transparent;
+  color: var(--queue-muted);
+}
+.factory-queue-heading .icon-button:hover {
+  color: var(--queue-ink);
+}
+[data-queue-compact] [data-queue-issue] {
+  min-width: 0;
+  gap: 5px;
+  padding: 3px 5px;
+}
+[data-queue-compact] [data-queue-nickname],
+[data-queue-compact] [data-run-wait] {
+  display: none;
+}
+[data-queue-compact] [data-queue-title] {
+  gap: 0;
+}
 :where(#factory-queue-strip) {
   display: flex;
   gap: 7px;
@@ -112,7 +135,8 @@
 :where(#factory-queue-tooltip) {
   position: fixed;
   z-index: 30;
-  max-width: calc(100vw - 12px);
+  max-width: min(32rem, calc(100vw - 12px));
+  white-space: pre-line;
   padding: 4px 8px;
   border-radius: 5px;
   color: var(--queue-surface);

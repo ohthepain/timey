@@ -33,7 +33,7 @@ import { createFlowChanges } from './flow-changes.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { userInfo } from 'node:os';
 import { getHeapStatistics } from 'node:v8';
-import { openAiAction, openAiOperator, openAiView, operatorQuota } from './openai-operator.mjs';
+import { openAiAction, openAiOperator, checkedOpenAiView, operatorQuota } from './openai-operator.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import {
   assertProviderActive,
@@ -120,6 +120,7 @@ import {
   projectDiscussionSkills,
   discussionContext,
   discussChatIndex,
+  hideChatNotification,
   recordFixerMessage,
 } from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
@@ -301,6 +302,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 }
 
 const pauseSafeActions = {
+  '/api/chat-notification': ['dismiss', 'postpone'],
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
@@ -590,6 +592,7 @@ function mutationIssueIds(service, path, value) {
 }
 
 const independentActions = new Set([
+  '/api/chat-notification',
   '/api/ai-provider-enabled',
   '/api/ai-providers',
   '/api/ai-provider-action',
@@ -695,6 +698,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/ai-text-bro': () => simplifyAIText(service, value),
     '/api/local-notes-action': () => localNoteAction(service, value, () => projectDiscuss(service)),
     '/api/project-discuss-action': () => projectDiscuss(service).action(value),
+    '/api/chat-notification': () => hideChatNotification(projectDiscuss(service), value),
     '/api/boss-action': () => bossAction(service, value),
     '/api/boss-batch-kill': () => {
       flows(service);
@@ -753,7 +757,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       service.ownServer();
       return viewSources(service).edit(value.id, value.revision, value.label);
     },
-    '/api/flow-action': () => flows(service).action(value, { storesReady: true }),
+    '/api/flow-action': () => flows(service).action(value, { storesReady: true, manual: true }),
     '/api/native-chat-prepare': () => {
       service.ownServer();
       return prepareNativeChat(service.root, value);
@@ -965,10 +969,10 @@ function browserOperator(request) {
   };
 }
 
-function operatorStatus(service, panel) {
+async function operatorStatus(service, panel) {
   if (!openAiOperator.getStore()) return {};
-  const result = { openAi: openAiView(service) };
-  if (panel && panel !== result.openAi.machine) result.panel = openAiView(service, panel);
+  const result = { openAi: await checkedOpenAiView(service) };
+  if (panel && panel !== result.openAi.machine) result.panel = await checkedOpenAiView(service, panel);
   return result;
 }
 function remoteIssueControls(service) {
@@ -1071,7 +1075,15 @@ async function respondToAction(service, request, response, path) {
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
 }
-function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
+async function withOperatorConnection(service, html) {
+  const initial = JSON.stringify(await checkedOpenAiView(service)).replaceAll('<', '\\u003c');
+  return html.replace(
+    '<!-- operator-connection -->',
+    () => '<script type="application/json" id="openai-initial">' + initial + '</script>'
+  );
+}
+
+async function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
   const url = new URL(request.url, actionOrigin);
   if (url.pathname === '/factory/reports') {
     url.searchParams.set('projectTab', 'reports');
@@ -1108,13 +1120,7 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
   );
   const connectionPage =
     operator && name === 'flow.html' && service.reviewMode !== 'preview'
-      ? html.replace(
-          '<!-- operator-connection -->',
-          () =>
-            '<script type="application/json" id="openai-initial">' +
-            JSON.stringify(openAiView(service)).replaceAll('<', '\\u003c') +
-            '</script>'
-        )
+      ? await withOperatorConnection(service, html)
       : html;
   if (!accountOrigin) return response.end(connectionPage);
   const query = new URLSearchParams({ factoryOrigin: actionOrigin });
@@ -1202,7 +1208,7 @@ async function read(service, request, response, owner) {
     '/api/markdown-file-location': () => markdownFileLocation(service, Object.fromEntries(url.searchParams)),
     '/api/ai-provider-status': async () => ({
       ...(readProviderConfig(service.root) ? await providerSettings(service.root) : { providers: [] }),
-      ...operatorStatus(service, url.searchParams.get('panel')),
+      ...(await operatorStatus(service, url.searchParams.get('panel'))),
     }),
     '/api/ai-providers': () => ({
       ...providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),

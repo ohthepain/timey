@@ -542,7 +542,7 @@ action. It retains the source finding and evidence, independently of a retro or
 acceptance of the investigation.
 
 **Needs approval**:
-The state of an issue that awaits an explicit decision before work can start.
+An issue awaiting approval. Starting it manually grants approval when Factory admits the attempt. Automated starts require prior approval.
 
 **Flow definition**:
 A reusable description of how to build an issue flow and which issue types

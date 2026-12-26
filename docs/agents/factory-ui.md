@@ -12,11 +12,9 @@ Clear it and save to use the folder name again.
 
 **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
-a restart request for that merge revision and destination branch. The pending
-banner appears while the installed Factory checkout still needs the revision.
-It lists the confirmed delivery PRs and their issues, including the issues in a
-Boss batch. Each PR is already merged into its destination branch. Other issues
-and batches can continue while the checkout catches up.
+a restart request for that merge revision and destination branch. Factory waits
+for the installed checkout to catch up without showing a pending banner or
+delivery list. Other issues and batches can continue during this wait.
 
 Update the installed checkout on the destination branch. Once it contains the
 confirmed merge, Factory pauses new Flow blocks and lets active work finish.
@@ -68,6 +66,11 @@ Factory saves the result for its Fixer and releases the active action so
 restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
+
+If Merge is still running when Fixer tries to resume it, that check does
+not use the retry for a later confirmed blocked result. Fixer can resume
+the same run once after storage reconnects and confirms that attempt.
+Pause, Stop and required Merge approval still take precedence.
 
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.
@@ -270,6 +273,17 @@ and before Work. Delivery can release the wait before human acceptance. A
 required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
+
+Select **Compact queue** beside **Queue** to show just the status or merge
+position, issue number and GitHub icon where applicable. Hover over a tile
+or tab to its link to read the title and any dependency details. Select
+**Expand queue** to restore inline titles and prerequisite links. The Queue
+starts expanded and remembers your choice when you reload the tab.
+
+When a Run slot opens, Boss gives eligible Retros from individual and bulk
+closures first priority. Retros can run together up to the Run limit. Running
+work continues, and regular requests can use any remaining slots. If a Retro
+fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
 
 The active merge appears first with **M** beside the issue title. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
@@ -1005,6 +1019,13 @@ bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
+Right-click the flag and choose **Dismiss** to hide it permanently for that
+request or **Postpone for 24 hours** to see it again if it still needs input.
+Project Discussion and The Boss stay pinned without the flag. Other rows
+disappear while hidden. Factory remembers the choice across devices and
+restarts. A new request in the same chat gets its own flag. Neither choice
+answers the request, grants approval or resumes work.
+
 Reading the chat keeps the flag. After the last answer, the sidebar removes
 the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
 note chats from the note’s notepad.
@@ -1419,7 +1440,11 @@ closure to reach the shared queue.
 
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
-keeps the item in its folder and restores normal controls. **Delete** names the
+keeps the item in its folder without starting work. **Start**, **Resume**, running
+a block, and an explicit start in Factory chat approve the selected issue when
+its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+Night Runs and other automated starts require prior approval. Later confirmations
+still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
 Factory checks and removes the proposal and its exclusively owned evidence.
 Work and pending operations for other issues can stay in progress. If the
@@ -1496,7 +1521,9 @@ then choose **Refresh models and quota** to check the selected sign-in.
 
 In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
 
-**OpenAI settings** names the machine. Select **ChatGPT** or **API key**, then **Save settings**. The header remembers the choice for this operator, project and browser. New work uses that choice. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+**OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+
+If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
