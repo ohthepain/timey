@@ -216,7 +216,7 @@ void test('finalization waits for an in-flight flush and retains progress append
   assert.deepEqual(await download(t, running, outcome.evidence[0]), journal);
 });
 
-for (const log of ['✔ passed tests/startup.test.mjs', 'passed startup.test.mjs']) {
+for (const log of ['✔ passed tests/startup.test.mjs', 'passed startup.test.mjs', 'passed startup.log']) {
   test(`inline output leaves passed verification complete without file lookups: ${log}`, async (t) => {
     const f = await fixture(t);
     const directory = join(f.stores.root, '.issues');
@@ -254,16 +254,24 @@ test('inline verification logs leave a passed attempt complete while missing or 
   const f = await fixture(t);
   const directory = join(f.stores.root, '.issues');
   const report = join(directory, 'startup.json');
-  const absolute = join(directory, 'absolute.log');
+  const absolute = join(directory, 'absolute output.log');
+  const declared = join(directory, 'passed startup.test.mjs');
   const relative = join(directory, 'build output.log');
   const attachment = join(directory, 'attachment');
   const sha256 = createHash('sha256').update('original').digest('hex');
   writeFileSync(relative, 'relative');
+  writeFileSync(declared, 'explicit');
   writeFileSync(absolute, 'absolute');
   writeFileSync(attachment, 'original');
   const proof = {
     before: { log: '(node:123) ExperimentalWarning: SQLite\n✔ startup passed\n' },
-    checks: [{ log: '✔ all tests passed' }, { log: 'build output.log' }, { log: absolute }],
+    checks: [
+      { log: '✔ all tests passed' },
+      { log: 'build output.log' },
+      { log: absolute },
+      { log: { path: 'passed startup.test.mjs' } },
+      { log: { text: 'missing.log' } },
+    ],
     attachments: [{ path: 'attachment', sha256 }],
   };
   const verify = async () => {
@@ -279,9 +287,12 @@ test('inline verification logs leave a passed attempt complete while missing or 
   assert.equal((await verify()).status, 'completed');
   const manifest = (await f.records.get(evidenceKey(f))).value;
   assert.deepEqual(manifest.gaps, []);
-  assert.deepEqual(manifest.files.map((file) => file.path).sort(), [report, relative, absolute, attachment].sort());
+  assert.deepEqual(
+    manifest.files.map((file) => file.path).sort(),
+    [report, relative, absolute, declared, attachment].sort()
+  );
 
-  proof.checks.push({ log: 'missing.log' });
+  proof.checks.push({ log: 'missing.log' }, { log: { path: 'missing report.txt' } });
   writeFileSync(attachment, 'changed');
   const blocked = await verify();
   assert.equal(blocked.status, 'blocked');
@@ -289,6 +300,7 @@ test('inline verification logs leave a passed attempt complete while missing or 
     blocked.evidenceGaps.map(({ path, reason }) => [path, reason]),
     [
       [attachment, 'digest-mismatch'],
+      [join(directory, 'missing report.txt'), 'missing'],
       [join(directory, 'missing.log'), 'missing'],
     ]
   );
