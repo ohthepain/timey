@@ -1,3 +1,4 @@
+import { issueUrl } from './issue-numbers.mjs';
 import { nightPlanToolDefinitions } from './night-run-planner.mjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -454,7 +455,7 @@ function listedIssue(issue) {
     issueNumber: issue.issueNumber,
     state: issue.state,
     folderId: issue.folderId,
-    url: '/?issue=' + encodeURIComponent(issue.id),
+    url: issueUrl(issue),
   };
 }
 
@@ -508,7 +509,7 @@ function receipt(result, action) {
   return {
     action,
     status: result?.error ? 'failed' : 'accepted',
-    ...(issueId ? { issueId, url: '/?issue=' + encodeURIComponent(issueId) } : {}),
+    ...(issueId ? { issueId, url: issueUrl(result.issue, issueId) } : {}),
     ...(result?.session?.id ? { sessionId: result.session.id } : {}),
     ...(result?.error ? { error: result.error } : {}),
   };

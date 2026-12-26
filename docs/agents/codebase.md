@@ -14,7 +14,9 @@ restores the saved destination at mount and records subsequent navigation.
 
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
-keeps notes excluded from Git, and serializes writes with stale-edit protection.
+reads the deployment’s folder selection and checks the edit basis before saving.
+`shared-notes.mjs` replays immutable revisions in configured folders and retains
+concurrent versions for review. The default store still uses one local file.
 The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
