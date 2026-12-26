@@ -35,7 +35,7 @@ export function sidebarMultiDragBrowserChecks({ page, project, root, output, ser
           await flows.action({ action: 'folder', issueId, revision: flow.revision, folder });
         }
         await page.goto('/?issue=' + open);
-        const gestures = await checkSelection(page, output);
+        const gestures = await checkSelection(page, output, flows);
         const drops = await checkDrops({ page, flows, poll });
         writeFileSync(join(output, 'sidebar-multi-drag.json'), JSON.stringify({ gestures, drops }, null, 2) + '\n');
       } finally {
@@ -55,7 +55,7 @@ function readSidebar(page) {
   return { row, heading, selection };
 }
 
-async function checkSelection(page, output) {
+async function checkSelection(page, output, flows) {
   const { row, heading, selection } = readSidebar(page);
   const title = page.locator('#issue-title');
   const wording = page.locator('#request-form [name="wording"]');
@@ -66,7 +66,7 @@ async function checkSelection(page, output) {
   async function check(name, ids) {
     const selected = await selection();
     assert.deepEqual(selected, [...ids].sort(), name);
-    assert.equal(new URL(page.url()).searchParams.get('issue'), open);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(flows.selected(open).issueNumber));
     assert.match(await title.innerText(), new RegExp(open));
     assert.equal(await row(open).getAttribute('aria-current'), 'page');
     assert.equal(await wording.isVisible(), true);
@@ -185,7 +185,7 @@ async function checkDrops({ page, flows, poll }) {
   const owners = Object.fromEntries(group.map((id) => [id, flows.groups.masterId(id)]));
   assert.deepEqual(owners, { [first]: master, [across]: master });
   assert.equal(flows.groups.masterId(middle), null);
-  assert.equal(new URL(page.url()).searchParams.get('issue'), open);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), String(flows.selected(open).issueNumber));
   return {
     selectionAfterEscapeAndIneligibleDrop: selectedGroup,
     original,

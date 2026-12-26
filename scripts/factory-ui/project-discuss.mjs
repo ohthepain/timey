@@ -1038,8 +1038,8 @@ export class ProjectDiscuss {
     );
     const notes = new LocalNotes(this.service.root);
     const current = notes.view();
-    if (current.notes.some((note) => note.id === input.noteId))
-      notes.action({ action: 'delete', id: input.noteId, basis: current.basis });
+    const source = current.notes.find((note) => note.id === input.noteId);
+    if (source) notes.deleteDiscussed(source, session.noteContext, current.basis);
     this.change(id, (saved) => {
       for (const message of saved.messages) if (message.localNoteId === input.noteId) message.localNoteDeleted = true;
     });

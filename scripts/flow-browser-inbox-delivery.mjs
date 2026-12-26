@@ -1,3 +1,4 @@
+import { storedIssueId } from './factory-ui/issue-storage-actions.mjs';
 import { checkErrorDismissal } from './flow-browser-recent-error.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -545,7 +546,7 @@ async function createSequentialMaster(page, project, flows) {
   await page.locator('#folder-master-wording').waitFor();
   await page.locator('#folder-group-form button[type="submit"]').click();
   await page.locator('#issue-sub-issues [data-ordered-child]').first().waitFor();
-  return new URL(page.url()).searchParams.get('issue');
+  return storedIssueId(project, new URL(page.url()).searchParams.get('issue'));
 }
 
 async function deleteSequentialProposal(page) {
@@ -599,9 +600,10 @@ async function checkSequentialAttachment({ page, project, service, master, order
   await page.goto('/?issue=' + child);
   await page.locator('#issue-title').getByText(title, { exact: true }).waitFor();
   assert.equal(await page.locator('#issue-heading [data-incoming-reference-count]').count(), 0);
+  const childNumber = flows.selected(child).issueNumber;
   const deleted = await deleteSequentialProposal(page);
   assert.equal(deleted.status, 200);
-  await page.waitForURL((url) => url.searchParams.get('issue') !== child);
+  await page.waitForURL((url) => url.searchParams.get('issue') !== String(childNumber));
   await page.goto('/?issue=' + master);
   return { attached, detached, holder, denied, deleted };
 }
