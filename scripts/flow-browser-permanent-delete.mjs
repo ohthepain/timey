@@ -24,7 +24,10 @@ export async function confirmPermanentDelete(page, dialog) {
 
 export async function permanentDeleteAction(page, target, status) {
   const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
-  if (!(await dialog.isVisible())) await page.locator('#project-actions').click();
+  if (!(await dialog.isVisible())) {
+    await page.getByRole('switch', { name: 'Dev mode' }).check();
+    await page.locator('#project-actions').click();
+  }
   const card = dialog.locator('.server-action-card').filter({
     has: page.getByRole('heading', { name: 'Permanent Delete', exact: true }),
     hasText: target,

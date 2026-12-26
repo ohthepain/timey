@@ -843,6 +843,7 @@ export async function projectNavigationBrowserChecks({
   const navigation = { page, header, tablist, screenshot };
   await page.setViewportSize(desktop);
   await page.goto('/');
+  await page.getByRole('switch', { name: 'Dev mode' }).check();
   await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
   assert.deepEqual(
     await tablist.locator('[data-project-tab]').evaluateAll((tabs) => tabs.map((tab) => tab.dataset.projectTab)),

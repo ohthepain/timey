@@ -134,6 +134,7 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
       for (const { label } of fixtures) {
         if (fixtureIndex === 0) {
           await layoutPage.goto('/');
+          await layoutPage.getByRole('switch', { name: 'Dev mode' }).check();
           // The initial server status can remove the Restart control and reflow the header.
           await poll(
             () => layoutPage.locator('#connection-status').textContent(),
@@ -212,6 +213,7 @@ async function checkHeapReadings({ page, output, poll }) {
   let removeHeap;
   try {
     await page.goto('/');
+    await page.getByRole('switch', { name: 'Dev mode' }).check();
     const initial = await readSample((samples) => samples[0]);
     await page.clock.fastForward(2000);
     const refreshed = await readSample((samples) => samples[1]);
