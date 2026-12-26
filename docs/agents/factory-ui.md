@@ -561,11 +561,16 @@ Unmatched assignment kinds stay visible under Other work.
 
 ### Files and issue folders
 
+Search at the top of the left column matches saved note text, issue titles and
+issue numbers across folders, including closed and archived issues and saved
+GitHub issues. An exact issue number comes first. Clear Search to return to
+your folders and Inbox filters.
+
 In Local notes, use the checkbox on the left to complete a note. Click the
 text to edit it. Drag the handle on the right or focus it and press Alt+Up
 or Alt+Down to reorder the note.
 
-The left column scrolls as a whole. Inside it, Local notes and each issue folder
+The lists below Search scroll together. Local notes and each issue folder
 also have their own scroll region. Drag the bottom-right grip or focus it and use
 the Up and Down arrow keys to change that list's height. Each height is saved
 across browser sessions. The column's width handle stays at its outer edge.

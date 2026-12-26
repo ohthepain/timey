@@ -203,6 +203,7 @@
       return;
     current = value;
     showRecovery();
+    window.dispatchEvent(new Event('factory-notes-updated'));
     list.innerHTML = current.notes
       .map(
         (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>
@@ -521,7 +522,16 @@
       status.textContent = error.message;
     }
   });
-  window.localNotesUI = { refresh };
+  window.localNotesUI = {
+    refresh,
+    get notes() {
+      return current.notes;
+    },
+    edit(id) {
+      const note = current.notes.find((entry) => entry.id === id);
+      if (note && !busy) openSavedNote(note);
+    },
+  };
   async function watchNotes() {
     await window.factoryIssueStartup?.ready;
     void refresh();

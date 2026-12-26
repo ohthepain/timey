@@ -374,6 +374,30 @@
       .issue-header-icon:hover {
         background: transparent;
       }
+      .sidebar {
+        --sidebar-padding-top: 10px;
+      }
+      .sidebar-search {
+        margin: 10px var(--sidebar-padding-right, 14px) 0 var(--sidebar-padding-left, 14px);
+        padding: 6px;
+        min-width: 0;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+      }
+      .search-results {
+        overflow-y: auto;
+        padding: 10px;
+      }
+      .search-results .issue-row {
+        overflow-wrap: anywhere;
+        text-decoration: none;
+      }
+      .search-results:not([hidden]) + .sidebar-content {
+        display: none;
+      }
       .sidebar-view-tools {
         display: flex;
         flex-wrap: wrap;
@@ -666,10 +690,6 @@
         </div>
         <small class="server-heap" title="Node.js heap usage and limit">Heap unavailable</small>
         <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
-        <label class="search-box"
-          ><span aria-hidden="true">⌕</span
-          ><input id="issue-search" type="search" placeholder="Find an issue…" aria-label="Find an issue"
-        /></label>
         <div id="factory-project-account" class="factory-project-account">
           <!-- project-account -->
         </div>
@@ -714,6 +734,15 @@
     </div>
     <div id="app" class="workspace">
       <aside class="sidebar" aria-label="Factory sidebar">
+        <input
+          class="sidebar-search"
+          id="issue-search"
+          type="search"
+          placeholder="Search notes and issues…"
+          aria-label="Search notes and issues"
+          aria-controls="sidebar-search-results"
+        />
+        <nav class="search-results" id="sidebar-search-results" aria-label="Search results" hidden></nav>
         <div class="sidebar-content">
           <section id="local-notes" class="local-notes" aria-label="Local notes">
             <header class="sidebar-folder-row">
