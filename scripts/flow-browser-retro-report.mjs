@@ -178,11 +178,11 @@ async function verifyLinks(page, flows, id, followups, report) {
     const link = report.getByRole('link', { name: title, exact: true });
     await link.locator('..').getByText(label, { exact: true }).waitFor();
     const href = await link.getAttribute('href');
-    assert.equal(href, '/?issue=' + issue.id);
+    assert.equal(href, '/?issue=' + issue.issueNumber);
     await link.click();
     await report.waitFor({ state: 'hidden' });
     await page.getByRole('heading', { name: title, exact: true }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get('issue'), issue.id);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(issue.issueNumber));
     const sameDocument = (await page.evaluate(() => performance.timeOrigin)) === documentStart;
     assert.ok(sameDocument, 'The link reloaded Flow.');
     linkedIssues.push({ title, label, href, state: issue.state, sameDocument });

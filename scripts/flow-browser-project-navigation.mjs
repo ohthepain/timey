@@ -1,6 +1,7 @@
 import { captureTutorial } from './capture-tutorial.mjs';
 import { fixtureRoute, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { assertControlText, readyControl } from './browser-controls.mjs';
+import { savedIssueNumbers } from './factory-ui/issue-numbers.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -522,7 +523,10 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     assert.equal(await investigate.getAttribute('aria-selected'), 'true');
     const before = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
     assert.equal(before.selection, secondId);
-    assert.equal(new URL(before.url).searchParams.get('issue'), secondId);
+    assert.equal(
+      new URL(before.url).searchParams.get('issue'),
+      String(savedIssueNumbers(project, [secondId])[secondId])
+    );
     assert.equal(new URL(before.url).searchParams.get('projectTab'), 'investigate');
     await screenshot('project-investigate');
 
@@ -556,9 +560,10 @@ function expectedTitle(service, destination, title) {
   return issueNumber == null ? title : `#${issueNumber} - ${title}`;
 }
 
-function observeNavigation(page, poll) {
+function observeNavigation(page, poll, numbers) {
   const observations = [];
-  const expect = async (target, title, locator) => {
+  const expect = async (destination, title, locator) => {
+    const target = destination.issue ? { ...destination, issue: String(numbers[destination.issue]) } : destination;
     await poll(
       () => page.url(),
       (href) => {
@@ -622,7 +627,8 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     // Exercise history eviction even when this scenario runs on its own.
     for (let index = 0; index < 50; index++) history.pushState(null, '', location.href);
   });
-  const { expect, observations } = observeNavigation(page, poll);
+  const numbers = savedIssueNumbers(project, [first, second, investigation]);
+  const { expect, observations } = observeNavigation(page, poll, numbers);
   const openIssue = (id) => page.locator(`#open-issues [data-issue="${id}"]`).click();
   const blockCard = (id) => page.locator(`#graph [data-block="${id}"]`);
   const visit = (open, target, title, locator) => ({
@@ -737,7 +743,7 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
       expect(
         { issue: second },
         'Issue unavailable · Factory',
-        page.getByText('This issue is unavailable.', { exact: false })
+        page.getByText('Issue #' + numbers[second] + ' not found', { exact: false })
       );
     await page.goBack();
     await unavailable();

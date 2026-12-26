@@ -1,3 +1,4 @@
+import { savedIssueNumbers } from './factory-ui/issue-numbers.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdirSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
@@ -73,7 +74,10 @@ ${title}
     await panel.getByRole('button', { name: 'Preview release' }).click();
     const issue = panel.getByRole('link', { name: title, exact: true });
     await issue.waitFor();
-    assert.equal(await issue.getAttribute('href'), new URL('/?issue=' + id, page.url()).href);
+    assert.equal(
+      await issue.getAttribute('href'),
+      new URL('/?issue=' + savedIssueNumbers(project, [id])[id], page.url()).href
+    );
     await panel.getByRole('button', { name: 'Confirm Publish' }).waitFor();
     await screenshot('release-preview');
     await checkConfirmation(page, panel, issue);
