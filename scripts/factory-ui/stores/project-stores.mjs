@@ -208,6 +208,27 @@ function movedGroupFlow(current, flow) {
   return [{ key: flowKey(flow.issueId), value: updatedFlow(record, flow, now()) }];
 }
 
+function requireAttemptAllowed(currentFlow, flow, blockId, purpose) {
+  const selected = flow?.blocks.find((entry) => entry.id === blockId);
+  const closing = ['close', 'retro', 'cleanup'].includes(selected?.kind) && permitsClosure(currentFlow, flow, purpose);
+  assertStoreState(!merged(currentFlow) || closing, 'STORE_MERGED', 'This merged issue is read-only.');
+}
+
+function requireApprovalReport(current, expected) {
+  assertStoreState(current.report === expected, 'STORE_CONFLICT', 'The issue report changed. Refresh before starting.');
+}
+
+function approvalReport(project, current, { before, after }) {
+  requireApprovalReport(current, before);
+  validateReport(current.id, after);
+  const provider = project.issueStore(current.storeId);
+  return {
+    homeEpoch: current.homeEpoch,
+    provider: current.storeId === project.records.id && provider.supportsCoordinatedCommit ? provider : null,
+    change: { issueId: current.id, report: after, expectedRevision: current.revision, location: current.location },
+  };
+}
+
 function flowWithAttempt(record, preparedFlow, blockId, attempt) {
   const flow = cloneRecord(preparedFlow || record.value);
   const block = flow.blocks.find((entry) => entry.id === blockId);
@@ -1023,16 +1044,13 @@ export function createProjectStores({
         flow: preparedFlow,
         purpose = 'edit',
         runSlot,
+        approval,
       }) {
-        await this.readIssueReport(issueId);
+        const current = await this.readIssueReport(issueId);
         const claimKey = 'claims/' + issueId;
         const [existingFlow, existingClaim] = await this.coordination.getMany([flowKey(issueId), claimKey]);
         const currentFlow = existingFlow?.value;
-        const selected = (preparedFlow || currentFlow)?.blocks.find((entry) => entry.id === blockId);
-        const closing =
-          ['close', 'retro', 'cleanup'].includes(selected?.kind) &&
-          permitsClosure(currentFlow, preparedFlow || currentFlow, purpose);
-        assertStoreState(!merged(currentFlow) || closing, 'STORE_MERGED', 'This merged issue is read-only.');
+        requireAttemptAllowed(currentFlow, preparedFlow || currentFlow, blockId, purpose);
         const op = await this.coordination.operation(operationId, 'begin-attempt', {
           issueId,
           blockId,
@@ -1040,6 +1058,7 @@ export function createProjectStores({
           expectedRevision,
           preparedFlow,
           purpose,
+          ...(approval && { approvalDigest: inputDigest(approval) }),
         });
         assertStoreState(
           !op.value.runnerId || op.value.runnerId === this.runnerId,
@@ -1047,14 +1066,7 @@ export function createProjectStores({
           'This execution operation belongs to another runner and cannot transfer its process.'
         );
         const owner = this.coordination.owner(op, issueId, attempt.id);
-        if (op.value.status === 'confirmed') {
-          assertStoreState(
-            op.value.owner.runnerId === this.runnerId,
-            'STORE_ALREADY_STARTED',
-            'This attempt was already admitted on another runner.'
-          );
-          return { owner: op.value.owner, flow: (await this.readIssue(issueId)).flow, replayed: true };
-        }
+        if (op.value.status === 'confirmed') return this.replayAdmission(op, current, approval);
         assertStoreState(
           Boolean(existingFlow || preparedFlow),
           'STORE_FLOW_MISSING',
@@ -1064,14 +1076,38 @@ export function createProjectStores({
         assertFlowVersion(record, expectedRevision);
         assertStoreState(!existingClaim, 'STORE_CLAIMED', 'Another attempt owns this issue.');
         const flow = flowWithAttempt(record, preparedFlow, blockId, attempt);
-        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner, runSlot });
+        const report = approval && approvalReport(this, current, approval);
+        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner, runSlot, report });
+
         this.openJournal(owner).admittedHere = true;
         return { owner, flow };
+      },
+      async replayAdmission(op, current, approval) {
+        assertStoreState(
+          op.value.owner.runnerId === this.runnerId,
+          'STORE_ALREADY_STARTED',
+          'This attempt was already admitted on another runner.'
+        );
+        if (approval) requireApprovalReport(current, approval.after);
+        return { owner: op.value.owner, flow: (await this.readIssue(current.id)).flow, replayed: true };
+      },
+      async approveOwnedAttempt({ owner, operationId, report }) {
+        if (!report || report.provider) return;
+        try {
+          await this.saveIssue({ ...report.change, owner, operationId: operationId + '/approval' });
+        } catch (error) {
+          await this.finishAttempt(owner, {
+            result: { status: 'blocked', summary: 'Issue approval failed before execution.' },
+            operationId: operationId + '/blocked',
+          });
+          throw error;
+        }
       },
       async commitAdmission(admission) {
         for (;;) {
           try {
-            return await this.saveAdmission(admission);
+            await this.saveAdmission(admission);
+            break;
           } catch (error) {
             if (!(await this.retryRunAdmission(admission, error))) {
               await this.rejectCancelledRun(admission.op, error);
@@ -1079,6 +1115,7 @@ export function createProjectStores({
             }
           }
         }
+        await this.approveOwnedAttempt(admission);
       },
       async rejectCancelledRun(op, error) {
         if (error.code !== 'BOSS_RUN_CANCELLED') return;
@@ -1092,30 +1129,51 @@ export function createProjectStores({
           'cancelled'
         );
       },
-      async retryRunAdmission({ runSlot, record, claimKey }, error) {
+      async retryRunAdmission({ runSlot, record, claimKey, report }, error) {
         if (![runSlot, error.code === 'STORE_CONFLICT'].every(Boolean)) return false;
         const current = await this.coordination.get(record.key);
         const claim = await this.coordination.get(claimKey);
-        return [(current?.revision ?? null) === record.revision, !claim].every(Boolean);
+        return [(current?.revision ?? null) === record.revision, !claim, await this.approvalCurrent(report)].every(
+          Boolean
+        );
       },
-      async saveAdmission({ operationId, record, claimKey, op, flow, owner, runSlot }) {
+      async approvalCurrent(report) {
+        if (!report) return true;
+        const issue = await this.readIssueReport(report.change.issueId);
+        return issue.revision === report.change.expectedRevision && issue.homeEpoch === report.homeEpoch;
+      },
+      async saveAdmission({ operationId, record, claimKey, op, flow, owner, runSlot, report }) {
         const operation = await this.coordination.get(op.key);
         const binding = runSlot && (await bossRunQueue(this.coordination).bind(runSlot, owner));
-        await this.coordination.commit(
-          operationId + '/admit',
-          [
-            { key: record.key, revision: record.revision },
-            { key: claimKey, revision: null },
-            { key: op.key, revision: operation.revision },
-            ...(binding ? [binding.expected] : []),
-          ],
-          [
-            ...(binding ? [binding.write] : []),
-            { key: record.key, value: flow },
-            { key: claimKey, value: owner },
-            { key: op.key, value: { ...operation.value, status: 'confirmed', owner, confirmedAt: now() } },
-          ]
-        );
+        const expected = [
+          { key: record.key, revision: record.revision },
+          { key: claimKey, revision: null },
+          { key: op.key, revision: operation.revision },
+        ];
+        const writes = [
+          { key: record.key, value: flow },
+          { key: claimKey, value: owner },
+          { key: op.key, value: { ...operation.value, status: 'confirmed', owner, confirmedAt: now() } },
+        ];
+        if (binding) {
+          expected.push(binding.expected);
+          writes.unshift(binding.write);
+        }
+        const id = operationId + '/admit';
+        if (!report) return this.coordination.commit(id, expected, writes);
+        return this.commitApprovedAdmission(id, report, expected, writes);
+      },
+      async commitApprovedAdmission(id, report, expected, writes) {
+        const catalog = await this.catalog(report.change.issueId);
+        assertStoreState(catalog.value.epoch === report.homeEpoch, 'STORE_MOVED', 'The issue moved before approval.');
+        expected.push({ key: catalog.key, revision: catalog.revision });
+        if (!report.provider) return this.coordination.commit(id, expected, writes);
+        return this.coordination.withWritableGate(async () => {
+          const gate = await this.coordination.get('project/migration');
+          this.coordination.requireGate(gate, undefined, expected, writes);
+          expected.push({ key: 'project/migration', revision: gate?.revision ?? null });
+          return report.provider.commit({ ...report.change, operationId: id, coordination: { expected, writes } });
+        });
       },
       openJournal(owner) {
         if (this.journals.has(owner.token)) return this.journals.get(owner.token);

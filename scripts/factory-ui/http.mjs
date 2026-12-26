@@ -753,7 +753,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       service.ownServer();
       return viewSources(service).edit(value.id, value.revision, value.label);
     },
-    '/api/flow-action': () => flows(service).action(value, { storesReady: true }),
+    '/api/flow-action': () => flows(service).action(value, { storesReady: true, manual: true }),
     '/api/native-chat-prepare': () => {
       service.ownServer();
       return prepareNativeChat(service.root, value);

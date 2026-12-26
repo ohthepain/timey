@@ -1502,16 +1502,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return closing.retro && !closing.filedRetro && !closing.skipRetro;
   }
 
-  function playbackNeedsApproval(issue) {
-    return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
+  function rewindingIssue(issue) {
+    return issue?.ownership?.attemptId?.startsWith('discard-work:');
   }
 
   function playbackStartBlocker({ issue, autoplay, flow, storeStatus } = {}) {
     if (!autoplay) return 'Restart the Timey server to start or resume this issue';
-    if (playbackNeedsApproval(issue))
-      return issue.state === 'needs-approval'
-        ? 'Approve this issue before starting or resuming it.'
-        : 'Wait for rewind to finish.';
+    if (rewindingIssue(issue)) return 'Wait for rewind to finish.';
     if (flow?.discarding) return 'Finish rewind before starting or resuming this issue.';
     if (storeUnavailable() || storeStatus?.unavailable) return 'Shared storage is unavailable.';
     if (issue?.github?.state === 'closed') return 'Reopen this issue on GitHub to start or resume it';
@@ -1526,7 +1523,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const starting = ['start', 'resume'].includes(mode);
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
     const showArchive = mode === 'archive';
-    const pending = playbackNeedsApproval(issue);
+    const pending = rewindingIssue(issue);
     const startBlocker = starting && playbackStartBlocker(state.view);
     button.hidden = mode === 'hidden' || Boolean(issue?.batchTermination?.at);
     const issueState = playbackIssueState();
@@ -4713,7 +4710,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       Boolean(state.view.issue.readOnly && !running) ||
       Boolean(state.view.grouping?.master) ||
       Boolean(state.view.flow.request) ||
-      state.view.issue.state === 'needs-approval' ||
+      (state.view.issue.state === 'needs-approval' && block.kind === 'close') ||
       (!running && ['retro', 'cleanup'].includes(block.kind)) ||
       (block.kind === 'close' && state.view.issue.status === 'closed');
     runButton.dataset.action = running ? 'stop' : continuing ? 'continue' : 'start';
