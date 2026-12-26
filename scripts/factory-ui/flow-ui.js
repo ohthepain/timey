@@ -7917,9 +7917,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       () => {
         $('connection-status').className = 'connection offline';
         $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
+        window.dispatchEvent(new Event('factory-connection-changed'));
         renderErrors();
       },
       () => {
+        window.dispatchEvent(new Event('factory-connection-changed'));
         renderErrors();
         void updateProjectActions();
         queueUpdate();
