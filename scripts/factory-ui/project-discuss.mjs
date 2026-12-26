@@ -50,6 +50,7 @@ import {
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const chatIndexes = new WeakMap();
 const projectDiscussionId = 'project-discussion';
+const serverShutdown = new Error('The server stopped during a response.');
 const addressedToBoss = /^@(?:the[ -])?boss(?:\b|$)/i;
 const assistantSenders = new Map([
   ['poteto-mode', { name: 'Poteto Mode', icon: 'chat_potato.png' }],
@@ -252,10 +253,10 @@ function checkInlineSuggestion(session, input) {
   requireThat(current.every(Boolean), 'This inline suggestion is no longer available. Check the latest reply.');
 }
 
-function dismissFailedReply(session) {
+function continueAfterReply(session) {
   if (session.activeMessageId) return false;
   const latest = session.messages.findLast(({ role }) => role === 'assistant');
-  if (latest?.status !== 'failed') return false;
+  if (!['failed', 'stopped'].includes(latest?.status)) return false;
   session.paused = false;
   return true;
 }
@@ -1273,7 +1274,7 @@ export class ProjectDiscuss {
     this.change(session.id, (saved) => {
       this.bindMessageConnection(saved, message);
       if (saved.title === 'New conversation') saved.title = message.text.slice(0, 80) || 'Attached files';
-      if (dismissFailedReply(saved)) saved.queue.unshift(message);
+      if (continueAfterReply(saved)) saved.queue.unshift(message);
       else saved.queue.push(message);
       saved.draft = { text: '', attachments: [] };
     });
@@ -1498,6 +1499,10 @@ export class ProjectDiscuss {
       });
     } finally {
       this.change(id, (s) => {
+        if (controller.signal.reason === serverShutdown) {
+          s.messages.find((m) => m.id === responseId).status = 'interrupted';
+          s.paused = true;
+        }
         s.activeMessageId = null;
         s.approvals = [];
         s.status = s.paused ? 'paused' : 'idle';
@@ -1508,7 +1513,7 @@ export class ProjectDiscuss {
   close() {
     this.shares.close();
     this.closed = true;
-    for (const { controller } of this.active.values()) controller.abort();
+    for (const { controller } of this.active.values()) controller.abort(serverShutdown);
     for (const provider of this.providers.values()) provider.close();
   }
 }
