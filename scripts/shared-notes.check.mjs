@@ -116,6 +116,10 @@ test('identical offline merges stay conflict-free through editing and deletion',
   left.action({ action: 'complete', id, done: true, basis: left.view().basis });
   left.link(id, 'linked', left.view().basis);
   const original = left.view().notes;
+  assert.equal(original.length, 1);
+  assert.equal(original[0].done, true);
+  assert.equal(original[0].issueId, 'linked');
+  assert.equal(original[0].originIssueId, 'origin');
   select(root, folder, source, true);
   select(other, mirror, source, true);
   sync();
