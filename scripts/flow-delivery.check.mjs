@@ -2786,6 +2786,12 @@ for (const [requested, actions] of [
     'Add "Verify the browser after merge" to the classification tests and verify the browser after merge.',
     ['verify the browser after merge.'],
   ],
+  [
+    beforeReplay +
+      ' and add “Verify the browser after merge. Check the browser again.” to the classification cases and ' +
+      afterReplay,
+    [beforeReplay, afterReplay],
+  ],
   [replayAssertion, []],
   ['Ensure historical replay requirements remain enforced', []],
   ['Verify the browser after merge and ensure historical replay requirements remain enforced', [beforeReplay]],
