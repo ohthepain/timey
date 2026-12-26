@@ -378,6 +378,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   await screenshot('local-notes-first-sentences');
   await checkNoteRecommendations({ page, notes, turns, poll, screenshot, output });
   await checkOnlyNote(page, notes, issueId, turns);
+  await checkCreationChoices(page, notes, service, output);
   return [
     'The hidden inline editor opens and receives focus from + Note and Alt+N',
     'Create, edit in place, cancel, and stale edit protection preserve the intended saved text',
@@ -415,6 +416,62 @@ async function checkOnlyNote(page, notes, issueId, turns) {
   assert.deepEqual(await prompts.getByRole('button').allTextContents(), ['Review scope', 'Catch up']);
   assert.equal(page.url(), original);
   assert.equal(turns.length, before);
+}
+
+async function checkCreationChoices(page, notes, service, output) {
+  notes.action({ action: 'create', text: 'Remove this note after filing.' });
+  const {
+    notes: [middle, last, first],
+    basis,
+  } = notes.action({ action: 'create', text: 'Keep this note for reference.' });
+  notes.action({ action: 'move', id: first.id, targetId: middle.id, basis });
+  const prompts = page.locator('#discuss-recommendations');
+  const messages = page.locator('#discuss-messages');
+  const capture = async (name, expected, act) => {
+    await askAboutNote(page, agreed);
+    const control = prompts.getByRole('button', { name, exact: true });
+    await control.waitFor();
+    const tutorial = await captureTutorial('Factory', [
+      {
+        screen: page.locator('#discuss-form').locator('..'),
+        control,
+        instruction: 'Select ' + name + ' after agreeing on the scope.',
+        expected,
+        act: () => act(control, page.url()),
+      },
+    ]);
+    return { ...tutorial, command: ['node', 'scripts/flow-browser.mjs', '--local-notes'] };
+  };
+  await openNoteFromSidebar(page, middle.id);
+  await messages.getByText(middle.text, { exact: false }).first().waitFor();
+  const retain = await capture(
+    'Create issue & next',
+    'The note stays linked to its issue and the last discussion opens.',
+    async (control, url) => {
+      await control.click();
+      await page.waitForURL((next) => next.href !== url);
+      await messages.getByText(last.text, { exact: false }).first().waitFor();
+      assert.ok(service.flows.selected(notes.get(middle.id).issueId).issueNumber > 0);
+    }
+  );
+  const remove = await capture(
+    'Create & delete',
+    'The issue link stays in this discussion and the last note disappears.',
+    async (control, url) => {
+      await clickNoteDelete(control);
+      await messages.getByText('Fixture issue created.', { exact: true }).waitFor();
+      const href = await messages.getByRole('link', { name: 'the new issue', exact: true }).getAttribute('href');
+      const id = new URL(href, url).searchParams.get('issue');
+      assert.ok(service.flows.selected(id).issueNumber > 0);
+      assert.notEqual(id, notes.get(middle.id).issueId);
+      assert.deepEqual(
+        notes.read().map((note) => note.id),
+        [first.id, middle.id]
+      );
+      assert.equal(page.url(), url);
+    }
+  );
+  writeFileSync(join(output, 'note-creation-choices.json'), JSON.stringify({ walkthroughs: [retain, remove] }));
 }
 
 async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
@@ -728,7 +785,8 @@ async function checkNotesDisclosure({ page, screenshot, candidate, output }) {
 }
 
 function replyToNote(service, session, context, recommendation) {
-  if (recommendation === 'create') return fixtureCreateNoteIssue(service, context);
+  if (['create', 'create-next', 'create-delete'].includes(recommendation))
+    return fixtureCreateNoteIssue(service, context);
   if (recommendation === 'create-delete-next') return fixtureCreateAndAdvance(service, session, context);
 }
 

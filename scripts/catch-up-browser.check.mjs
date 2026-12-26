@@ -248,11 +248,13 @@ async function exercise(page, discuss, id, turns, chat) {
       .recommendations.map((option) => option.label),
     reviewLabels
   );
+  const index = page.waitForResponse((response) => response.url().endsWith('/api/chat-index') && response.ok());
   await page.reload();
+  const chats = await (await index).json();
+  assert.ok(!chats.some((chat) => chat.id === id && chat.input));
   const buttons = form.getByLabel('Recommended prompts').getByRole('button');
   await buttons.last().waitFor();
   assert.deepEqual(await buttons.allTextContents(), reviewLabels);
-  await page.locator('#sidebar-chat-list a').first().waitFor();
   assert.equal(await flag.count(), 0);
   assert.equal(turns.at(-1).id, thread);
   assert.deepEqual(turns.at(-1).settings.skills, []);
