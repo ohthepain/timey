@@ -185,12 +185,15 @@ until the first exits. Preview skips migration and can run alongside it.
 Factory fills missing GitHub connection fields in `.issues/git-settings.json`
 from `.issues/issue-delivery-config.json`. It keeps explicit values and imports
 the old target and decision only if neither current settings nor a project
-branch exists. The original survives as `issue-delivery-config.json.retired`.
+branch exists. An existing PR keeps its saved destination even if the imported
+target differs. The original survives as `issue-delivery-config.json.retired`.
 A failed replacement can roll back to the previous Project Settings reader
 using the migrated connection. Leave both current settings and backup in place.
 
-If migration fails, startup stops. Check the server log for the affected
-project and field. Preserve both files before correcting invalid input.
+If migration fails, Factory stops before accepting work. The server log names
+the failed step and file. Preserve both files before correcting invalid input.
+For a failed settings write, check free space and write access to `.issues`.
+Leave the original and its backup in place so Factory can retry the write.
 If an unrelated retired file exists, move it to a separate safe name after
 reviewing both copies. Restart normally. An interrupted migration can resume
 with its original hard link intact. Avoid editing either hard link in place.

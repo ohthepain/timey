@@ -414,8 +414,34 @@ function compatibilityResult(check, candidate, directory, plan, started) {
   };
 }
 
+function browserResponses(file) {
+  const log = readFileSync(file.path, 'utf8');
+  try {
+    const responses = JSON.parse(log)?.responses;
+    return Array.isArray(responses) ? responses.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function diskExhausted(attempt) {
+  const enospc = /\bENOSPC\b/;
+  if (attempt.log && enospc.test(readFileSync(attempt.log, 'utf8'))) return true;
+  const browserLog = attempt.files.find(({ label }) => label === 'browser.log.json');
+  if (!browserLog) return false;
+  const { scenario } = browserFailure(attempt);
+  return browserResponses(browserLog).some(
+    (response) =>
+      response.status >= 400 &&
+      (!scenario || [scenario, null, undefined].includes(response.scenario)) &&
+      enospc.test(response.body)
+  );
+}
+
 function compatibilityReport(folder, report, evidence, attempt) {
-  const { name, command, reasons, passed, log } = attempt;
+  const { reasons, passed } = attempt;
+  const storageFailure = !passed && diskExhausted(attempt);
+  if (storageFailure) reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
   const file = {
@@ -426,6 +452,16 @@ function compatibilityReport(folder, report, evidence, attempt) {
   };
   const artifacts = [...evidence, file];
   if (passed) return artifacts;
+  throw compatibilityFailure(attempt, artifacts, path, storageFailure);
+}
+
+function compatibilityFailure({ name, command, reasons, log }, artifacts, path, storageFailure) {
+  if (storageFailure) {
+    return Object.assign(Error([...reasons, name, command.join(' ')].join('\n')), {
+      code: 'ENOSPC',
+      evidence: artifacts,
+    });
+  }
   const failure = repairableBlocker(
     'ci-failure',
     [
@@ -438,7 +474,7 @@ function compatibilityReport(folder, report, evidence, attempt) {
   );
   failure.verificationFailure = { summaries: [path] };
   failure.skipFocusedReplay = true;
-  throw failure;
+  return failure;
 }
 
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {

@@ -384,7 +384,8 @@ leave independent browser and live checks open. A passing fixture run with a
 dirty parent checkout stays in the repair history with that qualification.
 
 Close skips instructions to record browser evidence or test how Factory
-classifies replay requests. A direct request to run a browser check after
+classifies replay requests. Quoted inputs to classification tests create no
+browser requirement. A direct request to run a browser check after
 merge or verify a historical replay still requires matching evidence, even
 when it comes before or after a classification assertion in the same sentence.
 
@@ -2378,6 +2379,13 @@ verification.
 Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from
 passing evidence.
+
+When a failed compatibility check reports `ENOSPC` in its command log or a
+failed HTTP response for the scenario, Merge retains the evidence and stops
+before requesting a code repair. Free disk space on the runner and retry Merge.
+The “Merge distinguishes runner disk exhaustion from locator failures” case in
+`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts still
+start a repair.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned

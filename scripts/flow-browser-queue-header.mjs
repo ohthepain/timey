@@ -83,7 +83,8 @@ function queueRows(strip) {
       const status = link.querySelector('[data-queue-status]');
       const logo = title.querySelector('svg[aria-label="GitHub issue"]');
       return {
-        id: new URL(link.href).searchParams.get('issue'),
+        id: link.dataset.queueIssue,
+        reference: new URL(link.href).searchParams.get('issue'),
         number: link.querySelector('[data-queue-number]').innerText,
         nickname: nickname.innerText,
         status: status.innerText,
@@ -298,11 +299,12 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     const darkRows = await queueRows(strip);
     assert.deepEqual(
-      darkRows.map(({ id, number, nickname, status }) => ({ id, number, nickname, status })),
+      darkRows.map(({ id, reference, number, nickname, status }) => ({ id, reference, number, nickname, status })),
       fixture
         .toSorted((a, b) => b.number - a.number)
         .map(({ id, number, nickname }) => ({
           id,
+          reference: String(number),
           number: '#' + number,
           nickname,
           status: 'Waiting for Run slot',
