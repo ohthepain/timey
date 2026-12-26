@@ -33,17 +33,18 @@ function fixture(t) {
   return { dir, controller, invoke, tools, ctx };
 }
 
-function fakeInstall(dir, body) {
+function fakeInstall(dir, body, step = 'install') {
   process.env.PATH = dir + ':' + process.env.PATH;
   writeFileSync(
     join(dir, 'pnpm'),
     `#!/bin/sh
-case "$1" in
+case "$*" in
+ "${step}") ;;
  --version) exit 0;;
- store) echo "$TMPDIR/store/v11"; exit 0;;
+ "store path") echo "$TMPDIR/store/v11"; exit 0;;
 esac
 echo "$$" > "${dir}/pid"
-echo "$PWD" > "${dir}/checkout"
+echo "$TMPDIR" > "${dir}/checkout"
 ${body}
 `,
     { mode: 0o755 }
@@ -83,6 +84,34 @@ test('cancelling during setup stops owned processes and removes disposable stora
   await assert.rejects(pending, { name: 'AbortError' });
   assertClean(dir);
 });
+
+for (const step of ['--version', 'store path']) {
+  for (const interrupt of ['cancel', 'timeout']) {
+    test(`pnpm ${step} handles ${interrupt} and cleans up without disclosing output`, async (t) => {
+      const { invoke, dir, controller, ctx } = fixture(t);
+      const status = () => git(ctx.snapshot.checkout, 'status', '--porcelain');
+      const before = status();
+      fakeInstall(dir, 'echo secret-test-cookie; echo secret-test-cookie >&2; exec sleep 120', step);
+      if (interrupt === 'timeout') ctx.prerequisiteTimeoutMs = 1000;
+      const pending = invoke();
+      for (let count = 0; count < 200 && !existsSync(join(dir, 'checkout')); count++) await sleep(25);
+      const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
+      process.kill(pid, 0);
+      if (interrupt === 'cancel') {
+        controller.abort();
+        await assert.rejects(pending, { name: 'AbortError', message: 'Cancelled during pnpm ' + step });
+      } else {
+        const result = await pending;
+        assert.equal(result.status, 'unverified');
+        assert.equal(result.stage, 'pnpm ' + step + ' timed out');
+        assert.doesNotMatch(JSON.stringify(result), /secret-test-cookie/);
+      }
+      assertClean(dir);
+      assert.deepEqual(readdirSync(dir).sort(), ['checkout', 'pid', 'pnpm']);
+      assert.equal(status(), before);
+    });
+  }
+}
 
 test('auth investigation continues with retained observations from the clean inspected tree', async (t) => {
   const { invoke, tools, ctx, dir } = fixture(t);
