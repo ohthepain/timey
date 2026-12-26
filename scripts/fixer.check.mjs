@@ -1407,11 +1407,23 @@ async function runningMerge(t, approval) {
   t.mock.method(flows, 'fixerState', () => observed, { times: 1 });
   await fixer.tick();
   assert.equal(assignment().operations[0].receipt.status, 'running');
-  const connection = { offline: true };
+  const connection = { offline: false };
   coordinationOutage(factory.stores.records, connection);
+  const confirm = flows.confirmAttempt.bind(flows);
+  t.mock.method(
+    flows,
+    'confirmAttempt',
+    (...args) => {
+      connection.offline = true;
+      return confirm(...args);
+    },
+    { times: 1 }
+  );
   gate.resolve();
   await waitFor(() => !flows.active.has(issue.id), 'Merge to hand off its result');
+  assert.equal(connection.offline, true);
   connection.offline = false;
+  assert.equal((await savedAttempt(factory.stores, issue, attemptId)).status, 'running');
   await fixer.tick();
   const original = await savedAttempt(factory.stores, issue, attemptId);
   assert.equal(original.status, 'blocked');
@@ -1428,7 +1440,9 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     const { fixer, flows } = factory.service;
     if (['pause', 'stop'].includes(scenario)) fixer.control(issue.id, scenario);
     await fixer.tick();
-    await waitFor(() => !flows.active.has(issue.id), 'Merge to settle');
+    if (scenario === 'resume') {
+      await waitFor(() => calls.length === 2 && !flows.active.has(issue.id), 'one guarded Merge retry');
+    }
     await fixer.tick();
     await fixer.tick();
     const { flow } = await factory.stores.readIssue(issue.id);
