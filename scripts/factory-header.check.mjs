@@ -44,8 +44,10 @@ async function readHeader(page, url, revision) {
   const header = page.getByRole('banner', { name: 'Factory' });
   const button = header.getByRole('button', { name: `Copy Factory revision ${revision}` });
   await button.waitFor();
+  await header.getByRole('button', { name: 'Floating Factory chat' }).waitFor();
   const { controls, rightEdge } = await header.evaluate((element) => ({
     controls: [
+      '#factory-dev-mode',
       '#factory-revision',
       '[aria-label="Floating Factory chat"]',
       '#project-settings',

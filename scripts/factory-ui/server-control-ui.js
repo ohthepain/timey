@@ -529,7 +529,11 @@ const serverControlUI = (() => {
   }
   function watchHeap() {
     const reading = document.querySelector('.server-heap');
-    if (!reading?.getClientRects().length) return;
+    if (!reading) return;
+    function poll() {
+      if (reading.getClientRects().length) void refresh();
+      else document.getElementById('factory-dev-mode')?.addEventListener('change', poll, { once: true });
+    }
     async function refresh() {
       try {
         const response = await fetch('/api/server-heap', { signal: AbortSignal.timeout(4000) });
@@ -541,9 +545,17 @@ const serverControlUI = (() => {
       } catch {
         reading.textContent = 'Heap unavailable';
       }
-      setTimeout(refresh, 2000);
+      setTimeout(poll, 2000);
     }
-    void refresh();
+    poll();
+  }
+  async function checkHealth() {
+    const response = await fetch('/api/health', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => null);
+    return response?.status === 204 ? response : null;
   }
   function watchConnection(onWaiting, onRecovered) {
     watchHeap();
@@ -560,20 +572,15 @@ const serverControlUI = (() => {
       else onRecovered();
     }
     async function probe() {
-      const response = await fetch('/api/health', {
-        cache: 'no-store',
-        credentials: 'same-origin',
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-      const healthy = response?.status === 204;
-      if (healthy && changedInstance(response.headers.get('x-factory-instance'))) {
+      const response = await checkHealth();
+      if (response && changedInstance(response.headers.get('x-factory-instance'))) {
         location.reload();
         return;
       }
-      setWaiting(!healthy);
+      setWaiting(!response);
       setTimeout(probe, 2000);
     }
     void probe();
   }
-  return { show, watchConnection, isWaitingForServer: () => waitingForServer };
+  return { show, checkHealth, watchConnection, isWaitingForServer: () => waitingForServer };
 })();

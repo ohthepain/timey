@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { S3Client } from '@aws-sdk/client-s3';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 
-function actionCardsWithoutDeletionHistory(dialog) {
+export function actionCardsWithoutDeletionHistory(dialog) {
   return dialog.locator('.server-action-card').filter({
     hasNot: dialog.page().getByText(/^(completed|failed) · project-issue-deletion$/),
   });
@@ -20,16 +20,14 @@ async function checkCapacity(page, capacity, limit, expected, actions) {
   const queue = page.locator('#boss-run-queue').getByText(expected, { exact: true });
   await queue.waitFor({ timeout: 5000 });
   const header = page.locator('.factory-header');
+  await page.getByRole('switch', { name: 'Dev mode' }).check();
   const count = header.getByRole('button', { name: actions + ' open actions', exact: true });
   await count.waitFor();
   const toggle = header.locator('[data-server-toggle]');
   await toggle.waitFor();
-  const row = await header.locator('.project-actions-row').innerText();
   assert.doesNotMatch(await header.innerText(), /Run slots? in use|No limit/i);
-  const box = await count.boundingBox();
-  const gap = (await toggle.boundingBox()).x - box.x - box.width;
-  assert.equal(gap, 8, 'Only the normal button spacing remains');
-  return { row, gap, queue: await queue.innerText() };
+  assert.ok((await toggle.boundingBox()).y < (await count.boundingBox()).y);
+  return { row: await count.innerText(), queue: await queue.innerText() };
 }
 
 async function captureActions(page, control, dialog) {
@@ -37,7 +35,7 @@ async function captureActions(page, control, dialog) {
     {
       screen: page.locator('body'),
       control,
-      instruction: 'Select the open actions count beside the Factory playback button.',
+      instruction: 'Select the open actions count in the Dev mode row.',
       expected: 'The Action list opens. Run capacity stays in the Boss Run queue.',
       async act() {
         await control.click();
@@ -215,6 +213,7 @@ export async function artifactCleanupActionsBrowserChecks({ page, project, servi
     const cleanup = await prepareArtifactCleanup(project, service);
     try {
       await page.goto('/');
+      await page.getByRole('switch', { name: 'Dev mode' }).check();
       await page.getByRole('button', { name: '1 open action', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
       const runningRow = await checkRunningRow(dialog, service.flows, id);
