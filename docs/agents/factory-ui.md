@@ -1422,7 +1422,11 @@ closure to reach the shared queue.
 
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
-keeps the item in its folder and restores normal controls. **Delete** names the
+keeps the item in its folder without starting work. **Start**, **Resume**, running
+a block, and an explicit start in Factory chat approve the selected issue when
+its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+Night Runs and other automated starts require prior approval. Later confirmations
+still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
 Factory checks and removes the proposal and its exclusively owned evidence.
 Work and pending operations for other issues can stay in progress. If the
