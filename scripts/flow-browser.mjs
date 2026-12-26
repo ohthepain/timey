@@ -1998,6 +1998,7 @@ try {
   await check(flowBrowserScenarioNames['--action-list-toggle'], () =>
     withQueueConfiguration({ page, project, root }, async () => {
       await page.goto('/');
+      await page.getByRole('switch', { name: 'Dev mode' }).check();
       const count = page.locator('#project-actions');
       await count.click();
       const dialog = page.getByRole('dialog', { name: 'Action list' });
@@ -2133,6 +2134,7 @@ try {
       assert.equal(refreshes.length, 0);
       assert.equal(await page.locator('#run-block').isEnabled(), true);
       assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
+      await page.getByRole('switch', { name: 'Dev mode' }).check();
       const pulse = page.locator('#diagnostics-trigger');
       const panel = page.locator('#diagnostics-panel');
       await pulse.scrollIntoViewIfNeeded();

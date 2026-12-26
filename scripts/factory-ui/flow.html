@@ -465,6 +465,18 @@
         <button type="button" class="small-button" id="project-app">App</button>
         <button type="button" class="small-button" id="project-app-stop" hidden>Stop app</button>
         <span id="project-app-status" role="status"></span>
+        <div class="project-actions-row">
+          <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
+            Factory
+          </button>
+          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
+            Restart server
+          </button>
+        </div>
+        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
+        <div id="factory-project-account" class="factory-project-account">
+          <!-- project-account -->
+        </div>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
         <a
@@ -554,7 +566,20 @@
           <button type="button" id="openai-settings" aria-haspopup="dialog">OpenAI settings ▾ · <span></span></button>
           <small id="openai-health" role="status"></small>
         </div>
-        <!-- factory-revision -->
+        <div class="factory-version">
+          <label class="dev-mode">
+            Dev mode
+            <input
+              id="factory-dev-mode"
+              class="dev-switch"
+              type="checkbox"
+              role="switch"
+              aria-controls="factory-tools"
+              autocomplete="off"
+            />
+          </label>
+          <!-- factory-revision -->
+        </div>
         <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
           <svg
             width="18"
@@ -613,7 +638,7 @@
           ></label>
         </div>
       </div>
-      <div class="factory-header-tools">
+      <div class="factory-header-tools" id="factory-tools" hidden>
         <div class="project-monitors">
           <button
             class="call-history-button"
@@ -670,29 +695,17 @@
             <span id="codex-call-total">–</span>
           </button>
         </div>
-        <div class="project-actions-row">
-          <button
-            class="project-actions"
-            id="project-actions"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            disabled
-          >
-            0 open actions
-          </button>
-          <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
-            Factory
-          </button>
-          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
-            Restart server
-          </button>
-        </div>
+        <button
+          class="project-actions"
+          id="project-actions"
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          disabled
+        >
+          0 open actions
+        </button>
         <small class="server-heap" title="Node.js heap usage and limit">Heap unavailable</small>
-        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
-        <div id="factory-project-account" class="factory-project-account">
-          <!-- project-account -->
-        </div>
         <a
           id="project-tab-publish"
           class="small-button"

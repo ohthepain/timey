@@ -7419,6 +7419,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.connectionError = '';
     renderErrors();
   });
+  const devMode = $('factory-dev-mode');
+  const tools = $('factory-tools');
+  devMode.checked = document.cookie.split('; ').includes('factory.devMode=1');
+  tools.hidden = !devMode.checked;
+  devMode.addEventListener('change', () => {
+    tools.hidden = !devMode.checked;
+    document.cookie = `factory.devMode=1; Path=/; SameSite=Strict; Max-Age=${devMode.checked ? 31536000 : 0}`;
+  });
   $('factory-revision')?.addEventListener('click', async ({ currentTarget }) => {
     try {
       await navigator.clipboard.writeText(currentTarget.dataset.revision);
