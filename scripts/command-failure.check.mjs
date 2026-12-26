@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { fixture, writeAudit } from './command-failure-fixture.mjs';
 import test from 'node:test';
+import { git } from './factory-ui/common.mjs';
 import { commandFailureMessage, commandLogError } from './factory-ui/flow-command-error.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 
@@ -70,8 +71,7 @@ test('A different failing process retains its own diagnosis, exit code and evide
   );
 });
 
-test('Only the failed command’s own verification report can explain its failure', (t) => {
-  const { command } = fixture(t);
+function commitSummary(command, name) {
   const path = command.cwd + '/.issues/evidence/current-summary.json';
   const startedAt = Date.now();
   const time = new Date(startedAt).toISOString();
@@ -80,14 +80,41 @@ test('Only the failed command’s own verification report can explain its failur
     startedAt: time,
     finishedAt: time,
     passed: false,
-    checks: [{ name: 'typecheck', passed: false }],
+    checks: [{ name, passed: false }],
   };
-  const message = (changes) => {
+  return (changes) => {
     writeFileSync(path, JSON.stringify({ ...report, ...changes }));
     return commandFailureMessage({ ...command, args: ['commit'], startedAt, output: 'Verification summary: ' + path });
   };
+}
+
+test('Only the failed command’s own verification report can explain its failure', (t) => {
+  const { command } = fixture(t);
+  const message = commitSummary(command, 'typecheck');
   assert.match(message({}), /Git commit failed \(1\).*Verification failed during typecheck/);
   for (const changes of [{ passed: true }, { startedAt: '2020-01-01' }, { checkpoint: 'push' }, { checks: null }]) {
     assert.equal(message(changes), 'Git commit failed (1). Inspect ' + command.log + '.');
   }
 });
+
+for (const name of ['format-changed', 'factory']) {
+  test('Merge commit verification identifies ' + name + ' only for a current report', (t) => {
+    const { command } = fixture(t);
+    const { cwd, log } = command;
+    git(cwd, 'init', '-q', '-b', 'topic');
+    git(cwd, 'config', 'user.name', 'Fixture');
+    git(cwd, 'config', 'user.email', 'fixture@example.invalid');
+    git(cwd, 'config', 'core.hooksPath', '/dev/null');
+    git(cwd, 'commit', '--allow-empty', '-m', 'base');
+    git(cwd, 'commit', '--allow-empty', '-m', 'topic');
+    git(cwd, 'switch', '--detach', 'HEAD~1');
+    git(cwd, 'merge', '--no-commit', '--no-ff', 'topic');
+
+    const message = commitSummary({ ...command, code: 7 }, name);
+    assert.equal(message({ startedAt: '2020-01-01' }), 'Git commit failed (7). Inspect ' + log + '.');
+    const summary = message({});
+    assert.match(summary, /Merge commit verification failed \(7\)/);
+    assert.ok(summary.includes('Verification failed during ' + name + '.'));
+    assert.ok(summary.includes('Inspect ' + log + '.'));
+  });
+}

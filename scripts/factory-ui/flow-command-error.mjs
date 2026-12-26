@@ -185,7 +185,7 @@ function reportCause(report) {
     .filter((item) => item?.passed === false)
     .map((item) => item.name)
     .at(-1);
-  if (['typecheck', 'tests', 'build', 'format', 'browser', 'lint'].includes(name))
+  if (['typecheck', 'tests', 'build', 'format', 'format-changed', 'browser', 'factory', 'lint'].includes(name))
     return 'Verification failed during ' + name + '. Review the verification summary.';
 }
 
