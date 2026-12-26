@@ -8,7 +8,7 @@ export function acquireProjectWriter(root) {
   mkdirSync(directory, { recursive: true });
   const writer = new DatabaseSync(join(directory, 'writer.sqlite'));
   try {
-    writer.exec('BEGIN EXCLUSIVE');
+    writer.exec('BEGIN IMMEDIATE');
     requireThat(
       !existsSync(join(root, '.issues/factory-ui-server.lock')),
       'Check the previous server owner in .issues/factory-ui-server.lock before retrying.'

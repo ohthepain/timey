@@ -56,7 +56,7 @@ test('simultaneous starts admit one writer per project, including nested paths',
   const results = await Promise.allSettled([startProject(t, nested), startProject(t, a.root), startProject(t, b.root)]);
   await Promise.all(results.map((result) => result.value?.stop()));
   const failures = results.filter((r) => r.status === 'rejected');
-  assert.equal(failures.length, 1);
+  assert.equal(failures.length, 1, failures.map((r) => r.reason.message).join('\n'));
   assert.match(failures[0].reason.message, /Another live Factory/);
   assert.deepEqual(readProjectGitSettings(a.root), JSON.parse(original));
   assert.deepEqual(readProjectGitSettings(b.root), { ...explicit, provider: 'github' });
