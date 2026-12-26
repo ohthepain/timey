@@ -269,8 +269,10 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
-The active merge appears first with **M** beside the issue title. Waiting
-merges follow in merge order, starting at **M1** even when the slot is idle.
+The active merge appears first with **M** beside the issue title. Eligible
+merges follow in Boss admission order, starting at **M1** even when the slot is idle.
+A batch waiting for child work stays visible without a merge number. Queue
+assigns its position automatically when Boss can admit the final merge.
 Running issues come next, then issues waiting to run. Each Run group shows
 the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to

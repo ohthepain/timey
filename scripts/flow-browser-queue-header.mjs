@@ -248,9 +248,63 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
     await observe('resumed', ['M#116', ...running, '#143', '#126', '#112', '#105', '#20', '#8']);
     await boss.finish('merge-116', { paused: true, uncertain: true });
     await observe('failed', runs);
-    writeFileSync(join(output, 'queue-positions.json'), JSON.stringify(history));
   } finally {
     for (const number of [20, 8, 116]) await boss.finish('merge-' + number);
+  }
+  await checkBatchFinal({ coordination, run, session, observe, page, strip, output, running });
+  writeFileSync(join(output, 'queue-positions.json'), JSON.stringify(history));
+}
+
+async function checkBatchFinal({ coordination, run, session, observe, page, strip, output, running }) {
+  const boss = new BossDelivery(coordination, 'test/fixture', bossBatchTarget);
+  const batch = savedBatch('workspace', 126, [143, 112], '2026-12-08T11:00:00Z', [66, 149, 189]);
+  await boss.update((target) => {
+    target.batches = [{ ...batch, issueReady: true, stoppedAttempt: 'previous-final' }];
+  });
+  const finalize = () => boss.admission(batch.issue, 'workspace-final', undefined, batch.id);
+  const child = () => boss.admission(issueId(112), 'child-112');
+  const rest = ['#116', '#105', '#20', '#8'];
+  try {
+    assert.ok(await boss.admission(issueId(143), 'child-143'));
+    await boss.finish('child-143', { result: { revision: 'first' } });
+    await run.request(
+      { issueId: issueId(112), blockId: 'work', batchTarget: bossBatchTarget, createdBy: session },
+      await run.find(issueId(112))
+    );
+    assert.equal(await finalize(), false);
+    assert.ok(await boss.admission(issueId(20), 'slot-holder'));
+    await observe('pending-work', ['M#20', ...running, '#143', '#126', '#116', '#112', '#105', '#8']);
+    assert.equal(await child(), false);
+    await boss.finish('slot-holder');
+    await observe('blocked-final', ['M1#112', ...running, '#143', '#126', ...rest]);
+    const control = strip.locator('[data-queue-issue]').first();
+    await captureTutorial(
+      'Factory',
+      [
+        {
+          screen: page.locator('#factory-queue-row'),
+          control,
+          instruction: 'Open the child marked M1. Its batch, Workspace, waits without a number.',
+          expected: 'Empty state opens as the next eligible merge.',
+          async act() {
+            await control.click();
+            await page.locator('#issue-title').filter({ hasText: 'Empty state' }).waitFor();
+          },
+        },
+      ],
+      undefined,
+      process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+    );
+    assert.equal(await finalize(), false);
+    assert.ok(await child());
+    await observe('child-merging', ['M#112', ...running, '#143', '#126', ...rest]);
+    await boss.finish('child-112', { result: { revision: 'second' } });
+    await run.cancel(issueId(112));
+    await observe('eligible-final', ['M1#126', ...running, '#143', ...rest]);
+    assert.ok(await finalize());
+    await observe('final-merging', ['M#126', ...running, '#143', ...rest]);
+  } finally {
+    for (const attempt of ['child-143', 'slot-holder', 'child-112', 'workspace-final']) await boss.finish(attempt);
   }
 }
 
