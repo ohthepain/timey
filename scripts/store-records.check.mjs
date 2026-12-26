@@ -253,11 +253,13 @@ test(
         .split('\n')
         .map(JSON.parse)
         .filter((event) => event.event === 'start' && event.argv[0] === 'git');
-      assert.equal(
-        commands.filter(({ argv }) => argv.includes('ls-tree') && argv.includes('-rz')).length,
-        1,
-        'A pinned record set is enumerated once across prefixes.'
-      );
+      const scans = commands.filter(({ argv }) => argv.includes('ls-tree') && argv.includes('-rz'));
+      const queue = scans.filter(({ argv }) => !argv.includes('--'));
+      const records = scans.filter(({ argv }) => argv.includes('--'));
+      assert.equal(queue.length, 1, 'The queue is validated once.');
+      assert.equal(records.length, 1, 'A pinned record set is enumerated once across prefixes.');
+      assert.match(records[0].argv.at(-1), /\/records\/$/);
+      assert.equal(records[0].argv.at(-3), queue[0].argv.at(-1), 'Both scans use the same pinned commit.');
       assert.equal(
         commands.filter(({ argv }) => argv.includes('show')).length,
         2,

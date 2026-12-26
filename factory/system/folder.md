@@ -7,7 +7,7 @@ fields:
   branch:
     label: Target branch
     kind: branch
-    fallback: dev
+    fallback: ''
   skill:
     label: Skill
     kind: skill
@@ -76,8 +76,8 @@ reference so project settings, folder controls, and missing-field repair include
 them together.
 
 Missing fields and `default` inherit through parent folders, then root `folder.md`,
-then the built-in fallback listed above. A target branch accepts a valid Git branch
-name. Skill choices also include installed and project skills. Selection strategy
+then the built-in fallback listed above. The target branch can inherit the saved
+GitHub target. Without either setting, select a branch before delivery. Skill choices also include installed and project skills. Selection strategy
 choices also include Markdown files under `user/selection-strategies/`.
 
 `is_default_folder` is folder-specific metadata and is deliberately excluded from

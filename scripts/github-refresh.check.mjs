@@ -13,7 +13,7 @@ test('idle HTTP views retain GitHub state; Refresh and edits read current facts'
   const { root, service } = captureFixture(t);
   const stores = await ensureProjectStores(service, { fresh: true });
   const config = { provider: 'github', repository: 'fixture/repo', remote: 'origin', target: 'dev' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   let reads = 0,
     failing = false,
     merged = false;
@@ -106,7 +106,7 @@ test(
     const { root, service } = captureFixture(t);
     await ensureProjectStores(service, { fresh: true });
     const config = { provider: 'github', repository: 'fixture/repo', remote: 'origin', target: 'dev' };
-    writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+    writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
     const lookup = Promise.withResolvers();
     const notified = Promise.withResolvers();
     t.after(() => lookup.resolve(null));

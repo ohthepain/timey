@@ -17,7 +17,6 @@ import { createCoordinator } from './coordinator.mjs';
 import { queueHumanInput, queueHumanInputReader } from './queue-human-input.mjs';
 import { deliveryMode, draftHandoff, draftAssembly } from './delivery-mode.mjs';
 import { checkHandoff } from './handoff-checks.mjs';
-import { createSharedIssueQueue } from './shared-issue-queue.mjs';
 import { createCaptures } from './issue-capture.mjs';
 import { stageWorkerArtifacts } from './evidence-staging.mjs';
 import { pinWorkerTurn } from './worker-turn.mjs';
@@ -172,13 +171,7 @@ export class FactoryUI {
       );
     };
     this.guard = humanGuard;
-    try {
-      this.sharedIssues = createSharedIssueQueue(this, options.sharedIssues);
-    } catch (error) {
-      if (error.code !== 'SHARED_QUEUE_GIT_SETUP') throw error;
-      this.sharedIssues = null;
-      this.sharedQueueStartupWarning = error.message;
-    }
+    this.sharedIssues = null;
     installWorkerHealth(this);
   }
   get api() {

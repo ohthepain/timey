@@ -288,6 +288,43 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
     boss.setAdminVisible(visible && projectTab === 'admin');
   }
+  function projectDestinations() {
+    const tabs = [...document.querySelectorAll('[role="tab"][data-project-tab]')];
+    const labels = new Map(
+      tabs.map((button) => [button.dataset.projectTab, button.getAttribute('aria-label') || button.textContent.trim()])
+    );
+    const pages = new Map(
+      [...document.querySelectorAll('[data-project-page]')].map((page) => [
+        page.dataset.projectPage,
+        page.getAttribute('aria-label'),
+      ])
+    );
+    pages.forEach((label, route) => labels.set(route, label));
+    labels.set('boss', 'The Boss');
+
+    return { tabs, labels, headerTab: (route) => (pages.has(route) ? 'home' : route) };
+  }
+  function bindProjectLinks(tabs, navigateHome) {
+    for (const button of document.querySelectorAll('[data-close-page]')) {
+      button.addEventListener('click', () => {
+        if (history.state?.fromWorkspace) history.back();
+        else navigateHome('home');
+      });
+    }
+    for (const tab of [...tabs, ...document.querySelectorAll('[data-open-page]')]) {
+      tab.addEventListener('click', (event) => {
+        if (!window.timeyView.isPlainClick(event)) return;
+        event.preventDefault();
+        navigateHome(tab.dataset.projectTab ?? tab.dataset.openPage);
+      });
+      tab.addEventListener('keydown', (event) => {
+        if (event.key !== ' ') return;
+        event.preventDefault();
+        tab.click();
+      });
+    }
+  }
+
   window.createProjectHomeUI = ({
     request,
     post,
@@ -314,11 +351,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     const reports = window.createProjectReportsUI({ request, post });
     const review = window.createClosureReviewUI({ request, post, navigateIssue, escape });
     window.createProjectAdminUI({ request, post });
-    const tabs = [...document.querySelectorAll('[role="tab"][data-project-tab]')];
-    const labels = new Map(
-      tabs.map((button) => [button.dataset.projectTab, button.getAttribute('aria-label') || button.textContent.trim()])
-    );
-    labels.set('boss', 'The Boss');
+    const { tabs, labels, headerTab } = projectDestinations();
     let projectTab;
     let investigationId;
     let investigationTitle;
@@ -357,10 +390,11 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     }
 
     function updateTabSelection() {
+      const selected = headerTab(projectTab);
       for (const button of tabs)
         button.setAttribute(
           'aria-selected',
-          String((state.visible || isInvestigating()) && button.dataset.projectTab === projectTab)
+          String((state.visible || isInvestigating()) && button.dataset.projectTab === selected)
         );
     }
 
@@ -389,18 +423,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       updateTabSelection();
       loadVisiblePanel();
     }
-    for (const tab of tabs) {
-      tab.addEventListener('click', (event) => {
-        if (!window.timeyView.isPlainClick(event)) return;
-        event.preventDefault();
-        navigateHome(tab.dataset.projectTab);
-      });
-      tab.addEventListener('keydown', (event) => {
-        if (event.key !== ' ') return;
-        event.preventDefault();
-        tab.click();
-      });
-    }
+    bindProjectLinks(tabs, navigateHome);
     selectProjectTab(new URL(location.href).searchParams.get('projectTab'));
 
     function syncIssueDetailWidth() {
@@ -587,19 +610,19 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
     }
     async function openAutomate(session) {
       await refresh();
-      state.automate = session || {
-        requestId: crypto.randomUUID(),
-        status: 'draft',
-        durationValue: 4,
-        durationUnit: 'weeks',
-        destination: 'project',
-        messages: [],
-      };
+      state.automate = automateSessions().find((entry) => entry.id === session?.id) ||
+        session || {
+          requestId: crypto.randomUUID(),
+          status: 'draft',
+          durationValue: 4,
+          durationUnit: 'weeks',
+          destination: 'project',
+          messages: [],
+        };
       const current = state.automate;
       $('home-automate-duration').value = current.durationValue;
       $('home-automate-unit').value = current.durationUnit;
       $('home-automate-destination').value = current.destination;
-      $('home-automate-message').value = '';
       $('home-automate-activate').checked = false;
       $('home-automate-error').textContent = '';
       renderAutomate(true);
@@ -608,12 +631,17 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       log.scrollTop = log.scrollHeight;
     }
 
+    const renderReply = window.createChatReply($('home-automate-message'), (id, message, suggestionId) =>
+      send('automate', 'automate-message', { id, message, suggestionId })
+    );
     function automateReplyControls(session) {
       const hasSession = Boolean(session.id);
       $('home-automate-start').hidden = hasSession;
       $('home-automate-reply').hidden = !hasSession || session.status === 'applied';
-      automateContext.submit.disabled = busy(session) || state.pending;
+      automateContext.submit.disabled = [busy(session), state.pending].some(Boolean);
       automateContext.button.disabled = automateContext.submit.disabled;
+      const enabled = ![$('home-automate-reply').hidden, automateContext.submit.disabled].some(Boolean);
+      renderReply(session.id, enabled ? session.messages.at(-1) : null);
       for (const id of ['home-automate-duration', 'home-automate-unit']) $(id).disabled = hasSession;
     }
     function coverageText(history) {
@@ -745,6 +773,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       try {
         const result = await post('project-home-action', submission.value);
         state.submissions.delete(submission.key);
+        if (input.id !== state[kind].id) return true;
         state[kind] = result.session;
         renderSelected(kind);
         changed();
@@ -851,13 +880,6 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
         durationUnit: $('home-automate-unit').value,
         destination: $('home-automate-destination').value,
       });
-    });
-    $('home-automate-reply').addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (
-        await send('automate', 'automate-message', { id: state.automate.id, message: $('home-automate-message').value })
-      )
-        $('home-automate-message').value = '';
     });
     for (const id of ['home-automate-name', 'home-automate-content', 'home-automate-destination'])
       $(id).addEventListener('input', () => {

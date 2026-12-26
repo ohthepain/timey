@@ -56,6 +56,35 @@ function fixture(t, turn) {
   return { root, service, options, discuss, calls, provider, stopped: () => stopped };
 }
 
+test('inline suggestion sends only the exact latest idle prompt and deduplicates a retried send', async (t) => {
+  const { discuss, calls } = fixture(t);
+  const conversationId = (await discuss.action({ action: 'create' })).selected.id;
+  const send = (input) => discuss.action({ action: 'send', conversationId, ...input });
+  const idle = (count) =>
+    until(
+      () => discuss.read(conversationId),
+      (s) => s.status === 'idle' && s.messages.length === count
+    );
+  await send({ clientId: 'start', text: 'Trace selection' });
+  const session = await idle(2);
+  const reply = session.messages.at(-1);
+  const suggestion = { clientId: 'next', suggestionId: reply.id, text: reply.suggestion };
+  await assert.rejects(send({ ...suggestion, text: 'Changed' }), /inline suggestion/);
+  discuss.save({ ...session, approvals: [{ requestId: 'pending' }] });
+  await assert.rejects(send(suggestion), /inline suggestion/);
+  discuss.save({ ...session, queue: [{ id: 'queued' }] });
+  await assert.rejects(send(suggestion), /inline suggestion/);
+  discuss.save(session);
+  await send(suggestion);
+  await idle(4);
+  await send(suggestion);
+  await assert.rejects(send({ ...suggestion, clientId: 'old' }), /inline suggestion/);
+  assert.deepEqual(
+    calls.map(({ message }) => message.text),
+    ['Trace selection', reply.suggestion]
+  );
+});
+
 test('sidebar polling decodes only changed transcripts and reflects external changes', async (t) => {
   const { discuss, service, options } = fixture(t);
   const external = new ProjectDiscuss(service, options);

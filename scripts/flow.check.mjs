@@ -235,7 +235,8 @@ function fixture(t) {
   const { root, git } = gitFixture(t, 'explicit-flow-');
   mkdirSync(join(root, '.issues'));
   writeFileSync(join(root, 'source.txt'), 'original');
-  initializeFolderSettings(root);
+  const { revision } = initializeFolderSettings(root);
+  updateFolderSettings(root, { directory: root, revision, changes: { branch: 'dev' } });
   git('add', '.');
   git('commit', '-qm', 'original');
   git('branch', 'dev');
@@ -1283,7 +1284,7 @@ test('the issue pencil preserves results while changing Your words invalidates v
 test('Destination follows the starting branch until pinned, then locks to an existing PR and asks about a GitHub base change', async (t) => {
   const { root, git, id, service } = fixture(t);
   const config = { provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   git('branch', 'recent');
   git('update-ref', 'refs/remotes/upstream/recent', 'HEAD');
   let pr;
@@ -1328,6 +1329,7 @@ test('Destination follows the starting branch until pinned, then locks to an exi
   flows.store.save(saved, saved.revision);
   pr = {
     number: 9,
+    state: 'open',
     html_url: 'https://example.invalid/pr/9',
     head: { ref: saved.workspace.branch, repo: { full_name: config.repository } },
     base: { ref: 'dev', repo: { full_name: config.repository } },
@@ -1339,7 +1341,23 @@ test('Destination follows the starting branch until pinned, then locks to an exi
   view = await flows.view(id);
   assert.equal(view.destination.branch, 'dev');
   assert.equal(view.destination.proposedBranch, 'release');
+  await assert.rejects(act('accept-pr-base', { branch: 'stale' }), /changed again/);
+  const prior = flows.read(flows.selected(id));
+  const delivery = prior.blocks.filter(({ kind }) => ['publish', 'merge'].includes(kind));
+  for (const block of delivery)
+    block.attempts.push({
+      id: block.id + '-old',
+      startedAt: new Date().toISOString(),
+      status: 'completed',
+      artifacts: [],
+      result: {},
+    });
+  await flows.store.save(prior, prior.revision);
+  view = await flows.view(id);
   await act('accept-pr-base', { branch: 'release' });
+  const accepted = flows.read(flows.selected(id));
+  for (const { id } of delivery)
+    assert.ok(accepted.blocks.find((block) => block.id === id).attempts.at(-1).invalidatedAt);
   assert.equal(view.destination.branch, 'release');
   assert.equal(view.destination.proposedBranch, undefined);
   assert.equal(view.flow.startingPoint.ref, 'refs/remotes/upstream/recent');
@@ -1619,6 +1637,76 @@ test('a block runs only on explicit start and retry retains both attempts', asyn
     view.flow.blocks.some((block) => block.kind === 'verify'),
     false
   );
+});
+
+for (const blockId of ['work', 'merge']) {
+  test('mid-block pause and continuation preserve ' + blockId + ' output and reject stale clicks', async (t) => {
+    const { id, service } = fixture(t);
+    const started = Promise.withResolvers();
+    const flows = createIssueFlows(service, {
+      executor: executor(async ({ signal, onProgress, continuing }) => {
+        if (continuing) return { summary: 'Resumed' };
+        onProgress('Saved progress');
+        started.resolve();
+        return new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        );
+      }),
+    });
+    t.after(() => flows.close());
+    const input = { issueId: id, blockId, revision: 0 };
+    await flows.action({ ...input, action: 'start' });
+    await started.promise;
+    const active = flows.active.get(id);
+    const pause = (pauseAttemptId) => flows.action({ ...input, action: 'stop', pauseAttemptId });
+    await assert.rejects(pause('previous'), /no longer running/);
+    assert.equal(active.controller.signal.aborted, false);
+    await pause(active.attemptId);
+    await active.task;
+    const view = await flows.view(id);
+    assert.equal(view.autoplay.userPaused, true);
+    const saved = view.flow.blocks.find((item) => item.id === blockId).attempts.at(-1);
+    assert.equal(saved.status, 'stopped');
+    assert.ok(saved.pauseRequestedAt);
+    assert.equal(saved.output, 'Saved progress');
+    await flows.action({ ...input, revision: view.flow.revision, action: 'continue' });
+    await flows.active.get(id)?.task;
+    const attempts = (await flows.view(id)).flow.blocks.find((item) => item.id === blockId).attempts;
+    assert.deepEqual(
+      attempts.map((a) => a.status),
+      ['stopped', 'completed']
+    );
+    assert.equal(attempts[1].summary, 'Resumed');
+  });
+}
+
+test('pause during GitHub confirmation retains the Merge result and prevents automatic closure', async (t) => {
+  const { id, service } = fixture(t);
+  const sent = Promise.withResolvers();
+  const confirmed = Promise.withResolvers();
+  const flows = createIssueFlows(service, {
+    executor: executor(async ({ onMergeWrite }) => {
+      onMergeWrite();
+      sent.resolve();
+      return confirmed.promise;
+    }),
+  });
+  t.after(() => flows.close());
+  const closed = [];
+  flows.autoClose = async (id) => closed.push(id);
+  await flows.action({ issueId: id, action: 'auto-close-setting', revision: 0, enabled: true });
+  const input = { issueId: id, blockId: 'merge', revision: (await flows.view(id)).flow.revision };
+  await flows.action({ ...input, action: 'start' });
+  await sent.promise;
+  const active = flows.active.get(id);
+  await flows.action({ ...input, action: 'stop', pauseAttemptId: active.attemptId });
+  assert.equal(active.controller.signal.aborted, false);
+  confirmed.resolve({ summary: 'Confirmed', result: { mergeOrigin: 'factory-confirmed', revision: 'exact' } });
+  await active.task;
+  assert.deepEqual(closed, []);
+  const view = await flows.view(id);
+  assert.equal(view.autoplay.userPaused, true);
+  assert.equal(view.flow.blocks.find((b) => b.kind === 'merge').attempts.at(-1).result.revision, 'exact');
 });
 
 test('stop stays available while progress revisions advance and retains partial output', async (t) => {
@@ -3225,7 +3313,7 @@ test('a revised request keeps the open PR and requires fresh Work for manual del
   const head = workGit('rev-parse', 'HEAD');
   const draft = join(checkout, 'draft.txt');
   writeFileSync(draft, 'Keep this local edit through Request save.');
-  writeFileSync(join(root, '.issues', 'issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues', 'git-settings.json'), JSON.stringify(config));
   const repo = { full_name: config.repository };
   const pr = {
     number: 9,
@@ -3518,7 +3606,7 @@ test('editing a linked PR refreshes its cached open status before a newly observ
   const f = fixture(t);
   const repository = 'test/fixture';
   const config = { provider: 'github', repository, remote: 'origin', target: 'dev' };
-  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(config));
   let merged = false;
   let reads = 0;
   const observer = createFlowObserver(f.service, {
@@ -3564,7 +3652,7 @@ test('a merge receipt older than the issue cannot lock work on a reused branch',
   const f = fixture(t);
   const repository = 'test/fixture';
   const config = { provider: 'github', repository, remote: 'origin', target: 'dev' };
-  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(config));
   const issueId = '20261130T174849211-dbfb29f08eafc1a1';
   const report = `---\nid: ${issueId}\ntitle: New issue\nstate: backlog\ncreated: 2026-11-30T17:48:49.211Z\n---\n\n## Original request\n\nNew work.\n`;
   writeFileSync(join(f.root, '.issues', issueId + '.md'), report);

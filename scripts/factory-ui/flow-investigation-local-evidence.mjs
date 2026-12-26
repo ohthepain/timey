@@ -89,8 +89,8 @@ function reportBytes(root, id, { path, sha256 } = {}) {
   return verifiedReportBytes(file, sha256);
 }
 
-function verifiedReportBytes(file, sha256) {
-  const bytes = fileBytes(file, reportLimit);
+function verifiedReportBytes(file, sha256, limit = reportLimit) {
+  const bytes = fileBytes(file, limit);
   if (bytes && digest(bytes) === sha256) return { sha256, content: bytes.toString('utf8') };
 }
 
@@ -130,6 +130,15 @@ function reportExcerpt({ content, ...source }, offset) {
   };
 }
 
+function sourceReport({ issue, sourceIssueEvidence }) {
+  if (!sourceIssueEvidence) return '';
+  const { path, sha256, size } = sourceIssueEvidence;
+  const verified = verifiedReportBytes(path, sha256, size);
+  if (!verified) return '';
+  const source = z.object({ issueId: z.literal(issue.source_issue), report: z.string() });
+  return source.safeParse(JSON.parse(verified.content)).data?.report;
+}
+
 export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS3Activity } = {}) {
   const root = realpathSync(service.root);
   const ids = linkedReportIds(investigationText(ctx));
@@ -152,7 +161,9 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
       fallowInput,
       (input) => {
-        const evidence = input.reportId ? readLinkedReport(root, input.reportId, ids).content : investigationText(ctx);
+        const evidence = input.reportId
+          ? readLinkedReport(root, input.reportId, ids).content
+          : [investigationText(ctx), sourceReport(ctx)].join('\n');
         return replayFallow(ctx, input, evidence ?? '');
       }
     );

@@ -202,11 +202,16 @@ For an already-started Flow, Boss assigns a Fixer for other operational
 blockers. The assignment and its recovery record survive a Factory
 restart in `.issues/fixers/`, including when the store cannot accept a report.
 The Fixer checks the current Flow, claim, and operation receipts before
-resuming. It leaves ambiguous claims for reconciliation and honors existing
+resuming. If a running Work attempt lost its terminal write, Fixer checks
+the matching pending Flow and saved provider receipt. Only an idle thread with
+the exact interrupted turn and terminal commands allows Fixer to record the
+interruption through the original finish operation. The route can then retry
+Work in its existing checkout, including partial edits.
+Fixer leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.
 
-Open the issue's Fixer chat from the Chats sidebar to see the recovery record.
+Open the Fixer conversation from the issue's Chat tab to see the recovery record.
 The Fixer can use the normal Flow for a linked Factory fix and ask Boss for
 a restart. Boss combines requests into one server drain. The Fixers recheck
 their assigned runs when Factory starts again. Their finish notices and Boss's

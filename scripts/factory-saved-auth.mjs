@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
@@ -33,9 +33,17 @@ export function verifySavedAuth(checkout, revision) {
   }
 }
 
-function runFixture(cwd, revision) {
+function fixtureEnvironment(cwd) {
   const { PATH, HOME } = process.env;
   const env = { PATH, HOME, TMPDIR: cwd, CI: 'true', TZ: 'UTC', PSQLRC: '/dev/null' };
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (cache)
+    env.PLAYWRIGHT_BROWSERS_PATH = cache === '0' ? cache : resolve(process.env.INIT_CWD || process.cwd(), cache);
+  return env;
+}
+
+function runFixture(cwd, revision) {
+  const env = fixtureEnvironment(cwd);
   const run = (command, ...args) => execFileSync(command, args, { cwd, env, stdio: ['ignore', 2, 2] });
   run('pnpm', 'install', '--frozen-lockfile');
   const require = createRequire(join(cwd, 'package.json'));

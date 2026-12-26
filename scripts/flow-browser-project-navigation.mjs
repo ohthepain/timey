@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { fixtureRoute, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { assertControlText, readyControl } from './browser-controls.mjs';
 import { savedIssueNumbers } from './factory-ui/issue-numbers.mjs';
@@ -20,9 +21,6 @@ const projectTabs = [
     screenshot: 'project-navigation-issues',
   },
   { name: 'Review', route: 'review', target: 'h1' },
-  { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
-  { name: 'Metrics', route: 'metrics', target: 'h2' },
-  { name: 'Tests', route: 'tests', target: 'h2' },
   {
     name: 'Discuss',
     visibleLabel: '',
@@ -33,12 +31,6 @@ const projectTabs = [
   },
   { name: 'Investigate', route: 'investigate', target: '#project-investigate select' },
   { name: 'Night Run', visibleLabel: '☾', route: 'night', target: 'h2' },
-  {
-    name: 'Automate me',
-    route: 'automate',
-    target: '#home-automate-sessions',
-    screenshot: 'project-navigation-automate',
-  },
   { name: 'Admin', route: 'admin', target: '#admin-prune-worktrees' },
   { name: 'Publish', route: 'publish', target: '#release-form' },
 ];
@@ -84,9 +76,9 @@ async function checkHeaderPositions(page, header) {
   });
   const { header: bounds, rightPadding, tabs, revision, gear, developer, appearance, github, postgres, codex } = layout;
   const centerY = ({ top, bottom }) => (top + bottom) / 2;
-  const [automate, admin] = tabs.slice(-2);
-  assert.deepEqual([automate.name, admin.name], ['Automate me', 'Admin']);
-  assert.ok(adjacent(automate, admin), 'Admin follows Automate me.');
+  const [night, admin] = tabs.slice(-2);
+  assert.deepEqual([night.name, admin.name], ['Night Run', 'Admin']);
+  assert.ok(adjacent(night, admin), 'Admin follows Night Run.');
   assert.ok(
     Math.abs(tabs[0].left + admin.right - bounds.left - bounds.right) <= 2,
     'The tabs are centered across the full header.'
@@ -283,21 +275,132 @@ async function checkTabsAtViewport({ page, header, tablist, screenshot }, viewpo
       screenshot: await captureTab(screenshot, tab.screenshot, suffix),
     });
   }
+  await checkHomePages(page, header, screenshot, suffix);
   return observations;
 }
 
-async function checkAutomateAndHome(page, tablist, header) {
-  const tab = tablist.locator('#project-tab-automate');
-  await tab.press('Space');
-  const automate = page.locator('#project-automate');
-  await automate.locator('[data-project-home="automate"]').click();
-  await page.locator('[data-home-close="automate"]').click();
-  await page.reload();
-  await automate.getByRole('heading', { name: 'Automate me sessions' }).waitFor();
-  assert.equal(await tab.getAttribute('aria-selected'), 'true');
-  await header.locator('a.brand').click();
-  await page.locator('#project-home-content').waitFor();
-  assert.equal(new URL(page.url()).searchParams.has('projectTab'), false);
+async function checkHomePages(page, header, screenshot, suffix) {
+  await header.locator('#project-tab-home').click();
+  const home = page.locator('#project-home-content');
+  await home.waitFor();
+  assert.deepEqual(await home.locator('.home-operations h2').allTextContents(), [
+    'Investigate',
+    'Review',
+    'Reports',
+    'Tests',
+    'Automate me',
+    'Metrics',
+  ]);
+  assert.doesNotMatch(await header.textContent(), /Reports|Automate me/);
+  const card = home
+    .locator('.home-operation')
+    .filter({ has: page.getByRole('heading', { name: 'Reports', exact: true }) });
+  await card.locator('.home-operation-icon').waitFor();
+  assert.match(await card.locator('p').innerText(), /investigations/);
+  await card.locator('.primary-button').scrollIntoViewIfNeeded();
+  const bounds = await card.boundingBox();
+  const workspace = await page.locator('#project-home').boundingBox();
+  assert.ok(bounds.x >= workspace.x && bounds.x + bounds.width <= workspace.x + workspace.width);
+  await screenshot('home-pages' + suffix);
+  await checkReportsPage(page, header, home, suffix);
+  for (const route of ['tests', 'automate', 'metrics']) await checkToolPage(page, header, home, route, suffix);
+}
+
+async function followPageLinks(page, suffix, issueId, steps) {
+  if (suffix) {
+    for (const step of steps) await step.act();
+    return;
+  }
+  await captureTutorial(
+    'Factory',
+    steps.map((step) => ({ screen: page.locator('body'), ...step })),
+    issueId
+  );
+}
+
+async function checkReportsPage(page, header, home, suffix) {
+  const open = home.getByRole('link', { name: 'View reports' });
+  const back = page.getByRole('link', { name: 'Back to Home' });
+  await followPageLinks(page, suffix, '20261223T153809246-48890d2cdfb45bd3', [
+    {
+      control: open,
+      instruction: 'Choose View reports on Project Home.',
+      expected: 'Reports opens with Home selected.',
+      async act() {
+        await open.click();
+        await page.locator('.reports-heading h1').waitFor();
+        assert.equal(new URL(page.url()).searchParams.get('projectTab'), 'reports');
+        await header.locator('#project-tab-home[aria-selected="true"]').waitFor();
+      },
+    },
+    {
+      control: back,
+      instruction: 'Choose Back to Home.',
+      expected: 'The project cards return.',
+      async act() {
+        await back.click();
+        await home.waitFor();
+      },
+    },
+  ]);
+}
+
+async function checkToolPage(page, header, home, route, suffix) {
+  const open = home.locator('[data-open-page="' + route + '"]');
+  const panel = page.locator('#project-' + route);
+  const close = panel.getByRole('button', { name: 'Close', exact: true });
+  await open.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+  const scroll = () => page.locator('#project-home').evaluate((node) => node.scrollTop);
+  const top = await scroll();
+  if (suffix) assert.ok(top > 0);
+  const name = await panel.getAttribute('aria-label');
+  await followPageLinks(page, suffix, '20261223T163110709-80a260bc3f3760cb', [
+    {
+      control: open,
+      instruction: 'Choose Open ' + name + ' on Project Home.',
+      expected: name + ' opens in the same window under the Factory header.',
+      async act() {
+        await open.click();
+        await panel.locator('h2').first().waitFor();
+        assert.equal(new URL(page.url()).searchParams.get('projectTab'), route);
+        await header.waitFor();
+        await home.waitFor({ state: 'hidden' });
+      },
+    },
+    {
+      control: close,
+      instruction: 'Choose Close to leave ' + name + '.',
+      expected: 'Home returns to the same scroll position.',
+      async act() {
+        await close.click();
+        await home.waitFor();
+        assert.equal(await scroll(), top);
+        await header.locator('#project-tab-home[aria-selected="true"]').waitFor();
+      },
+    },
+  ]);
+}
+
+async function checkDirectPages(page) {
+  for (const route of ['tests', 'metrics', 'automate']) {
+    const fresh = await page.context().newPage();
+    try {
+      await fresh.goto('/?projectTab=' + route);
+      const panel = fresh.locator('#project-' + route);
+      await panel.waitFor();
+      if (route === 'automate') {
+        await fresh.reload();
+        await panel.getByRole('heading', { name: 'Automate me sessions' }).waitFor();
+        await panel.locator('[data-project-home="automate"]').click();
+        await fresh.locator('[data-home-close="automate"]').click();
+      }
+      await panel.getByRole('button', { name: 'Close', exact: true }).click();
+      await fresh.locator('#project-home-content').waitFor();
+      assert.equal(new URL(fresh.url()).searchParams.has('projectTab'), false);
+    } finally {
+      await fresh.close();
+    }
+  }
 }
 
 export const unavailableNavigationIssue = '20261125-navigation-second';
@@ -548,8 +651,13 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
   const issueHeading = (title) => page.locator('#issue-title').filter({ hasText: title });
   const entries = {
     home: byTab('Home', undefined, 'Project Home'),
+    reports: visit(
+      () => page.getByRole('link', { name: 'View reports' }).click(),
+      { projectTab: 'reports' },
+      'Reports',
+      page.locator('.reports-heading h1')
+    ),
     issues: byTab('Issues', 'issues'),
-    reports: byTab('Reports', 'reports'),
     discuss: byTab('Discuss', 'discuss'),
     folder: visit(() => folderButton.click(), { folder }, folder, page.locator('#folder-workspace-title')),
     first: visit(() => openIssue(first), { issue: first }, 'Fix login', issueHeading('Fix login')),
@@ -694,7 +802,7 @@ export async function projectNavigationBrowserChecks({
       ...(await checkTabsAtViewport(navigation, narrow, '-narrow')),
     ];
     await page.setViewportSize(desktop);
-    await checkAutomateAndHome(page, tablist, header);
+    await checkDirectPages(page);
     const controls = await checkProjectControls(page, header, poll);
     controls.push({ trigger: 'Project home', result: 'Returned to Home and cleared the selected-tab URL' });
     controls.push(...(await checkServerControls(page, header, project)));

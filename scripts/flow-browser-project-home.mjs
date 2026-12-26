@@ -437,7 +437,7 @@ export async function automateActivityBrowserChecks({ page, service, screenshot,
   let turn = Promise.withResolvers();
   calls.beforeTurn = () => turn.promise;
   try {
-    await page.locator('#project-tab-automate').click();
+    await page.goto('/?projectTab=automate');
     await page.locator('[data-project-home="automate"]').click();
     const dialog = page.locator('#home-automate-dialog');
     const indicator = dialog.locator('#home-automate-messages > .chat-live .SparkleText');
@@ -472,7 +472,7 @@ export async function automateActivityBrowserChecks({ page, service, screenshot,
 }
 
 async function automate(page, service, calls, screenshot) {
-  await page.locator('#project-tab-automate').click();
+  await page.goto('/?projectTab=automate');
   await page.locator('[data-project-home="automate"]').click();
   const dialog = page.locator('#home-automate-dialog');
   await dialog.waitFor({ state: 'visible' });
@@ -625,7 +625,7 @@ async function cleanRemoteBranches(page, screenshot) {
 
 async function cleanLocalBranches(page, service, screenshot) {
   const { root } = service;
-  const { repository } = JSON.parse(readFileSync(join(root, '.issues/issue-delivery-config.json'), 'utf8'));
+  const { repository } = JSON.parse(readFileSync(join(root, '.issues/git-settings.json'), 'utf8'));
   service.projectLocalBranchCleanup = null;
   service.projectArchiveDeletion = null;
   service.localBranchCleanupOptions = {

@@ -481,7 +481,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await page.locator('#block-form').getByLabel('Name', { exact: true }).waitFor();
   await page.locator('#block-form').getByLabel('Parallel lane').waitFor();
   const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', bossBatchTarget);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const tip = git(project, 'rev-parse', 'HEAD');
   await boss.update((target) => {
     target.hold = { reason: 'The browser fixture must not start a batch delivery.' };

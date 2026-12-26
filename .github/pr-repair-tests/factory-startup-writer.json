@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "simultaneous starts admit one writer per project, including nested paths",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^simultaneous starts admit one writer per project, including nested paths$",
+    "scripts/factory-startup.check.mjs"
+  ],
+  "expectedTests": ["simultaneous starts admit one writer per project, including nested paths"],
+  "source": {
+    "attemptId": "3d9d660b-b6a5-4652-947c-a4f2d2b611b7",
+    "checkout": "a474a71b456936bcf54dee9415d2018b9065078f",
+    "tree": "7b3a384273f73ee706e8543dda2d32c036f55ade"
+  }
+}

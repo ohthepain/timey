@@ -13,7 +13,7 @@ export async function deliveryScenario(t, merge = 'automatic', actionId = 'one',
   const issueId = '20261025-one',
     base = queue.git('rev-parse', 'HEAD');
   queue.git('remote', 'add', 'origin', 'https://github.com/fixture/timey.git');
-  writeJson(join(root, '.issues/issue-delivery-config.json'), {
+  writeJson(join(root, '.issues/git-settings.json'), {
     provider: 'github',
     repository: 'fixture/timey',
     remote: 'origin',

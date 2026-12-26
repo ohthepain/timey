@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 
 export async function observeFixerChats(page, url, issues, assignments, expectedNotes = []) {
-  await page.goto(url);
-  const chats = page.getByRole('navigation', { name: 'Recent chats' });
+  const chats = page.getByRole('navigation', { name: 'Issue conversations' });
   const observations = [];
   for (const { id, number, title } of issues) {
+    const issue = new URL('/', url);
+    issue.search = new URLSearchParams({ issue: id, chat: 'issue' });
+    await page.goto(issue.href);
     const expectedTitle = `Fixer · Issue #${number} ${title}`;
     const link = chats.getByRole('link', { name: expectedTitle, exact: true });
     await link.waitFor();
-    const href = await link.getAttribute('href');
+    const href = await link.evaluate((node) => node.href);
     const { searchParams } = new URL(href, url);
     const assignmentId = assignments.find(({ issueId }) => issueId === id).id;
     assert.equal(searchParams.get('issue'), String(number));

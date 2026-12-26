@@ -106,6 +106,23 @@ test('history defaults to four weeks and supports a specified duration and unit'
   assert.throws(() => automateHistoryWindow(4, 'years', now), /days, weeks, or months/);
 });
 
+test('inline suggestion belongs only to the current Automate me reply and never applies a draft', async (t) => {
+  const f = fixture(t);
+  const suggestion = 'Show the two strongest examples behind this preference.';
+  f.setOutput({ message: 'I found a recurring preference.', draft: null, suggestion });
+  await f.engine.action({ action: 'automate-start', requestId: 'first' });
+  const session = await settled(f.engine, 'first');
+  assert.equal(session.messages.at(-1).suggestion, suggestion);
+  f.setOutput({ message: 'Here are the examples.', draft: { name: 'paul-mode', content: content() } });
+  const send = (suggestionId) =>
+    f.engine.action({ action: 'automate-message', id: 'first', message: suggestion, suggestionId });
+  await assert.rejects(send('old'), /suggested prompt changed/);
+  await send(session.messages.at(-1).at);
+  const updated = await settled(f.engine, 'first');
+  assert.equal(updated.messages.at(-1).suggestion, '');
+  assert.equal(existsSync(updated.draft.path), false);
+});
+
 test('view creates no provider runs; starting and replaying a request preserves one interview', async (t) => {
   const f = fixture(t);
   assert.deepEqual(f.engine.view(), { sessions: [] });

@@ -1,3 +1,4 @@
+import { migrateDeliverySettings } from './migrate-delivery-settings.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
@@ -31,7 +32,7 @@ function fixture(t, shared = false) {
   };
   writeFileSync(join(root, 'factory.config.json'), JSON.stringify(config));
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'example/project', remote: 'origin', target: 'main' })
   );
   return { root, ownServer() {} };
@@ -205,7 +206,7 @@ test('Git connection tests report permissions without requiring ownership or lea
 
 test('Settings remains readable when a shared queue has incomplete installation configuration', (t) => {
   const service = fixture(t, true);
-  writeFileSync(join(service.root, '.issues/issue-delivery-config.json'), '{}');
+  writeFileSync(join(service.root, '.issues/git-settings.json'), '{}');
   const view = readProjectSettingsOverview(service);
   assert.equal(view.storage.provider, 'github');
   assert.match(view.storage.status, /incomplete/);
@@ -240,6 +241,7 @@ test('Git settings migrate existing delivery preferences and protect the distinc
     decision: { path: 'answer.json' },
   };
   writeFileSync(legacy, JSON.stringify(previous));
+  migrateDeliverySettings(root);
   const service = { root, ownServer() {} };
   const { git: connection } = readProjectSettingsOverview(service);
   assert.equal(connection.target, 'dev');
@@ -259,7 +261,7 @@ test('Git settings migrate existing delivery preferences and protect the distinc
     /match the checkout/
   );
   assert.throws(() => changeProjectSettings(service, { ...input, target: '-release' }), /valid PR target branch/);
-  assert.equal(existsSync(legacy), true);
+  assert.equal(existsSync(legacy), false);
 
   const saved = changeProjectSettings(service, input);
   assert.equal(existsSync(legacy), false);
@@ -267,4 +269,39 @@ test('Git settings migrate existing delivery preferences and protect the distinc
   changeProjectSettings(service, { ...input, revision: saved.git.revision, target: '' });
   assert.equal(readProjectSettingsOverview(service).git.target, null);
   assert.equal(sharedIssueQueueConfig(root).target, 'issue-queue');
+});
+
+test('Delivery migration fills missing connection fields once and leaves the project branch in charge', async (t) => {
+  const { flowTarget } = await import('./factory-ui/flow-observer.mjs');
+  const { captureStartingPoint } = await import('./factory-ui/flow-branches.mjs');
+  const { root } = gitFixture(t, 'delivery-settings-');
+  mkdirSync(join(root, '.issues'));
+  const legacy = join(root, '.issues/issue-delivery-config.json');
+  const saved = join(root, '.issues/git-settings.json');
+  migrateDeliverySettings(root);
+  await assert.rejects(captureStartingPoint(root, flowTarget(root)), /Set a target branch in Project Settings/);
+  assert.equal(existsSync(saved), false);
+  writeFileSync(
+    legacy,
+    JSON.stringify({ provider: 'github', repository: 'old/project', remote: 'upstream', target: 'dev' })
+  );
+  assert.equal(flowTarget(root).branch, null);
+  writeFileSync(saved, JSON.stringify({ repository: 'current/project', custom: true, target: 'release' }));
+  assert.equal(flowTarget(root).branch, 'release');
+  writeFileSync(join(root, 'folder.md'), '---\nbranch: number_2\n---\n');
+  migrateDeliverySettings(root);
+  const bytes = readFileSync(saved, 'utf8');
+  assert.deepEqual(JSON.parse(bytes), {
+    provider: 'github',
+    repository: 'current/project',
+    remote: 'upstream',
+    custom: true,
+    target: 'release',
+  });
+  assert.deepEqual(flowTarget(root), { remote: 'upstream', branch: 'number_2', base: null });
+  migrateDeliverySettings(root);
+  assert.equal(readFileSync(saved, 'utf8'), bytes);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(readProjectSettingsOverview({ root }).git.target, 'number_2');
+  assert.equal(existsSync(legacy), false);
 });

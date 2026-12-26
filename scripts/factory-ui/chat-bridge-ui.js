@@ -42,6 +42,7 @@
           action: 'send',
           clientId: payload.clientId,
           text: payload.text,
+          suggestionId: payload.suggestionId,
           source: payload.source,
           ids: payload.ids,
           attachments: payload.attachments,
@@ -91,6 +92,20 @@
     return labels[reply.status] || status;
   }
 
+  function inlineSuggestion(session) {
+    const { approvals = [] } = session;
+    const blocked = [
+      session.status !== 'idle',
+      session.queue.length,
+      approvals.length,
+      session.threadLock,
+      session.flowLocked,
+    ];
+    if (blocked.some(Boolean)) return;
+    const { role, status, suggestion } = session.messages.at(-1) ?? {};
+    if ([role === 'assistant', status === 'completed'].every(Boolean)) return suggestion;
+  }
+
   function chatView(selected, conversations) {
     return {
       id: selected.id,
@@ -102,6 +117,7 @@
       mode: selected.mode || 'Chat',
       status: selected.status,
       response: responseStatus(selected),
+      suggestion: inlineSuggestion(selected),
       draft: { text: selected.draft.text, attachments: files(selected.draft.attachments) },
       messages: messages(selected.messages),
       queue: messages(selected.queue),
