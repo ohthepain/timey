@@ -112,7 +112,7 @@ import { blockerKey, permissionFailure, repairableBlocker } from './strategy-rep
 import { bossTargetRequiresApproval } from './strategy-provider.mjs';
 import { mergeIssueTarget, withMergeFetches } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
-import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
+import { observeMergeWait, readinessPoll, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
 import { pendingIssueMerge, recordLocalMergeConflict, stagedTargetMergeTree } from './flow-merge-state.mjs';
 import { prepareQueuedMerge, promoteQueuedMerge } from './flow-merge-preparation.mjs';
@@ -2224,7 +2224,8 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
     return;
   }
   ctx.onProgress(error.message + '\n', true);
-  const interval = Math.min(state.workflow.pollSeconds * 1000, next.remaining);
+  state.wait.poll ??= readinessPoll(state.workflow.pollSeconds * 1000);
+  const interval = Math.min(state.wait.poll(error), next.remaining);
   const wait = () => waitForReadinessPoll(ctx, state, head, error.ciProgress, interval, options.mergeDelay ?? delay);
   const basis = contributionPreparationBasis(ctx, state, error.ciProgress, head);
   const checkpoint = () => waitForChecksWithPreparation(ctx, state.boss, basis, wait);
