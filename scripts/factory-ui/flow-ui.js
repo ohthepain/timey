@@ -1,3 +1,4 @@
+import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
 import { reorderedBlocks } from './flow-order.mjs';
@@ -26,7 +27,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function readDestination() {
     const params = new URL(location.href).searchParams;
-    const issue = params.get('issue');
+    const issue = window.issueLinks.id(params.get('issue'));
     const root = params.get('fileRoot');
     const path = params.get('filePath') || '';
     return {
@@ -530,13 +531,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderErrors();
   }
 
+  function unavailableMessage() {
+    const reference = window.issueLinks.reference(state.issueId);
+    return /^\d+$/.test(reference)
+      ? 'Issue #' + reference + ' not found'
+      : 'This issue is unavailable. Use Back or choose a saved issue.';
+  }
+
   function renderErrors() {
     const waiting = serverControlUI.isWaitingForServer();
     const storage = state.index?.storeStatus || state.view?.storeStatus;
     const message = waiting
       ? 'Waiting for server…'
       : state.error ||
-        (state.issueUnavailable ? 'This issue is unavailable. Use Back or choose a saved issue.' : '') ||
+        (state.issueUnavailable ? unavailableMessage() : '') ||
         (missingFolder() ? 'This folder is unavailable. Use Back or choose a saved folder.' : '') ||
         state.connectionError ||
         (storeUnavailable() && storage?.phase !== 'refreshing'
@@ -612,6 +620,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         status: response.status,
       });
     }
+    if (result && url.startsWith('/api/flow')) window.issueLinks.observe(result);
     return result;
   }
 
@@ -1164,8 +1173,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds } =
-        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries } = await waitForFlowResponse(
+        (signal) => json('/api/flow?view=sidebar', { signal }),
+        15_000
+      );
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1177,7 +1188,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.folders = folders;
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
-      state.index.queuedIssueIds = queuedIssueIds;
+      state.index.queueEntries = queueEntries;
       render();
     } catch {
       return;
@@ -1192,6 +1203,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   let knownCatalog;
   async function readFlowSnapshot(issue, refresh, signal) {
+    if (/^\d+$/.test(issue)) return { result: await json('/api/flow', { signal }), issueUnavailable: true };
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
     if (refresh) query.set('refresh', 'true');
@@ -1578,7 +1590,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
-      issue,
+      issue: window.issueLinks.reference(issue),
       block,
       folder,
       githubIssue: null,
@@ -1701,30 +1713,43 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
   }
 
-  function queueIssueTile(issue) {
+  function queueIssueTile(issue, position) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
       ? 'Killed'
       : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const label = position === 'M' ? 'Merging' : 'Waiting for Merge slot ' + position?.slice(1);
+    const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
     const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
     const attributes = batch ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
-      <span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-status${indicator}>${position || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
       </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
-    const queued = new Set(state.index.queuedIssueIds);
-    const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
-    const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(
-      (a, b) => (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id)
-    );
-    $('factory-queue-row').hidden = !issues.length;
-    view.render($('factory-queue-strip'), issues.map(queueIssueTile).join(''));
+    const queued = state.index.queueEntries ?? [];
+    const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
+    const groups = { merging: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    for (const [id, group] of queued) {
+      const issue = visible.get(id);
+      if (issue) groups[group].push(issue);
+    }
+    const newestFirst = (a, b) =>
+      (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
+    const tiles = [
+      ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
+      ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
+      ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
+        rows.sort(newestFirst).map((issue) => queueIssueTile(issue))
+      ),
+    ];
+    $('factory-queue-row').hidden = !tiles.length;
+    view.render($('factory-queue-strip'), tiles.join(''));
     updateQueueTooltip();
   }
 
@@ -4368,6 +4393,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     blockContents = new Map(
       event.detail.filter((entry) => entry.document).map((entry) => [entry.id.split('/').at(-1), entry])
     );
+    if ($('graph').dataset.issue !== state.issueId) return;
     for (const block of state.view?.flow?.blocks ?? []) {
       const key = block.definition ?? block.kind;
       const entry = blockContent(block);
@@ -6391,7 +6417,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function useSidebarIssueShortcut(link, playButton) {
     const destination = new URL(link.href).searchParams;
-    let issueId = destination.get('issue');
+    let issueId = window.issueLinks.id(destination.get('issue'));
     const page = location.href;
     if (playButton) {
       if (state.pending) return;
@@ -7049,7 +7075,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
     event.preventDefault();
     $('issue-report-dialog').close();
-    selectIssue(new URL(link.href).searchParams.get('issue'));
+    selectIssue(window.issueLinks.id(new URL(link.href).searchParams.get('issue')));
   });
 
   $('issue-archive-menu').addEventListener('change', async (event) => {

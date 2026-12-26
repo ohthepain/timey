@@ -14,7 +14,9 @@ restores the saved destination at mount and records subsequent navigation.
 
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
-keeps notes excluded from Git, and serializes writes with stale-edit protection.
+reads the deployment’s folder selection and checks the edit basis before saving.
+`shared-notes.mjs` replays immutable revisions in configured folders and retains
+concurrent versions for review. The default store still uses one local file.
 The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
@@ -1385,7 +1387,9 @@ bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
 on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
-bounded text from retained command logs and explains known errors in Progress.
+the failed command’s output and its matching verification report for Progress.
+It checks the pending merge for unresolved files. The full log retains earlier
+commands, including conflicts resolved before a commit hook failed.
 
 `factory-ui/block-catalog.mjs` resolves and renders block Markdown from the
 bundled and project directories and fingerprints the effective definition. Each directory's `catalog.json` holds skill

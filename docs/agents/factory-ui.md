@@ -200,6 +200,12 @@ forces a new read. Save and Run always use the current stored state.
 The `flow` entry in the response's `Server-Timing` header measures milliseconds
 from the start of the API read through encoding, before network transfer.
 
+Share a Factory issue by copying its link or address, for example `/?issue=421`.
+Factory uses its saved issue number across Open, Closed and Archive. Older
+links containing the report ID open the same issue and update the address
+without adding a history entry. An unknown number shows “Issue #421 not found”
+for that number. API requests and storage still use the report ID.
+
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
 if the block has been removed, Factory opens its issue. If a folder or issue is
@@ -263,8 +269,10 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
-Each tile shows the current status to the left of the issue
-title. Tiles open with the newest issue numbers first. Scroll right or tab
+The active merge appears first with **M** beside the issue title. Waiting
+merges follow in merge order, starting at **M1** even when the slot is idle.
+Running issues come next, then issues waiting to run. Each Run group shows
+the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
@@ -552,6 +560,10 @@ history where it exists; missing historical transitions are not reconstructed.
 Unmatched assignment kinds stay visible under Other work.
 
 ### Files and issue folders
+
+In Local notes, use the checkbox on the left to complete a note. Click the
+text to edit it. Drag the handle on the right or focus it and press Alt+Up
+or Alt+Down to reorder the note.
 
 The left column scrolls as a whole. Inside it, Local notes and each issue folder
 also have their own scroll region. Drag the bottom-right grip or focus it and use

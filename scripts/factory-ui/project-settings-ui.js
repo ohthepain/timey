@@ -350,8 +350,20 @@
         <p id="update-help">Factory checks for updates when no work can start and restarts when a newer commit is available.</p>`
         }
         ${renderRunCapacity()}
+        ${renderNotesFolder()}
         ${saveButton}
       </form>`;
+    }
+    function renderNotesFolder() {
+      const { folder, error } = data.localNotes;
+      if (folder === undefined) return `<p role="alert">Local notes unavailable. ${esc(error)}</p>`;
+      return `<section>
+        <label class="field">Local notes folder<input name="notesFolder" type="text" value="${esc(folder)}" aria-describedby="notes-folder-help" placeholder="Default (.local-notes)"></label>
+        <p id="notes-folder-help">Enter an existing folder’s absolute path on this Factory host. Leave blank to use the primary worktree’s .local-notes folder.</p>
+        <label data-settings-switch><input type="checkbox" name="mergeNotes"> Merge existing notes into this folder</label>
+        <p>Switching leaves the original notes in place. Merging also copies them to the new folder.</p>
+        ${error ? `<p role="alert">${esc(error)}</p>` : ''}
+      </section>`;
     }
     function renderRunCapacity() {
       const capacity = data.runCapacity;
@@ -1354,11 +1366,12 @@
     }
     async function readSettings(value, path, ticket) {
       if (value === 'general') {
-        const [general, capacity] = await Promise.all([
+        const [general, localNotes, capacity] = await Promise.all([
           request(path),
+          request('/api/local-notes').catch((failure) => ({ error: failure.message })),
           request('/api/project-run-capacity').catch((failure) => ({ runCapacityError: failure.message })),
         ]);
-        return { ...general, ...capacity };
+        return { ...general, ...capacity, localNotes };
       }
       const result = await request(path);
       if (ticket === sequence && (storagePages.has(value) || Object.hasOwn(connections, value))) {
@@ -1470,6 +1483,7 @@
         ...(data.autoRestart && { autoRestart: 'on' }),
         ...(data.updateSupported !== false && data.update && { update: 'on' }),
         ...(data.runCapacity && { limit: String(data.runCapacity.limit ?? '') }),
+        notesFolder: data.localNotes.folder,
       };
     }
     async function saveGeneral(fields) {
@@ -1499,6 +1513,15 @@
           data,
           await post('/api/project-settings', { action: 'save-project-name', projectName: fields.projectName })
         );
+      }
+      if (fields.notesFolder !== saved.notesFolder) {
+        data.localNotes = await post('/api/local-notes-action', {
+          action: 'configure',
+          previousFolder: saved.notesFolder,
+          folder: fields.notesFolder.trim(),
+          merge: fields.mergeNotes === 'on',
+        });
+        void window.localNotesUI?.refresh();
       }
       return data;
     }

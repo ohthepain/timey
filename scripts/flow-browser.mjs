@@ -226,6 +226,7 @@ const assets = [
   'issue-group-ui.js',
   'flow.css',
   'flow-ui.js',
+  'issue-links.js',
   'flow-order.mjs',
   'flow-interactions.css',
   'issue-store-ui.js',
@@ -2426,7 +2427,7 @@ try {
     const disclosure = page.locator('#issue-list [data-toggle-folder="Browser folder"]');
     await disclosure.click();
     assert.equal(await sidebarIssue(issueId).isVisible(), false);
-    assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(service.flows.selected(issueId).issueNumber));
     await disclosure.click();
     await openFolder();
 
@@ -2542,7 +2543,7 @@ try {
     await masterRow.waitFor({ state: 'visible' });
     await screenshot('issue-master-row');
     await clickAction(masterRow.locator('#remove-issue-master'));
-    assert.equal(new URL(page.url()).searchParams.get('issue'), second.issue.id);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(second.issue.issueNumber));
     assert.equal(await masterRow.isVisible(), false);
     await page.reload();
     await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
@@ -2551,7 +2552,7 @@ try {
     await subIssues.waitFor();
     assert.equal(await subIssues.getByRole('link').count(), 1);
     await clickAction(subIssues.locator(`[data-detach-sub-issue="${issueId}"]`));
-    assert.equal(new URL(page.url()).searchParams.get('issue'), master.issue.id);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(master.issue.issueNumber));
     await subIssues.waitFor({ state: 'hidden' });
     await page.goto('/?issue=' + issueId);
     await page.getByRole('tab', { name: 'Issue settings' }).waitFor();

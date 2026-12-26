@@ -4205,6 +4205,82 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   assert.equal(result.result.revision, 'actual-merge');
 });
 
+test('Merge distinguishes runner disk exhaustion from locator failures', async (t) => {
+  const name = 'Project Discuss retains independent conversations, settings and explicit controls';
+  const timeout =
+    "locator.waitFor: Timeout 15000ms exceeded.\n  - waiting for locator('#boss-targets').getByRole('link', { name: '20261130-boss-paused-entry' }) to be detached";
+  const trace = 'Unable to finish the browser trace: tracing.stop: ENOSPC: no space left on device, write';
+  const removal = {
+    scenario: name,
+    status: 400,
+    path: '/api/boss-action',
+    request: '{"action":"remove-issue"}',
+    body: '{"error":"ENOSPC: no space left on device, write"}',
+  };
+  for (const [label, responses, output, repairs] of [
+    ['queue removal and trace write', [removal], [timeout, trace], 0],
+    ['response alone', [removal], [timeout], 0],
+    ['command log alone', [], [timeout, trace], 0],
+    ['ordinary timeout', [], [timeout], 1],
+    ['unrelated response', [{ ...removal, scenario: 'Earlier scenario' }], [timeout], 1],
+  ]) {
+    await t.test(label, async (t) => {
+      const browserLog = JSON.stringify({ responses });
+      const f = mergeFixture(t, {
+        browser(input) {
+          const head = f.git('-C', input.cwd, 'rev-parse', 'HEAD');
+          try {
+            writeBrowserEvidenceFixture(input, {
+              head,
+              scenarios: [{ name, passed: false, error: timeout }],
+              files: { 'browser.log.json': browserLog },
+            });
+          } finally {
+            writeFileSync(input.log, output.join('\n'));
+          }
+        },
+      });
+      await f.run('understand');
+      const { checkout } = f.flow.workspace;
+      const manifest = '.github/pr-repair-tests/queue-removal.json';
+      mkdirSync(dirname(join(checkout, manifest)), { recursive: true });
+      writeFileSync(
+        join(checkout, manifest),
+        JSON.stringify({ version: 2, name, command: ['node', 'scripts/flow-browser.mjs', '--project-discuss'] })
+      );
+      const registry = 'scripts/browser-scenario-policy.mjs';
+      mkdirSync(join(checkout, 'scripts'), { recursive: true });
+      writeFileSync(join(checkout, registry), readFileSync(new URL('./browser-scenario-policy.mjs', import.meta.url)));
+      f.git('-C', checkout, 'add', registry);
+      f.git('-C', checkout, 'add', manifest);
+      f.git('-C', checkout, 'commit', '-qm', 'Replay queue removal');
+      f.advanceTarget();
+      await assert.rejects(f.run('merge'), (error) => {
+        const requests = f.calls
+          .filter(({ method }) => method === 'turn')
+          .map(({ prompt }) => JSON.parse(prompt))
+          .filter(({ failure }) => failure);
+        t.diagnostic(JSON.stringify({ message: error.message, repairs: requests.length }));
+        assert.equal(requests.length, repairs);
+        if (repairs) assert.match(requests[0].failure, /locator.waitFor/);
+        else {
+          assert.match(error.message, /runner.*disk.*ENOSPC/i);
+          const summary = error.evidence.find(({ key }) => key === 'compatibility');
+          const [check] = JSON.parse(readFileSync(summary.path)).checks;
+          assert.equal(readFileSync(check.log, 'utf8'), output.join('\n'));
+          assert.equal(
+            readFileSync(check.files.find(({ label }) => label === 'browser.log.json').path, 'utf8'),
+            browserLog
+          );
+          assert.match(readFileSync(check.results.path, 'utf8'), /locator.waitFor/);
+        }
+        return true;
+      });
+      assert.deepEqual(f.observations, []);
+    });
+  }
+});
+
 test('Merge blocks on the actual phase of a saved Work checkpoint replay', async (t) => {
   const replay = 'Boss Close preparation passes Fallow';
   const formatting = 'START format-changed: vp fmt --check source.txt\n';

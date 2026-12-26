@@ -24,6 +24,8 @@
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
   const save = editor.querySelector('[type="submit"]');
+  const recovery = document.getElementById('local-note-recovery');
+  const saveCopy = recovery.querySelector('button');
   const saveModifier = noteSaveModifier();
   save.setAttribute('aria-keyshortcuts', saveModifier.label + '+Enter');
   cancel.setAttribute('aria-keyshortcuts', 'Escape');
@@ -38,7 +40,7 @@
   const windowMargin = 8;
   const dragType = 'application/x-timey-local-note';
   const reorderOffsets = { ArrowUp: -1, ArrowDown: 1 };
-  let current = { notes: [], basis: '', issueNumbers: {} };
+  let current = { notes: [], basis: '', folder: '', issueNumbers: {} };
   let busy = false;
   let drag;
   let dropTarget;
@@ -54,7 +56,7 @@
   }
 
   function newDraft(text = '', originIssueId) {
-    return { action: 'create', id: crypto.randomUUID(), text, initialText: '', originIssueId };
+    return { action: 'create', folder: current.folder, id: crypto.randomUUID(), text, initialText: '', originIssueId };
   }
   function restoreLegacyDraft() {
     const text = sessionStorage.getItem(legacyDraftKey);
@@ -63,7 +65,7 @@
   function restoreDraft() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(draftKey));
-      return typeof saved?.text === 'string' ? saved : restoreLegacyDraft();
+      return typeof saved?.text === 'string' ? { folder: '', ...saved } : restoreLegacyDraft();
     } catch {
       return null;
     }
@@ -78,6 +80,7 @@
   function renderEditor() {
     field.value = draft ? draft.text : '';
     editor.hidden = !draft;
+    showRecovery();
   }
 
   function placeEditor() {
@@ -152,7 +155,7 @@
             body: JSON.stringify(input),
             signal,
           }
-        : { cache: 'no-store' }
+        : { cache: 'no-store', signal }
     );
     const result = await response.json();
     if (!response.ok) throw Error(result.error || 'Could not save local notes.');
@@ -165,21 +168,53 @@
     const label = number == null ? 'Open issue' : `Open issue #${number}`;
     return `<a class="icon-button chat-icon-button local-note-linked-issue" data-note-linked-issue href="/?issue=${encodeURIComponent(note.issueId)}" aria-label="${escape(label)}" title="${escape(label)}">${icon}${number == null ? '' : `<span>#${escape(number)}</span>`}</a>`;
   }
+  function showRecovery() {
+    recovery.hidden = true;
+    if (!draft || !current.basis) return;
+    const message = recoveryMessage();
+    recovery.hidden = !message;
+    recovery.querySelector('span').textContent = message;
+  }
+  function folderLabel() {
+    return current.folder || 'the default folder';
+  }
+  function recoveryMessage() {
+    if (draft.folder !== current.folder) return 'Check the destination before saving a copy in ' + folderLabel() + '.';
+    if (draft.basis && draft.basis !== current.basis)
+      return 'Notes changed. Keep your draft as a separate note or cancel to use the saved version.';
+    return '';
+  }
   function render(value) {
+    if (value.error) {
+      current = { ...current, folder: value.folder, basis: '', error: value.error };
+      status.textContent = value.error;
+      list.inert = true;
+      showRecovery();
+      return;
+    }
+    if (current.error) {
+      list.inert = false;
+      status.textContent = '';
+    }
+    renderList(value);
+  }
+  function renderList(value) {
     if (current.basis === value.basis && JSON.stringify(current.issueNumbers) === JSON.stringify(value.issueNumbers))
       return;
     current = value;
+    showRecovery();
     list.innerHTML = current.notes
       .map(
         (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>
+      ${current.conflicts?.includes(note.id) ? '<strong>Sync conflict · review both versions</strong>' : ''}
       <div class="local-note-row">
-      <button type="button" class="icon-button" draggable="true" data-note-drag="${note.id}" aria-label="Reorder note" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder or press Alt+Up or Alt+Down"></button>
       <input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}>
       <button type="button" class="local-note-title" data-note-action="edit" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button>
       <div data-note-controls>
       <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" draggable="false" /></button>
       ${issueControl(note)}
-      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button></div></div></li>`
+      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button>
+      <button type="button" class="icon-button" draggable="true" data-note-drag="${note.id}" aria-label="Reorder note" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder or press Alt+Up or Alt+Down"></button></div></div></li>`
       )
       .join('');
     window.sidebarListResize.updateList(list);
@@ -190,14 +225,18 @@
   async function refresh() {
     if (!canRefresh()) return;
     const before = current;
-    await request('local-notes')
+    const active = () => canRefresh() && current === before;
+    await request('local-notes', null, AbortSignal.timeout(10_000))
       .then((value) => {
-        if (canRefresh() && current === before) render(value);
+        if (active()) render(value);
       })
-      .catch((error) => (status.textContent = error.message));
+      .catch((error) => {
+        if (active()) render({ folder: current.folder, error: error.message });
+      });
   }
   async function change(input, signal) {
     if (busy) throw Error('Wait for the note to finish saving.');
+    if (!current.basis) throw Error('Wait for local notes to load, then try again.');
     busy = true;
     root.setAttribute('aria-busy', 'true');
     status.textContent = signal ? 'Saving note…' : '';
@@ -205,7 +244,7 @@
       const result = await request(
         'local-notes-action',
         {
-          ...(input.action === 'create' ? {} : { basis: current.basis }),
+          basis: current.basis,
           ...input,
         },
         signal
@@ -245,14 +284,24 @@
   function currentIssueId() {
     const params = new URLSearchParams(location.search);
     if (params.get('projectTab') === 'investigate') return undefined;
-    return params.get('issue') || undefined;
+    return window.issueLinks.id(params.get('issue')) || undefined;
+  }
+  function saving() {
+    return busy || field.readOnly;
   }
   function openNewNote() {
-    if (busy) return;
+    if (saving()) return;
     openEditor(draft?.action === 'create' ? draft : newDraft('', currentIssueId()));
   }
   function openSavedNote(note) {
-    const saved = { action: 'edit', id: note.id, basis: current.basis, text: note.text, initialText: note.text };
+    const saved = {
+      action: 'edit',
+      folder: current.folder,
+      id: note.id,
+      basis: current.basis,
+      text: note.text,
+      initialText: note.text,
+    };
     openEditor(draft?.id === note.id ? draft : saved);
   }
   function closeEditor() {
@@ -275,18 +324,31 @@
       ? 'Factory did not confirm the save. Your draft is still here. Try saving again.'
       : error.message;
   }
+  async function submitDraft(deadline) {
+    if (!current.basis) await refresh();
+    const { action, id, text, basis, originIssueId } = draft;
+    if (draft.folder !== current.folder) throw Error('Local notes folder changed. Your draft is still here.');
+    await change({ action, id, text, basis: basis ?? current.basis, originIssueId }, deadline);
+  }
+  saveCopy.addEventListener('click', () => {
+    if (saving() || !field.value.trim()) return;
+    draft = { ...newDraft(draft.text, draft.originIssueId), floating: draft.floating };
+    persistDraft();
+    showRecovery();
+    editor.requestSubmit();
+  });
   editor.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (busy || !field.value.trim()) return;
+    if (saving() || !field.value.trim()) return;
     field.readOnly = true;
     save.disabled = cancel.disabled = floatButton.disabled = dockButton.disabled = true;
     const deadline = AbortSignal.timeout(10_000);
     try {
-      const { action, id, text, basis, originIssueId } = draft;
-      await change({ action, id, text, basis, originIssueId }, deadline);
+      await submitDraft(deadline);
       closeEditor();
       status.textContent = 'Note saved.';
     } catch (error) {
+      await refresh();
       status.textContent = saveFailure(error, deadline);
     } finally {
       field.readOnly = false;
@@ -432,17 +494,25 @@
       status.textContent = error.message;
     }
   });
+  function isEditing(note) {
+    return draft?.id === note.id;
+  }
+  function hasChanges(note) {
+    return isEditing(note) && draft.text !== startingText();
+  }
   const noteActions = {
     edit: openSavedNote,
     discuss: async (note) => openDiscuss(await change({ action: 'discuss', id: note.id })),
     delete: async (note) => {
+      const editing = isEditing(note);
+      if (hasChanges(note)) throw Error('Save or cancel your draft before deleting this note.');
       await change({ action: 'delete', id: note.id });
-      if (draft?.id === note.id) closeEditor();
+      if (editing) closeEditor();
     },
   };
   list.addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-note-action]');
-    if (!button || busy) return;
+    if (!button || saving()) return;
     const { noteId } = button.closest('[data-note-id]').dataset;
     const note = current.notes.find((entry) => entry.id === noteId);
     try {
