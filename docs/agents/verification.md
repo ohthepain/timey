@@ -1587,6 +1587,11 @@ tracking ref and fall back to the root commit. The hook ignores tags and
 deletions. The verifier keeps full Fallow JSON in the evidence directory and
 prints a short failure summary.
 
+When the local pre-push Fallow audit fails, Publish PR retries once with
+the same commit. It checks the remote branch again and repeats the publication
+checks before another push. The hook runs in full. A second failure blocks
+publication and leaves both audit runs in the publication log.
+
 For an existing issue checkout with the original dev-only hook, restart Factory
 on the corrected revision and retry Publish PR through the usual confirmation
 flow. Factory recognizes that exact repository hook by its digest and selects
