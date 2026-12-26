@@ -295,6 +295,16 @@ resumed Codex conversation, repeated inputs, failure and store timings, durable
 counts beyond retention, reset with a turn in flight, and quota
 windows for ChatGPT versus API key sessions. It starts no model turn.
 
+## Persisted formats
+
+When Factory drops support for a persisted format, require a regression
+that starts the normal live server with only the previous format and exercises
+its consumer. Include replacement, rollback and retry. Calling a converter
+directly or seeding its output cannot establish upgrade compatibility.
+For delivery settings, run `node --test scripts/factory-startup.check.mjs`
+and the Work and Publish regression in `scripts/flow-executor.check.mjs`
+with `--test-name-pattern=number_2`.
+
 ## Commands and evidence
 
 The Verify workflow runs factory checks in **Non-browser tests 1** through

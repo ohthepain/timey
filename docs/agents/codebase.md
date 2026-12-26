@@ -252,6 +252,11 @@ all affected users' history and clears content references, returning success onl
 MethodsAdminPage, ModuleList and BeatViewer. See the
 [deletion proof and concurrency tradeoff](../../AUTH_SETUP.md#ordinary-author-deletion-verification).
 
+Live startup in `scripts/factory-ui.mjs` waits for the previous process,
+takes the project writer lock in `factory-ui/project-writer.mjs` and runs
+`scripts/migrate-delivery-settings.mjs` before constructing the service.
+See [upgrade recovery](issue-delivery.md#configure-delivery-and-migrate-an-existing-project).
+
 The local queue/issue interface is `scripts/factory-ui.mjs`; its HTTP, CLI,
 human-input and result-checking modules are in `scripts/factory-ui/`. See
 [its operating guide](factory-ui.md). `scripts/factory-ui.check.mjs` exercises
@@ -1214,7 +1219,10 @@ bulk controls. `project-settings-ui.js` edits profile names, pairs, retirement,
 and defaults. Project mode is read-only. Retained move operations can resume their
 original pair after a profile edit or retirement. See the
 [setup and migration guide](issue-stores.md).
-The following modules support the legacy Git queue before verified bootstrap.
+During Git coordination activation, `stores/runtime.mjs` runs a read-only
+check through `stores/git-activation.mjs` before admitting writers.
+`stores/providers/git-queue-check.mjs` checks the branch and its pinned tree.
+The following modules support the legacy Git queue and explicit recovery.
 `shared-issue-paths.mjs` validates claim documents and their canonical paths.
 `shared-issue-git.mjs` owns private-index commits, App pushes, and claim snapshots. `shared-issue-claims.mjs` stores version 2 claim files
 on the queue branch. Its expected-tip updates preserve unrelated metadata and

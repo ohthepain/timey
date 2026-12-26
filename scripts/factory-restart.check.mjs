@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  statSync,
   realpathSync,
   mkdirSync,
   readFileSync,
@@ -15,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
+import { readProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { restartFactory } from './factory-restart.mjs';
@@ -149,6 +151,28 @@ async function fixture(t) {
     },
   };
 }
+
+test('manual restart migrates delivery settings and leaves them unchanged on the next restart', async (t) => {
+  const f = await fixture(t);
+  const root = f.queue.root;
+  f.queue.git('remote', 'add', 'origin', 'https://github.com/fixture/project.git');
+  writeFileSync(join(root, 'folder.md'), '---\nbranch: number_2\n---\n');
+  const connection = { provider: 'github', repository: 'fixture/project', remote: 'origin' };
+  const legacy = join(root, '.issues/issue-delivery-config.json');
+  const current = join(root, '.issues/git-settings.json');
+  const original = JSON.stringify({ ...connection, target: 'dev' });
+  assert.equal(existsSync(current), false);
+  writeFileSync(legacy, original);
+  const first = await restartFactory(f.options);
+  assert.deepEqual(readProjectGitSettings(root), { ...connection, target: 'number_2' });
+  const snapshot = () =>
+    [current, legacy + '.retired'].map((path) => [readFileSync(path, 'utf8'), statSync(path).mtimeMs]);
+  const migrated = snapshot();
+  assert.equal(migrated[1][0], original);
+  const second = await restartFactory(f.options);
+  assert.notEqual(first.pid, second.pid);
+  assert.deepEqual(snapshot(), migrated);
+});
 
 test('restart replaces a changed installed source using saved evidence and verifies the new PID and hash', async (t) => {
   const f = await fixture(t);

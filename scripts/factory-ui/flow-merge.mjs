@@ -1,4 +1,4 @@
-import { requiresTutorial, requireReviewTutorial, verifiedWalkthroughs } from './review-walkthrough.mjs';
+import { requiresReviewTutorial, requireReviewTutorial, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { correctedBrowserParser, refreshRepairChecks } from './flow-same-candidate.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
@@ -1215,7 +1215,7 @@ function candidateReview(ctx, workspace, state, candidate, root) {
     ? []
     : git(workspace.checkout, 'diff', '--name-only', base + '...' + head).split('\n');
   const workProof = deliveryWorkProof(ctx, candidate);
-  const interactive = requiresTutorial(files, workFocusedCommands(workProof.attempts));
+  const interactive = !ctx.flow.bossBatch && requiresReviewTutorial(workProof, files);
   return {
     interactive,
     verify() {

@@ -1712,7 +1712,11 @@ recording. Reusing a passing Work check could skip capture, and a generic
 one-step exercise obscured the gap. Factory now checks changed interface
 files and focused checks during verification and Close. Capture the actual
 controls with `captureTutorial` in the focused check. For groups, pass
-the child issue ID. Missing required captures block delivery verification
+the child issue ID. In the Work result, include a `tutorialRequirements`
+entry for every attached child, including those awaiting live checks.
+Use the child's `id` and the exact focused `command` that captured its
+controls. Set `command` to `null` for nonvisual work. Merge and Close check
+each recording against its child and command. Missing required captures block delivery verification
 and closure until a passing check supplies them. Daily looks for older
 recordings in verified Close attachments and matching group recordings.
 If a known recording is unavailable, Daily identifies the gap.

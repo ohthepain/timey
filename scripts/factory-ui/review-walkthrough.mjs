@@ -92,48 +92,61 @@ export function requiresTutorial(files = [], commands = []) {
   );
 }
 
-function interactiveChild(child, commands) {
-  return (
-    commands.some(browserCommand) ||
-    /\b(?:UI|browser|button|dropdown|sidebar|dialog|panel|layout|click)\b/i.test(
-      child.title + ' ' + child.requestedProof
-    )
+function childReviews({ children, attempts, groupAttempts = [] }) {
+  const requirements = new Map(
+    attempts.flatMap(({ tutorialRequirements = [] }) => tutorialRequirements.map(({ id, command }) => [id, command]))
   );
-}
-
-function recordedChild(id, commands, recordings) {
-  const keys = new Set(commands.map((command) => JSON.stringify(command)));
-  return recordings.some((item) => item.issueId === id && (!keys.size || keys.has(JSON.stringify(item.command))));
-}
-
-function missingChildTutorials({ children, groupAttempts = [] }, recordings) {
   const checks = new Map(
-    groupAttempts.flatMap(({ verdicts }) => verdicts.map(({ id, focusedTests }) => [id, focusedTests ?? []]))
+    groupAttempts
+      .filter(({ invalidatedAt }) => !invalidatedAt)
+      .flatMap(({ verdicts }) => verdicts.map((row) => [row.id, row]))
   );
-  const missing = [];
-  children.forEach((child) => {
-    const commands = checks.get(child.id) ?? [];
-    if (interactiveChild(child, commands) && !recordedChild(child.id, commands, recordings)) missing.push(child.title);
-  });
-  return missing;
+  return children.map(({ id, title }) => ({
+    id,
+    title,
+    command: requirements.get(id),
+    focusedTests: checks.get(id)?.focusedTests,
+  }));
 }
 
-function standaloneGaps(issue, recordings) {
-  return recordings.some((item) => !item.issueId || item.issueId === issue.id) ? [] : [issue.title];
+function interfaceChange(work, files) {
+  return requiresTutorial(
+    files,
+    work.attempts.flatMap(({ focusedTests = [] }) => focusedTests)
+  );
+}
+
+export function requiresReviewTutorial(work, files) {
+  const { children = [] } = work;
+  if (!children.length) return interfaceChange(work, files);
+  const reviews = childReviews(work);
+  if (reviews.some(({ command }) => Array.isArray(command))) return true;
+  return reviews.some(({ command }) => command === undefined) && interfaceChange(work, files);
+}
+
+function recordedChild({ id, command, focusedTests = [] }, recordings) {
+  const matches = (test) => JSON.stringify(test) === JSON.stringify(command);
+  if (focusedTests.length && !focusedTests.some(matches)) return false;
+  return recordings.some((item) => item.issueId === id && matches(item.command));
+}
+
+function missingChildTutorials(work, recordings) {
+  const reviews = childReviews(work);
+  const unknown = reviews.filter(({ command }) => command === undefined);
+  if (unknown.length)
+    throw Error('Specify tutorialRequirements in Work proof for ' + unknown.map(({ title }) => title).join(', ') + '.');
+  return reviews
+    .filter((child) => child.command !== null && !recordedChild(child, recordings))
+    .map(({ title }) => title);
 }
 
 function tutorialGaps(issue, work, recordings) {
-  const { children = [] } = work;
-  if (!children.length) return standaloneGaps(issue, recordings);
-  const missing = missingChildTutorials(work, recordings);
-  if (missing.length) return missing;
-  const ids = new Set(work.children.map((child) => child.id));
-  return recordings.some((item) => ids.has(item.issueId)) ? [] : [issue.title];
+  if (work.children?.length) return missingChildTutorials(work, recordings);
+  return recordings.some((item) => !item.issueId || item.issueId === issue.id) ? [] : [issue.title];
 }
 
 export function requireReviewTutorial(issue, work, files, recordings) {
-  const commands = work.attempts.flatMap(({ focusedTests = [] }) => focusedTests);
-  if (!requiresTutorial(files, commands)) return;
+  if (!requiresReviewTutorial(work, files)) return;
   const missing = tutorialGaps(issue, work, recordings);
   if (missing.length)
     throw Error(
