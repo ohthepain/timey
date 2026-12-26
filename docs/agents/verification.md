@@ -2097,8 +2097,8 @@ Background polling retains action errors. The running-Work browser scenario also
 checks that both Update Branch entry points are disabled while a block is active;
 opening the worktree remains available.
 
-`node --test --test-name-pattern='Update Branch stops conflict retries when dependency preflight' scripts/flow-executor.check.mjs`
-checks that a resolved merge stops after one worker turn and one commit-hook failure
+`node --test --test-name-pattern='Update Branch (stops conflict retries when dependency preflight|retries a staged lockfile)' scripts/flow-executor.check.mjs`
+checks that a staged lockfile change triggers one frozen install and a guarded commit retry. A concurrent index edit stops the retry. Without a staged lockfile change, the resolved merge stops after one worker turn and one commit-hook failure
 when installed dependencies are stale or their installed lock is missing. The
 failure retains the install command and staged merge. These fixtures use a failing
 Git hook and an injected conflict worker; they install no dependencies.

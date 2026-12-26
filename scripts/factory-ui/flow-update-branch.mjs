@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { formatArgs, formattingFiles } from '../format-files.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
-import { recordLocalMergeConflict, unresolvedMergePaths as conflicts } from './flow-merge-state.mjs';
+import {
+  recordLocalMergeConflict,
+  stagedTargetMergeTree,
+  unresolvedMergePaths as conflicts,
+} from './flow-merge-state.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 
 const gitOperations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
@@ -194,6 +198,35 @@ function conflictRetryMessage(error, attempt) {
     throw error;
   }
   return error.message;
+}
+
+async function finishMerge(workspace, target, { invoke, signal }, merge) {
+  const { checkout, branch } = workspace;
+  const identity = { branch, head: head(checkout), target };
+
+  try {
+    return await merge();
+  } catch (error) {
+    if (
+      !/^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
+        error.commandOutput ?? ''
+      )
+    )
+      throw error;
+    signal.throwIfAborted();
+    const tree = stagedTargetMergeTree(checkout, identity);
+    if (!tree) throw error;
+    requireFullyStaged(checkout);
+    await invoke('pnpm', ['install', '--frozen-lockfile']);
+    signal.throwIfAborted();
+    requireFullyStaged(checkout);
+    requireThat(
+      stagedTargetMergeTree(checkout, identity) === tree,
+      'The staged merge changed during dependency installation. Review it before retrying.'
+    );
+    await invoke('git', ['commit', '--no-edit']);
+    return error.evidence ?? [];
+  }
 }
 
 async function commitConflictResolution(checkout, result, invoke, signal) {
@@ -510,7 +543,11 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   );
   const operations = { invoke, repair, signal, upstream: JSON.stringify(upstream), fetchedTarget: target };
   if (pending) await recordLocalMergeConflict(telemetry, checkout);
-  const recovered = pending ? await reconcileBranchMerge(workspace, pending, operations, answer ?? undefined) : [];
+  const recovered = pending
+    ? await finishMerge(workspace, pending, operations, () =>
+        reconcileBranchMerge(workspace, pending, operations, answer ?? undefined)
+      )
+    : [];
   signal.throwIfAborted();
   requireIdleCheckout(workspace);
   const beforeUpdate = head(checkout);
@@ -522,16 +559,18 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   requireIdleCheckout(workspace);
   requireThat(!status(checkout), 'Files changed while saving local work. Review the issue worktree before updating.');
   const savedHead = head(checkout);
-  const evidence = await mergeIssueTarget(
-    checkout,
-    target,
-    invoke,
-    (files, error) => {
-      if (error.name === 'AbortError') throw error;
-      signal.throwIfAborted();
-      return resolveConflicts(workspace, target, files, operations);
-    },
-    telemetry
+  const evidence = await finishMerge(workspace, target, operations, () =>
+    mergeIssueTarget(
+      checkout,
+      target,
+      invoke,
+      (files, error) => {
+        if (error.name === 'AbortError') throw error;
+        signal.throwIfAborted();
+        return resolveConflicts(workspace, target, files, operations);
+      },
+      telemetry
+    )
   );
   const result = head(checkout);
   requireThat(containsTarget(checkout, target, result), 'The issue branch does not contain the fetched commit.');

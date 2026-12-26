@@ -4841,8 +4841,8 @@ test('external merge reconciliation records GitHub facts without manufacturing v
   );
 });
 
-async function branchUpdateFixture(t, targetFile = 'incoming.txt') {
-  const f = fixture(t);
+async function branchUpdateFixture(t, targetFile = 'incoming.txt', options) {
+  const f = fixture(t, options);
   f.git('remote', 'add', 'origin', f.root);
   await f.run('understand');
   const { checkout } = f.flow.workspace;
@@ -5469,6 +5469,58 @@ test('Update Branch shows the worker decision when its response leaves conflicts
     'Decision needed: include or exclude the installed agent tooling?\n\n```flow-result\n{"status":"failure","values":{"decision":"Choose the audit scope."}}\n```';
   await assert.rejects(f.run('update-branch'), /Decision needed: include or exclude the installed agent tooling/);
 });
+
+for (const changed of [false, true]) {
+  test(
+    'Update Branch retries a staged lockfile merge only while the resolution is unchanged, changed=' + changed,
+    async (t) => {
+      let installs = 0;
+      const f = await branchUpdateFixture(t, 'source.txt', {
+        async execute(input) {
+          if (input.command !== 'pnpm') return executeCommand(input);
+          assert.deepEqual(input.args, ['install', '--frozen-lockfile']);
+          installs++;
+          writeFileSync(join(input.cwd, '.issues', 'installed'), 'ok');
+          if (changed) {
+            writeFileSync(join(input.cwd, 'source.txt'), 'Concurrent edit.\n');
+            f.work('add', 'source.txt');
+          }
+        },
+      });
+      writeFileSync(join(f.root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n# new\n');
+      f.git('add', 'pnpm-lock.yaml');
+      const target = f.advance();
+      writeFileSync(join(f.checkout, 'source.txt'), 'Issue change.\n');
+      f.work('commit', '-am', 'Issue edit');
+      const hooks = join(f.root, '.git', 'hooks');
+      f.git('config', 'core.hooksPath', hooks);
+      writeFileSync(
+        join(hooks, 'pre-commit'),
+        '#!/bin/sh\ntest -f .issues/installed && exit 0\necho "Execution preflight: installed dependencies do not match the snapshot lockfile. Run pnpm install --frozen-lockfile in this checkout." >&2\nexit 1\n',
+        { mode: 0o755 }
+      );
+      let turns = 0;
+      const turn = f.connection.turn.bind(f.connection);
+      f.connection.turn = async (...args) => {
+        turns++;
+        writeFileSync(join(f.checkout, 'source.txt'), 'Resolved.\n');
+        f.work('add', 'source.txt');
+        return turn(...args);
+      };
+      if (changed) {
+        await assert.rejects(f.run('update-branch'), /staged merge changed/);
+        assert.equal(f.work('rev-parse', 'MERGE_HEAD'), target);
+        assert.equal(f.work('show', ':source.txt'), 'Concurrent edit.');
+      } else {
+        await f.run('update-branch');
+        assert.equal(f.work('rev-parse', 'HEAD^2'), target);
+        assert.equal(f.work('show', 'HEAD:source.txt'), 'Resolved.');
+      }
+      assert.equal(installs, 1);
+      assert.equal(turns, 1);
+    }
+  );
+}
 
 for (const dependencyProblem of [
   'installed dependencies do not match the snapshot lockfile.',
