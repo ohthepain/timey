@@ -1005,6 +1005,9 @@ and a separate read confirms it is unavailable. Factory retains the original
 thread ID and transcript and passes recent messages to the replacement.
 The Chats sidebar shares one asynchronous scan per project and rereads only
 transcripts whose files have changed since the previous scan.
+`project-discuss.mjs` keeps per-request visibility in separate files under
+`project-discuss/.notifications`. The sidebar checks the index again when a
+postponement expires so only a pending request can reappear.
 Folder Chat uses the same conversation store. Its owner is the selected
 directory's path relative to the project, resolved by the same lookup as folder
 settings. The provider receives that path as workspace context.

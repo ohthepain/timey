@@ -154,11 +154,14 @@ const serverControlUI = (() => {
     };
     dialog.showModal();
   }
+  function restartBannerVisible(restart) {
+    return restart && restart.phase !== 'pending';
+  }
   function showAutoRestart(restart, request) {
     const banner = document.getElementById('auto-restart-banner');
     if (!banner) return;
-    banner.hidden = !restart;
-    if (!restart) return;
+    banner.hidden = !restartBannerVisible(restart);
+    if (banner.hidden) return;
     const message = banner.querySelector('[data-auto-restart-message]');
     const text = autoRestartMessage(restart);
     if (message.textContent !== text) message.textContent = text;
@@ -194,13 +197,12 @@ const serverControlUI = (() => {
     link.rel = 'noopener';
     return link;
   }
-  function autoRestartMessage({ branch, phase, stage, reason, push }) {
+  function autoRestartMessage({ phase, stage, reason, push }) {
     if (phase === 'blocked') return 'Factory restart blocked. ' + reason + approvalMessage(push);
-    return restartProgress(branch, phase, stage, reason, push?.status);
+    return restartProgress(phase, stage, push?.status);
   }
-  function restartProgress(branch, phase, stage, reason, status) {
+  function restartProgress(phase, stage, status) {
     const messages = {
-      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the local Factory checkout to include the merge.'}`,
       draining: 'Waiting for running work to finish.',
       pulling: 'Pulling latest changes.',
       resolving: 'Resolving merge conflicts with Codex.',
