@@ -204,6 +204,9 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 800px) {
+  .project-header-settings {
+    gap: 3px;
+  }
   .factory-header {
     grid-template-areas:
       'project project'

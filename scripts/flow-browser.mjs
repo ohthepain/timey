@@ -135,7 +135,11 @@ import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './f
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
 import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
-import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
+import {
+  actionCardsWithoutDeletionHistory,
+  actionsMenuBrowserChecks,
+  artifactCleanupActionsBrowserChecks,
+} from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
 import { closeFeatureProofBrowserCheck } from './flow-browser-close-feature-proof.mjs';
@@ -2004,8 +2008,10 @@ try {
       const dialog = page.getByRole('dialog', { name: 'Action list' });
       await dialog
         .getByRole('status')
-        .filter({ hasText: /^No current actions\.$/ })
+        .filter({ hasText: /^(No current actions|\d+ actions? listed)\.$/ })
         .waitFor();
+      assert.equal(await actionCardsWithoutDeletionHistory(dialog).count(), 0);
+      assert.equal(await count.innerText(), '0 open actions');
       assert.equal(await count.getAttribute('aria-expanded'), 'true');
       const close = dialog.getByRole('button', { name: 'Close action list', exact: true });
       const appearance = await close.evaluate((button) => {

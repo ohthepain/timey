@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { S3Client } from '@aws-sdk/client-s3';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 
-function actionCardsWithoutDeletionHistory(dialog) {
+export function actionCardsWithoutDeletionHistory(dialog) {
   return dialog.locator('.server-action-card').filter({
     hasNot: dialog.page().getByText(/^(completed|failed) · project-issue-deletion$/),
   });
