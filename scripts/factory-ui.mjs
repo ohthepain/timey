@@ -85,7 +85,7 @@ function prepareLiveProject(root) {
   } catch (error) {
     writer.close();
     throw Error(
-      `Delivery migration failed in ${root}. ${error.message} Preserve the originals, check .issues/issue-delivery-config.json and .issues/git-settings.json, then restart Factory.`
+      `Delivery migration failed in ${root}. ${error.message} Preserve the originals and restart Factory after correcting the problem.`
     );
   }
   process.once('exit', () => writer.close());

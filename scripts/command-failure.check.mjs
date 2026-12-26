@@ -69,3 +69,25 @@ test('A different failing process retains its own diagnosis, exit code and evide
     }
   );
 });
+
+test('Only the failed command’s own verification report can explain its failure', (t) => {
+  const { command } = fixture(t);
+  const path = command.cwd + '/.issues/evidence/current-summary.json';
+  const startedAt = Date.now();
+  const time = new Date(startedAt).toISOString();
+  const report = {
+    checkpoint: 'commit',
+    startedAt: time,
+    finishedAt: time,
+    passed: false,
+    checks: [{ name: 'typecheck', passed: false }],
+  };
+  const message = (changes) => {
+    writeFileSync(path, JSON.stringify({ ...report, ...changes }));
+    return commandFailureMessage({ ...command, args: ['commit'], startedAt, output: 'Verification summary: ' + path });
+  };
+  assert.match(message({}), /Git commit failed \(1\).*Verification failed during typecheck/);
+  for (const changes of [{ passed: true }, { startedAt: '2020-01-01' }, { checkpoint: 'push' }, { checks: null }]) {
+    assert.equal(message(changes), 'Git commit failed (1). Inspect ' + command.log + '.');
+  }
+});

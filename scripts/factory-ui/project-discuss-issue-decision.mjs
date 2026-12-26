@@ -1,3 +1,4 @@
+import { issueUrl } from './issue-numbers.mjs';
 import { digest, requireThat } from './common.mjs';
 import { readQueue } from './data.mjs';
 import { listIssueStorage } from './issue-storage-actions.mjs';
@@ -135,7 +136,7 @@ export async function discussIssueDecision(service, flows, options, input) {
     ),
     'This issue changed. Refresh before deciding.'
   );
-  const link = { issueId, url: '/?issue=' + encodeURIComponent(issueId) };
+  const link = { issueId, url: issueUrl(issue) };
   if (action === 'close') return requestedClosure(service, flows, options, { input, queue, issue, link });
   requireThat(issue.state === 'needs-approval', 'Only a proposal awaiting approval can be deleted from Discuss.');
   const accepted = await options.confirmIssueDeletion({ issueId, issueNumber, title });
