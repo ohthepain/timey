@@ -1,11 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { captureTutorial } from './capture-tutorial.mjs';
+import { gitFixture } from './git-fixture.mjs';
+import { initializeProviderConfig, readProviderConfig } from './factory-ui/provider-config.mjs';
+import { createRequire, registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 const source = (name) => readFileSync(new URL('./factory-ui/' + name, import.meta.url), 'utf8');
+
+function headerFixture(view) {
+  const html = source('flow.html');
+  const dialog = html.match(/<dialog id="openai-dialog"[\s\S]*?<\/dialog>/)[0];
+  const header = html.match(/<header class="factory-header"[\s\S]*?<\/header>/)[0];
+  return (
+    '<meta charset="utf-8"><base href="https://factory.example/"><style>' +
+    source('flow.css') +
+    source('factory-header.css') +
+    'body{min-height:100vh}</style>' +
+    dialog +
+    header +
+    '<script type="application/json" id="openai-initial">' +
+    JSON.stringify(view) +
+    '</script>'
+  );
+}
 
 test('hosted header selects by keyboard, cancels setup, and tests the requested method without saving', async (t) => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -31,19 +51,7 @@ test('hosted header selects by keyboard, cancels setup, and tests the requested 
     credentials: { apiKey: { available: true }, chatgpt: { available: paired } },
     version: 'v1',
   });
-  const html = source('flow.html');
-  const dialog = html.match(/<dialog id="openai-dialog"[\s\S]*?<\/dialog>/)[0];
-  const header = html.match(/<header class="factory-header"[\s\S]*?<\/header>/)[0];
-  const fixture =
-    '<meta charset="utf-8"><base href="https://factory.example/"><style>' +
-    source('flow.css') +
-    source('factory-header.css') +
-    '</style>' +
-    dialog +
-    header +
-    '<script type="application/json" id="openai-initial">' +
-    JSON.stringify(profile('remote')) +
-    '</script>';
+  const fixture = headerFixture(profile('remote'));
   await page.route('https://factory.example/**', async (route) => {
     if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: fixture });
     if (route.request().method() !== 'POST') return route.abort();
@@ -110,7 +118,6 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  const html = source('flow.html');
   const calls = [];
   const callback = 'http://127.0.0.1:14555/auth/callback';
   const authorization = new URL('https://auth.openai.com/api/accounts/authorize');
@@ -147,16 +154,7 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await page.route('https://factory.example/', (route) =>
     route.fulfill({
       contentType: 'text/html',
-      body:
-        '<base href="https://factory.example/"><style>' +
-        source('flow.css') +
-        source('factory-header.css') +
-        '</style>' +
-        html.match(/<dialog id="openai-dialog"[\s\S]*?<\/dialog>/)[0] +
-        html.match(/<header class="factory-header"[\s\S]*?<\/header>/)[0] +
-        '<script type="application/json" id="openai-initial">' +
-        JSON.stringify(profile()) +
-        '</script>',
+      body: headerFixture(profile()),
     })
   );
   await page.goto('https://factory.example/');
@@ -248,4 +246,142 @@ test('Remote ChatGPT requires explicit save and keeps API-key billing available'
   await settings.getByText('API key').waitFor({ timeout: 5000 });
   assert.equal(method, 'apiKey');
   assert.ok(!calls.includes('login'));
+});
+
+async function simulatedOperator() {
+  const fixtures = {
+    './codex-host-isolation.mjs': 'export const isolatedHostedCodex = () => true',
+    './codex-runner-settings.mjs': `export const cachedRunnerChat = () => ({status:'signed-in'});
+      export async function codexRunnerSettings() {}`,
+    './codex-runner-capabilities.mjs': 'export async function checkCodexRunnerVersion() {}',
+    './codex-authentication.mjs': 'export const codexCredentialRef = (_, profile) => "remote-" + profile.method',
+  };
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (context.parentURL?.endsWith('/openai-operator.mjs?fixture') && fixtures[name])
+        return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(fixtures[name]) };
+      return next(name, context);
+    },
+  });
+  try {
+    return await import('./factory-ui/openai-operator.mjs?fixture');
+  } finally {
+    hooks.deregister();
+  }
+}
+
+test('saving either OpenAI connection leaves the header and next dispatch on the selected machine', async (t) => {
+  const { root } = gitFixture(t, 'openai-selection-');
+  const provider = initializeProviderConfig(root);
+  const { openAiOperator, openAiAction, openAiView, currentOperatorConnection } = await simulatedOperator();
+  const device = {
+    label: 'Local computer',
+    runnerId: 'desktop',
+    online: true,
+    credentials: {
+      chatgpt: { available: true, credentialRef: 'local-chatgpt' },
+      apiKey: { available: true, credentialRef: 'local-apiKey' },
+    },
+  };
+  const service = { root, codexDevices: { local: () => device } };
+  const run = (fn) => openAiOperator.run({ operatorId: 'example', browserId: 'desktop' }, fn);
+  const dispatch = () => run(() => currentOperatorConnection(service));
+  const view = (machine) => run(() => openAiView(service, machine));
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  page.setDefaultTimeout(5000);
+  await page.route('https://factory.example/', (route) =>
+    route.fulfill({ contentType: 'text/html', body: headerFixture(view()) })
+  );
+  await page.route('https://factory.example/api/openai-connection', async (route) => {
+    const json = await run(() => openAiAction(service, route.request().postDataJSON()));
+    await route.fulfill({ json });
+  });
+  const reopen = async () => {
+    await page.goto('https://factory.example/');
+    await page.addScriptTag({ content: source('openai-connection-ui.js') });
+  };
+  const panel = page.getByRole('dialog');
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const screen = page.locator('body');
+  const header = (machine) => page.locator('[data-openai-machine=' + machine + '][aria-pressed=true]');
+  const settings = page.locator('#openai-settings');
+  const checkTarget = async (before) => {
+    await header(before.machine).waitFor();
+    assert.equal(await settings.locator('span').innerText(), before.method === 'chatgpt' ? 'ChatGPT' : 'API key');
+    assert.equal(await page.locator('#openai-health').innerText(), 'Connected');
+    assert.deepEqual(dispatch(), before);
+  };
+  await reopen();
+  for (const [active, other] of [
+    ['Local', 'Remote'],
+    ['Remote', 'Local'],
+  ]) {
+    const target = active.toLowerCase();
+    const control = button(active);
+    await captureTutorial('Factory', [
+      {
+        screen,
+        control,
+        instruction: 'Select ' + active + ' in the header.',
+        expected: 'New work runs on ' + active + '.',
+        act: async () => {
+          await control.click();
+          await header(target).waitFor();
+          assert.equal(dispatch().machine, target);
+        },
+      },
+    ]);
+    const before = dispatch();
+    const original = view(target);
+    await reopen();
+    await checkTarget(before);
+    const configure = button('Configure ' + other);
+    const inspectOther = async () => {
+      await configure.click();
+      await panel.getByRole('heading', { name: new RegExp(other) }).waitFor();
+      assert.deepEqual(dispatch(), before);
+    };
+    for (const method of ['chatgpt', 'apiKey']) {
+      await settings.click();
+      await configure.waitFor();
+      await captureTutorial('Factory', [
+        {
+          screen,
+          control: configure,
+          instruction: 'Choose Configure ' + other + ' in OpenAI settings.',
+          expected: other + ' settings open while ' + active + ' stays selected.',
+          act: inspectOther,
+        },
+      ]);
+      const radio = panel.getByRole('radio', { name: method === 'chatgpt' ? 'ChatGPT' : 'API key' });
+      await radio.check();
+      const credits = panel.getByRole('checkbox');
+      if (method === 'chatgpt') await credits.check();
+      const save = button('Save settings');
+      await captureTutorial('Factory', [
+        {
+          screen,
+          control: save,
+          instruction: 'Save the ' + other + ' connection.',
+          expected: active + ' stays selected in the header.',
+          act: async () => {
+            await save.click();
+            await panel.waitFor({ state: 'hidden' });
+            await checkTarget(before);
+          },
+        },
+      ]);
+      await reopen();
+      await checkTarget(before);
+      await settings.click();
+      await inspectOther();
+      assert.ok(await radio.isChecked());
+      assert.equal(await credits.isChecked(), method === 'chatgpt');
+      assert.deepEqual(view(target), original);
+      assert.deepEqual(readProviderConfig(root), provider);
+      await button('Cancel').click();
+    }
+  }
 });

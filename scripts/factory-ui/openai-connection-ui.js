@@ -98,9 +98,17 @@ window.factoryConnectionLabel = (connection) =>
       ? 'OpenAI settings · ' + view.name
       : 'Connect this machine';
     save.hidden = !view.paired;
+    renderOtherMachine(view);
     if (!view.paired) renderPairing();
     else renderSettings(view);
     if (!dialog.open) dialog.showModal();
+  }
+  function renderOtherMachine(view) {
+    const local = view.machine === 'local';
+    actionButton(options, local ? 'Configure Remote' : 'Configure Local', () => {
+      if (!panelCanRefresh()) throw Error('Finish or cancel sign-in first.');
+      return inspect(local ? 'remote' : 'local');
+    });
   }
   function renderSettings(view) {
     for (const [method, label] of Object.entries(methods)) renderMethod(view, method, label);
