@@ -170,7 +170,10 @@ function projectIdentity(root, persist = false) {
 export function upgradeStoreConfig(value) {
   if (value?.version !== 1) return value;
   const parsed = legacyRegistrySchema.safeParse(value);
-  requireThat(parsed.success, 'The legacy store configuration is invalid. Repair it before migrating profiles.');
+  requireThat(
+    parsed.success,
+    'The legacy store configuration is invalid. Repair IDs, roles and credential environment references before migrating profiles.'
+  );
   const config = parsed.data;
   const stores = config.stores.map((store) => ({
     ...store,
@@ -449,4 +452,8 @@ export function validateDraftConnection(config, draft) {
   const { revision: _revision, ...registry } = config;
   const next = normalizeRegistry({ ...registry, stores: [...registry.stores, draft] });
   return next.stores.at(-1);
+}
+
+export function gitCoordination(config) {
+  return requireStore(config, config.coordination, 'coordination').kind === 'git';
 }

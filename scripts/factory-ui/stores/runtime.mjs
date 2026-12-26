@@ -17,7 +17,8 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { git } from '../common.mjs';
 import { closedIssueState } from '../data.mjs';
-import { readStoreConfig, writeStoreConfig } from './config.mjs';
+import { checkGitCheckout, checkRunner, queueReports, checkImportGroups } from './git-activation.mjs';
+import { gitCoordination, requireProfile, readStoreConfig, writeStoreConfig } from './config.mjs';
 import { openIssueStore, openRecordStore } from './providers.mjs';
 import { openArtifactStore } from './artifacts.mjs';
 import { backfillSequentialMemberships } from './sequential-membership.mjs';
@@ -27,7 +28,7 @@ import { registerProjectStores, registeredProjectStores } from './report-access.
 import { readSnapshot } from './snapshots.mjs';
 import { listStoredIssues, moveStoredIssue, reportMetadata } from '../issue-report-storage.mjs';
 import { queueIssueNumbers } from '../issue-numbers.mjs';
-import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
+import { sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
 import {
   assertEvidenceManifest,
   collectEvidence,
@@ -109,8 +110,10 @@ function lazyProvider(runtime, kind, config) {
         root: runtime.service.root,
         projectId: runtime.config.projectId,
         artifacts: runtime.artifacts,
-        ...(config.kind === 'git' && config.id === 'files' && { importContext: runtime.importContext }),
+        ...(config.kind === 'git' &&
+          config.id === runtime.config.coordination && { importContext: runtime.importContext }),
         readOnly: runtime.readOnly,
+        inspectQueue: runtime.inspectQueue,
         ...(config.id.startsWith('artifact-uploads:') && config.kind !== 'dynamodb' && { inlinePayloads: true }),
         ...(!runtime.readOnly &&
           kind === 'artifact' &&
@@ -373,7 +376,7 @@ function legacyReports(root) {
 function verifyLegacyBytes(reports) {
   for (const source of reports) {
     assertStore(
-      existsSync(source.path) && readFileSync(source.path, 'utf8') === source.report,
+      existsSync(source.path) ? readFileSync(source.path, 'utf8') === source.report : source.remoteOnly,
       'STORE_IMPORT_CONFLICT',
       'A legacy report changed during import. Keep it as a draft and reconcile the import.'
     );
@@ -394,7 +397,7 @@ function hasLiveAttempt(flow) {
   );
 }
 
-function reconcileLegacyLocations(root, reports, marker) {
+function reconcileLegacyLocations(root, reports, locked) {
   const closed = closedIssueState(root);
   assertStore(
     !reports.some(({ location, state }) => location === 'closed' && (!closed || state !== closed)),
@@ -404,7 +407,7 @@ function reconcileLegacyLocations(root, reports, marker) {
   const misplaced = reports.filter(({ location, state }) => location === 'open' && closed && state === closed);
   if (!misplaced.length) return reports;
   assertStore(
-    !marker && !sharedIssueQueueEnabled(root) && !registeredProjectStores(root),
+    !locked && !sharedIssueQueueEnabled(root) && !registeredProjectStores(root),
     'STORE_IMPORT_CONFLICT',
     'Reconcile closed reports in the original queue before resuming the import.'
   );
@@ -426,20 +429,12 @@ async function prepareLegacy(runtime, marker) {
     'STORE_BUSY',
     'Stop active issue work before enabling shared stores.'
   );
-  if (sharedIssueQueueEnabled(service.root)) {
+  if (gitCoordination(runtime.config) && sharedIssueQueueEnabled(service.root)) {
     assertStore(
       service.legacyImportAllowed !== false,
       'STORE_BOOTSTRAP_REQUIRED',
       'Open Factory to verify and import the existing shared queue before using this command.'
     );
-    sharedIssueQueueConfig(service.root);
-    assertStore(
-      !service.sharedQueueStartupWarning,
-      'STORE_BOOTSTRAP_REQUIRED',
-      'Restart Factory to connect the legacy issue queue before importing its reports.'
-    );
-    const warning = await service.sharedIssues?.refreshInBackground(true);
-    assertStore(!warning, 'STORE_IMPORT_CONFLICT', 'Reconcile the legacy shared queue before enabling stores.');
   }
   const claims = join(service.root, '.issues/shared-issue-claims');
   assertStore(
@@ -447,7 +442,14 @@ async function prepareLegacy(runtime, marker) {
     'STORE_BUSY',
     'Recover existing legacy claims before enabling shared stores.'
   );
-  const reports = legacyReports(service.root);
+  const local = legacyReports(service.root);
+  const seedReports = queueReports(service.root, runtime.seed, local);
+  const reports = seedReports ?? local;
+  for (const source of reports) {
+    if (source.remoteOnly) source.state = reportMetadata(source.report).state;
+  }
+  if (gitCoordination(runtime.config))
+    checkImportGroups(reports, requireProfile(runtime.config, runtime.config.profileDefault));
   assertStore(
     !reports.some(({ flow }) => hasLiveAttempt(flow)),
     'STORE_BUSY',
@@ -458,7 +460,11 @@ async function prepareLegacy(runtime, marker) {
     'STORE_BUSY',
     'Recover existing remote claims before enabling shared stores.'
   );
-  return reconcileLegacyLocations(service.root, reports, marker);
+  if (runtime.readOnly) return;
+  return {
+    reports: reconcileLegacyLocations(service.root, reports, marker || seedReports),
+    seeded: Boolean(seedReports),
+  };
 }
 
 function reserveLegacyNumbers(root, reports) {
@@ -473,8 +479,8 @@ async function importLegacy(runtime) {
   const records = runtime.project.records;
   let marker = await records.get(bootstrapKey);
   if (marker?.value.status === 'confirmed') return;
-  const reports = await prepareLegacy(runtime, marker);
-  if (!marker) reserveLegacyNumbers(runtime.service.root, reports);
+  const { reports, seeded } = await prepareLegacy(runtime, marker);
+  if (!marker && !seeded) reserveLegacyNumbers(runtime.service.root, reports);
   const manifest = inputDigest(
     reports.map(({ id, number, location, report, flow }) => ({ id, number: number ?? null, location, report, flow }))
   );
@@ -524,6 +530,9 @@ async function importLegacy(runtime) {
 
 async function importLegacyReports(runtime, reports, manifest) {
   const records = runtime.project.records;
+  const profile = gitCoordination(runtime.config)
+    ? requireProfile(runtime.config, runtime.config.profileDefault)
+    : { issueStore: 'files', artifactStore: runtime.config.artifacts };
   const importReport = async (source) => {
     const catalog = await records.get('catalog/' + source.id);
     if (catalog?.value.state === 'active') {
@@ -542,18 +551,17 @@ async function importLegacyReports(runtime, reports, manifest) {
         report: source.report,
         flow: source.flow,
         location: source.location,
-        storeId: 'files',
-        artifactStoreId: runtime.config.artifacts,
+        storeId: profile.issueStore,
+        artifactStoreId: profile.artifactStore,
         operationId: 'bootstrap/' + manifest + '/' + source.id,
       });
     await retainLegacyEvidence(runtime, source, manifest);
   };
-  // Only the legacy Git destination can publish all three roles in one branch update.
-  const { coordination, artifacts, stores } = runtime.config;
+  const { coordination } = runtime.config;
   if (
-    coordination === 'files' &&
-    artifacts === 'files' &&
-    stores.some((store) => store.id === 'files' && store.kind === 'git')
+    gitCoordination(runtime.config) &&
+    coordination === profile.issueStore &&
+    coordination === profile.artifactStore
   ) {
     for (let offset = 0; offset < reports.length; offset += 4) {
       const batch = reports.slice(offset, offset + 4);
@@ -765,7 +773,34 @@ async function waitForStoreRefresh(runtime, fresh, scope) {
   return runtime.project;
 }
 
-function projectRuntime(service) {
+async function verifyGitActivation(service, config) {
+  await checkGitCheckout(service.root, config);
+  const probe = {
+    service: {
+      root: service.root,
+      legacyImportAllowed: service.legacyImportAllowed,
+      flows: service.flows,
+      lifecycleTasks: service.lifecycleTasks,
+    },
+    readOnly: true,
+    providers: new Map(),
+    opened: new Set(),
+    inspectQueue(head) {
+      probe.seed = head;
+    },
+  };
+  buildProject(probe, config, randomUUID());
+  try {
+    const confirmed = await probe.project.records.transaction(() => checkRunner(probe.project, service.root, config));
+    if (confirmed) return null;
+    await prepareLegacy(probe);
+    return probe.seed;
+  } finally {
+    await closeProviders(probe);
+  }
+}
+
+async function projectRuntime(service) {
   let runtime = runtimes.get(service);
   if (!runtime) {
     runtime = { service, providers: new Map(), opened: new Set(), ready: false };
@@ -773,14 +808,23 @@ function projectRuntime(service) {
     service.testStoreConnection = (storeId) => testStoreConnection(service, storeId);
     service.closeProjectStores = () => closeProjectStores(service);
   }
-  const config = readStoreConfig(service.root, { persistIdentity: true });
-  if (runtime.config?.revision !== config.revision) buildProject(runtime, config);
+  const config = readStoreConfig(service.root);
+  if (runtime.config?.revision !== config.revision) {
+    runtime.seed = gitCoordination(config) ? await verifyGitActivation(service, config) : null;
+    const current = readStoreConfig(service.root, { persistIdentity: true });
+    assertStore(
+      current.revision === config.revision,
+      'STORE_BUSY',
+      'Storage changed during activation. Retry with the current destinations.'
+    );
+    buildProject(runtime, current);
+  }
   return runtime;
 }
 
 export async function ensureProjectCoordination(service) {
   if (service.reviewMode === 'preview') return service.projectStores?.coordination;
-  const runtime = projectRuntime(service);
+  const runtime = await projectRuntime(service);
   await followCoordination(runtime);
   return runtime.project.coordination;
 }
@@ -790,7 +834,7 @@ export async function ensureProjectStores(
   { fresh = false, allowCached = false, allowPending = false, display = false, issueIds } = {}
 ) {
   if (service.reviewMode === 'preview') return service.projectStores || null;
-  const runtime = projectRuntime(service);
+  const runtime = await projectRuntime(service);
   service.projectStores = runtime.project;
   service.artifacts = runtime.artifacts;
   const { config } = runtime;

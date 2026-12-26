@@ -7,6 +7,7 @@ import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { listIssueStorage, moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
+import { openGitRecords } from './factory-ui/stores/providers/git.mjs';
 import { readStoreConfig } from './factory-ui/stores/config.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
@@ -159,8 +160,14 @@ for (const conflict of ['tracked', 'reviewed queue', 'duplicate', 'conflicting s
     assert.equal(readFileSync(source, 'utf8'), reports[legacy]);
     assert.equal(existsSync(destination), conflict === 'duplicate');
     assert.equal(registeredProjectStores(root), null);
-    assert.equal(await service.projectStores.records.get('project/bootstrap'), null);
-    assert.deepEqual(await service.projectStores.records.list('catalog/'), []);
+    let records = service.projectStores?.records;
+    if (!records) {
+      const config = readStoreConfig(root);
+      records = await openGitRecords(config.stores[0], { root, projectId: config.projectId });
+      t.after(() => records.close());
+    }
+    assert.equal(await records.get('project/bootstrap'), null);
+    assert.deepEqual(await records.list('catalog/'), []);
   });
 }
 

@@ -292,6 +292,32 @@ report, and keeps saved Work and Close scope with their proof. Existing
 Sequential masters retain their saved order when Factory migrates them to
 membership annotations.
 
+## Before enabling or upgrading Git coordination
+
+Stop older writers on every machine. Factory can inspect the stored bootstrap
+and profile versions, attempts, claims and publication receipts. A stopped or
+offline runner cannot advertise which binary will start next. Upgrade those
+installations before reconnecting them.
+
+1. Choose a queue branch separate from delivery, source, `claims/*` and
+   `queue-updates/*`. Follow the [queue cutover](../plans/shared-issue-queue.md)
+   to verify the seed, detach tracked reports and numbers and commit that change.
+   Keep the source revision and local drafts until you have compared them with
+   the queue. Resolve any differences in content, numbers or open and closed
+   locations explicitly.
+2. On each owning runner, confirm outstanding queue PRs and checkpoints with
+   the previous version. Recover interrupted attempts there. Check the exact
+   claim owner before release. Reconcile remaining claim and publication refs
+   and locks before retrying. Resume a pending import on its original runner.
+3. Restore missing named stores and private environment references. Repair
+   invalid folder defaults and missing group members. Keep attached members
+   on the same Issue and Artifact destinations. Use a checked migration for
+   an intended storage change.
+4. Open Factory again. The Git import reads the verified queue revision without
+   refreshing local drafts or reconciling claims. A confirmed import keeps
+   current ownership on restart. Projects using only Postgres need no Git
+   queue setup, even if a legacy shared queue flag remains.
+
 ## Upgrade an existing registry
 
 Stop older Factory runners before activating profiles. Version-1 registry reads
@@ -314,7 +340,7 @@ canonical stores. Older binaries cannot honor the new shared ownership records.
 The first canonical bootstrap copies verified local reports, display numbers,
 saved flows, and Flow evidence. Active Flow attempts and existing shared queue
 claims require explicit recovery first.
-After bootstrap, the old shared-queue writer and refresh path stop. The catalog
+Factory starts canonical storage without launching the old shared-queue writer or refresh path. The catalog
 owns issue routing; local Markdown and flow files become display projections.
 Unconfirmed local edits are retained as drafts. Status changes, claims, and
 storage refreshes do not update source HEAD, the source index, or workspaces.

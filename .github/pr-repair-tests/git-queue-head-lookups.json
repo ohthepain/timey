@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Git queue head lookups for inline flow saves and overflow snapshots",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(saving an inline rebuilt flow uses bounded Git round trips and retains fresh authority|Git overflow snapshots use one advertised head regardless of record count)$",
+    "scripts/flow-save-git.check.mjs",
+    "scripts/store-snapshot-scope.check.mjs"
+  ],
+  "expectedTests": [
+    "saving an inline rebuilt flow uses bounded Git round trips and retains fresh authority",
+    "Git overflow snapshots use one advertised head regardless of record count"
+  ],
+  "environment": { "CI": "true" },
+  "source": {
+    "runId": "51806243581",
+    "jobId": "160161051474",
+    "checkout": "d078ba585828f27ac8977ba9d78d1855d832d70d",
+    "tree": "1fd1f0834bd28b88c6261e12cb619337ebaf9a35"
+  }
+}
