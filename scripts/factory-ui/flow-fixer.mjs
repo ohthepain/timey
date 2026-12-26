@@ -5,10 +5,9 @@ import { digest } from './common.mjs';
 import { restoredBossMergeRoute } from './boss-batch-route-recovery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
-import { interruptedMergeRepair } from './flow-reconciliation.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
-import { interruptedWorkTurn } from './interrupted-work.mjs';
+import { interruptedTurn } from './interrupted-work.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
@@ -411,14 +410,14 @@ function terminalOutcome(attempt, receipt) {
   if (completedExecution(attempt)) return attempt;
 }
 
-function runningWork(flow, blocker) {
+function runningAttempt(flow, blocker) {
   const block = flow.blocks.find((entry) => entry.id === blocker.blockId);
   if (!block) return;
   const attempt = latestCurrentAttempt(block);
   if (!attempt) return;
   if (
     [
-      block.kind === 'work',
+      block.kind === blocker.blockKind,
       attempt.id === blocker.attemptId,
       attempt.status === 'running',
       !attempt.stopRequested,
@@ -431,12 +430,19 @@ function runningWork(flow, blocker) {
     return { block, attempt };
 }
 
-function workToReconcile(localFlow, blocker, { claim, flow, issue }) {
+function canReconcile(blocker, issue) {
+  if (blocker.blockKind === 'work') return true;
+  return [blocker.blockKind === 'merge', blocker.code === 'FLOW_STALLED', issue.state !== 'needs-approval'].every(
+    Boolean
+  );
+}
+
+function pendingAttempt(localFlow, blocker, { claim, flow, issue }) {
   if (
     ![
       localFlow,
       claim.issueId === issue.id,
-      blocker.blockKind === 'work',
+      canReconcile(blocker, issue),
       blocker.attemptId,
       !claim.stopRequested,
       !issue.closed,
@@ -444,21 +450,22 @@ function workToReconcile(localFlow, blocker, { claim, flow, issue }) {
     ].every(Boolean)
   )
     return;
-  if (![ownsCheckout(localFlow, claim), runningWork(flow, blocker)].every(Boolean)) return;
-  return runningWork(localFlow, blocker);
+  const current = blocker.blockKind === 'merge' ? runningMerge : runningAttempt;
+  if (![ownsCheckout(localFlow, claim), current(flow, blocker)].every(Boolean)) return;
+  return current(localFlow, blocker);
 }
 
-async function interruptedWork(flows, blocker, observed) {
+async function interruptedAttempt(flows, blocker, observed) {
   const { claim, stores, issue } = observed;
   const localFlow = localClaimedFlow(flows.store, claim);
-  const saved = workToReconcile(localFlow, blocker, observed);
+  const saved = pendingAttempt(localFlow, blocker, observed);
   if (!saved) return;
   const { block, attempt } = saved;
-  const turn = await interruptedWorkTurn(
+  const turn = await interruptedTurn(
     flows.service,
     attempt,
     localFlow,
-    block.id,
+    block,
     observed,
     flows.deliveryOptions.createConnection
   );
@@ -476,11 +483,14 @@ async function interruptedWork(flows, blocker, observed) {
 
 function interruptedResult({ block, attempt }, localFlow, turn, claim) {
   const { journal, threadId, turnId } = turn;
+  const repair = block.kind === 'merge';
   const result = {
     ...attempt,
-    status: journal ? 'failed' : 'blocked',
+    status: journal && !repair ? 'failed' : 'blocked',
     operationalBlocker: 'FLOW_STALLED',
-    summary: 'The original Work turn was interrupted before Factory saved its result.',
+    summary: repair
+      ? 'The repair provider confirmed interruption and all commands ended. Retry Merge.'
+      : 'The original Work turn was interrupted before Factory saved its result.',
     result: { ...attempt.result, threadId, turnId },
   };
   return { block, result, localFlow, interruption: { ...turn, owner: digest(claim.token) } };
@@ -499,84 +509,20 @@ async function observeClaimedAttempt(flows, blocker, observed) {
     return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
   }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
-  const terminal = await detachedResult(flows, blocker, observed);
-  return observeDetachedResult(observed, terminal);
-}
-
-function detachedResult(flows, blocker, observed) {
-  const terminal = exactTerminalAttempt(flows.store, observed);
-  if (terminal) return terminal;
-  if (blocker.blockKind === 'work') return interruptedWork(flows, blocker, observed);
-  return detachedRepair(flows, blocker, observed);
+  return observeDetachedResult(flows, blocker, observed);
 }
 
 function runningMerge(flow, blocker) {
-  const block = flow.blocks.find((entry) => entry.id === blocker.blockId && entry.kind === 'merge');
-  if ([!block, mergedDelivery(flow)].some(Boolean)) return;
-  const attempt = latestCurrentAttempt(block) ?? {};
-  const { result = {} } = attempt;
-  if (
-    [
-      attempt.id !== blocker.attemptId,
-      attempt.status !== 'running',
-      attempt.stopRequested,
-      attempt.endedAt,
-      attempt.reconciledAt,
-      attempt.inputRequestedAt,
-      attempt.factoryBlocker,
-      attempt.terminalStatus,
-      result.humanInput,
-      result.mergeConfirmation,
-    ].some(Boolean)
-  )
-    return;
-  return { block, attempt };
+  const saved = runningAttempt(flow, blocker);
+  if (!saved) return;
+  const { factoryBlocker, result = {} } = saved.attempt;
+  if ([mergedDelivery(flow), factoryBlocker, result.humanInput, result.mergeConfirmation].some(Boolean)) return;
+  return saved;
 }
 
-function pendingRepair(store, blocker, { claim, flow, issue }) {
-  if (
-    [
-      !blocker.attemptId,
-      blocker.code !== 'FLOW_STALLED',
-      issue.closed,
-      issue.state === 'needs-approval',
-      claim.stopRequested,
-    ].some(Boolean)
-  )
-    return;
-  const localFlow = localClaimedFlow(store, claim);
-  if (![localFlow, runningMerge(flow, blocker)].every(Boolean)) return;
-  return { localFlow, ...runningMerge(localFlow, blocker) };
-}
-
-async function detachedRepair(flows, blocker, observed) {
-  const { claim, issue, stores } = observed;
-  const { localFlow, block, attempt } = pendingRepair(flows.store, blocker, observed) ?? {};
-  if (!attempt) return;
-  const repair = await interruptedMergeRepair(
-    flows.service,
-    localFlow,
-    block,
-    attempt,
-    flows.deliveryOptions.createConnection
-  ).catch(() => undefined);
-  if ([!repair, (await stores.commands(claim)).length, flows.active.has(issue.id)].some(Boolean)) return;
-  return {
-    block,
-    localFlow,
-    identity: digest(JSON.stringify([claim.token, repair])),
-    result: {
-      ...attempt,
-      status: 'blocked',
-      operationalBlocker: 'FLOW_STALLED',
-      summary: 'The repair provider confirmed interruption and all commands ended. Retry Merge.',
-    },
-  };
-}
-
-function observeDetachedResult(observed, terminal) {
+async function observeDetachedResult(flows, blocker, observed) {
+  const terminal = exactTerminalAttempt(flows.store, observed) ?? (await interruptedAttempt(flows, blocker, observed));
   const { claim, basis, receipt } = observed;
-
   if (!terminal) {
     return {
       state: state(
@@ -593,7 +539,6 @@ function observeDetachedResult(observed, terminal) {
     state: state('retryable', 'The exact local attempt result is available for confirmation.', {
       ...basis,
       operation: finishId(claim.attemptId),
-      repair: terminal.identity,
       interruption: terminal.interruption,
     }),
   };
