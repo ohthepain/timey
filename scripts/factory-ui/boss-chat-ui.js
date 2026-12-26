@@ -68,7 +68,9 @@
         chatLink({ ...chat, input: entries.find((entry) => entry.kind === chat.kind)?.input })
       );
       byId('sidebar-chat-shortcuts').replaceChildren(...shortcuts);
-      nav.replaceChildren(...entries.filter((entry) => !['project', 'boss'].includes(entry.kind)).map(chatLink));
+      nav.replaceChildren(
+        ...entries.filter(({ kind, input }) => input && !['project', 'boss'].includes(kind)).map(chatLink)
+      );
       window.sidebarListResize.updateList(nav);
     };
     let reading = false;
@@ -154,13 +156,14 @@
     return section;
   }
 
-  function targetHeading({ repository, branch, active }) {
+  function targetHeading({ repository, branch, active, holder }) {
     const heading = document.createElement('p');
-    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active);
+    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active, holder);
     return heading;
   }
 
-  function deliveryLabel(active) {
+  function deliveryLabel(active, holder) {
+    if (active.some((attempt) => attempt !== holder)) return 'Delivery blocked pending reconciliation';
     return active.length ? 'Delivery in progress' : 'Delivery slot open';
   }
 
@@ -313,7 +316,7 @@
             at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
-            speakerHref: message.issueId ? '/?issue=' + encodeURIComponent(message.issueId) : undefined,
+            speakerHref: message.speakerHref,
             icon: message.identity.icon,
             content: window.timeyChatMarkdown(message.text),
           })
@@ -440,7 +443,39 @@
     };
   }
 
+  function monitorMerge(request) {
+    const warning = byId('merge-warning');
+    const reasons = byId('merge-reasons');
+    const link = byId('merge-report-link');
+    const events = byId('merge-events');
+    let last;
+    async function refresh() {
+      if (document.hidden) return;
+      const token = (last = {});
+      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(() => ({
+        warnings: ['Merge coordination unavailable. Cannot verify ownership.'],
+      }));
+      if (last !== token) return;
+      const message = warnings.join('\n');
+      if (message !== reasons.textContent) reasons.textContent = message;
+      warning.hidden = !message;
+    }
+    link.onclick = async (event) => {
+      event.preventDefault();
+      const message = reasons.textContent;
+      events.textContent = message;
+      byId('merge-report').showModal();
+      const report = await request(link.getAttribute('href')).catch(() => null);
+      events.textContent =
+        message + '\n\n' + (report?.events ? JSON.stringify(report.events, null, 2) : 'History unavailable.');
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    setInterval(refresh, 5000);
+  }
+
   window.createBossChatUI = ({ request, post }) => {
+    monitorMerge(request);
     showChats(request);
     const panel = byId('project-boss');
     const scroll = scrollAfterRender(panel);

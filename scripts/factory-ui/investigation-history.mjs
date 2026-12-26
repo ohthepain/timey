@@ -32,6 +32,11 @@ export function investigationCreatedIssues(reports, { issueId, attemptId }) {
     .map(({ id, title, state, location }) => ({ id, title, state, location, relation: 'created' }));
 }
 
+function runSuggestion(attempt) {
+  if ([attempt.invalidatedAt, attempt.cancelledByEdit].some(Boolean)) return '';
+  return attempt.result?.suggestion || '';
+}
+
 function runView(attempt, block, sessions, reports, issueId) {
   const session = sessions.find((entry) => entry.attemptId === attempt.id);
   const issues = investigationCreatedIssues(reports, { issueId, attemptId: attempt.id });
@@ -50,6 +55,7 @@ function runView(attempt, block, sessions, reports, issueId) {
     endedAt: attempt.endedAt,
     summary: attempt.summary,
     output: retainedOutput(attempt),
+    suggestion: runSuggestion(attempt),
     revision: config?.startingPoint?.commit || attempt.result?.head,
     settings: config?.settings,
     prompt: config?.prompt || attempt.systemPrompt,
@@ -57,6 +63,11 @@ function runView(attempt, block, sessions, reports, issueId) {
     evidence: attempt.evidence || [],
     error: session?.error,
   };
+}
+
+function latestSuggestion(run) {
+  if (run?.status !== 'completed') return { suggestion: '' };
+  return { suggestionId: run.id, suggestion: run.suggestion };
 }
 
 export function investigationIssueView(owner, issueId) {
@@ -77,6 +88,7 @@ export function investigationIssueView(owner, issueId) {
     issueId: issue.id,
     title: issue.title,
     revision: flow.revision,
+    ...latestSuggestion(runs[0]),
     reusable: issue.reusable === true,
     archived: issue.location === 'archive',
     needsApproval: issue.state === 'needs-approval',

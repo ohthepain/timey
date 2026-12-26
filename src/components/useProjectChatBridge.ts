@@ -143,6 +143,7 @@ export type ChatView = {
   queue: { id: string; text: string; role: string; createdAt?: string }[];
   status: string;
   response?: string;
+  suggestion?: string;
 };
 
 function expired(seen: number) {

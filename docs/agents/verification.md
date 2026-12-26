@@ -160,7 +160,7 @@ compatibility. The Boss sidebar fixture yields between note writes so the
 running browser can continue to read server health and heap usage. Before
 comparing the sidebar with the chat index, the check waits for the index to
 include the last fixture note.
-The wheel check runs at the initial five-row height, where the recent chats
+The wheel check runs at the initial five-row height, where the pending note chats
 overflow, before the resize checks expand the list.
 
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
@@ -1927,6 +1927,12 @@ or unavailable external dependency stops the run with its reason. Factory never
 grants permission itself. `node --test scripts/flow-executor.check.mjs` checks
 continuation, its limit, and actual blocker handling.
 
+Run `node --test scripts/flow-executor.check.mjs scripts/flow-stacked-master.check.mjs`
+to check Merge and stacked delivery. Standalone Merge fixtures use a file-backed
+Boss coordination store in the disposable project. The direct delivery test for
+`number_2` disables batching while retaining coordination. The missing-store
+case in `scripts/boss-batch.check.mjs` verifies that Merge stops before a GitHub write.
+
 Fallow already skips hidden agent tooling. `.fallowrc.json` explicitly excludes
 `.agents/**` so this intentional scope does not emit `skipped-source-dotdir`.
 It also excludes `.timey-format-staged-*`, the temporary copies the staged
@@ -2507,7 +2513,7 @@ to zero so Boss can merge under the rules. Use a required check you can hold
 and release on the final PR.
 
 Configure the Factory GitHub App and the installed checkout's `origin` for the
-disposable repository. Enable Boss coordination for `number_2` and give the
+disposable repository. Verify Boss automatically coordinates Merge on `number_2`, explicitly enable batching with `boss.enable({ batching: true })`, and give the
 project its own stores and listener port. Give the Factory process access to an
 audio output that you can record. Factory uses `say` on macOS and `espeak` on
 other hosts.
@@ -2733,7 +2739,9 @@ Older fixtures without these probes can verify the browser flow alone.
 ### Historical Fallow investigations
 
 Call `factory_fallow_runtime` with `candidate` and `base` commit IDs from
-the saved investigation text. To use a verified linked report as the source,
+the saved investigation text or the source issue report. Factory verifies the
+retained source attachment against its digest and reads only its report for
+revision matching. To use a verified linked report as the source,
 include its `reportId`. Supply `candidateTree`, `baseTree` and `fileCount` when
 recorded. Both commits must resolve uniquely in the running Factory history
 and the base must be an ancestor of the candidate. Missing evidence leaves

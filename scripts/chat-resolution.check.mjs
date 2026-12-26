@@ -103,7 +103,7 @@ test('396: successful Merge retry clears a historical request before closure and
   await move(service, issue.id, 'closed');
   assert.equal(service.flows.selected(issue.id).closed, true);
   await page.reload();
-  await chat.waitFor();
+  await chat.waitFor({ state: 'detached' });
   assert.equal(await control.count(), 0);
 });
 

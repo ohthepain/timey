@@ -3281,3 +3281,24 @@ li[data-github-issue-row] {
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   max-width: none;
 }
+
+.recent-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
+  font-size: 12px;
+}
+.recent-error .icon-button {
+  order: 1;
+  height: 18px;
+  padding: 0;
+}
+
+.issue-sub-issues [data-progress-lock],
+[data-group-child] > [data-progress-lock] {
+  width: auto;
+  height: auto;
+  padding: 0;
+  line-height: 1;
+}

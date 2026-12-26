@@ -74,7 +74,7 @@ function fixture(t, closed = false, separate = true, investigation = false) {
     git(root, 'config', 'user.name', 'Runner');
     git(root, 'config', 'user.email', 'runner@example.test');
     mkdirSync(join(root, '.issues'), { recursive: true });
-    writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+    writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
     if (closed) {
       mkdirSync(join(root, '.issues/closed'), { recursive: true });
       writeFileSync(join(root, relative), contents);

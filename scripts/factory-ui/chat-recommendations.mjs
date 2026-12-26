@@ -1,3 +1,29 @@
+export const inlinePromptInstructions = `Consider the most useful next request even if the immediate task is complete. Write one concise, ready-to-send prompt in the person's voice, using their objective, the latest evidence, settled decisions, remaining uncertainties and tools or skills available here. Look for a consequential overlooked case, a questionable assumption to test, a concrete comparison or meaningful work to delegate within scope. For a suspected defect, consider a reproducer that exposes the coverage gap and a regression check before and after a fix. For performance claims, consider matched workloads, timing breakdowns and tail behavior. Name the specific object and the outcome or evidence to return. Prefer this over repeating an available button. Never reopen a settled choice, invent preferences or consent, authorize actions, or bypass a confirmation, permission or approval. Leave the suggestion empty at a natural stopping point or when only generic follow-up remains.`;
+
+export function verifySuggestedReply(input, id, suggestion) {
+  if (input.suggestionId == null) return;
+  if (id !== input.suggestionId || input.message !== suggestion)
+    throw Error('The suggested prompt changed. Check the latest reply.');
+}
+
+export function inlinePrompt(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  if (/^(?:@(?:the[ -])?boss\b|\/dnextnote$)|[\r\n]|```/i.test(text)) return '';
+  return text.length <= 1000 ? text : '';
+}
+
+export function extractInlinePrompt(body) {
+  const match = body.match(
+    /(?:^|\n)```timey-suggestion[ \t]*\r?\n((?:(?!```)[\s\S])*?)\r?\n```(?=\s*(?:```flow-result\s|$))/
+  );
+  if (!match) return { text: body, suggestion: '' };
+  return {
+    text: (body.slice(0, match.index) + body.slice(match.index + match[0].length)).trimEnd(),
+    suggestion: inlinePrompt(match[1]),
+  };
+}
+
 const maximumPrompts = 4;
 
 export const nextPromptInstructions =

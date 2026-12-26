@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { configureFixtureBranch } from './git-fixture.mjs';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { createIssueChats } from './factory-ui/issue-chat.mjs';
@@ -19,8 +20,9 @@ import { digest } from './factory-ui/common.mjs';
 import { readProjectPreferences, saveProjectPreferences } from './factory-ui/project-preferences.mjs';
 
 function fixture(t) {
-  const f = deliveryFixture(t),
-    service = new FactoryUI(f.queue.root),
+  const f = deliveryFixture(t);
+  configureFixtureBranch(f.queue.root, 'main');
+  const service = new FactoryUI(f.queue.root),
     calls = [];
   t.after(() => service.close());
   const skillPath = join(f.queue.root, 'sample-skill.md');
@@ -1074,7 +1076,7 @@ test('discussion thread resumes for work in its real managed checkout despite im
   f.queue.git('remote', 'add', 'origin', remote);
   f.queue.git('push', 'origin', 'HEAD:refs/heads/main');
   writeFileSync(
-    join(f.queue.root, '.issues/issue-delivery-config.json'),
+    join(f.queue.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository: 'fixture/timey', remote: 'origin', target: 'main' })
   );
   await f.send('Discuss before checkout', 'cwd-discussion');

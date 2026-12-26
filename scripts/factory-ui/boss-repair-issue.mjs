@@ -47,6 +47,8 @@ function repairRequestFields({ issueId, blockId, kind, attemptId, summary }) {
 function repairIssueInput(controller, request, config, catalog) {
   const { root } = controller.service;
   const { repairIssueId: id, issueId, attemptId, kind, summary, createdAt } = request;
+  const target = flowTarget(root);
+  requireThat(target.branch, 'Set the project target branch in Project Settings before creating a Boss repair.');
   const folder = createIssueFolderSettings(root, folderName);
   const metadata = {
     id,
@@ -66,7 +68,6 @@ function repairIssueInput(controller, request, config, catalog) {
   const link = '/?' + new URLSearchParams({ issue: issueId, block: request.blockId });
   const wording = `${fields.goal}\n\n[Blocked issue and evidence](${link})\n\n${fields.requestedProof}`;
   const report = formatIssueReport(`---\n${stringify(metadata)}---\n\n${originalRequestSection(wording)}\n`);
-  const target = flowTarget(root);
   const flow = newFlow({ ...metadata, content: report, folder: folderName }, target, catalog);
   flow.blocks[0].data = { wording, fields };
   flow.destination = { branch: target.branch };
@@ -115,9 +116,13 @@ async function confirmedRepair(controller, flow, { title, target, preparations, 
   const { workspace } = flow;
   const pr = (await lookupFlowPR(provider, workspace.branch, publish.pr)) ?? {};
   requireThat(
-    [pr.merged_at, pr.title === title, pr.merge_commit_sha === merged.revision, pr.html_url === publish.url].every(
-      Boolean
-    ),
+    [
+      pr.merged_at,
+      pr.base?.ref === target.branch,
+      pr.title === title,
+      pr.merge_commit_sha === merged.revision,
+      pr.html_url === publish.url,
+    ].every(Boolean),
     'GitHub could not confirm the merged Boss repair PR.'
   );
   await provider.targetFreshnessProtection();
@@ -213,23 +218,25 @@ function requireStrandedReview({ block, attempt }) {
   requireThat(![prior.invalidatedAt, prior.cancelledByEdit].some(Boolean), noRecovery);
 }
 
-function verifyWaitingReview({ flow, issue, block, attempt }) {
+function verifyPublishedRepair(flow, issue) {
+  const publish = latestCurrentAttempt(repairBlock(flow, 'publish'));
+  requireThat(publish?.status === 'completed', 'Run Publish for the current Boss repair destination before Merge.');
+  const result = repairPublication(publish, { title: issue.title, target: deliveryTarget(flow) });
+  requireThat(
+    flow.destination?.pr === result.pr && flow.destination.url === result.url,
+    'The published repair PR does not match the saved destination.'
+  );
+  return result;
+}
+
+function verifyWaitingReview({ flow, block, attempt }, { pr, url }) {
   if (!block) return;
   const history = block.attempts.filter((entry) => entry.id !== attempt?.id);
   const prior = reviewBeforeDenials(history);
   if (!waitingForReview(prior)) return;
   const review = prior.result.humanInput;
-  const publish = latestCurrentAttempt(repairBlock(flow, 'publish'));
-  requireThat(publish?.status === 'completed', noRecovery);
-  const { pr, url } = repairPublication(publish, { title: issue.title, target: deliveryTarget(flow) });
   requireThat(
-    [
-      review.repository === flow.bossRepair.repository,
-      review.pr === pr,
-      review.url === url,
-      flow.destination.pr === pr,
-      flow.destination.url === url,
-    ].every(Boolean),
+    [review.repository === flow.bossRepair.repository, review.pr === pr, review.url === url].every(Boolean),
     'The saved review does not match the published repair PR. Reconcile the repair destination before retrying Merge.'
   );
 }
@@ -237,7 +244,7 @@ function verifyWaitingReview({ flow, issue, block, attempt }) {
 async function restoreReview(coordination, saved, ctx) {
   const { key, revision, value } = saved;
   requireThat(value.status === 'failed' && value.error === reviewFailure && ctx, noRecovery);
-  requireStrandedReview(ctx);
+  requireRecoveryReview(ctx);
   const { error, evidence = [], ...operation } = value;
   const pending = { ...operation, status: 'pending', restoredReview: { error, evidence } };
   await coordination.commit(value.id + '/restore-review', [{ key, revision }], [{ key, value: pending }]);
@@ -284,6 +291,7 @@ function validateRepairDestination(service, flow, repository) {
   const target = deliveryTarget(flow);
   requireThat(
     [
+      configured.branch,
       target.branch === configured.branch,
       target.remote === configured.remote,
       flow.bossRepair.repository === repository,
@@ -306,13 +314,30 @@ function requireRepairIssueLink(issue, flow, request) {
   );
 }
 
+export async function authorizeBossRepairBase(service, { issue, flow }, destination) {
+  requireThat(!mergedDelivery(flow), 'A merged Boss repair cannot change destination.');
+  const config = bossDeliveryConfig(service.root);
+  validateRepairDestination(service, { ...flow, destination }, config?.repository);
+  const published = verifyPublishedRepair(flow, issue);
+  requireThat(
+    published.pr === destination.pr && published.url === destination.url,
+    'Accept the new base only for the same published repair PR.'
+  );
+  await authorizedRequest(service.flows, flow.bossRepair.requestId, issue.id, {
+    issue,
+    flow,
+    block: repairBlock(flow, 'merge'),
+    acceptingBase: true,
+  });
+}
+
 export async function authorizeBossRepairMerge(service, ctx, provider) {
   const repair = ctx.flow.bossRepair;
   if (!repair) return false;
   requireThat(service.flows, 'The Boss repair must use its saved Flow controller.');
   requireThat(!mergedDelivery(ctx.flow), 'This Boss repair has already merged. Check its restart status.');
   validateRepairDestination(service, ctx.flow, provider.config.repository);
-  verifyWaitingReview(ctx);
+  if (ctx.block) verifyWaitingReview(ctx, verifyPublishedRepair(ctx.flow, ctx.issue));
   await authorizedRequest(service.flows, repair.requestId, ctx.issue.id, ctx);
   return true;
 }
@@ -347,6 +372,14 @@ async function loadRepair(controller, proposed, report) {
   const flow = controller.read(issue, catalog);
   requireRepairIssueLink(issue, flow, request);
   await report('repair', 'Created the linked repair issue.');
+  if (needsBaseAcceptance(flow, service.root)) {
+    await report(
+      'destination',
+      'Review the protected project branch and explicitly accept the corrected GitHub base in Destination.'
+    );
+    return;
+  }
+  if (awaitingDestinationRetry(flow)) return;
   const target = configuredRepairTarget(service, flow, config);
   return { issue, flow, target, catalog };
 }
@@ -371,9 +404,26 @@ async function prepareRepairDelivery(controller, scope, report) {
   return preparations;
 }
 
+function needsBaseAcceptance(flow, root) {
+  return flow.destination?.pr && flow.destination.branch !== flowTarget(root).branch;
+}
+
+function awaitingDestinationRetry(flow) {
+  if (!flow.destination?.pr) return false;
+  const publication = repairBlock(flow, 'publish');
+  return (
+    publication.attempts.some((attempt) => attempt.invalidatedAt) && !latestCurrentAttempt(repairBlock(flow, 'merge'))
+  );
+}
+
 export async function advanceBossRepair(controller, request, report = () => {}) {
   if (controller.active.has(request.repairIssueId)) return;
   const scope = await loadRepair(controller, request, report);
+  if (!scope) return { waitingReview: true };
+  return deliverRepair(controller, scope, report);
+}
+
+async function deliverRepair(controller, scope, report) {
   const { issue, flow, target } = scope;
   const preparations = await prepareRepairDelivery(controller, scope, report);
   if (!preparations) return;
@@ -387,4 +437,12 @@ function advanceRepairMerge(controller, scope) {
   const previous = latestCurrentAttempt(merge);
   if (previous && waitingForReview(reviewBeforeDenials(merge.attempts))) return { waitingReview: true };
   return startRepairBlock(controller, scope, merge, previous);
+}
+
+function requireRecoveryReview(ctx) {
+  if (ctx.acceptingBase) {
+    const prior = reviewBeforeDenials(ctx.block.attempts);
+    requireThat(waitingForReview(prior) && !prior.invalidatedAt && !prior.cancelledByEdit, noRecovery);
+    verifyWaitingReview(ctx, verifyPublishedRepair(ctx.flow, ctx.issue));
+  } else requireStrandedReview(ctx);
 }

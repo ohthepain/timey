@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { attachIssueChat } from './factory-ui/issue-chat-runtime.mjs';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { investigationSnapshot, removeInvestigationSnapshot } from './factory-ui/investigation-snapshot.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import {
@@ -156,6 +156,7 @@ test('model settings retain Codex defaults and expose the supported native agent
 
 test('native model defaults and issue overrides use existing inheritance', (t) => {
   const { root, service } = project(t);
+  configureFixtureBranch(root);
   saveDefaultModelSettings(service, { model: 'anthropic:sonnet', effort: 'medium' });
   assert.equal(newChatModelSettings(root, 'issue-one').model, 'anthropic:sonnet');
   assert.deepEqual(codexHelperModelSettings(root), { model: 'gpt-6-luna', effort: 'medium' });
@@ -191,6 +192,7 @@ test('project model defaults are saved in root folder.md while preserving factor
 
 test('issue choices stay explicit while unset fields follow changed defaults', (t) => {
   const { root, service } = project(t);
+  configureFixtureBranch(root);
   saveIssueModelSettings(service, { issueId: 'issue-one', model: 'gpt-6-astra', effort: '' });
   assert.deepEqual(readIssueModelSettings(root, 'issue-one'), {
     model: 'gpt-6-astra',
@@ -207,6 +209,7 @@ test('issue choices stay explicit while unset fields follow changed defaults', (
 
 test('new Codex threads receive the effective model and preserve the selected sandbox', async (t) => {
   const { root, service } = project(t);
+  configureFixtureBranch(root);
   saveDefaultModelSettings(service, { model: 'gpt-6.1-sol', effort: 'high' });
   saveIssueModelSettings(service, { issueId: 'issue-one', model: 'gpt-6-astra', effort: 'low' });
   const connection = new CodexConnection();
@@ -225,6 +228,7 @@ test('new Codex threads receive the effective model and preserve the selected sa
 
 test('each new work turn receives the latest effective model and effort', async (t) => {
   const { root, service } = project(t);
+  configureFixtureBranch(root);
   saveDefaultModelSettings(service, { model: 'gpt-6.1-sol', effort: 'high' });
   saveIssueModelSettings(service, { issueId: 'issue-one', model: 'gpt-6-astra', effort: 'low' });
   const connection = new CodexConnection();

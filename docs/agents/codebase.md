@@ -43,9 +43,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
 returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
-`boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
-existing target refresh, focused checks, repair, and protected GitHub merge.
-For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+`boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
+write markers against its exclusive owner. The same store transaction saves the
+redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
+Factory header warning and its diagnostic report.
+`flow-merge.mjs` holds the slot through target refresh, focused checks, repair
+and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
+For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
@@ -78,8 +82,9 @@ The default Flow page opens **Project home** when no issue or folder is selected
 `scripts/factory-ui/project-home.mjs` composes project statistics, investigations,
 and Automate me behind the authenticated project-home routes in `http.mjs`.
 `project-home-ui.js` owns the home page, create-only investigation dialog, and
-Automate me tab and dialog. Its tab controller also handles the sidebar Home,
-Issues, Discuss, and Reports links. `project-investigations.mjs` owns reusable inquiry settings
+Automate me page and dialog. The Home cards open Reports, Tests, Automate me and Metrics
+using the existing projectTab URLs. Reports links back to Home. Close on Tests,
+Metrics and Automate me returns to the previous workspace or Home for a direct link. `project-investigations.mjs` owns reusable inquiry settings
 and runs. `flow-ui.js` renders the ordinary investigation workspace;
 `investigation-flow-controls-ui.js` supplies its reusable settings and direct
 archive controls above the graph region. The controls attach before
@@ -102,7 +107,7 @@ and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
 identities; Factory verification writes failure observations through telemetry.
 The verifier collects structured Node, app test, and browser results so the
 stored test identity does not depend on console formatting or shard membership.
-The Tests tab keeps GitHub Actions and Local failures as separate views. See the
+The Tests page keeps GitHub Actions and Local failures as separate views. See the
 [telemetry guide](../plans/factory-telemetry.md) for rollout and CI artifacts.
 
 `project-automate-me.mjs` owns saved sessions and reviewed skill application.
@@ -836,6 +841,8 @@ active strategy run, the exact verified head and current PR target; the issue
 label remains display identity only.
 `github-app.mjs` owns repository-scoped installation authentication, in-memory token
 refresh and project-local credential configuration shared with worktree providers.
+`factory-ui.mjs` calls `credential-upgrades.mjs` before constructing the live service.
+`factory-credential-startup.check.mjs` checks warnings and recovery across restarts.
 The issue screen shows strategy/status, keeps a configured-target merge action visible
 throughout issue work, and collapses legacy roles into disabled history. The action
 continues the saved strategy in the owning chat so target conflicts stay with that

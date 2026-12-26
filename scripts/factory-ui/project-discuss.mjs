@@ -230,6 +230,28 @@ function text(value, empty = false) {
 function containsMessage(session, id) {
   return [...session.messages, ...session.queue].some((message) => message.id === id);
 }
+function checkInlineSuggestion(session, input) {
+  if (input.suggestionId == null) return;
+  const reply = session.messages.at(-1) ?? {};
+  const current = [
+    session.status === 'idle',
+    !session.activeMessageId,
+    !session.queue.length,
+    !session.approvals.length,
+    reply.role === 'assistant',
+    reply.status === 'completed',
+    reply.id === input.suggestionId,
+    reply.suggestion === input.text,
+    Boolean(input.text),
+    !input.recommendationId,
+    !input.attachments?.length,
+    !input.settings?.skills?.includes('dnextnote'),
+    input.text !== '/dnextnote',
+    !isAddressedToBoss(input),
+  ];
+  requireThat(current.every(Boolean), 'This inline suggestion is no longer available. Check the latest reply.');
+}
+
 function dismissFailedReply(session) {
   if (session.activeMessageId) return false;
   const latest = session.messages.findLast(({ role }) => role === 'assistant');
@@ -1213,6 +1235,11 @@ export class ProjectDiscuss {
   }
   async send(session, input, context) {
     const clientId = checkedId(input.clientId || randomUUID());
+    if (containsMessage(session, clientId)) return;
+    checkInlineSuggestion(session, input);
+    return this.routeMessage(session, input, clientId, context);
+  }
+  async routeMessage(session, input, clientId, context) {
     if (isAddressedToBoss(input) && this.bossScope(session, context)) {
       await this.sendToBoss(session, input, clientId, context);
       return;
@@ -1238,7 +1265,6 @@ export class ProjectDiscuss {
     });
   }
   enqueue(session, input, clientId, context) {
-    if (containsMessage(session, clientId)) return;
     const message = this.envelope(session, {
       ...this.recommendedMessage(session, input),
       clientId,

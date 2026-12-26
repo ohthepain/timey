@@ -39,7 +39,7 @@ function fixture(t, { sourceChange = true } = {}) {
     remote: 'origin',
     target: 'dev',
   };
-  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(config));
   const workspace = {
     checkout: f.source.root,
     base: f.input.base,
@@ -1413,8 +1413,8 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   const { tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const observed = f.queue.git('rev-parse', 'HEAD');
   f.source.git('fetch', f.root, observed);
-  const head = f.source.git('commit-tree', tree, '-p', observed, '-m', 'Tested issue candidate');
   const workCommit = f.workspace.base;
+  const head = f.source.git('commit-tree', tree, '-p', workCommit, '-m', 'Tested issue candidate');
   const workTree = f.source.git('rev-parse', workCommit + '^{tree}');
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   const batchHead = f.source.git('commit-tree', tree, '-p', contribution, '-m', 'Verified batch candidate');
@@ -2621,7 +2621,7 @@ test('Publish still requires a committed checkout', async (t) => {
 
 function investigationFixture(t, kind = 'understand') {
   const f = fixture(t, { sourceChange: false });
-  unlinkSync(join(f.root, '.issues/issue-delivery-config.json'));
+  unlinkSync(join(f.root, '.issues/git-settings.json'));
   const output = 'The subsystem reads saved blocks and starts only the requested block.\n';
   const path = join(f.folder, 'output.txt');
   writeFileSync(path, output);

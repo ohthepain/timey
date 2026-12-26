@@ -285,6 +285,13 @@ async function checkManualRemoval(page, output, { master, children, titles }, se
   assert.equal(background, 'rgba(0, 0, 0, 0)');
   await page.locator('#issue-heading').screenshot({ path: join(output, 'compact-master-controls.png') });
   const lock = subIssues.locator('[data-progress-lock="' + first + '"]');
+  assert.deepEqual(
+    await lock.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [style.padding, style.fontSize];
+    }),
+    ['0px', '19px']
+  );
   await confirmLock(page, lock, true);
   await subIssues.locator(`[data-open-folder-issue="${first}"]`).waitFor({ state: 'hidden' });
   const remaining = await subIssues.getByRole('link').allTextContents();

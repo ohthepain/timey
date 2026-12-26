@@ -34,6 +34,14 @@ function fixture(t) {
   return f;
 }
 test('the environment S3 diagnostic lists the configured bucket without saving or owning the project', async (t) => {
+  for (const key of ['FACTORY_ARTIFACTS_BUCKET', 'FACTORY_ARTIFACTS_BUCKET_REGION']) {
+    const previous = process.env[key];
+    if (previous === undefined) continue;
+    delete process.env[key];
+    t.after(() => {
+      process.env[key] = previous;
+    });
+  }
   const { root } = fixture(t);
   writeFileSync(
     join(root, '.env'),

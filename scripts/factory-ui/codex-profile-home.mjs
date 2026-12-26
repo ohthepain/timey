@@ -43,3 +43,16 @@ export function codexProfileHome(root, profile) {
   mkdirSync(path, { mode: 0o700, recursive: true });
   return path;
 }
+
+export function credentialReference(root, profile, identity) {
+  return digest(
+    JSON.stringify([
+      owningProjectRoot(root),
+      profile.projectId,
+      profile.runnerId,
+      profile.operatorId,
+      profile.method,
+      identity,
+    ])
+  );
+}

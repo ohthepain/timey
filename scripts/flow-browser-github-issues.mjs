@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { githubRunClaimFixture } from './github-run-claim-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { fixtureRoute } from './flow-browser-routes.mjs';
 export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
 const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
-const otherFolder = 'Second repository fixture';
+const otherFolder = 'Second repository fixture for cross-team release planning and triage';
 const otherRepository = 'fixture/second';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
@@ -157,6 +158,12 @@ async function refreshIssues(page) {
   await caret.click();
   const sidebarIssue = sidebar.getByRole('link', { name: /#11 Native parent/ });
   await sidebarIssue.waitFor();
+  const scroll = sidebar.getByRole('button', { name: 'Scroll within ' + folder });
+  const initial = await scroll.getAttribute('aria-pressed');
+  await scroll.click();
+  assert.notEqual(await scroll.getAttribute('aria-pressed'), initial);
+  await scroll.click();
+  assert.equal(await scroll.getAttribute('aria-pressed'), initial);
   const githubMark = sidebarIssue.getByRole('img', { name: 'GitHub issue' });
   await githubMark.waitFor();
   const title = sidebarIssue.locator('.issue-title-text');
@@ -774,17 +781,46 @@ async function dragLocalIssueGroup(page, calls, poll) {
 async function checkRepository(page, name, repo, screenshot) {
   const folderRow = page.locator(`#issue-list [data-issue-folder-drop="${name}"]`);
   await folderRow.scrollIntoViewIfNeeded();
-  await folderRow.getByText(repo, { exact: true }).waitFor();
+  assert.ok(!(await folderRow.innerText()).includes(repo));
+  if (name === otherFolder) {
+    const label = folderRow.locator('.issue-folder-name');
+    await label.hover();
+    assert.equal(await label.getAttribute('title'), name);
+    assert.ok((await folderRow.boundingBox()).width <= 264);
+    assert.ok(await label.evaluate((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth));
+    const bounds = await label.boundingBox();
+    const scroll = await folderRow.getByRole('button', { name: 'Scroll within ' + name }).boundingBox();
+    assert.ok(Math.abs(scroll.x - bounds.x - bounds.width) <= 5);
+  }
   await folderRow.getByRole('img', { name: 'GitHub folder' }).waitFor();
-  await folderRow.getByRole('link', { name, exact: true }).click();
+  const control = folderRow.getByRole('link', { name, exact: true });
   const workspace = page.locator('#folder-workspace');
   const title = workspace.getByRole('heading', { name, exact: true });
   const link = workspace.getByRole('link', { name: repo, exact: true });
-  await link.waitFor();
+  async function act() {
+    await control.click();
+    await link.waitFor();
+    assert.equal(await workspace.locator('h1 + a').textContent(), repo);
+  }
+  if (name === otherFolder)
+    await captureTutorial(
+      'Factory',
+      [
+        {
+          screen: page.locator('body'),
+          control,
+          instruction: 'Select the GitHub folder by name in the sidebar.',
+          expected: 'The repository link appears beneath the full folder name.',
+          act,
+        },
+      ],
+      '20261223T163523095-830d5330f06cfbf2'
+    );
+  else await act();
   assert.equal((await workspace.innerText()).split(repo).length, 2);
   const heading = await title.boundingBox();
   assert.ok((await link.boundingBox()).y >= heading.y + heading.height);
-  await screenshot('repository-' + repo.split('/')[0]);
+  await screenshot('repository-' + repo.split('/')[1]);
   const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
   assert.equal(popup.url(), 'https://github.com/' + repo);
   await popup.close();
@@ -819,7 +855,6 @@ async function createIssueFolders(page, project, screenshot) {
   await icon.waitFor();
   const box = await icon.boundingBox();
   assert.ok(box.width > 0 && box.x + box.width <= (await link.locator('.issue-folder-name').boundingBox()).x);
-  await folders.getByText(repository, { exact: true }).waitFor();
   await sidebar.getByRole('button', { name: 'New GitHub folder' }).click();
   await repositoryField.fill(otherRepository);
   await dialog.getByLabel('Folder name').fill(otherFolder);

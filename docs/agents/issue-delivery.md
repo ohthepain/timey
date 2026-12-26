@@ -12,11 +12,22 @@ they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
-destination. On a managed target, Merge waits for the Boss delivery slot and
+destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
 
+The Coordination store records the owner by repository, branch, issue, attempt
+and runner. A Run checkpoint frees capacity while the same Merge keeps its
+delivery slot. A review pause releases ownership and retains queue priority.
+If a GitHub operation has an uncertain outcome, reconcile its original write
+before another delivery can start. Elapsed time never transfers ownership.
+The Factory header links to the saved incident history when ownership conflicts
+or coordination cannot be confirmed. Check the recorded attempts and GitHub
+outcome before resuming. A successful admission alone does not authorize writes.
+
+Boss coordination is always on. Batching defaults to off, including on
+`number_2`. Existing batch assignments continue to delivery.
 For a new Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip
@@ -115,8 +126,8 @@ repair delivers. A missing or changed attachment leaves the browser proof
 outstanding. Hosted proof has its own requirements.
 The Boss posts a start message when Merge has the final PR and a finish message
 when Factory records delivery. Each message links to the PR and the issues in
-the batch at that point. Coordination outcome links open the specific reply in
-The Boss chat.
+the batch at that point. Select **The Boss** on a message to open it in
+Boss Chat. Select an issue sender to open the issue and its associated block, if present.
 
 The Merge progress describes the observed slot owner or blocking operation,
 when the contribution queued, and when its wait state last changed. Retrospective
@@ -164,16 +175,47 @@ Use the shared server operations in `scripts/issue-delivery.mjs` through either
 reads saved state only. Mutations are explicit coordinator operations under the
 selected issue's authority; worker completion grants no publication permission.
 
-In **Project Settings → Git**, confirm the GitHub repository (`owner/name`)
-and set the default PR target for code delivery. The repository must match the
-checkout's Git remote. New settings use `origin`. Set the default PR target
-before running the verified delivery operations described here. Shared queue
-publication uses its own dedicated branch.
+## Configure delivery and migrate an existing project
 
-Factory saves Git settings in `.issues/git-settings.json`. It reads older
-`.issues/issue-delivery-config.json` files until the next save, which
-preserves the configuration in the new file and removes the old one.
-The production adapter uses `gh` and the existing Git credential setup.
+Stop local Factory writers. From the project root, run
+`node scripts/migrate-delivery-settings.mjs` once before starting the updated
+Factory. The importer reads `.issues/issue-delivery-config.json`, fills missing
+GitHub connection fields in `.issues/git-settings.json`, and preserves existing
+values. It imports the old target and its decision only when neither a current
+Git settings file nor a project branch exists. It keeps the original beside it
+with a `.retired` suffix. Repeating the command after migration does nothing.
+If validation fails, correct the connection and retry. Keep both copies if an
+unrelated backup exists. Runtime readers and setup use only current settings.
+
+Check **Project Settings → GitHub**. The repository must match the checkout's
+Git remote. New connections use `origin`. Saving a changed **Default PR target**
+also updates the project branch in the root `folder.md`. An explicit root branch
+takes precedence over the saved GitHub target. If neither exists, choose a
+branch before starting delivery. The shared queue uses its own dedicated branch.
+
+Ordinary issues inherit folder overrides and retain explicit starting points,
+destinations and linked PRs. Boss repairs pin the project branch at creation.
+Boss checks that protected destination again before Merge.
+
+## Recover a PR on the wrong base
+
+For #418 with PR #485 and #408 with PR #482, check each repair separately.
+
+1. Confirm the original source attempt is still current, the running Factory owns
+   the recovery, and the project branch is `number_2`. A superseded blocker,
+   including the reported changed source on #418, requires recovery from the
+   current source attempt. Changing a PR base cannot clear that failure.
+2. Compare the linked PR number, repository, head and current GitHub base with
+   the saved Destination. Inspect the diff against the intended branch. If both
+   still say `dev`, obtain explicit approval before a person changes the GitHub
+   base to `number_2`. Factory does not retarget the PR.
+3. Refresh the issue and check the proposed branch. Select **Accept GitHub base**
+   in **Destination** only for the same open PR and the intended branch. This
+   invalidates prior publication and Merge attempts. It grants no merge approval.
+4. Update the issue branch against the new base, inspect the diff again and rerun
+   focused checks. Run **Publish** for the same PR, then **Merge** to obtain
+   current required checks and any required review for the exact candidate.
+   Stop on a changed source, failed check, stale head or missing review.
 
 For an explicitly selected verified delivery, the operation sequence is:
 

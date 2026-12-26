@@ -89,7 +89,7 @@ test('inclusion evidence reports PR changes separately from target updates and r
 function fixture(t) {
   const { queue, source } = deliveryFixture(t);
   queue.git('branch', '-M', 'main');
-  writeJson(join(queue.root, '.issues/issue-delivery-config.json'), {
+  writeJson(join(queue.root, '.issues/git-settings.json'), {
     provider: 'github',
     repository: 'fixture/timey',
     remote: 'origin',
@@ -1275,7 +1275,7 @@ test('Fixed closure shows the saved strategy failure while obsolete closure canc
 
 test('start requires current scope and explicit strategy permission; selecting or reading never runs work', (t) => {
   const f = fixture(t);
-  writeJson(join(f.queue.root, '.issues/issue-delivery-config.json'), {
+  writeJson(join(f.queue.root, '.issues/git-settings.json'), {
     provider: 'github',
     repository: 'fixture/timey',
     remote: 'origin',

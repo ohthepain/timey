@@ -120,11 +120,11 @@ test('a managed master starts Work on the delivery target and keeps its own Publ
   await f.project.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-master' });
   await f.project.refresh();
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
+    join(f.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
   );
   const boss = new BossDelivery(f.project.coordination, repository, branch);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const issue = f.flows.selected(id);
   const saved = f.flows.read(issue);
   await f.flows.action(
@@ -152,11 +152,11 @@ test('managed first Work receives its durable Boss batch and fetched commit befo
   const head = f.git('rev-parse', 'HEAD');
   f.git('remote', 'add', 'origin', 'https://github.com/' + repository);
   writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
+    join(f.root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
   );
   const boss = new BossDelivery(f.project.coordination, repository, branch);
-  await boss.enable();
+  await boss.enable({ batching: true });
   const refs = new Map([[branch, head]]);
   f.flows.deliveryOptions = {
     provider: {
@@ -423,10 +423,7 @@ async function recoveredBossMerge(t, checkpointed) {
   flow.bossContributions = [contribution];
   flow.workspace = { branch, checkout: f.root, base };
   flow.destination = { branch: target };
-  writeFileSync(
-    join(f.root, '.issues/issue-delivery-config.json'),
-    JSON.stringify({ provider: 'github', repository, target })
-  );
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify({ provider: 'github', repository, target }));
   const { revision: expectedRevision } = await f.flows.store.save(flow, flow.revision);
   const { id: blockId } = flow.blocks.find(({ kind }) => kind === 'merge');
   const pr = { number: 42, url: 'https://github.com/fixture/timey/pull/42' };

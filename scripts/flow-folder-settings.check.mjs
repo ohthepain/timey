@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { deliveryTarget } from './factory-ui/flow-block-data.mjs';
 import { executionBlockSkill } from './factory-ui/issue-execution-settings.mjs';
@@ -18,6 +18,7 @@ function fixture(t) {
   git('add', '.');
   git('commit', '-qm', 'original');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   git('branch', 'release');
   const service = {
     root,

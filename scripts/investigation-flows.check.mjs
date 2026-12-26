@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { gitFixture } from './git-fixture.mjs';
+import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
@@ -27,6 +27,7 @@ async function fixture(t, execute) {
   git('add', '.');
   git('commit', '-qm', 'fixture');
   git('branch', 'dev');
+  configureFixtureBranch(root);
   const calls = [];
   const service = {
     root,

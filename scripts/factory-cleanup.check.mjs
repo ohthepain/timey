@@ -131,7 +131,7 @@ test('local branch cleanup allows archived references and rechecks active refere
   const { root } = queue;
   const repository = 'fixture/timey';
   writeFileSync(
-    join(root, '.issues/issue-delivery-config.json'),
+    join(root, '.issues/git-settings.json'),
     JSON.stringify({ provider: 'github', repository, target: 'dev' })
   );
   const retained = [

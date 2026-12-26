@@ -67,6 +67,13 @@ restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
 
+If Factory loses contact with Work before saving a result, Fixer checks the
+pending attempt’s progress journal and reads the original provider turn.
+A failed command counts as finished. Fixer can mark Work failed and retry
+in the saved checkout only when the owner and turn match, the provider
+confirms interruption, and no command remains open. Pause and Stop still
+prevent recovery.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
@@ -131,8 +138,14 @@ one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
 
+On Project home, choose **View reports**, **Open Tests**, **Open Automate me**
+or **Open Metrics**.
+Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
+and Automate me, **Close** returns to the previous workspace. If you opened
+the page directly, **Close** returns to Project home.
+
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Automate me**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
+immediately after **Night Run**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
 appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
 start of the second row. On narrow screens, the monitors wrap within the available
 width and the tabs sit below the header controls.
@@ -374,7 +387,16 @@ A new run after a pause keeps the earlier report and counts only worker attempts
 it starts. **Unknown** means the run has insufficient timing evidence. A
 recorded duration of zero displays as **0 ms**.
 
-Discussion suggestions come from the latest completed reply. They can propose
+An empty chat composer can show one faint next prompt from the latest
+assistant reply. Press Return or click Send to send the visible text once.
+Press Tab to edit it first. Typing hides the prompt. Clearing your draft
+brings it back if the same reply still applies. At a natural stopping point
+the composer stays empty. This works in Discuss, notes, issue and folder
+chats, Night Run, report and Markdown chats, the pinned and floating
+composers, investigation discussions and Automate me. Sending a prompt
+uses the usual permission checks. It cannot approve work or apply a skill.
+
+The separate suggestion buttons come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
 controls remain available in the note's action row. Note and issue chats always
@@ -653,8 +675,8 @@ Use **Move existing issue folders** to convert virtual folders and
 store assignments on the issue reports. The sidebar lists Factory and GitHub folders together.
 A GitHub icon precedes each GitHub folder name. Choose **New folder** or
 **New GitHub folder** above the list to create a folder and its `folder.md`.
-For GitHub folders, confirm the repository in the creation dialog. Factory
-shows that repository beside the folder name. Use **＋** beside a GitHub
+For GitHub folders, confirm the repository in the creation dialog. Hover over
+a truncated name to see the full folder name. Use **＋** beside a GitHub
 folder to draft a new issue for its repository. Open the folder to find the
 GitHub link below its title.
 
@@ -947,15 +969,17 @@ answer. Only Reply and continue records it against the current flow revision.
 Eligible retries use normal Continue checks. Plan and candidate approvals still
 require their own controls.
 
-The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
-chats. The recent list starts at five rows and scrolls independently. Drag its
+The sidebar keeps Project Discussion and The Boss pinned above chats that
+need input. The list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
-Reading the chat keeps the flag. Answer the remaining requests to return the
-chat to its usual place in the list. Project Discussion and The Boss stay pinned.
-If coordination storage goes offline, local chats remain visible. The sidebar
+Reading the chat keeps the flag. After the last answer, the sidebar removes
+the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
+note chats from the note’s notepad.
+If coordination storage goes offline, pending local chats remain visible.
+The issue’s **Chat** tab still links to local Fixer conversations. The sidebar
 keeps the last known Boss flag until it can check again.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
@@ -971,12 +995,15 @@ hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. The **Errors** tab lists retained issue blockers and all failed,
 blocked, or uncertain block attempts, including failures replaced by later
 retries. It shows each error's time, status, and resolution method when the flow
-recorded one. **Most recent error** shows the message. To open its block, select
-**Open block details** on the corresponding entry in **Errors**. Successful retries mark earlier failures Fixed. Skipping or
-removing a block marks its failures Handled. A badge counts unresolved
-errors. The dismissible **Most recent error** banner retains the latest error
-without a navigation action. Use the corresponding Errors entry to open block
-details. Permission and live verification blockers remain visible with their
+recorded one. Select **Open block details** on an entry to open its block.
+Successful retries mark earlier failures Fixed. Skipping or removing a block
+marks its failures Handled. A badge counts unresolved errors.
+
+The **Error:** banner shows the latest failure. Select **×** to dismiss it.
+Starting or resuming work also dismisses it once Factory accepts the action.
+A rejected action leaves it visible. The browser remembers dismissal across
+reloads and visits. A new failure appears even if the message repeats.
+Dismissing a banner keeps the failure in **Errors**. Permission and live verification blockers remain visible with their
 required actions.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
@@ -1282,6 +1309,17 @@ For a disconnected strategy still preparing with no worker thread, use **Cancel*
 to cancel that exact attempt. Factory keeps its history and any checkout. If a
 newer attempt owns the issue, its progress stays in place.
 
+On an issue running locally, **Pause Work** or **Pause Merge** interrupts the
+current attempt and pauses the route. Factory keeps partial output and checkout
+edits. A merge already being sent to GitHub must finish confirmation. If the
+outcome is uncertain, reconcile it before continuing. **Resume** continues the
+route, while **Resume block** continues only the selected block using its saved
+context. **Resume block** becomes available once the paused attempt releases the issue. Interrupted commands may run again. The ordinary **Pause** waits for
+the current block to finish. A disconnected runner has no live block to pause.
+Use **Release claim** only after checking the runner and outstanding operations.
+Confirmed recovery also clears the same attempt’s legacy reservation if it has
+no queue entry, delivery slot or pending write. Other reservations stay in place.
+
 **Restart server** in the header uses the same restart path as deployment and
 maintenance: it drains current work, permission replies, temporary chats and
 coordinator locks before handing the installed listener to a replacement on the
@@ -1434,6 +1472,8 @@ In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and
 
 On a [private server configured for Remote ChatGPT](../deployment.md#remote-chatgpt-on-your-own-server), run `node scripts/factory-chatgpt.mjs` on the browser computer. Select **Remote → ChatGPT → Continue with ChatGPT** and paste the helper's receipt into Factory. If the browser cannot reach `127.0.0.1:14555`, paste the entire address from that tab into the receipt field within five minutes. Keep both the address and receipt private. Choose **Save settings**. The computer can go offline after sign-in. Use **Manage usage** to check your plan limits. This connection has no live Codex allowance reading or Factory credit override. You can still select **API key** for new work.
 
+For another Remote ChatGPT subscription, run the helper again and choose **Add account**. Account numbers distinguish similar masked addresses. **Switch account** selects a saved login. Adding, switching or signing in takes effect immediately for new Remote ChatGPT work on this private server. **Save settings** changes the method. **Sign out** affects only that account. Its existing work may pause until you use **Sign in again** with the original identity.
+
 ### Monitor Codex usage
 
 Open **Pulse** and choose **Codex by issue**, **Codex by project** or **Codex by night run**. Each view shows up to 500 recently active groups from this installation. Totals include paired turns once the server accepts their terminal report. Disconnected work may appear late. Unattributed turns remain separate. Resetting Codex history clears all three totals on this installation.
@@ -1446,8 +1486,17 @@ Credits are off by default. The override requires a positive reported balance an
 
 ### Upgrade an existing installation
 
-Rename the entries in the owning project's `.env` or deployment secret
-configuration before starting the upgraded Factory.
+At each live start, including the first start after an upgrade, check the
+server log for **Factory credentials** before the listening address. Factory
+checks saved GitHub connections, GitHub-backed folders, shared queue publication,
+enabled provider models and Postgres destinations. It reports missing names
+and obsolete store references without printing values or changing files.
+These checks do not contact providers. Native sign-in can still work without
+an API key.
+
+Set the missing names in the owning project's private `.env` or its bound
+deployment secrets, then restart Factory. Keep application and personal keys
+separate. Use dedicated Factory credentials for each integration.
 
 | Previous name                                        | New name                         |
 | ---------------------------------------------------- | -------------------------------- |
@@ -1604,13 +1653,18 @@ master to resume work.
 
 ## Issue relationships and pull requests
 
+Timey disables new Boss batches with `"bossBatches": false` in
+`factory.config.json`. Restart Factory after changing it. New issues use
+their own PR and wait for the shared Merge slot. Existing contributions and
+deferred work keep their batch route. Manual additions are disabled.
+
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
 Masters publish and merge directly into their destination. Factory excludes
-them from new Boss batch assignments. Drag an eligible issue from the sidebar
+them from new Boss batch assignments. When batching is enabled, drag an eligible issue from the sidebar
 onto an open Boss batch to assign it. Pending
 assignments appear under **Assigned issues**. Use the trash button next to a
 member and confirm to remove it from the batch. Factory keeps the issue,

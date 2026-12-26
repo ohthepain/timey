@@ -1,3 +1,5 @@
+import { codexCredentialRef, runtimeAuthentication } from './factory-ui/codex-authentication.mjs';
+import { planVault } from './factory-ui/chatgpt-plan-vault.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -63,8 +65,8 @@ function fixture(t) {
     revokeAuthorization: async () => true,
   };
   const store = createPlanStore(api);
-  const action = (action, browser = 'browser') =>
-    store.planAction(root, profile, browser, { action, receipt: 'fixture' });
+  const action = (action, browser = 'browser', accountId) =>
+    store.planAction(root, profile, browser, { action, accountId, receipt: 'fixture' });
   const connect = async () => {
     await action('plan-start');
     return action('plan-finish');
@@ -138,4 +140,53 @@ test('refresh network loss preserves the session, revoked access requires a new 
   await assert.rejects(access(), /Sign in/);
   assert.equal(planStatus(root, profile).expired, true);
   await assert.rejects(access(), /Sign in/);
+});
+
+test('legacy jobs keep their account through add, switch, cancellation and independent sign-out', async (t) => {
+  const { root, profile, api, action } = fixture(t);
+  const tokens = { ...(await api.finishAuthorization()), expiresAt: Date.now() + 3600000 };
+  const { clientId, subject } = tokens;
+  const hostId = 'urn:uuid:fixture';
+  planVault(root, profile).save({
+    hostId,
+    registration: { clientId, subject, maskedIdentity: 'p•••@example.org' },
+    tokens,
+    version: 'legacy',
+  });
+  const pinned = () => ({ ...profile, credentialRef: codexCredentialRef(root, profile) });
+  const queued = pinned();
+  const running = await runtimeAuthentication(root, queued);
+  const accounts = () => planStatus(root, profile).accounts;
+  const [first] = accounts();
+  const select = (actionName, id) => action(actionName, 'browser', id);
+  assert.equal((await action('plan-add')).url, hostId);
+  await action('plan-cancel');
+  await assert.rejects(action('plan-finish'), /this browser/);
+  assert.deepEqual(accounts(), [first]);
+  api.finishAuthorization = async (attempt) => {
+    assert.equal(attempt.previous, undefined);
+    return { ...tokens, clientId: 'other-client', subject: 'other-subject', accessToken: 'other-token' };
+  };
+  await action('plan-add');
+  await action('plan-finish');
+  const second = accounts()[1];
+  assert.notEqual(second.label, first.label);
+  assert.ok(second.active);
+  const other = pinned();
+  assert.notEqual(other.credentialRef, queued.credentialRef);
+  running.verify();
+  assert.equal((await runtimeAuthentication(root, queued)).environment().ACCESS_TOKEN, tokens.accessToken);
+  await select('plan-switch', first.id);
+  assert.deepEqual(pinned(), queued);
+  assert.equal((await runtimeAuthentication(root, other)).environment().ACCESS_TOKEN, 'other-token');
+  await select('plan-switch', second.id);
+  await select('plan-disconnect', first.id);
+  await assert.rejects(runtimeAuthentication(root, queued), /unavailable/);
+  assert.throws(() => running.verify(), /changed/);
+  await select('plan-start', first.id);
+  api.finishAuthorization = async () => ({ ...tokens, subject: 'wrong' });
+  await assert.rejects(action('plan-finish'), /previously connected/);
+  assert.deepEqual(pinned(), other);
+  assert.equal(accounts()[0].available, false);
+  assert.equal(accounts()[1].available, true);
 });
