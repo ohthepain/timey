@@ -13,6 +13,7 @@ for (const scenario of ['cancel', 'cleanup failure', 'unformatted', 'timeout']) 
     const { root, git } = gitFixture(t, 'verify-format-');
     const write = (path, data, options) => writeFileSync(join(root, path), data, options);
     write('.gitignore', 'node_modules\n.issues/\n');
+    write('package.json', '{"name":"verify-format","private":true}\n');
     write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
     git('add', '.');
     git('commit', '-qm', 'baseline');
@@ -54,9 +55,8 @@ sleep 0.2`;
     const path = readdirSync(dir).find((name) => name.endsWith('-summary.json'));
     const summary = JSON.parse(readFileSync(join(dir, path), 'utf8'));
     const [check] = summary.checks;
-    t.diagnostic(
-      JSON.stringify({ terminal: result.stderr, error: summary.error, log: readFileSync(check.log, 'utf8') })
-    );
+    const log = readFileSync(check.log, 'utf8');
+    t.diagnostic(JSON.stringify({ terminal: result.stderr, error: summary.error, log }));
     assert.deepEqual(
       summary.checks.map((c) => c.name),
       ['format-changed']
@@ -66,6 +66,7 @@ sleep 0.2`;
     assert.ok(result.stderr.trimEnd().endsWith(summary.error), result.stderr);
     if (scenario === 'unformatted') {
       assert.match(result.stdout + result.stderr, /index\.js/);
+      assert.match(log, /Format issues found/);
       assert.equal(summary.error, instruction);
       return;
     }
