@@ -213,3 +213,47 @@ void test('finalization waits for an in-flight flush and retains progress append
   assert.deepEqual(running.uploads, [prefix, journal.subarray(prefix.length)]);
   assert.deepEqual(await download(t, running, outcome.evidence[0]), journal);
 });
+
+test('inline verification logs leave a passed attempt complete while missing or changed proof blocks it', async (t) => {
+  const f = await fixture(t);
+  const directory = join(f.stores.root, '.issues');
+  const report = join(directory, 'startup.json');
+  const absolute = join(directory, 'absolute.log');
+  const relative = join(directory, 'build output.log');
+  const attachment = join(directory, 'attachment');
+  const sha256 = createHash('sha256').update('original').digest('hex');
+  writeFileSync(relative, 'relative');
+  writeFileSync(absolute, 'absolute');
+  writeFileSync(attachment, 'original');
+  const proof = {
+    before: { log: '(node:123) ExperimentalWarning: SQLite\n✔ startup passed\n' },
+    checks: [{ log: '✔ all tests passed' }, { log: 'build output.log' }, { log: absolute }],
+    attachments: [{ path: 'attachment', sha256 }],
+  };
+  const verify = async () => {
+    writeFileSync(report, JSON.stringify(proof));
+    const outcome = {
+      status: 'completed',
+      result: { verification: { status: 'passed' } },
+      evidence: [{ path: report }],
+    };
+    await prepareAttemptCommit(f.flows, f.issue, f.owner, outcome, f.block);
+    return outcome;
+  };
+  assert.equal((await verify()).status, 'completed');
+  const manifest = (await f.records.get(evidenceKey(f))).value;
+  assert.deepEqual(manifest.gaps, []);
+  assert.deepEqual(manifest.files.map((file) => file.path).sort(), [report, relative, absolute, attachment].sort());
+
+  proof.checks.push({ log: 'missing.log' });
+  writeFileSync(attachment, 'changed');
+  const blocked = await verify();
+  assert.equal(blocked.status, 'blocked');
+  assert.deepEqual(
+    blocked.evidenceGaps.map(({ path, reason }) => [path, reason]),
+    [
+      [attachment, 'digest-mismatch'],
+      [join(directory, 'missing.log'), 'missing'],
+    ]
+  );
+});

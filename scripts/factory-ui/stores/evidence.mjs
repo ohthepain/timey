@@ -49,6 +49,10 @@ function locator(path, parent, root, sha256) {
 
 function stringReference(value, parent, root, field) {
   if (!locators.has(field) || (!isAbsolute(value) && !parent)) return null;
+  if (parent && field === 'log') {
+    if (!value.trim() || /\p{Cc}/u.test(value)) return null;
+    if (/\s/.test(value) && !value.includes(sep) && !/\.\w+$/.test(value)) return null;
+  }
   return locator(value, parent, root);
 }
 
