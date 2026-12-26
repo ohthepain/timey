@@ -65,6 +65,11 @@ restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
 
+If Merge is still running when Fixer tries to resume it, that check does
+not use the retry for a later confirmed blocked result. Fixer can resume
+the same run once after storage reconnects and confirms that attempt.
+Pause, Stop and required Merge approval still take precedence.
+
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.
 A failed command counts as finished. Fixer can mark Work failed and retry
