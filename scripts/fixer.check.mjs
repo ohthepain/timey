@@ -947,13 +947,13 @@ for (const action of ['pause', 'stop', 'expire']) {
   });
 }
 
-async function stalledWork(t) {
+async function stalledWork(t, initial = 'idle') {
   const issue = { id: '20261225T152128191-480b2932a945e3fe', number: 448, title: 'Recover Work' };
   const fixture = fixtureProject(t, [issue]);
   const retries = [];
-  const factory = await startFactory(fixture, ({ attempt, flow }) => {
-    retries.push({ id: attempt.id, checkout: flow.workspace.checkout });
-    return { summary: 'Retry ran.' };
+  const factory = await startFactory(fixture, ({ attempt, flow, block }) => {
+    retries.push({ id: attempt.id, checkout: flow.workspace.checkout, kind: block.kind });
+    throw Object.assign(Error('Focused Work test failed.'), { terminalStatus: 'failed' });
   });
   const { stores, service } = factory;
   const { flows } = service;
@@ -986,10 +986,15 @@ async function stalledWork(t) {
   });
   const turn = { id: turnId, status: 'interrupted', items: [] };
   t.mock.method(service.codex, 'ready', async () => {});
-  t.mock.method(service.codex, 'call', async (method, params) => {
-    assert.equal(method, 'thread/read');
-    assert.deepEqual(params, { threadId, includeTurns: true });
-    return { thread: { id: threadId, status: { type: 'idle' }, turns: [turn] } };
+  const thread = { id: threadId, status: { type: initial }, turns: [turn] };
+  const resume = t.mock.method(service.codex, 'resume', async () => {
+    thread.status.type = 'idle';
+  });
+  const call = t.mock.method(service.codex, 'call', async () => ({ thread }));
+  t.after(() => {
+    for (const request of call.mock.calls)
+      assert.deepEqual(request.arguments, ['thread/read', { threadId, includeTurns: true }]);
+    for (const request of resume.mock.calls) assert.deepEqual(request.arguments, [threadId, checkout, 'read-only']);
   });
   const command = (method, status, id = 'exec-final', turn = turnId) =>
     stores.recordProgress(owner, {
@@ -1001,34 +1006,101 @@ async function stalledWork(t) {
   await flows.fixerScan();
   const [assignment] = service.fixer.assignments();
   assert.equal(assignment.blocker.attemptId, attemptId);
-  return { flows, stores, owner, command, assignment, turn, issue, checkout, retries };
+  return { flows, stores, owner, command, assignment, turn, issue, checkout, retries, thread, resume };
 }
 
-test('Detached-Work #448 confirms an interrupted turn after the failed command and retries in place', async (t) => {
-  const { flows, stores, owner, command, assignment, turn, issue, checkout, retries } = await stalledWork(t);
-  const inspect = () => flows.fixerState(assignment);
-  assert.equal((await inspect()).status, 'owned');
+for (const initial of ['idle', 'notLoaded']) {
+  test('Detached-Work #448 retries interrupted Work once from ' + initial, async (t) => {
+    const { flows, stores, owner, command, assignment, turn, issue, checkout, retries, resume } = await stalledWork(
+      t,
+      initial
+    );
+    const inspect = () => flows.fixerState(assignment);
+    assert.equal((await inspect()).status, 'owned');
+    command('item/completed', 'failed');
+    const ready = await inspect();
+    assert.equal(ready.status, 'retryable', JSON.stringify(ready));
+    turn.status = 'inProgress';
+    assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
+    turn.status = 'interrupted';
+    await flows.service.fixer.tick();
+    const result = await savedAttempt(stores, issue, owner.attemptId);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.operationalBlocker, 'FLOW_STALLED');
+    assert.equal(readFileSync(join(checkout, 'pending.txt'), 'utf8'), 'uncommitted');
+    await flows.fixerResume(assignment, ready);
+    assert.deepEqual(retries, []);
+    const retry = await inspect();
+    assert.equal(retry.status, 'retryable', JSON.stringify(retry));
+    await flows.service.fixer.tick();
+    await waitFor(() => retries.length, 'Work retry');
+    await flows.active.get(issue.id)?.task;
+    await flows.service.fixer.tick();
+    await flows.service.fixer.tick();
+    assert.equal(retries.length, 1);
+    assert.notEqual(retries[0].id, owner.attemptId);
+    assert.equal(retries[0].checkout, checkout);
+    assert.equal(retries[0].kind, 'work');
+    const failed = await savedAttempt(stores, issue, retries[0].id);
+    assert.equal(failed.terminalStatus, 'failed');
+    assert.equal(failed.operationalBlocker, undefined);
+    assert.equal(readFileSync(join(checkout, 'pending.txt'), 'utf8'), 'uncommitted');
+    assert.equal(resume.mock.callCount(), initial === 'idle' ? 0 : 1);
+  });
+}
+
+test('Detached-Work #448 keeps ownership without matching evidence before and after loading', async (t) => {
+  const { flows, stores, owner, command, assignment, turn, thread, resume, issue, retries } = await stalledWork(
+    t,
+    'notLoaded'
+  );
+  const inspect = async () => assert.equal((await flows.fixerState(assignment)).status, 'owned');
+  await inspect();
   command('item/completed', 'failed');
-  const ready = await inspect();
-  assert.equal(ready.status, 'retryable', JSON.stringify(ready));
-  turn.status = 'inProgress';
-  assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
-  turn.status = 'interrupted';
-  await flows.service.fixer.tick();
-  const result = await savedAttempt(stores, issue, owner.attemptId);
-  assert.equal(result.status, 'failed');
-  assert.equal(result.operationalBlocker, 'FLOW_STALLED');
-  assert.equal(readFileSync(join(checkout, 'pending.txt'), 'utf8'), 'uncommitted');
-  await flows.fixerResume(assignment, ready);
+  thread.turns = [];
+  await inspect();
+  thread.turns = [turn];
+  thread.id = 'another-thread';
+  await inspect();
+  thread.id = 'work-thread';
+  assert.equal(resume.mock.callCount(), 0);
+  for (const [target, key, value] of [
+    [thread.status, 'type', 'active'],
+    [thread, 'id', 'another-thread'],
+    [turn, 'id', 'another-turn'],
+    [turn, 'items', [{ type: 'commandExecution', status: 'inProgress' }]],
+  ]) {
+    thread.status.type = 'notLoaded';
+    const original = target[key];
+    resume.mock.mockImplementationOnce(async () => {
+      thread.status.type = 'idle';
+      target[key] = value;
+    });
+    await inspect();
+    target[key] = original;
+  }
+  assert.equal(resume.mock.callCount(), 4);
+  flows.service.codex.call.mock.mockImplementationOnce(async () => {
+    throw Error('Disconnected');
+  });
+  await inspect();
+  assert.equal((await stores.coordination.get('claims/' + issue.id)).value.token, owner.token);
+  assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
   assert.deepEqual(retries, []);
-  const retry = await inspect();
-  assert.equal(retry.status, 'retryable', JSON.stringify(retry));
+});
+
+test('Detached-Work #448 honors operator interruption before committing recovery', async (t) => {
+  const { flows, stores, owner, command, assignment, issue, retries } = await stalledWork(t, 'notLoaded');
+  command('item/completed', 'failed');
+  const ready = await flows.fixerState(assignment);
+  assert.equal(ready.status, 'retryable');
+  const pending = flows.store.pendingFlow(issue.id);
+  const block = pending.flow.blocks.find((entry) => entry.id === assignment.blocker.blockId);
+  block.attempts.at(-1).stopRequested = true;
+  assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
   await flows.service.fixer.tick();
-  await waitFor(() => retries.length, 'Work retry');
-  await flows.active.get(issue.id)?.task;
-  assert.equal(retries.length, 1);
-  assert.notEqual(retries[0].id, owner.attemptId);
-  assert.equal(retries[0].checkout, checkout);
+  assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
+  assert.deepEqual(retries, []);
 });
 
 test('Detached-Work rejects stale owners, mismatched turns and unresolved commands', async (t) => {
