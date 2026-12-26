@@ -195,7 +195,7 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
       const entries = [...document.querySelectorAll('[data-queue-issue]')].map((link) => {
         const number = link.querySelector('[data-queue-number]').innerText;
         const status = link.querySelector('[data-queue-status]').innerText;
-        return (/^M\d*$/.test(status) ? status : '') + number;
+        return (status === 'Waiting for Run slot' ? '' : status) + number;
       });
       return entries.join() === expected.join() && entries;
     }, expected);
@@ -204,8 +204,15 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
     await screenshot('queue-' + event);
   };
   await run.configure(3);
-  for (const number of [98, 110]) assert.ok(await run.grant(await run.find(issueId(number)), session));
-  const running = ['#110', '#98'];
+  for (const number of [98, 110]) {
+    const id = issueId(number);
+    assert.ok(await run.grant(await run.find(id), session));
+    const flow = service.flows.read(service.flows.selected(id));
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    work.attempts.push({ id: 'work-' + number, status: 'running', startedAt: '2026-12-08T11:10:00Z', result: {} });
+    await service.flows.store.save(flow, flow.revision);
+  }
+  const running = ['Working#110', 'Working#98'];
   const runs = [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8'];
   try {
     assert.ok(await request(20));
