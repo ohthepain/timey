@@ -35,18 +35,60 @@ existing slash composer.
 ## Ownership and storage
 
 The installed project owns its notes. Git worktrees resolve to the primary
-worktree, so branches and worktrees share `.local-notes/notes.json`. Other
-projects have separate stores. Non-Git projects use their supplied root.
+worktree, so branches and worktrees share `.local-notes/notes.json`. By default,
+separate clones have separate stores. Non-Git projects use their supplied root.
 The folder is excluded locally through Git's exclude file before the first
 write. Already tracked notes are rejected rather than silently untracked.
 
 You can save a new note from any page in the project. If you opened its editor
 on an issue page, the note stores that issue as its origin.
 
-An exclusive write lock protects updates from concurrent CLI and server writers;
+A deployment lock protects updates from concurrent CLI and server writers in the same checkout. For default storage,
 atomic file replacement protects the saved document. Edits require the current
 content basis. A stale edit is rejected with its draft retained. A capture has a
 stable ID for retries. Reads start no work and create no files.
+
+## Share notes across deployments
+
+In **Project Settings → General**, enter an existing folder's absolute path in
+**Local notes folder**. Use the path on the Factory host. Choose a dedicated
+folder outside source control. The name `.local-notes` is reserved for default
+storage. To share an existing default store, merge it into a separate folder.
+Every participating account needs permission to
+read and create files there. Each installation saves its own path under
+`.issues/factory-ui` in the primary worktree. Local paths may differ between
+installations that sync the same folder.
+
+Select **Merge existing notes into this folder** before **Save** to copy the
+current notes, including completion and issue links. Factory skips identical
+records and assigns a separate ID to a different record with the same ID.
+Leave the box clear to switch without copying. Either way the source stays
+intact. Clear the path and save to return to the default. The same merge choice
+applies on return.
+
+The visible sidebar checks for changes every three seconds. If the list changes
+while you edit, **Save as new note** keeps your draft alongside the saved
+version. Cancel discards the draft. After a folder switch, check the destination
+shown before saving a copy. If a drive disconnects or a save fails, keep the tab
+open, restore access and retry. To switch away from an unavailable folder,
+leave merge off. Factory never redirects a failed write to the default.
+
+### Filesystem and sync limits
+
+Use a mounted drive or a fully downloaded sync folder that supports atomic
+rename. The folder and note files must not be symbolic links. Keep all
+`factory-store-*` markers and `factory-notes-*.json` files together. An existing
+`notes.json` supplies the initial notes. Leave it unchanged and use the same
+Factory version on all writers. The shared history retains earlier text even
+after deletion and grows with each change. Only share it with trusted users.
+
+Each save adds a file recording the revisions it saw. Missing parent files
+pause reads until sync catches up. Concurrent edits to the same note appear as
+two versions marked **Sync conflict**. Compare them, combine any text you want
+to keep, then delete the unwanted version. An edit survives a concurrent
+deletion. Concurrent ordering uses the latest revision generation, with file
+names breaking ties. A sync provider controls delivery time. Factory cannot
+recover files the provider drops or detect an unseen change before delivery.
 
 ## Discussion and issue creation
 
@@ -72,6 +114,13 @@ or number to open the linked issue.
 Notes keep the stable issue ID as their stored link.
 
 ## Verification
+
+Run `node --test scripts/shared-notes-browser.check.mjs` to start two local
+Factory instances, restart them and check updates and draft recovery in Chrome.
+Run `node --test scripts/shared-notes.check.mjs` for worktrees, CLI and chat,
+merge retries, missing drives and read-only permissions. The delayed-sync case
+copies files between two local folders. Neither fixture contacts a cloud service
+or uses a live network drive.
 
 `scripts/local-notes.check.mjs` exercises storage, worktree ownership, private
 Git exclusion, stale edits and quiet discussion preparation with disposable data.

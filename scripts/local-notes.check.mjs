@@ -172,9 +172,17 @@ test('Discuss prepares context and a first prompt without running a model, then 
   assert.match(linked.messages.at(-1).text, /\[the new issue\]\(\/\?issue=20261120-test\)/);
   assert.equal(notes.view().notes.length, 1);
   assert.equal((await discuss.prepareNote({ ...note, issueId: '20261120-test' })).selected.messages.length, 2);
-  await discuss.action({ action: 'delete-note', conversationId: prepared.id, noteId: note.id });
+  const remove = () => discuss.action({ action: 'delete-note', conversationId: prepared.id, noteId: note.id });
+  notes.action({ action: 'edit', id: note.id, text: 'Changed elsewhere', basis: notes.view().basis });
+  await assert.rejects(remove, /current note again/);
+  assert.equal(notes.get(note.id).text, 'Changed elsewhere');
+  await discuss.prepareNote(notes.get(note.id));
+  await remove();
   assert.equal(notes.view().notes.length, 0);
-  assert.equal(discuss.read(prepared.id).messages.at(-1).localNoteDeleted, true);
+  assert.equal(
+    discuss.read(prepared.id).messages.find((message) => message.localNoteId === note.id).localNoteDeleted,
+    true
+  );
   assert.equal(turns, 0);
 });
 
