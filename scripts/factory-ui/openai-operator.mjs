@@ -341,12 +341,12 @@ async function saveSelection(service, state, input, method) {
   const current = preferences(service, operator);
   mkdirSync(dirname(current.path), { recursive: true, mode: 0o700 });
   writeJson(current.path, {
-    machine,
+    machine: action === 'select' ? machine : current.machine,
     creditRefs: savedCreditRefs(service, state, input, method, current),
     methods: { ...current.methods, [machine]: method },
     runnerId: machine === 'local' ? connection.runnerId : current.runnerId,
   });
-  return openAiView(service, machine);
+  return openAiView(service);
 }
 
 export async function operatorQuota(service, force) {
