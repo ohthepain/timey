@@ -296,8 +296,12 @@ function needsFactoryImportPreflight(files) {
   );
 }
 
+function throwIfCancelled(message = 'Verification cancelled. No remaining checks were started.') {
+  if (cancellation.signal.aborted) throw Error(message);
+}
+
 async function run(name, command, commandArgs, { expectedCases, environment = {} } = {}) {
-  if (cancellation.signal.aborted) throw Error('Verification cancelled. No remaining checks were started.');
+  throwIfCancelled();
   const startedAt = new Date().toISOString();
   const phase = { name, startedAt };
   report.phases.push(phase);
@@ -331,6 +335,7 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
     throw Error(
       `${name} timed out after ${timeoutMs / 60_000} minutes: ${[command, ...commandArgs].join(' ')}. See its verification log.`
     );
+  throwIfCancelled(result.error);
 }
 
 function exportSource() {
