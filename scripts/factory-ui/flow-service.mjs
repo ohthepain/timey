@@ -3124,7 +3124,8 @@ class IssueFlows {
       if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
       if (this.groups.masterId(issue.id, issues)) continue;
       const [decision] = flowDecisions(this.read(issue), issue, issues);
-      if (decision) chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id } });
+      if (decision)
+        chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id, attemptId: decision.attemptId } });
     }
     return chats;
   }
