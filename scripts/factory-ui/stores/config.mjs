@@ -16,6 +16,11 @@ function postgresEnvName(suffix, defaultName) {
     .regex(new RegExp(`^FACTORY_[A-Z0-9_]+_${suffix}$`), `Use a FACTORY_ reference ending in _${suffix}.`)
     .default(defaultName);
 }
+const postgresReferences = {
+  urlEnv: postgresEnvName('URL', 'FACTORY_STORAGE_POSTGRES_URL'),
+  userEnv: postgresEnvName('USER', 'FACTORY_STORAGE_POSTGRES_USER'),
+  passwordEnv: postgresEnvName('PASSWORD', 'FACTORY_STORAGE_POSTGRES_PASSWORD'),
+};
 const role = z.enum(['issue', 'coordination', 'artifact']);
 const rolesByKind = {
   files: ['issue', 'coordination', 'artifact'],
@@ -48,9 +53,7 @@ const storeSchema = z.discriminatedUnion('kind', [
     .object({
       ...base,
       kind: z.literal('postgres'),
-      urlEnv: postgresEnvName('URL', 'FACTORY_STORAGE_POSTGRES_URL'),
-      userEnv: postgresEnvName('USER', 'FACTORY_STORAGE_POSTGRES_USER'),
-      passwordEnv: postgresEnvName('PASSWORD', 'FACTORY_STORAGE_POSTGRES_PASSWORD'),
+      ...postgresReferences,
       schema: z.literal('factory').default('factory'),
     })
     .strict(),
@@ -253,6 +256,42 @@ function readRegistryFile(path) {
   } catch {
     throw Error('The store configuration cannot be read. Repair .issues/stores.json before continuing.');
   }
+}
+
+function missingPostgresSetting(field, name, fallback, env) {
+  return (field === 'urlEnv' || name !== fallback) && !env[name]?.trim();
+}
+
+function postgresStoreWarnings(store, index, env) {
+  const warnings = [];
+  for (const [field, schema] of Object.entries(postgresReferences)) {
+    const location = `.issues/stores.json stores[${index}].${field}`;
+    const reference = schema.safeParse(store[field]);
+    const fallback = schema.parse(undefined);
+    if (!reference.success) {
+      warnings.push(`Update ${location} to a scoped Postgres name such as ${fallback}.`);
+    } else if (missingPostgresSetting(field, reference.data, fallback, env)) {
+      warnings.push(`Set ${reference.data} for Postgres (${location}).`);
+    }
+  }
+  return warnings;
+}
+
+export function postgresCredentialWarnings(root, env) {
+  const path = registryPath(root);
+  if (!existsSync(path)) return [];
+  return registryWarnings(path, env);
+}
+
+function registryWarnings(path, env) {
+  let stores;
+  try {
+    stores = readRegistryFile(path)?.stores;
+  } catch {
+    return ['Repair .issues/stores.json so Factory can check Postgres credentials.'];
+  }
+  if (!Array.isArray(stores)) return ['Check the stores list in .issues/stores.json.'];
+  return stores.flatMap((store, index) => (store?.kind === 'postgres' ? postgresStoreWarnings(store, index, env) : []));
 }
 
 export function readStoreConfig(root, { persistIdentity = false } = {}) {

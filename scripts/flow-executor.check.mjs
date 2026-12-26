@@ -1,13 +1,15 @@
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
-import { projectFlowFixture, admitMergeFixture } from './project-flow-fixture.mjs';
+import {
+  projectFlowFixture,
+  admitMergeFixture,
+  fixtureFlowExecutor,
+  fixtureCoordination,
+} from './project-flow-fixture.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
-import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
-import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
@@ -35,7 +37,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
@@ -136,7 +138,7 @@ function fixture(t, options = {}) {
       calls.push({ method: 'guard', args });
     },
   };
-  const executor = createFlowExecutor(service, {
+  const executor = fixtureFlowExecutor(service, {
     verifyWork: async () => ({ evidence: [] }),
     createConnection({ onEvent }) {
       emit = onEvent;
@@ -167,7 +169,8 @@ function fixture(t, options = {}) {
   const progress = [];
   const attempts = [];
   let n = 0;
-  function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+    if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
     attempts.push(attempt);
     const block = {
@@ -707,6 +710,30 @@ test('read-only request and understanding need no legacy lifecycle configuration
   assert.equal(f.calls.filter((call) => call.method === 'turn').length, 2);
 });
 
+test('inline suggestion is kept separate from the investigation evidence and terminal manifest', async (t) => {
+  const suggestion = 'Which input bypasses validation?';
+  const manifest = '\n```flow-result\n{"values":{}}\n```';
+  const f = fixture(t, {
+    respond: () => 'Observed findings.\n```timey-suggestion\n' + suggestion + '\n```' + manifest,
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.request_type = 'investigation';
+  const result = await f.run('investigate', {
+    attempt: { investigation: { mode: 'discussion' } },
+    definition: {
+      usable: true,
+      prompt: 'Investigate only.',
+      artifacts: [{ key: 'response', kind: 'file', label: 'Block response' }],
+    },
+  });
+  const start = f.calls.find(({ method }) => method === 'start');
+  assert.equal(start.sandbox, 'read-only');
+  assert.match(start.instructions, /timey-suggestion/);
+  assert.equal(result.result.suggestion, suggestion);
+  assert.equal(result.output, 'Observed findings.' + manifest);
+  assert.equal(readFileSync(result.artifacts.files.response.path, 'utf8'), result.output);
+});
+
 test('investigations inspect committed snapshots, retain proof, and remove temporary files without Git worktrees', async (t) => {
   const f = fixture(t);
   f.flow.routeType = 'investigation';
@@ -1136,6 +1163,35 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.notEqual(result.status, 'blocked');
   assert.match(result.output, /Independent fixture checks passed[\s\S]+run passed/);
   assert.equal(reads, 2);
+});
+
+test('Investigate admits a candidate from a source report supplied by reference', async (t) => {
+  const candidate = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const f = fixture(t, {
+    async respond(prompt) {
+      const { sourceIssue } = JSON.parse(prompt);
+      assert.ok(sourceIssue.evidence.sha256);
+      assert.equal(sourceIssue.report, undefined);
+      const result = await f.connection.blockTools.invoke('factory_fallow_runtime', {
+        candidate,
+        base: '00000000',
+      });
+      assert.equal(result.candidate?.commit, candidate);
+      assert.match(result.stage, /mismatched base/);
+      return 'Verified the recorded candidate.';
+    },
+  });
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+  writeFileSync(join(f.root, '.git/objects/info/alternates'), objects);
+  f.flow.routeType = 'investigation';
+  f.issue.source_issue = 'comparison';
+  mkdirSync(join(f.root, '.issues/closed'));
+  writeFileSync(
+    join(f.root, '.issues/closed/comparison.md'),
+    '---\nid: comparison\ntitle: Comparison\nstate: closed\n---\n' + 'History.\n'.repeat(8000) + candidate
+  );
+  const result = await f.run('investigate');
+  assert.match(result.output, /Verified the recorded candidate/);
 });
 
 void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
@@ -1703,6 +1759,11 @@ function mergeFixture(
     provider: {
       config: { repository: 'test/fixture', target },
       async gh(args, outputPath) {
+        if (args[1] === 'repos/test/fixture/git/ref/heads/' + f.flow.workspace.branch)
+          return JSON.stringify({
+            ref: 'refs/heads/' + f.flow.workspace.branch,
+            object: { sha: pullRequest().head.sha },
+          });
         if (args[1] === 'repos/test/fixture/git/commits/actual-merge') {
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
@@ -3666,8 +3727,7 @@ function approveMerge(f, result) {
 }
 
 async function fixtureBoss(f) {
-  const files = await openFilesRecords({ id: 'boss-delivery' }, { root: f.root, projectId: 'fixture' });
-  const coordination = createCoordination(recordStore(files, null));
+  const coordination = await fixtureCoordination(f.root);
   f.service.projectStores = { coordination };
   const boss = new BossDelivery(coordination, 'test/fixture', 'dev');
   await boss.enable();
@@ -3697,6 +3757,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
       f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
     },
   });
+  f.service.flows = { active: new Map(), bossBatches: false };
   f.git('checkout', '-b', target);
   writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
   f.git('add', 'folder.md');
@@ -7124,6 +7185,7 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     const original = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
     f.publishHead(original);
     const storage = await projectFlowFixture(t, (ctx) => f.executor.run(ctx), 'files', undefined, f);
+    f.service.projectStores = storage.project;
     const { flow, owner } = await admitMergeFixture(storage, 9, f.flow.workspace);
     await storage.project.refresh();
     const issue = storage.flows.selected(storage.id);

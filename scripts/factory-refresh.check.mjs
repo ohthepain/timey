@@ -111,6 +111,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
       section('  function issueTabFromLocation(', '  function fixerConversationFromUrl(') +
       section('  async function waitForFlowResponse(', '  function post(') +
       section('  function postFlowAction(', '  window.createInvestigationFollowupsUI(') +
+      section('  const dismissedRecentErrors =', '  function renderRecentIssueError(') +
       section('  function applyView(', '  async function loadRepoFiles(') +
       section('  async function action(', '  function updateIssueDecisionControls(') +
       section('  function setIssueInputAvailability(', '  function playbackInputTitle(') +

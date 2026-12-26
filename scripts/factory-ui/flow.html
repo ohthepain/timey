@@ -278,15 +278,6 @@
     <script src="/sidebar-files-ui.js" defer></script>
     <script src="/view-inspection.js" defer></script>
     <style>
-      #most-recent-error {
-        position: relative;
-        padding-right: 48px;
-      }
-      #dismiss-recent-error {
-        position: absolute;
-        top: 9px;
-        right: 10px;
-      }
       [data-github-issue-view] .folder-landing-heading,
       [data-github-issue-view] #folder-settings-panel,
       [data-github-issue-view] #github-folder-toolbar,
@@ -692,6 +683,16 @@
           >Publish</a
         >
       </div>
+      <div id="merge-warning" role="alert" hidden>
+        <strong>Merge safety warning</strong>
+        <a href="/api/merge-diagnostics?history" id="merge-report-link">Open diagnostic report</a>
+        <div id="merge-reasons"></div>
+      </div>
+      <dialog id="merge-report" aria-labelledby="merge-report-title">
+        <form method="dialog"><button class="small-button">Close</button></form>
+        <h2 id="merge-report-title">Merge diagnostic report</h2>
+        <pre id="merge-events"></pre>
+      </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <strong id="factory-queue-label">Queue</strong>
         <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
@@ -1184,6 +1185,7 @@
             <div class="issue-playback">
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="pause-current-block" type="button" hidden></button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
@@ -1354,13 +1356,11 @@
             ⤢
           </button>
         </div>
-        <section id="most-recent-error" class="issue-results" aria-labelledby="most-recent-error-title" hidden>
-          <header>
-            <h2 id="most-recent-error-title">Most recent error</h2>
-            <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
-              ×
-            </button>
-          </header>
+        <section id="most-recent-error" class="issue-results recent-error" aria-label="Most recent error" hidden>
+          <button type="button" class="icon-button" id="dismiss-recent-error" aria-label="Dismiss most recent error">
+            ×
+          </button>
+          <strong id="most-recent-error-title">Error:</strong>
           <p id="recent-error-message"></p>
         </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
@@ -1730,7 +1730,10 @@
             <summary>Discuss goals or ask about the codebase</summary>
             <div id="investigation-discussions"></div>
             <form id="investigation-discussion-form">
-              <label class="field">Your message<textarea id="investigation-message" rows="3" required></textarea></label
+              <label class="field"
+                >Your message<span class="discuss-draft-wrap">
+                  <textarea id="investigation-message" rows="3"></textarea
+                  ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
               ><button class="small-button" type="submit">Send message</button>
             </form>
           </details>
@@ -2163,6 +2166,7 @@
             </div>
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
+              <p>Every target allows one Merge at a time. Manage a target to set holds and morning handoffs.</p>
               <form id="boss-enable">
                 <div class="boss-settings-row">
                   <label
@@ -2171,7 +2175,7 @@
                       <option value="" disabled selected>Choose a branch</option>
                     </select></label
                   >
-                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                  <p>Boss coordination is always on. Only one Merge can update each target at a time.</p>
                 </div>
                 <div class="boss-settings-row">
                   <label>Reason <input name="reason" maxlength="500" /></label>
@@ -3093,12 +3097,9 @@
       <div id="home-automate-recommendations" data-discuss-recommendations></div>
       <form id="home-automate-reply" hidden>
         <label
-          >Your reply<textarea
-            class="home-field-control"
-            id="home-automate-message"
-            rows="3"
-            required
-          ></textarea></label
+          >Your reply<span class="discuss-draft-wrap">
+            <textarea class="home-field-control" id="home-automate-message" rows="3"></textarea
+            ><span class="discuss-suggestion" aria-hidden="true" hidden></span></span></label
         ><button class="small-button" type="submit">Send reply</button>
       </form>
       <section id="home-automate-review" hidden>

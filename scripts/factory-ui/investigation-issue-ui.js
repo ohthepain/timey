@@ -84,6 +84,12 @@
               ? 'Latest investigation completed.'
               : 'Ready');
     }
+    const renderReply = window.createChatReply($('investigation-message'), (id, message, suggestionId) =>
+      perform(async () => {
+        await action('investigation-discuss', { ...settings(), message, suggestionId });
+        if (id === issueId) current.suggestion = '';
+      })
+    );
     function renderHistory(locked) {
       $('investigation-runs-label').textContent = `Runs (${current.runs.length})`;
       const list = current.runs
@@ -104,9 +110,10 @@
         'investigation-discussion:' + issueId
       );
       for (const field of $('investigation-discussion-form').elements) field.disabled = locked || current.needsApproval;
+      renderReply(issueId, { role: 'assistant', at: current.suggestionId, suggestion: current.suggestion });
     }
     async function refresh() {
-      if (!issueId || loading) return;
+      if ([!issueId, loading].some(Boolean)) return;
       loading = true;
       const id = issueId;
       try {
@@ -120,10 +127,11 @@
         if (id === issueId) $('investigation-error').textContent = error.message;
       } finally {
         loading = false;
+        if (id !== issueId) void refresh();
       }
     }
     async function perform(operation) {
-      if (pending || !current) return;
+      if ([pending, !current].some(Boolean)) return;
       pending = true;
       $('investigation-error').textContent = '';
       render();
@@ -131,11 +139,12 @@
         await operation();
         await changed();
         await refresh();
+        return true;
       } catch (error) {
         $('investigation-error').textContent = error.message;
       } finally {
         pending = false;
-        render();
+        if (current) render();
       }
     }
     const save = async () => {
@@ -187,13 +196,6 @@
       selectedRun = button.dataset.investigationRun;
       renderResult();
     });
-    $('investigation-discussion-form').addEventListener('submit', (event) => {
-      event.preventDefault();
-      void perform(async () => {
-        await action('investigation-discuss', { ...settings(), message: $('investigation-message').value });
-        $('investigation-message').value = '';
-      });
-    });
     setInterval(() => {
       if (issueId && !document.hidden && !pending) void refresh();
     }, 1500);
@@ -203,6 +205,8 @@
         if (id === issueId) return;
         issueId = id;
         current = null;
+        renderReply(id, null);
+        for (const field of $('investigation-discussion-form').elements) field.disabled = true;
         selectedRun = null;
         initialized = null;
         options = null;

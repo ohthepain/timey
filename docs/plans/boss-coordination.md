@@ -16,11 +16,17 @@ keeps your place when messages arrive while you browse older history.
 
 ## Manage delivery
 
-Open **Admin** and find **Boss coordination**. The **Managed target** dropdown
-lists branches fetched from the configured delivery remote. Select **Enable coordination**
-to manage delivery to that branch. Other target branches have their own admission
-state. Attempts that already started can reach their normal stopping point before
-the first queued attempt acquires the slot.
+Timey sets `bossBatches` to `false` in `factory.config.json`. Factory reads
+this on startup. New Work uses the destination branch and each issue merges
+through its own PR. Projects that omit the setting retain batching on
+`number_2`. Existing batches can finish under the rules below.
+
+Boss coordination is mandatory for every Factory Merge. Each repository and
+target branch has one delivery slot. Missing coordination storage blocks Merge.
+Factory registers the configured destination and upgrades previously unmanaged
+targets automatically. Earlier attempts without a slot must be reconciled before
+another Merge can write. In **Admin**, select a **Managed target** to hold or
+release delivery or schedule a handoff. Releasing a hold keeps coordination on.
 
 When a Merge block starts, it sends a slot request to the Boss. The issue's
 request and the Boss's reply appear in chat. Factory saves the request and its
