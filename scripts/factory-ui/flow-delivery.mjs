@@ -57,7 +57,7 @@ import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 import { ensureWorkDependencies } from './flow-verification.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
-import { fetchIssueTarget } from './flow-update-branch.mjs';
+import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -388,10 +388,69 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
   });
 }
 
+async function refreshPublication(service, ctx, workspace, folder, options, prepared) {
+  const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
+  const { checkout, branch } = workspace;
+  const blocker = await publicationTargetBlocker(
+    workspace,
+    { branch: preview.target, remote },
+    revision,
+    provider.config.repository,
+    connection
+  );
+  requireThat(!blocker, blocker);
+  if (git(checkout, 'merge-base', revision, candidate.head) === revision) return prepared;
+  service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+  requireThat(git(checkout, 'branch', '--show-current') === branch, 'Open the managed issue branch and retry Publish.');
+  requirePublicationHead(workspace, candidate.head);
+  ctx.onProgress('Updating the issue branch from ' + preview.target + ' at ' + revision + '.\n', true);
+  const invoke = (command, args) =>
+    options.execute({
+      command,
+      args,
+      cwd: checkout,
+      log: join(folder, 'publish.log'),
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+    });
+  await mergeIssueTarget(checkout, revision, invoke, (files) => {
+    throw Error('Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', '));
+  });
+  const updated = committedCandidate(workspace);
+  requireThat(
+    git(checkout, 'show', '-s', '--format=%P', updated.head) === candidate.head + ' ' + revision,
+    'The updated branch differs from the expected issue and destination. Review Publish again.'
+  );
+  const refreshed = await preparePublicationAttempt(service, ctx, workspace, options);
+  requireThat(
+    refreshed.candidate.head === updated.head && refreshed.destinationRevision === revision,
+    'The issue or destination changed during the update. Retry Publish.'
+  );
+  return refreshed;
+}
+
+async function authorizePublication(service, ctx, options, prepared) {
+  await requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+  if (!options.deliverySlot) return;
+  const { connection, provider, preview, destinationRevision } = prepared;
+  const branches = await connection.read('GitHub branch lookup', () => flowRemoteBranches(provider));
+  requireThat(
+    branches.get(preview.target) === destinationRevision,
+    'The destination changed before publication. Retry Publish to update the issue branch.'
+  );
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+}
+
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
-    const prepared = await preparePublicationAttempt(service, ctx, workspace, options);
-    const authorize = () => requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+    const initial = await preparePublicationAttempt(service, ctx, workspace, options);
+    const prepared = options.deliverySlot
+      ? await refreshPublication(service, ctx, workspace, folder, options, initial)
+      : initial;
+    const authorize = () => authorizePublication(service, ctx, options, prepared);
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;

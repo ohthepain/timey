@@ -1709,7 +1709,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
   }
 
-  function queueIssueTile(issue, position) {
+  function queueIssueTile(issue, position, slotLabel) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
       ? 'Killed'
@@ -1722,7 +1722,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const attributes = batch ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
-      <span data-queue-status${indicator}>${position || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-status${indicator}>${position || slotLabel || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
       </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
@@ -1730,7 +1730,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderQueueHeader() {
     const queued = state.index.queueEntries ?? [];
     const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
-    const groups = { merging: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    const groups = { merging: [], holding: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
     for (const [id, group] of queued) {
       const issue = visible.get(id);
       if (issue) groups[group].push(issue);
@@ -1739,6 +1739,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
     const tiles = [
       ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
+      ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Slot held')),
       ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
       ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
         rows.sort(newestFirst).map((issue) => queueIssueTile(issue))

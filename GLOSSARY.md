@@ -329,6 +329,11 @@ Issue stores.
 Capacity for one issue Flow worker. A saved wait can release Run capacity while
 retaining ownership of the attempt and any Merge slot.
 
+**Merge slot**:
+Capacity for an ordinary issue to publish its PR and keep it in CI through
+Merge. The repository and destination branch share a limit across runners.
+Holders take turns using the exclusive Boss delivery slot in admission order.
+
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update or merge its pull request on a
 repository and target branch. Every Factory delivery needs this exclusive slot, regardless of Run capacity or batching.

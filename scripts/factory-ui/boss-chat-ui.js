@@ -151,14 +151,28 @@
 
   function renderTarget(target, remove) {
     const section = document.createElement('section');
-    section.append(targetHeading(target), queueList(target, remove));
+    section.append(targetHeading(target));
+    if (target.deliveries?.length) section.append(mergeSlots(target));
+    section.append(queueList(target, remove));
     appendTargetDetails(section, target);
     return section;
   }
 
-  function targetHeading({ repository, branch, active, holder }) {
+  function mergeSlots({ deliveries, mergeSlots = 2 }) {
+    const list = document.createElement('ol');
+    const held = deliveries.filter((entry) => entry.state === 'held').length;
+    for (const { issue, title, state } of deliveries) {
+      list.append(issueQueueItem(issue, title, state === 'held' ? 'Slot held' : 'Waiting for a merge slot'));
+    }
+    const panel = document.createElement('div');
+    panel.append(held + ' merge slots held · Limit ' + mergeSlots, list);
+    return panel;
+  }
+
+  function targetHeading({ repository, branch, active, holder, deliveries }) {
     const heading = document.createElement('p');
-    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active, holder);
+    const label = deliveries?.length && !active.length ? 'Awaiting final merge' : deliveryLabel(active, holder);
+    heading.textContent = repository + ' / ' + branch + ' · ' + label;
     return heading;
   }
 
@@ -385,6 +399,7 @@
     const id = crypto.randomUUID();
     const confirmed = true;
     for (const key of ['fullSuite', 'branchAssignments', 'automaticCleanup']) fields[key] = form.elements[key].checked;
+    if (action === 'merge-slots') fields.mergeSlots = byId('boss-merge-slots').valueAsNumber;
     if (action === 'assign-branch') {
       const current = await request('/api/flow?issue=' + encodeURIComponent(fields.issueId));
       fields.revision = current.flow.revision;
@@ -396,16 +411,32 @@
     const form = byId('boss-enable');
     const error = byId('boss-error');
     const status = byId('boss-control-status');
-    form.addEventListener('submit', async (event) => {
+    const slots = byId('boss-merge-slots');
+    const slotStatus = byId('boss-slot-status');
+    form.elements.branch.addEventListener('change', () => {
+      slots.value = form.elements.branch.selectedOptions[0]?.dataset.limit ?? '2';
+      slotStatus.textContent = '';
+    });
+    function reportSaved(input, selected) {
+      if (input.action === 'merge-slots') {
+        selected.dataset.limit = input.mergeSlots;
+        slotStatus.textContent = 'Saved ' + input.mergeSlots + ' for ' + input.branch + '.';
+      } else status.textContent = input.action === 'schedule-asset' ? 'Cleanup scheduled.' : 'Coordination saved.';
+    }
+    byId('boss-settings').addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = event.submitter;
+      const settingSlots = button.value === 'merge-slots';
+      slotStatus.textContent = '';
+      if (settingSlots && !form.elements.branch.reportValidity()) return;
+      const selected = form.elements.branch.selectedOptions[0];
       button.disabled = true;
       error.hidden = true;
       status.textContent = '';
       try {
         const input = await controlInput(request, form, button.value);
         render(await post('boss-action', input));
-        status.textContent = button.value === 'schedule-asset' ? 'Cleanup scheduled.' : 'Coordination saved.';
+        reportSaved(input, selected);
       } catch (failure) {
         error.hidden = false;
         error.textContent = failure.message;
@@ -426,11 +457,19 @@
       if (!visible || loading) return;
       placeholder.textContent = 'Loading branches…';
       loading = request('/api/boss-branches')
-        .then(({ branches }) => {
+        .then(({ branches, limits = {} }) => {
           const selected = select.value;
           placeholder.textContent = branches.length ? 'Choose a branch' : 'No delivery branches found';
-          select.replaceChildren(placeholder, ...branches.map((branch) => new Option(branch, branch)));
+          select.replaceChildren(
+            placeholder,
+            ...branches.map((branch) => {
+              const option = new Option(branch, branch);
+              option.dataset.limit = Object.hasOwn(limits, branch) ? limits[branch] : 2;
+              return option;
+            })
+          );
           select.value = branches.includes(selected) ? selected : '';
+          select.dispatchEvent(new Event('change'));
         })
         .catch(() => {
           placeholder.textContent = 'Could not load delivery branches';

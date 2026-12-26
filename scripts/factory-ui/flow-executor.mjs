@@ -1,3 +1,4 @@
+import { withDeliverySlot } from './flow-delivery-slot.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
 import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
@@ -1781,7 +1782,9 @@ async function runCommand(service, ctx, options) {
     const workspace = await workspaceFor(service, ctx);
     if (ctx.flow.bossBatch) await reconcileMergeRepair(service, ctx, workspace, options);
     const publish = ctx.flow.bossBatch ? mergeFlowPR : publishFlowPR;
-    const published = await publish(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+    const published = await withDeliverySlot(service, ctx, workspace, options, (admitted) =>
+      publish(service, ctx, workspace, evidenceDirectory(service, ctx), admitted)
+    );
     const openBrowserReplays = unresolvedWorkReplays(ctx.flow.blocks, published.result.head);
     return {
       ...commandResult(
@@ -1801,8 +1804,10 @@ async function runCommand(service, ctx, options) {
       'No protected PR candidate or managed issue checkout is recorded. Run an explicit work block first.'
     );
     const workspace = await mergeWorkCheckout(service, ctx);
-    await reconcileMergeRepair(service, ctx, workspace, options);
-    const outcome = await mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+    const outcome = await withDeliverySlot(service, ctx, workspace, options, async (admitted) => {
+      await reconcileMergeRepair(service, ctx, workspace, admitted);
+      return mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), admitted);
+    });
     const recordResult = () => commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence);
     return {
       ...outcome,

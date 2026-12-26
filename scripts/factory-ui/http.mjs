@@ -1842,10 +1842,15 @@ async function bossBranches(service) {
     .map(({ ref }) => ref.slice(remoteRef.length))
     .filter((name) => name !== service.sharedIssues?.branch)
     .sort();
-  return { branches };
+  const repository = config.repository.toLowerCase();
+  const targets = await service.projectStores.coordination.list('boss/targets/', ({ value }) =>
+    value.repository === repository ? [value.branch, value.mergeSlots ?? 2] : undefined
+  );
+  return { branches, limits: Object.fromEntries(targets) };
 }
 
-function bossTargetWorking({ active, handoff, batches }) {
+function bossTargetWorking({ active, handoff, batches, deliveries }) {
+  if (deliveries?.length) return true;
   if (
     active.length ||
     batches?.some((batch) => batch.sealedAt && Object.keys(batch.included).length && !batch.delivery)
@@ -1855,6 +1860,7 @@ function bossTargetWorking({ active, handoff, batches }) {
 }
 
 const bossControls = {
+  'merge-slots': (boss, { mergeSlots }) => boss.setMergeSlots(mergeSlots),
   enable: (boss) => boss.enable({ batching: false }),
   'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>

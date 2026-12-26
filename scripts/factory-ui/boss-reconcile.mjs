@@ -1,3 +1,4 @@
+import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
 import { pauseDisconnectedBossEntry, reconcileBossEntry } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
@@ -122,7 +123,47 @@ async function reconcileDisconnectedMerge(boss, entry, write, localAttemptActive
   return true;
 }
 
+function publishedSlot({ location, flow }, entry, branch) {
+  if (!flow || ['closed', 'archive'].includes(location)) return false;
+  if (mergedDelivery(flow)) return false;
+  return [deliveryTarget(flow).branch === branch, completedPublication(flow, entry)].every(Boolean);
+}
+
+function completedPublication(flow, entry) {
+  const block = flow.blocks.find((item) => item.id === entry.blockId && item.kind === 'publish');
+  const attempt = block && latestCurrentAttempt(block);
+  return attempt?.id === entry.attempt && attempt.status === 'completed';
+}
+
+async function reconcileDelivery(boss, entry, stores, localAttemptActive) {
+  const claim = await boss.store.get('claims/' + entry.issue);
+  if (claim) {
+    if (!disconnectedClaim(boss, entry, claim.value, localAttemptActive)) return;
+  } else {
+    const issue = await stores.readIssue(entry.issue);
+    if (publishedSlot(issue, entry, boss.scope.branch)) return;
+  }
+  await boss.releaseDelivery(entry.attempt);
+}
+
+function disconnectedClaim(boss, entry, claim, active) {
+  if (!active || claim.runnerId !== boss.store.runnerId || claim.attemptId !== entry.attempt) return false;
+  return !active(entry);
+}
+
+async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, localAttemptActive) {
+  for (const entry of deliveries) {
+    try {
+      await reconcileDelivery(boss, entry, stores, localAttemptActive);
+    } catch (error) {
+      if (error.code === 'STORE_ISSUE_MISSING') await boss.releaseDelivery(entry.attempt);
+      else onError(error);
+    }
+  }
+}
+
 export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive) {
+  await reconcileDeliveries(boss, target, stores, onError, localAttemptActive);
   for (const entry of target.queue) {
     try {
       const write = target.writes[entry.attempt];

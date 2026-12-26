@@ -274,7 +274,7 @@ closures first priority. Retros can run together up to the Run limit. Running
 work continues, and regular requests can use any remaining slots. If a Retro
 fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
 
-The active merge appears first with **M** beside the issue title. Eligible
+The active merge appears first with **M** beside the issue title. Admitted issues show **Slot held** while they publish or wait for their turn. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 A batch waiting for child work stays visible without a merge number. Queue
 assigns its position automatically when Boss can admit the final merge.
@@ -1693,9 +1693,21 @@ master to resume work.
 ## Issue relationships and pull requests
 
 Timey disables new Boss batches with `"bossBatches": false` in
-`factory.config.json`. Restart Factory after changing it. New issues use
-their own PR and wait for the shared Merge slot. Existing contributions and
+`factory.config.json`. Restart Factory after changing it. Existing contributions and
 deferred work keep their batch route. Manual additions are disabled.
+
+Ordinary issues wait for a merge slot before Publish PR. In **Boss coordination**,
+choose a managed target, enter a positive whole number in **Merge slots** and
+select **Save merge slots**. Each repository and destination branch starts
+with two slots shared across runners. Lowering the limit keeps current holders
+until they finish. Set it to one to publish and merge one issue at a time.
+
+The Boss queue lists holders and waiting issues in admission order. A waiting
+issue makes no delivery push. Once admitted, Publish updates the issue branch
+from its destination. If that changes a manually reviewed commit, review the
+new preview before publishing. PR checks can overlap. Only the first holder can
+merge, and a destination update can require another round of checks. A failed
+or stopped attempt releases its slot. Retrying can reuse the existing PR.
 
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is

@@ -56,7 +56,7 @@ import {
 import { guardProviderWork } from './provider-runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
-import { assertStoreState, sameOwner } from './stores/coordination.mjs';
+import { assertStoreState, sameOwner, inputDigest } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
@@ -5555,6 +5555,7 @@ class IssueFlows {
               block,
               attempt,
               mergeTiming: timing,
+              deliveryClaim: deliveryClaim(owner),
               onMergeWrite: () => {
                 controller.signal.throwIfAborted();
                 const active = this.active.get(issue.id);
@@ -6688,14 +6689,20 @@ function killableBossBatch(batch) {
   if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
 }
 
+function deliveryClaim(owner) {
+  if (owner) return inputDigest(owner.token);
+}
+
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
   const queued = new Map();
   for (const target of mergeTargets.values()) {
+    for (const slot of target.deliveries ?? []) {
+      queued.set(slot.issue, slot.state === 'held' ? 'holding' : 'waiting-merge');
+    }
     for (const entry of target.queue) {
       const { issue, attempt, state } = entry;
       if (state === 'active' && target.holder && attempt === target.holder) queued.set(issue, 'merging');
-      else if (eligibleWaiting(target, entry, batchRuns) && queued.get(issue) !== 'merging')
-        queued.set(issue, 'waiting-merge');
+      else if (eligibleWaiting(target, entry, batchRuns) && !queued.has(issue)) queued.set(issue, 'waiting-merge');
     }
   }
   for (const [id, run] of runRequests) {
@@ -6732,10 +6739,12 @@ function completedWork(issue, flow) {
 }
 
 function waitingForMerge(flow, target) {
-  const waiting = target?.queue.find(({ issue, state }) => issue === flow.issueId && state === 'waiting');
+  const waiting = [...(target?.deliveries ?? []), ...(target?.queue ?? [])].find(
+    ({ issue, state }) => issue === flow.issueId && state === 'waiting'
+  );
   if (!waiting) return false;
   return flow.blocks.some((block) => {
-    if (block.kind !== 'merge') return false;
+    if (!['merge', 'publish'].includes(block.kind)) return false;
     const attempt = latestCurrentAttempt(block);
     return attempt?.id === waiting.attempt && attempt.status === 'running';
   });
