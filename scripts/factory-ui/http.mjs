@@ -120,6 +120,7 @@ import {
   projectDiscussionSkills,
   discussionContext,
   discussChatIndex,
+  hideChatNotification,
   recordFixerMessage,
 } from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
@@ -301,6 +302,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 }
 
 const pauseSafeActions = {
+  '/api/chat-notification': ['dismiss', 'postpone'],
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
@@ -590,6 +592,7 @@ function mutationIssueIds(service, path, value) {
 }
 
 const independentActions = new Set([
+  '/api/chat-notification',
   '/api/ai-provider-enabled',
   '/api/ai-providers',
   '/api/ai-provider-action',
@@ -695,6 +698,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/ai-text-bro': () => simplifyAIText(service, value),
     '/api/local-notes-action': () => localNoteAction(service, value, () => projectDiscuss(service)),
     '/api/project-discuss-action': () => projectDiscuss(service).action(value),
+    '/api/chat-notification': () => hideChatNotification(projectDiscuss(service), value),
     '/api/boss-action': () => bossAction(service, value),
     '/api/boss-batch-kill': () => {
       flows(service);

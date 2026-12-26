@@ -49,7 +49,10 @@ returns capacity at worker checkpoints. Boss Merge coordination reads and writes
 `boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
 write markers against its exclusive owner. The same store transaction saves the
 redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
-Factory header warning and its diagnostic report.
+Factory header warning and its diagnostic report. While Factory waits for the
+server, the header hides the warning. It checks diagnostics again as soon as
+the server recovers. Merge admission and write checks in `boss-delivery.mjs`
+remain independent of the header.
 `flow-merge.mjs` holds the slot through target refresh, focused checks, repair
 and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
 For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
@@ -1002,6 +1005,9 @@ and a separate read confirms it is unavailable. Factory retains the original
 thread ID and transcript and passes recent messages to the replacement.
 The Chats sidebar shares one asynchronous scan per project and rereads only
 transcripts whose files have changed since the previous scan.
+`project-discuss.mjs` keeps per-request visibility in separate files under
+`project-discuss/.notifications`. The sidebar checks the index again when a
+postponement expires so only a pending request can reappear.
 Folder Chat uses the same conversation store. Its owner is the selected
 directory's path relative to the project, resolved by the same lookup as folder
 settings. The provider receives that path as workspace context.
