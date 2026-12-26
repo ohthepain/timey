@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, writeFileSync } from 'node:fs';
@@ -94,7 +95,7 @@ export async function manualCloseBrowserChecks({ page, project, service, output,
         {
           sourceCommit: git(root, 'rev-parse', 'HEAD'),
           sourceDiff: git(root, 'diff', '--', 'scripts/factory-ui/flow-ui.js', 'scripts/factory-ui/flow.css'),
-          fixture: 'Real Flow service and browser with a fixture executor replacing external Merge and Cleanup.',
+          fixture: 'Real Flow service and browser with a fixture executor replacing Merge, Retro and Cleanup.',
           executions,
           observations,
           bulkClosure,
@@ -116,13 +117,17 @@ async function seedResolvedIssue(service, id, label, revision) {
 
 async function checkResolvedBulkClosure({ page, project, service, poll, screenshot }) {
   const revision = git(project, 'rev-parse', 'HEAD');
-  const ids = ['one', 'two', 'retro', 'untouched'].map((suffix) => '20261122-resolved-bulk-' + suffix);
-  const [first, second, retro, untouched] = ids;
+  const ids = ['one', 'two', 'retro', 'untouched', 'extra', 'individual'].map(
+    (suffix) => '20261122-resolved-bulk-' + suffix
+  );
+  const [first, second, retro, untouched, extra, individual] = ids;
   for (const [index, title] of [
     'Bulk plain one',
     'Bulk plain two',
     'Bulk retro',
     'Unselected resolved issue',
+    'Second bulk retro',
+    'Individual retro',
   ].entries())
     await seedResolvedIssue(service, ids[index], title, revision);
   return withProjectIssuesMode(page, async () => {
@@ -149,13 +154,18 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
     await dialog.getByRole('button', { name: 'Dismiss' }).click();
     for (const id of [first, second]) await select(id).waitFor({ state: 'detached' });
     await search.fill('');
-    await select(retro).check();
-    await frame.getByRole('button', { name: 'Close with retro(s)', exact: true }).click();
-    await screenshot('resolved-bulk-closure-confirmation');
-    await dialog.getByRole('button', { name: 'Close with retro(s)', exact: true }).click();
-    await dialog.getByText('Closed with Retro.', { exact: false }).waitFor();
-    await dialog.getByRole('button', { name: 'Dismiss' }).click();
-    for (const id of [first, second, retro]) {
+    const overlap = await checkRetroCapacity({
+      page,
+      service,
+      poll,
+      screenshot,
+      frame,
+      dialog,
+      select,
+      individual,
+      bulk: [retro, extra],
+    });
+    for (const id of [first, second, retro, extra]) {
       const issue = service.flows.selected(id);
       assert.equal(issue.closure.reason, 'fixed');
       const closing = await poll(
@@ -165,10 +175,13 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
         60_000
       );
       assert.equal(closing.complete, true, closing.error);
-      assert.equal(closing.retro, id === retro);
+      assert.equal(closing.retro, [retro, extra].includes(id));
     }
+    const failed = service.flows.read(service.flows.selected(individual));
+    assert.equal(failed.blocks.find((block) => block.kind === 'retro').attempts.at(-1).status, 'blocked');
+    assert.equal(failed.blocks.find((block) => block.kind === 'cleanup').attempts.length, 0);
     assert.equal(service.flows.selected(untouched).closed, false);
-    return { closedWithoutRetro: [first, second], closedWithRetro: retro, leftOpen: untouched };
+    return { closedWithoutRetro: [first, second], overlap, closedWithRetro: [retro, extra], leftOpen: untouched };
   });
 }
 
@@ -331,4 +344,86 @@ async function checkRetroAlignment(dialog) {
   await checkbox.click();
   assert.equal(await checkbox.isChecked(), before);
   return { verticalOffset: offset, toggled: true };
+}
+
+async function checkRetroCapacity({ page, service, poll, screenshot, frame, dialog, select, individual, bulk }) {
+  const { flows } = service;
+  const queue = flows.runCapacity.queue();
+  const { limit } = await queue.read();
+  const fail = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const started = [];
+  const original = flows.executor;
+  flows.executor = {
+    ...original,
+    async run(ctx) {
+      if (ctx.block.kind !== 'retro') return original.run(ctx);
+      started.push(ctx.issue.id);
+      if (ctx.issue.id === individual) {
+        await fail.promise;
+        throw Error('Individual Retro failed');
+      }
+      await finish.promise;
+      return { summary: 'Bulk Retro completed.', result: { recommendations: [] } };
+    },
+  };
+  try {
+    await queue.configure(2);
+    await page.goto('/?issue=' + individual);
+    await page.locator('[data-close-issue]').click();
+    await page.locator('#run-closure-retro').check();
+    await page.locator('#confirm-issue-closure').click();
+    await poll(
+      () => started,
+      (ids) => ids.includes(individual),
+      'Individual Retro did not start.'
+    );
+    await page.goto('/?projectTab=issues');
+    await frame.getByRole('button', { name: 'Resolved', exact: true }).click();
+    for (const id of bulk) await select(id).check();
+    await frame.getByRole('button', { name: 'Close with retro(s)', exact: true }).click();
+    await screenshot('resolved-bulk-closure-confirmation');
+    const control = dialog.getByRole('button', { name: 'Close with retro(s)', exact: true });
+    const tutorial = await captureTutorial('Factory', [
+      {
+        screen: dialog,
+        control,
+        instruction: 'Confirm Close with retro(s) for the selected issues.',
+        expected:
+          'Both closures are accepted. One Retro runs alongside the individual Retro and the other waits for a slot.',
+        async act() {
+          await control.click();
+          await dialog.getByText('Closed with Retro.', { exact: false }).nth(1).waitFor();
+          await poll(
+            () => started,
+            (ids) => ids.length === 2,
+            'Expected two overlapping Retros.'
+          );
+        },
+      },
+    ]);
+    const before = await poll(
+      async () =>
+        (await queue.read()).entries.filter((e) => e.blockId === 'closure-retro').map((e) => [e.issueId, e.state]),
+      (rows) => rows.length === 3,
+      'Missing Retro requests.'
+    );
+    assert.equal(before.filter(([, state]) => state === 'granted').length, 2);
+    const waiting = before.find(([, state]) => state === 'queued')[0];
+    assert.ok(bulk.includes(waiting));
+    fail.resolve();
+    await poll(
+      () => started,
+      (ids) => ids.includes(waiting),
+      'The waiting Retro did not start after failure.'
+    );
+    const after = (await queue.read()).entries.filter((e) => e.state === 'granted').map((e) => e.issueId);
+    assert.deepEqual(after.sort(), bulk.toSorted());
+    return { before, after, tutorial };
+  } finally {
+    fail.resolve();
+    finish.resolve();
+    await queue.configure(limit);
+    flows.executor = original;
+  }
 }
