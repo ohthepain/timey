@@ -1342,6 +1342,9 @@ Other Git operations remain guarded. `flow-merge-state.mjs` reads the pending lo
 control, whose explicit abort action is guarded by the flow service.
 Confirmed Flow saves notify subscribed readers directly through the existing
 flow-change channel. Filesystem watching remains the fallback for external writes.
+When a manual operation settles, `stores/owned-operation.mjs` removes only that
+attempt from the local running list, even if recording completion failed. An
+unconfirmed shared claim still requires ownership recovery.
 Manual owned operations and Update Branch blocks publish admission and completion
 through `stores/providers/git-transaction.mjs`. `git-read-set.mjs` checks record
 and list dependencies before retrying disjoint peer changes without replaying work.

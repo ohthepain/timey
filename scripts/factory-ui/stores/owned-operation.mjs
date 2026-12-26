@@ -101,7 +101,9 @@ export async function startOwnedOperation(
   const attempt = flows.makeAttempt(prepared, issue, block, catalog);
   const admitted = await flows.admitAttempt(issue, prepared, block, attempt, controller);
   admitted.owned.movingStartingPoint = movingStartingPoint;
-  const task = executeOperation(flows, { issue, admitted, block, attempt, controller, run });
+  const task = executeOperation(flows, { issue, admitted, block, attempt, controller, run }).finally(() => {
+    if (flows.active.get(issue.id) === admitted.owned) flows.active.delete(issue.id);
+  });
   admitted.owned.task = task;
   return { task, owner: admitted.owned.storeOwner, signal: controller.signal };
 }
@@ -128,7 +130,6 @@ async function executeOperation(flows, { issue, admitted, block, attempt, contro
   await runMetadataOperation(flows.service.projectStores, () =>
     completeOperation(flows, issue, admitted, block, outcome)
   );
-  if (flows.active.get(issue.id) === admitted.owned) flows.active.delete(issue.id);
   if (failure && !(outcome.mergedReceipt && failure.code === 'STORE_MERGED')) throw failure;
   return outcome;
 }
