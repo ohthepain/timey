@@ -1307,7 +1307,7 @@ class IssueFlows {
       batchRuns:
         waitingFinal && run
           ? await new BossDelivery(queue.store, repository, bossBatchTarget).batchRuns({ value: run })
-          : [],
+          : null,
       runRequests: new Map(
         run?.entries.filter((entry) => !implicitRunRequest(entry)).map((entry) => [entry.issueId, entry])
       ),
