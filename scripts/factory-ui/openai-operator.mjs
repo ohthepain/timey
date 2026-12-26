@@ -14,6 +14,7 @@ import { readStoreConfig } from './stores/config.mjs';
 export const openAiOperator = new AsyncLocalStorage();
 const isolation =
   'ChatGPT sign-in requires a server with a private filesystem and process environment for this operator.';
+const remoteUpgrades = new WeakMap();
 const methods = ['chatgpt', 'apiKey'];
 
 function preferences(service, operator) {
@@ -80,6 +81,7 @@ function target(service, operator, pref, machine) {
     online: true,
     paired: true,
     credentials: {
+      upgrade: remoteUpgrades.get(service),
       apiKey: { available: Boolean(credentialRef), credentialRef },
       chatgpt: hostedChat(service.root, {
         runnerId,
@@ -126,7 +128,7 @@ export function requireConnectionOwner(connection) {
 
 function launchCredential(connection, method) {
   const credential = connection.credentials[method];
-  if (credential?.pendingVerification) return credential.credentialRef;
+  if (credential?.pendingVerification && !connection.credentials.upgrade) return credential.credentialRef;
   return ready(connection, method);
 }
 function creditConsent(pref, machine, method, credentialRef) {
@@ -216,7 +218,7 @@ export function openAiView(service, machine) {
       return [
         key,
         {
-          available: Boolean(credential.available),
+          available: Boolean(credential.available && credential.credentialRef),
           maskedIdentity: credential.maskedIdentity,
           expired: credential.expired,
           plan: credential.plan,
@@ -241,21 +243,34 @@ export function openAiView(service, machine) {
     upgrade: connection.credentials?.upgrade,
     credentials,
     version: digest(
-      JSON.stringify([connection.runnerId, connection.online, connection.credentials, connection.generation])
+      JSON.stringify([method, connection.runnerId, connection.online, connection.credentials, connection.generation])
     ),
   };
 }
 
-async function inspectRunner(service, state, profile) {
-  if (state.machine === 'remote') {
-    try {
-      if (state.connection.credentials.chatgpt.plan) await checkCodexRunnerVersion();
-      else await codexRunnerSettings(service.root, profile, 'status');
-    } catch (error) {
-      return { ...openAiView(service, state.machine), upgrade: error.message };
-    }
+async function refreshRemote(service) {
+  try {
+    await checkCodexRunnerVersion();
+    remoteUpgrades.delete(service);
+  } catch (error) {
+    remoteUpgrades.set(service, error.message);
   }
-  return openAiView(service, state.machine);
+}
+
+export async function checkedOpenAiView(service, machine) {
+  machine ??= preferences(service, openAiOperator.getStore()).machine;
+  if (machine === 'remote') await refreshRemote(service);
+  return openAiView(service, machine);
+}
+
+async function inspectRunner(service, state, profile) {
+  const { machine, connection } = state;
+  if (machine === 'remote') {
+    await refreshRemote(service);
+    if (!remoteUpgrades.has(service) && !connection.credentials.chatgpt.plan)
+      await codexRunnerSettings(service.root, profile, 'status');
+  }
+  return openAiView(service, machine);
 }
 
 async function testMethod(service, input, profile, invoke) {
@@ -307,11 +322,15 @@ export async function openAiAction(service, input) {
   return applyMethod(service, input, state, profile, invoke);
 }
 
-function applyMethod(service, input, state, profile, invoke) {
+async function applyMethod(service, input, state, profile, invoke) {
   const { pref, machine, connection } = state;
   const selection = { select: pref.methods[machine], save: input.method, test: input.method };
   const method = selection[input.action];
   requireThat(methods.includes(method), 'Choose an OpenAI authentication method.');
+  if (machine === 'remote' && connection.credentials[method].available) {
+    await refreshRemote(service);
+    connection.credentials.upgrade = remoteUpgrades.get(service);
+  }
   const credentialRef = ready(connection, method);
   if (input.action === 'test') return testMethod(service, input, { ...profile, method, credentialRef }, invoke);
   return saveSelection(service, state, input, method);

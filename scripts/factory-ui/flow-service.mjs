@@ -131,6 +131,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { randomUUID, randomBytes } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import {
+  changedMetadata,
   deletePendingIssueReport,
   listStoredIssues,
   renameStoredIssue,
@@ -412,6 +413,21 @@ const cachedFlowActions = new Set([
 ]);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
+const manualStart = Symbol('manualStart');
+const manualStarts = new Set(['play', 'start', 'continue', 'run-request', 'preview-publish', 'confirm-publish']);
+
+function startSelection(issue, manual) {
+  if (issue.state !== 'needs-approval' || !manual) return issue;
+  const basis = digest(issue.content);
+  requireThat(manual === true || manual === basis, 'The proposed issue changed. Review it before starting.');
+  requireThat(!issue.closed && issue.location === 'open', 'Choose an open issue.');
+  return { ...issue, [manualStart]: basis };
+}
+
+function approvalMetadata() {
+  return { state: 'backlog', updated: new Date().toISOString() };
+}
+
 const routePlayback = Symbol('routePlayback');
 const admittedRunAction = Symbol('admittedRunAction');
 const runActions = new Set(['start', 'continue', 'run-request', 'confirm-publish']);
@@ -2816,14 +2832,15 @@ class IssueFlows {
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }
   }
-  async advanceAutoplay(issueId, admitted = false) {
+  async advanceAutoplay(issueId, admitted = false, approvalBasis) {
     let blockedBlock;
     const playback = this.autoplay.get(issueId);
     if (playback?.mode !== 'playing' || this.active.has(issueId)) return;
     try {
       this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId });
       this.service.ownServer();
-      const issue = this.selected(issueId);
+      const issue = startSelection(this.selected(issueId), approvalBasis);
+      requireThat(issue.state !== 'needs-approval' || issue[manualStart], 'Approve this issue before starting work.');
       this.groups.requireChildren(issue);
       const { entries: catalog } = this.catalog.read();
       const flow = this.read(issue, catalog);
@@ -2852,6 +2869,7 @@ class IssueFlows {
       await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
       await this.handleAutoplayFailure(issueId, blockedBlock, admitted, error);
+      if (approvalBasis) throw error;
     }
   }
   async dispatchAutoplay(issue, flow, catalog, next, playback, admitted) {
@@ -2871,6 +2889,7 @@ class IssueFlows {
       const { runId } = this.autoplay.get(issueId);
       const ticket = {
         kind: 'route',
+        approvalBasis: issue[manualStart],
         ...this.connectionForTicket(issue, flow, next.id),
         issueId,
         issueNumber: issue.issueNumber,
@@ -2881,12 +2900,15 @@ class IssueFlows {
         runId,
         retry,
       };
-      await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: true });
+      await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
       return;
     }
     if (retry?.blockId === next.id) delete playback.retry;
     if (next.kind === 'request') {
-      await this.refreshRequest(issue, flow, next.data.wording, catalog, { keepPlaying: true });
+      await this.refreshRequest(issue, flow, next.data.wording, catalog, {
+        keepPlaying: true,
+        background: Boolean(issue[manualStart]),
+      });
       return;
     }
     await this.start(
@@ -3088,7 +3110,8 @@ class IssueFlows {
       )
     );
   }
-  async action(input, { storesReady = false, deletionOptions } = {}) {
+  async action(input, { storesReady = false, deletionOptions, manual = false } = {}) {
+    if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: true };
     return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
   decisionChats() {
@@ -3255,7 +3278,7 @@ class IssueFlows {
       error.message += ' The blocking error could not be saved; restore shared storage before continuing.';
     }
   }
-  requireAvailableAction(issue, flow, action) {
+  requireAvailableAction(issue, flow, action, manual = issue[manualStart]) {
     requireThat(
       !(flow.discarding || this.discards.has(issue.id)) || ['discard-work', 'open-block'].includes(action),
       'Finish discarding this run before continuing the issue.'
@@ -3279,10 +3302,13 @@ class IssueFlows {
         !this.active.get(issue.id)?.movingStartingPoint,
       'Wait for the starting branch move to finish.'
     );
-    if (issue.state === 'needs-approval')
+    if (issue.state === 'needs-approval' && !(manual && manualStarts.has(action)))
       requireThat(
         [
           'open-block',
+          'pause',
+          'stop',
+          'cancel-confirmation',
           'destination-branches',
           'rename-issue',
           'edit-issue-nickname',
@@ -3388,7 +3414,7 @@ class IssueFlows {
   async resumeRunRequest(ticket) {
     const action = ticket.input?.action ?? 'play';
     this.service.serverControl?.allow('/api/flow-action', { action, issueId: ticket.issueId });
-    const issue = this.selected(ticket.issueId);
+    const issue = startSelection(this.selected(ticket.issueId), ticket.approvalBasis);
     await requireOpenGitHubWorkflow(this.service, issue);
     const flow = this.read(issue);
     this.requireActionRevision(ticket, flow);
@@ -3396,7 +3422,10 @@ class IssueFlows {
     if (ticket.kind === 'night') return this.overnight.resumeRunRequest(ticket);
     this.overnight.requireManualAction(issue.id, action);
     if (ticket.kind === 'action')
-      return this.action({ ...ticket.input, [admittedRunAction]: true }, { storesReady: true });
+      return this.action(
+        { ...ticket.input, [manualStart]: ticket.approvalBasis, [admittedRunAction]: true },
+        { storesReady: true }
+      );
     const playback = this.autoplay.get(issue.id);
     if (playback?.userPaused) return;
     const claim = await this.githubClaims.acquire(issue, ticket.runId, 'route');
@@ -3406,7 +3435,7 @@ class IssueFlows {
       return;
     }
     this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId, retry: ticket.retry });
-    return this.advanceAutoplay(issue.id, true);
+    return this.advanceAutoplay(issue.id, true, ticket.approvalBasis);
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
@@ -3476,14 +3505,15 @@ class IssueFlows {
       if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
-      if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id);
+      if (this.runCapacity.queue() || issue[manualStart])
+        await this.advanceAutoplay(issue.id, false, issue[manualStart]);
       else void this.advanceAutoplay(issue.id);
     }
     return this.view(issue.id);
   }
   async dispatchRunAction(input) {
     this.service.ownServer();
-    const issue = this.selected(input.issueId);
+    const issue = startSelection(this.selected(input.issueId), input[manualStart]);
     const flow = await this.actionFlow(issue, input, this.catalog.read().entries);
     this.requireAvailableAction(issue, flow, input.action);
     this.overnight.requireManualAction(issue.id, input.action);
@@ -3491,6 +3521,7 @@ class IssueFlows {
     await requireOpenGitHubWorkflow(this.service, issue);
     const ticket = {
       kind: 'action',
+      approvalBasis: issue[manualStart],
       ...this.connectionForTicket(issue, flow, input.blockId),
       issueId: issue.id,
       issueNumber: issue.issueNumber,
@@ -3508,7 +3539,7 @@ class IssueFlows {
     if (['investigation-followups-preview', 'investigation-followups-create'].includes(input.action))
       return this.followups.action(input);
     if (folderActions.has(input.action)) return this.dispatchFolder(input);
-    const issue = this.selected(input.issueId);
+    const issue = startSelection(this.selected(input.issueId), input[manualStart]);
     const { entries: catalog } = this.catalog.read();
     let flow = await this.actionFlow(issue, input, catalog);
     if (isInvestigation(issue, flow))
@@ -3517,6 +3548,8 @@ class IssueFlows {
         'Investigations are archived directly; they have no Close, Retro, or Merge step.'
       );
     this.overnight.requireManualAction(issue.id, input.action);
+    if (issue[manualStart])
+      requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (['approve-issue', 'delete-pending-issue'].includes(input.action)) {
       requireThat(input.revision === flow.revision, 'This issue changed. Refresh before deciding.');
       return await this.decidePendingIssue(issue, flow, input, deletionOptions);
@@ -3601,7 +3634,7 @@ class IssueFlows {
         intake,
       });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
-    if (input[admittedRunAction] || this.githubClaims.source(issue))
+    if (issue[manualStart] || input[admittedRunAction] || this.githubClaims.source(issue))
       return this.refreshRequest(issue, flow, wording, catalog, {
         background: true,
       });
@@ -4609,7 +4642,7 @@ class IssueFlows {
     const active = this.active.get(issue.id);
     if (active?.blockId === requestBlock(flow).id) await active.task;
     requireThat(!this.active.has(issue.id), 'Wait for the running block before publishing.');
-    issue = this.selected(issue.id);
+    issue = startSelection(this.selected(issue.id), issue[manualStart]);
     flow = this.read(issue, catalog);
     const request = requestBlock(flow);
     const clarification = latestCurrentAttempt(request);
@@ -5213,6 +5246,7 @@ class IssueFlows {
       );
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
+    requireThat(issue.state !== 'needs-approval' || issue[manualStart], 'Approve this issue before starting work.');
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
@@ -5246,26 +5280,9 @@ class IssueFlows {
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
-      if (this.service.projectStores) {
-        const admitted = await this.attemptMetadata(block, () =>
-          this.service.projectStores.beginAttempt({
-            issueId: issue.id,
-            blockId: block.id,
-            attempt,
-            flow,
-            expectedRevision: flow.revision,
-            operationId: 'attempt-' + attempt.id,
-            purpose,
-            runSlot: this.runCapacity.slots.get(issue.id),
-          })
-        );
-        owned.storeOwner = admitted.owner;
-        flow = admitted.flow;
-        await this.service.projectStores.refresh({ issueIds: [issue.id] });
-      } else {
-        block.attempts.push(attempt);
-        flow = await this.store.save(flow, flow.revision);
-      }
+      flow = await this.persistAttempt(issue, flow, block, attempt, owned);
+      if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
+      if (issue[manualStart]) await this.finishStartApproval(issue, owned);
       admit?.({ status: 'completed' });
       this.service.flowChanges?.notify();
       return { flow, owned };
@@ -5295,6 +5312,52 @@ class IssueFlows {
           error.message += '\n' + this.githubClaims.releaseFailure(failure);
         });
       this.active.delete(issue.id);
+      throw error;
+    }
+  }
+  async persistAttempt(issue, flow, block, attempt, owned) {
+    const metadata = issue[manualStart] && approvalMetadata();
+    const approval = metadata && {
+      before: issue.content,
+      after: changedMetadata(issue, metadata),
+    };
+    if (approval) owned.approvalClaim = this.service.sharedIssues?.acquireForApproval(issue);
+    if (this.service.projectStores) {
+      const admitted = await this.attemptMetadata(block, () =>
+        this.service.projectStores.beginAttempt({
+          approval,
+          issueId: issue.id,
+          blockId: block.id,
+          attempt,
+          flow,
+          expectedRevision: flow.revision,
+          operationId: 'attempt-' + attempt.id,
+          purpose: owned.purpose,
+          runSlot: this.runCapacity.slots.get(issue.id),
+        })
+      );
+      owned.storeOwner = admitted.owner;
+      flow = admitted.flow;
+    } else {
+      block.attempts.push(attempt);
+      flow = await this.store.save(flow, flow.revision);
+      if (approval) await this.approveLocalAttempt(issue, flow, block.id, attempt.id, metadata);
+    }
+    return flow;
+  }
+  async finishStartApproval(issue, { approvalClaim: shared }) {
+    delete issue[manualStart];
+    Object.assign(issue, this.selected(issue.id));
+    if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
+    if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
+  }
+  async approveLocalAttempt(issue, flow, blockId, attemptId, metadata) {
+    try {
+      await updateStoredIssueMetadata(this.service.root, issue, metadata);
+    } catch (error) {
+      const block = flow.blocks.find((item) => item.id === blockId);
+      block.attempts = block.attempts.filter((item) => item.id !== attemptId);
+      await this.store.save(flow, flow.revision);
       throw error;
     }
   }
@@ -6330,10 +6393,7 @@ class IssueFlows {
     requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (input.action === 'approve-issue') {
       const shared = this.service.sharedIssues?.acquireForApproval(issue);
-      await updateStoredIssueMetadata(this.service.root, issue, {
-        state: 'backlog',
-        updated: new Date().toISOString(),
-      });
+      await updateStoredIssueMetadata(this.service.root, issue, approvalMetadata());
       if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
       if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
       return this.view(issue.id);

@@ -269,6 +269,11 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
+When a Run slot opens, Boss gives eligible Retros from individual and bulk
+closures first priority. Retros can run together up to the Run limit. Running
+work continues, and regular requests can use any remaining slots. If a Retro
+fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
+
 The active merge appears first with **M** beside the issue title. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 A batch waiting for child work stays visible without a merge number. Queue
@@ -1417,7 +1422,11 @@ closure to reach the shared queue.
 
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
-keeps the item in its folder and restores normal controls. **Delete** names the
+keeps the item in its folder without starting work. **Start**, **Resume**, running
+a block, and an explicit start in Factory chat approve the selected issue when
+its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+Night Runs and other automated starts require prior approval. Later confirmations
+still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
 Factory checks and removes the proposal and its exclusively owned evidence.
 Work and pending operations for other issues can stay in progress. If the
@@ -1495,6 +1504,8 @@ then choose **Refresh models and quota** to check the selected sign-in.
 In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
 
 **OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+
+If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
