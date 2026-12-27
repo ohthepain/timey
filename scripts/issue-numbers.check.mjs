@@ -30,5 +30,6 @@ test('a rebuilt local registry reserves numbers through the latest surviving iss
 
   assert.deepEqual(ensureIssueNumbers(root, ['new-issue']), { 'new-issue': 268 });
   git('update-ref', '-d', 'refs/remotes/origin/codex/issue-267-follow-up-12345678');
-  assert.deepEqual(ensureIssueNumbers(root, ['another-issue']), { 'another-issue': 269 });
+  git('branch', 'codex/483-configurable-merge-slots');
+  assert.deepEqual(ensureIssueNumbers(root, ['another-issue']), { 'another-issue': 484 });
 });
