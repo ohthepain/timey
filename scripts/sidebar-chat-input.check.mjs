@@ -258,7 +258,8 @@ async function hideFlag(page, name, action, pinned) {
 }
 
 async function loadIndex(page, url) {
-  const index = page.waitForResponse((response) => response.url().endsWith('/api/chat-index'));
+  const navigation = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame());
+  const index = navigation.then(() => page.waitForResponse('**/api/chat-index'));
   if (url) await page.goto(url);
   else await page.reload();
   return (await index).json();
@@ -387,6 +388,7 @@ test('Chat notification choices persist across restart and expire only for the p
   assert.deepEqual(discuss.read(noteId).approvals, approvals);
   assert.deepEqual(answers, []);
   assert.deepEqual(executions, []);
+  await flag(behind, 'Project Discussion').waitFor({ state: 'detached' });
   const pages = [page, behind];
   for (const contextPage of pages) {
     await contextPage.clock.pauseAt(await contextPage.evaluate(() => Date.now() + 60000));
