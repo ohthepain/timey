@@ -113,7 +113,7 @@ import { ProjectWorktreeCleanup } from './project-worktree-cleanup.mjs';
 import { ProjectRemoteBranchCleanup } from './project-remote-branch-cleanup.mjs';
 import { ProjectLocalBranchCleanup } from './project-local-branch-cleanup.mjs';
 import { ProjectArchiveDeletion } from './project-archive-deletion.mjs';
-import { deleteProjectIssues } from './project-issue-deletion.mjs';
+import { deleteProjectIssues, startDeletionJobs } from './project-issue-deletion.mjs';
 import {
   ProjectDiscuss,
   readClarificationSkills,
@@ -127,7 +127,8 @@ import { InvestigationReports } from './investigation-reports.mjs';
 import { investigationCreatedIssues } from './investigation-history.mjs';
 import { linkedReportContext, reportDiscussionView, reportDiscussionAction } from './report-discussion.mjs';
 import { LocalNotes } from './local-notes.mjs';
-import { localNoteAction } from './local-note-routes.mjs';
+import { localNoteAction, captureNote } from './local-note-routes.mjs';
+import { controlBackgroundJob, listBackgroundJobs } from './background-jobs.mjs';
 import { controlServerAction } from './server-action.mjs';
 import {
   ensureProjectStores,
@@ -757,7 +758,12 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       service.ownServer();
       return viewSources(service).edit(value.id, value.revision, value.label);
     },
-    '/api/flow-action': () => flows(service).action(value, { storesReady: true, manual: true }),
+    '/api/flow-action': () => {
+      const apply = () => flows(service).action(value, { storesReady: true, manual: true });
+      if (value.action === 'capture' && value.note)
+        return captureNote(service, value, apply, () => projectDiscuss(service));
+      return apply();
+    },
     '/api/native-chat-prepare': () => {
       service.ownServer();
       return prepareNativeChat(service.root, value);
@@ -838,6 +844,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       return service.serverControl.status();
     },
     '/api/server-cancel-restart': () => service.serverControl.cancel(),
+    '/api/background-job': () => controlBackgroundJob(service, value),
     '/api/server-action': () => controlServerAction(service, value),
     '/api/issue-priority': () => changePriority(service, value),
     '/api/project-issues-bulk-edit': () => editProjectIssues(service, value, projectHome(service)),
@@ -932,7 +939,7 @@ export function createFactoryServer(service, options = {}) {
     attachFixer(service, server.instanceId, options.fixer);
   }
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
-  let stopBoss;
+  let stopBoss, stopJobs;
   let releaseTimer;
   server.once('listening', () => {
     service.telemetry.start();
@@ -944,13 +951,18 @@ export function createFactoryServer(service, options = {}) {
     }
     const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
     stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
-    void service.autoRestart
-      ?.ready((playbacks) => flows(service).resumeRestartPlaybacks(playbacks))
+    const ready = service.autoRestart?.ready((playbacks) => flows(service).resumeRestartPlaybacks(playbacks));
+    void Promise.resolve(ready)
+      .then(() => {
+        if (server.listening && service.reviewMode !== 'preview')
+          stopJobs = startDeletionJobs(service, () => flows(service));
+      })
       .catch((error) => console.warn('Factory restart verification: ' + error.message));
   });
   server.once('close', () => {
     flushDiagnosticActivity();
     service.fixer?.close();
+    stopJobs?.();
     stopBoss?.();
     clearInterval(releaseTimer);
     void service.telemetry.close();
@@ -1782,14 +1794,14 @@ async function runCapacitySettings(service) {
 }
 
 async function serverActions(service) {
-  if (service.storeStatus?.unavailable) return service.serverControl.actions();
-  const store = service.projectStores?.coordination;
+  const store = !service.storeStatus?.unavailable && service.projectStores?.coordination;
   const run =
     store &&
     (await bossRunQueue(store)
       .read()
       .catch(() => undefined));
-  return service.serverControl.actions(run?.entries);
+  const jobs = service.reviewMode === 'preview' ? [] : await listBackgroundJobs(service);
+  return [...service.serverControl.actions(run?.entries), ...jobs.map((job) => ({ backgroundJob: job }))];
 }
 
 async function bossView(service) {

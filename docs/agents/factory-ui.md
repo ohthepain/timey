@@ -860,6 +860,15 @@ reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
 
+Open the action count in **Dev mode** and find **Background Jobs**. Each
+Permanent Delete job shows its current issue, progress, cleanup status and
+reasons for retaining issues. The header Pause affects foreground work only.
+Use **Pause** and **Resume** on the job to control it independently. **Cancel**
+skips the remaining issues. Factory finishes cleanup for any issue already
+deleted. You cannot undo deletion or recover discarded work. Completed and
+cancelled jobs stay here until you choose **Clear history**. This keeps the
+store's deletion receipts.
+
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
 run with managed resources, Delete uses Rewind to close draft PRs and remove

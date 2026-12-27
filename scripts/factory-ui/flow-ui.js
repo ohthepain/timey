@@ -87,6 +87,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     error: '',
     connectionError: '',
     captureId: null,
+    captureNote: null,
     toastTimer: null,
     storeSelection: null,
     storageMove: null,
@@ -3366,6 +3367,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     name.title = typeof project === 'string' ? project : project?.path || '';
     try {
       const status = await requestServerControl('server-status');
+      document.body.toggleAttribute(
+        'data-restart-pending',
+        Boolean(status.restartPhase || status.autoRestart?.phase === 'pending')
+      );
       serverControlUI.show(status, requestServerControl, actionsChanged);
     } catch {
       button.textContent = 'Actions unavailable';
@@ -5682,7 +5687,41 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     path.textContent = path.dataset.directory + '/' + ($('export-flow-id').value || 'flow-name') + '.md';
   }
 
-  async function openCapture(folder) {
+  function captureFields() {
+    return {
+      requestId: state.captureId,
+      description: $('capture-description').value,
+      type: $('capture-type').value || undefined,
+      folder: $('capture-folder').value,
+      storageProfile: $('capture-issue-store').value,
+      needsApproval: $('capture-needs-approval').checked,
+      runRetro: $('capture-retro').checked,
+      note: state.captureNote,
+    };
+  }
+
+  const captureKey = () => 'factory-capture:' + JSON.stringify(state.index.project);
+  window.addEventListener('pagehide', () => {
+    if ($('capture-dialog').open) sessionStorage.setItem(captureKey(), JSON.stringify(captureFields()));
+  });
+
+  function restoreCapture() {
+    const saved = sessionStorage.getItem(captureKey());
+    if (!saved) return;
+    sessionStorage.removeItem(captureKey());
+    const draft = JSON.parse(saved);
+    void openCapture(draft.folder, draft);
+  }
+
+  async function openCapture(folder, draft) {
+    if (draft) {
+      state.captureNote = draft.note;
+      state.captureId = draft.requestId;
+      $('capture-description').value = draft.description;
+      $('capture-type').value = draft.type || '';
+      $('capture-retro').checked = !!draft.runRetro;
+      $('capture-needs-approval').checked = !!draft.needsApproval;
+    }
     if (!state.index.folders.length) await load(true);
     const selected =
       typeof folder === 'string'
@@ -5700,16 +5739,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('capture-error').textContent = !selected ? state.index.defaultFolderError || '' : '';
     $('capture-error').hidden = !$('capture-error').textContent;
     $('capture-dialog').showModal();
-    void loadCaptureStore();
+    void loadCaptureStore(draft?.storageProfile);
     if (!$('capture-folder').value) $('capture-folder').focus();
     else $('capture-description').focus();
   }
 
-  async function loadCaptureStore() {
+  async function loadCaptureStore(savedProfile) {
     const submit = $('capture-submit');
     submit.disabled = true;
     try {
       await issueStoreUI.fill($('capture-issue-store'), { folder: $('capture-folder').value });
+      if (savedProfile) $('capture-issue-store').value = savedProfile;
       submit.disabled = !$('capture-issue-store').value;
     } catch (error) {
       $('capture-error').textContent = error.message;
@@ -7611,6 +7651,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  $('capture-dialog').addEventListener('close', () => {
+    if (!state.captureNote) return;
+    state.captureNote = state.captureId = null;
+    $('capture-description').value = '';
+  });
   $('capture-folder').addEventListener('change', () => void loadCaptureStore());
   $('resume-issue-store').addEventListener('click', () => {
     const operationId = $('resume-issue-store').dataset.operation;
@@ -7637,19 +7682,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('capture-error').hidden = true;
     const result = await action(
       'capture',
-      {
-        requestId: state.captureId,
-        description,
-        type: $('capture-type').value || undefined,
-        folder: $('capture-folder').value,
-        storageProfile: $('capture-issue-store').value,
-        needsApproval: $('capture-needs-approval').checked,
-        runRetro: $('capture-retro').checked,
-      },
+      { ...captureFields(), description },
       { global: true, errorId: 'capture-error' }
     );
     if (!result) return;
     state.captureId = null;
+    state.captureNote = null;
     $('capture-description').value = '';
     $('capture-type').value = '';
     $('capture-retro').checked = false;
@@ -7958,6 +7996,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function loadInitialIssue() {
     try {
       await load();
+      restoreCapture();
       if (location.hash === '#master-run-progress') $('master-run-progress').scrollIntoView();
     } finally {
       startup.activateStyles();
@@ -7969,6 +8008,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   if (startup) void loadInitialIssue();
   else {
     watchWorkspace();
-    void load();
+    void load().then(restoreCapture);
   }
 })();

@@ -33,3 +33,18 @@ export async function localNoteAction(service, value, discuss) {
   const conversation = await discuss().prepareNote(notes.get(input.id));
   return { ...notes.view(), conversationId: conversation.selected.id };
 }
+
+export async function captureNote(service, { note, requestId }, apply, discuss) {
+  const notes = new LocalNotes(service.root);
+  const { id, text } = z.object({ id: z.uuid(), text: z.string() }).parse(note);
+  requireThat(requestId === id, 'Reuse the note identity for this capture.');
+  const { basis } = notes.view();
+  const source = notes.get(id);
+  requireThat(source.text === text, 'Open the current note again before creating an issue.');
+  if (source.issueId) return { issueId: source.issueId };
+  const result = await apply();
+  requireThat(result.issue?.id, 'This capture was deleted.');
+  notes.link(id, result.issue.id, basis);
+  await discuss().prepareNote(notes.get(id));
+  return result;
+}

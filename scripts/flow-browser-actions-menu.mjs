@@ -9,9 +9,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 
 export function actionCardsWithoutDeletionHistory(dialog) {
-  return dialog.locator('.server-action-card').filter({
-    hasNot: dialog.page().getByText(/^(completed|failed) · project-issue-deletion$/),
-  });
+  return dialog.locator('[data-server-action-list] .server-action-card');
 }
 
 async function checkCapacity(page, capacity, limit, expected, actions) {

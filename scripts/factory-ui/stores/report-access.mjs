@@ -298,7 +298,14 @@ export async function moveRegisteredReport(root, id, from, to, expectedContent) 
   });
 }
 
-export async function deleteRegisteredReport(root, issue, purpose, expectedFlowRevision, masterId, { scoped } = {}) {
+export async function deleteRegisteredReport(
+  root,
+  issue,
+  purpose,
+  expectedFlowRevision,
+  masterId,
+  { scoped, operationId, storeRevision } = {}
+) {
   const stores = registeredProjectStores(root);
   const current = await stores.readIssueReport(issue.id);
   requireThat(
@@ -306,22 +313,11 @@ export async function deleteRegisteredReport(root, issue, purpose, expectedFlowR
     'The issue report changed before deletion.'
   );
   requireThat(typeof stores.deleteIssue === 'function', 'The selected store does not support checked issue deletion.');
+  requireThat(!storeRevision || current.revision === storeRevision, 'The reviewed issue revision changed.');
   const result = await stores.deleteIssue({
     issueId: issue.id,
     expectedRevision: current.revision,
-    operationId:
-      'delete-report-' +
-      createHash('sha256')
-        .update(
-          JSON.stringify([
-            issue.id,
-            current.revision,
-            purpose,
-            ...(expectedFlowRevision === undefined ? [] : [expectedFlowRevision]),
-            ...(masterId ? [masterId] : []),
-          ])
-        )
-        .digest('hex'),
+    operationId: operationId || reportDeletionId(issue, current, purpose, expectedFlowRevision, masterId),
     purpose,
     expectedFlowRevision,
     masterId,
@@ -330,4 +326,21 @@ export async function deleteRegisteredReport(root, issue, purpose, expectedFlowR
   requireThat(result.status === 'confirmed', 'The issue deletion is pending authoritative confirmation.');
   await stores.refresh({ issueIds: masterId ? [issue.id, masterId] : [issue.id] });
   return result;
+}
+
+function reportDeletionId(issue, current, purpose, expectedFlowRevision, masterId) {
+  return (
+    'delete-report-' +
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          issue.id,
+          current.revision,
+          purpose,
+          ...(expectedFlowRevision === undefined ? [] : [expectedFlowRevision]),
+          ...(masterId ? [masterId] : []),
+        ])
+      )
+      .digest('hex')
+  );
 }
