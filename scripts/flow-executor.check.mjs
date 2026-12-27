@@ -1171,7 +1171,14 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'github_actions_read',
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const read = await invoke('github_actions_read', request);
       if (read.status === 'retrying')
@@ -1238,7 +1245,13 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const report = await invoke('factory_investigation_report', { reportId });
       assert.equal(report.status, 'retained-output');
