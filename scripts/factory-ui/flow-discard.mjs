@@ -1,3 +1,4 @@
+import { ownsReservedBranch } from './issue-branch.mjs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
@@ -35,8 +36,10 @@ function attemptSuffixes(flow) {
 
 function ownsIssueBranch(branch, checkout, root, issue, suffix) {
   const path = join(root, managed, issue.id + suffix);
-  return [issue.id, issue.issueNumber].some(
-    (id) => branch === 'codex/issue-' + id + suffix && resolve(checkout) === path
+  if (resolve(checkout) !== path) return false;
+  return (
+    ownsReservedBranch(root, issue.id, branch, suffix) ||
+    [issue.id, issue.issueNumber].some((id) => branch === 'codex/issue-' + id + suffix)
   );
 }
 

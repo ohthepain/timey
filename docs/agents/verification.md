@@ -1935,6 +1935,16 @@ declared workspaces. If dependencies are missing or stale, it runs
 running verification. The block records the install output and stops if setup
 fails.
 
+If the merge hook reports that installed dependencies differ from the staged
+lockfile, Update Branch can recover even when the merge leaves the lockfile
+unchanged. It confirms the mismatch in that checkout, runs
+`pnpm install --frozen-lockfile`, and retries the commit once through the hooks.
+The merge parents, branch, and staged tree must stay unchanged, with all
+conflicts resolved. If installation or verification fails, inspect the command
+log and the pending merge before retrying. Run
+`node --test scripts/flow-update-dependencies.check.mjs` to reproduce the
+conflict and recovery in a disposable checkout.
+
 Before a final Boss batch merges a fetched target, Merge runs the worktree’s
 `node_modules/.bin/vp fmt --help` to check the staged formatter. A failed probe
 triggers the frozen install and a second probe. If setup fails, Merge retains

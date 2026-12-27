@@ -336,7 +336,7 @@ test('an explicit work block makes one model turn and records its managed checko
   assert.match(system, /Use Requested Proof to check the current result/);
   assert.match(system, /If a check depends on\s+delivering or deploying this candidate/);
   assert.doesNotMatch(system, /Do not continue to another block/);
-  assert.equal(result.workspace.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(result.workspace.branch, 'codex/4-make-the-flow-explicit');
   assert.equal(f.service.lifecycleRuns[f.issue.id].chatCheckout.checkout, result.workspace.checkout);
   assert.match(conversationFiles(f.root, f.issue.id).directory, /issue-work.*fixture-issue.*conversations/);
   assert.equal(readFileSync(result.evidence[0].path, 'utf8'), result.output);
@@ -611,7 +611,7 @@ test('first Work creates its issue checkout from the saved Boss batch commit', a
 
   const work = await f.run('work');
 
-  assert.equal(work.workspace.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(work.workspace.branch, 'codex/4-make-the-flow-explicit');
   assert.equal(work.workspace.base, base);
   assert.equal(f.git('-C', work.workspace.checkout, 'rev-parse', 'HEAD'), base);
   assert.equal(f.git('rev-parse', 'dev'), target);
@@ -1516,7 +1516,7 @@ test('Work starts in the checkout it prepared after a discard', async (t) => {
 
   const { workspace } = await f.run('work');
 
-  assert.equal(workspace.branch, 'codex/issue-fixture-issue-restart-514d2b12');
+  assert.equal(workspace.branch, 'codex/4-make-the-flow-explicit-restart-514d2b12');
   assert.equal(f.calls.filter(({ method }) => method === 'workspace').length, 1);
   assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
 });
@@ -5899,12 +5899,21 @@ for (const changed of [false, true]) {
         assert.equal(f.work('rev-parse', 'MERGE_HEAD'), target);
         assert.equal(f.work('show', ':source.txt'), 'Concurrent edit.');
       } else {
-        await f.run('update-branch');
+        const update = await f.run('update-branch');
+        assert.equal(update.result.containsFetchedCommit, true);
+        assert.equal(update.result.fetchedCommit, target);
         assert.equal(f.work('rev-parse', 'HEAD^2'), target);
         assert.equal(f.work('show', 'HEAD:source.txt'), 'Resolved.');
       }
       assert.equal(installs, 1);
       assert.equal(turns, 1);
+      if (!changed) {
+        f.connection.turn = turn;
+        const merged = f.work('rev-parse', 'HEAD');
+        const work = await f.run('work');
+        assert.equal(work.result.head, merged);
+        assert.equal(work.result.base, target);
+      }
     }
   );
 }

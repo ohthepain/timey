@@ -1,3 +1,4 @@
+import { reserveIssueBranch } from './issue-branch.mjs';
 import { withDeliverySlot } from './flow-delivery-slot.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
@@ -391,8 +392,8 @@ async function workspaceFor(service, ctx, prepare = true) {
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
         checkout: join(service.root, '.issues/issue-work', ctx.issue.id + suffix),
-        branch: `codex/issue-${ctx.issue.id}${suffix}`,
         base: await newWorkspaceBase(service, ctx),
+        branch: reserveIssueBranch(service.root, ctx.issue, deliveryTarget(ctx.flow).branch, suffix),
       };
   const managed = realpathSync(join(service.root, '.issues'));
   const path = resolve(workspace.checkout);
