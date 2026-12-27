@@ -91,11 +91,16 @@
   z-index: 20;
 }
 [data-ai-floating] > [data-ai-controls] {
-  align-items: center;
+  opacity: 1;
+}
+[data-ai-floating] [data-ai-status] {
   padding: 3px;
   border-radius: 6px;
   background: light-dark(#f8f9fb, #151a24);
   box-shadow: 0 1px 5px #0006;
   opacity: 1;
   pointer-events: auto;
+}
+[data-ai-status]:empty {
+  display: none;
 }

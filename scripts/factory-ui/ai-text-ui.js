@@ -38,9 +38,7 @@
     toolbar.setAttribute('aria-label', ai ? 'AI text controls' : 'Text dictation');
     const bro = ai ? button('bro', 'Bro') : null;
     if (bro) toolbar.append(button('copy', 'Copy'), bro);
-    const dictateButton = button('dictate', 'Dictate');
-    toolbar.append(dictateButton);
-    return { bro, dictateButton };
+    return { bro };
   }
   function currentSource(block) {
     return block.dataset.aiSource ?? block.textContent;
@@ -308,7 +306,6 @@
       recording = recognizer;
       recognizer.start();
       view.status.textContent = 'Listening…';
-      if (view.dictateButton) view.dictateButton.textContent = 'Stop';
       return recognizer;
     } catch (error) {
       recording = null;
@@ -323,7 +320,6 @@
   }
   function endDictation(view) {
     recording = null;
-    if (view.dictateButton) view.dictateButton.textContent = 'Dictate';
     if (view.status.textContent === 'Listening…') view.status.textContent = 'Dictation finished.';
   }
   function selection(field) {
@@ -368,7 +364,7 @@
     paint(view);
     requestSimplified(view);
   }
-  const actions = { dictate, bro: toggleBro, copy };
+  const actions = { bro: toggleBro, copy };
   function click(event) {
     const action = event.target.closest('[data-ai-action]');
     if (!action) return;

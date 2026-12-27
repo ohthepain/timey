@@ -31,6 +31,54 @@
     };
   };
 
+  function responsiveControls(controls) {
+    const more = $('chat-composer-more');
+    const options = $('chat-composer-options');
+    const slots = new Map();
+    let width;
+
+    function restore() {
+      options.hidePopover();
+      more.hidden = true;
+      for (const [item, slot] of slots) slot.replaceWith(item);
+      slots.clear();
+      width = undefined;
+    }
+
+    function fit(row) {
+      if (slots.size && width === row.clientWidth) return;
+      restore();
+      width = row.clientWidth;
+      if (row.scrollWidth > width) showOverflow(row);
+    }
+
+    function showOverflow(row) {
+      const secondary = row.querySelectorAll(
+        'label:not(.discuss-icon-control), .small-button:not(#chat-composer-pin, #chat-composer-more), [data-context-breakdown]'
+      );
+      for (const item of secondary) {
+        const slot = document.createComment('');
+        slots.set(item, slot);
+        item.replaceWith(slot);
+        options.append(item);
+      }
+      more.hidden = false;
+    }
+
+    const observer = new ResizeObserver(() => fit(controls.closest('.discuss-composer-actions')));
+    return {
+      reset() {
+        observer.disconnect();
+        restore();
+      },
+      watch() {
+        const row = controls.closest('.discuss-composer-actions');
+        observer.observe(row);
+        for (const group of row.children) observer.observe(group);
+      },
+    };
+  }
+
   window.createChatComposerDock = ({ request, post, openConversation }) => {
     const dock = $('chat-composer-dock');
     const workspace = dock.parentElement;
@@ -39,6 +87,7 @@
     const switchPin = $('chat-composer-switch');
     const controls = $('chat-composer-controls');
     const target = $('chat-composer-target');
+    const layout = responsiveControls(controls);
     const storageKey = 'pinned-chat-composer';
     let retained = window.timeyView.read(storageKey);
     let pinned;
@@ -54,9 +103,11 @@
 
     function display(composer) {
       if (displayed !== composer) {
+        layout.reset();
         displayed?.hide();
         displayed = composer;
         composer?.show(dock, controls);
+        if (composer) layout.watch();
       }
       dock.hidden = !composer;
       dock.parentElement.toggleAttribute('data-composer-docked', !dock.hidden);
@@ -70,8 +121,8 @@
     }
 
     function updateTarget(entry) {
-      const label = entry?.conversationId ? entry : retained || entry;
-      target.textContent = conversationLabel(label);
+      target.hidden = !retained;
+      target.textContent = conversationLabel(entry?.conversationId ? entry : retained);
     }
 
     function updateSwitch() {
