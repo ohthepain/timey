@@ -5819,12 +5819,21 @@ for (const changed of [false, true]) {
         assert.equal(f.work('rev-parse', 'MERGE_HEAD'), target);
         assert.equal(f.work('show', ':source.txt'), 'Concurrent edit.');
       } else {
-        await f.run('update-branch');
+        const update = await f.run('update-branch');
+        assert.equal(update.result.containsFetchedCommit, true);
+        assert.equal(update.result.fetchedCommit, target);
         assert.equal(f.work('rev-parse', 'HEAD^2'), target);
         assert.equal(f.work('show', 'HEAD:source.txt'), 'Resolved.');
       }
       assert.equal(installs, 1);
       assert.equal(turns, 1);
+      if (!changed) {
+        f.connection.turn = turn;
+        const merged = f.work('rev-parse', 'HEAD');
+        const work = await f.run('work');
+        assert.equal(work.result.head, merged);
+        assert.equal(work.result.base, target);
+      }
     }
   );
 }
