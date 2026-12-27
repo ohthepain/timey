@@ -1,3 +1,4 @@
+import { checkRetroClosure } from './retro-archive.mjs';
 import { issueUrl } from './issue-numbers.mjs';
 import { digest, requireThat } from './common.mjs';
 import { readQueue } from './data.mjs';
@@ -31,6 +32,7 @@ async function closeDiscussIssue(service, flows, { closeIssue, confirmIssueClosu
     confirmedBasis = await confirmCloseReview(result.closureReview, confirmIssueClosure, confirmedBasis);
     if (confirmedBasis === false)
       return { ...link, status: 'cancelled', message: `Closure of “${issue.title}” was cancelled.` };
+    requireThat(!input.absorbed, 'This archived proposal changed. Refresh before deciding.');
     queue = readQueue(service.root);
     issue = queue.issues.find(({ id }) => id === link.issueId);
     requireThat(issue, 'This issue is no longer open.');
@@ -59,7 +61,7 @@ async function attemptClose(service, flows, closeIssue, { input, queue, issue, l
   const reviewProof = {
     absorbed: input.absorbed,
     current: () => {
-      const currentQueue = readQueue(service.root);
+      const currentQueue = decisionQueue(service, input);
       const currentIssue = currentQueue.issues.find(({ id }) => id === issue.id);
       return (
         currentIssue &&
@@ -90,11 +92,9 @@ async function attemptClose(service, flows, closeIssue, { input, queue, issue, l
 }
 
 function requestedClosure(service, flows, options, { input, queue, issue, link }) {
-  requireThat(
-    !input.absorbed || input.resolution === 'duplicate',
-    'Fully absorbed issues use the Duplicate closure reason.'
-  );
-  if (issue.state === 'needs-approval' && !input.absorbed)
+  if (input.absorbed) {
+    if (issue.closure) return { ...link, status: 'closed', closure: issue.closure };
+  } else if (issue.state === 'needs-approval')
     return {
       ...link,
       status: 'awaiting-approval',
@@ -124,9 +124,19 @@ async function deleteArchived(service, flows, { confirmIssueDeletion }, input) {
   return { issueId, title, status: 'deleted' };
 }
 
+function decisionQueue(service, input) {
+  if (!input.absorbed) return readQueue(service.root);
+  service.ownServer();
+  checkedArchivedReport(service, input.issueId);
+  const queue = readQueue(service.root, { location: 'archive' });
+  const issue = exactIssue(queue.issues, input.reference.trim());
+  checkRetroClosure(service, queue, issue, input);
+  return queue;
+}
+
 export async function discussIssueDecision(service, flows, options, input) {
   if (input.action === 'delete-archived') return deleteArchived(service, flows, options, input);
-  const queue = readQueue(service.root);
+  const queue = decisionQueue(service, input);
   const issue = exactIssue(queue.issues, input.reference.trim());
   const { id: issueId, issueNumber, title } = issue;
   const { revision, reportBasis, action } = input;

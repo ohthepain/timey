@@ -1,3 +1,4 @@
+import { authorizeRetroArchive, checkRetroRetry } from './retro-archive.mjs';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -82,43 +83,56 @@ async function finishLocalMove(root, action, id, content, publication = {}) {
 }
 
 function investigationMove(service, action, id) {
-  const open = storedIssuePath(service.root, id, 'open');
-  const direct =
-    action === 'archive' &&
-    existsSync(open) &&
-    investigationReport(service.root, id, readSavedReport(service.root, id, 'open').content);
-  const archived = storedIssuePath(service.root, id, 'archive');
-  const restoreOpen =
-    action === 'restore' &&
-    (existsSync(archived)
-      ? investigationReport(service.root, id, readSavedReport(service.root, id, 'archive').content)
-      : existsSync(open) && investigationReport(service.root, id, readSavedReport(service.root, id, 'open').content));
-  return { direct, restoreOpen };
+  const location =
+    action === 'restore' && existsSync(storedIssuePath(service.root, id, 'archive')) ? 'archive' : 'open';
+  return (
+    existsSync(storedIssuePath(service.root, id, location)) &&
+    investigationReport(service.root, id, readSavedReport(service.root, id, location).content)
+  );
+}
+function requireIdleInvestigation(service, id) {
+  requireThat(
+    !service.flows?.active.has(id) && !service.flows?.investigations?.busyIssue(id),
+    'Wait for this investigation to finish before archiving or restoring it.'
+  );
 }
 
-async function moveOne(service, action, id) {
+async function moveOne(service, action, id, approval) {
   requireThat(!isActive(service, id), 'Wait for the current issue operation to finish.');
-  const { direct, restoreOpen } = investigationMove(service, action, id);
-  if (direct || restoreOpen)
-    requireThat(
-      !service.flows?.active.has(id) && !service.flows?.investigations?.busyIssue(id),
-      'Wait for this investigation to finish before archiving or restoring it.'
-    );
-  const [from, to] =
-    action === 'archive' ? [direct ? 'open' : 'closed', 'archive'] : ['archive', restoreOpen ? 'open' : 'closed'];
+  const open = existsSync(storedIssuePath(service.root, id, 'open'));
+  if (approval) return archiveRetro(service, id, open, approval);
+  const investigation = investigationMove(service, action, id);
+  if (investigation) requireIdleInvestigation(service, id);
+  requireThat(
+    action !== 'archive' || !open || investigation,
+    'Close this issue first or explicitly authorize full Retro absorption.'
+  );
+
+  const other = investigation ? 'open' : 'closed';
+  const [from, to] = action === 'archive' ? [other, 'archive'] : ['archive', other];
   const path = storedIssuePath(service.root, id, from);
-  if (!existsSync(path) && existsSync(storedIssuePath(service.root, id, to)))
-    return {
-      ...(await finishLocalMove(service.root, action, id)),
-      ...(action === 'archive' ? { alreadyArchived: true } : {}),
-    };
+  if (!existsSync(path) && existsSync(storedIssuePath(service.root, id, to))) {
+    return reconcileMove(service, action, id);
+  }
   const { content } = readSavedReport(service.root, id, from);
   requireThat(
-    direct || restoreOpen || reportHeader(content).state === configuredClosedState(service.root),
+    investigation || reportHeader(content).state === configuredClosedState(service.root),
     'Close the report before moving it to or from the archive.'
   );
-  const result = service.sharedIssues?.moveStorage(id, action, content);
+  return moveReport(service, id, action, from, to, content);
+}
+async function archiveRetro(service, id, open, approval) {
+  if (!open) {
+    checkRetroRetry(service, approval);
+    return { id, status: 'archived', alreadyArchived: true };
+  }
+  const { content, authorize } = authorizeRetroArchive(service, id, approval);
+  return moveReport(service, id, 'archive', 'open', 'archive', content, authorize);
+}
+async function moveReport(service, id, action, from, to, content, authorize) {
+  const result = service.sharedIssues?.moveStorage(id, action, content, authorize);
   if (result) return { id, ...result };
+  authorize?.();
   const moved = await moveStoredIssue(service.root, id, from, to, { expectedContent: content });
   return finishLocalMove(service.root, action, id, content, moved);
 }
@@ -129,7 +143,7 @@ function issueStorageAction(action, ids, issueNumbers) {
   return startBackgroundAction('issue-storage', randomUUID(), title, selected.join(', ') || 'Issue archive');
 }
 
-export async function moveIssueStorage(service, input, onProgress = () => {}) {
+export async function moveIssueStorage(service, input, onProgress = () => {}, approvals = []) {
   service.ownServer();
   requireThat(['archive', 'restore'].includes(input.action), 'Choose Archive or Restore to closed.');
   const byNumber = input.issueNumbers !== undefined;
@@ -150,6 +164,7 @@ export async function moveIssueStorage(service, input, onProgress = () => {}) {
     requireThat(id, `Issue #${value} does not exist. No issues were archived.`);
     return id;
   });
+  const approved = approvedSources(input, ids, approvals);
   const task = issueStorageAction(input.action, ids, input.issueNumbers);
   service.issueStorageTasks ||= new Set();
   service.issueStorageTasks.add(task);
@@ -159,7 +174,7 @@ export async function moveIssueStorage(service, input, onProgress = () => {}) {
       onProgress({ currentId: id, processed: results.length, total: ids.length });
       try {
         results.push({
-          ...(await moveOne(service, input.action, id)),
+          ...(await moveOne(service, input.action, id, approved.get(id))),
           ...(byNumber ? { issueNumber: numbers[id] } : {}),
         });
       } catch (error) {
@@ -171,4 +186,25 @@ export async function moveIssueStorage(service, input, onProgress = () => {}) {
   } finally {
     service.issueStorageTasks.delete(task);
   }
+}
+
+function approvedSources(input, ids, approvals) {
+  const approved = new Map(approvals.map((item) => [item.issueId, item]));
+  requireThat(
+    !approvals.length ||
+      (input.action === 'archive' &&
+        approved.size === approvals.length &&
+        approvals.every((item) => ids.includes(item.issueId) && !ids.includes(item.targetId))),
+    'Choose distinct Retro sources and separate absorbing issues.'
+  );
+  return approved;
+}
+
+async function reconcileMove(service, action, id) {
+  const pending = service.sharedIssues?.storageStatus(id);
+  requireThat(!pending || pending.status === 'published', 'The shared archive or restore operation is still pending.');
+  return {
+    ...(await finishLocalMove(service.root, action, id)),
+    ...(action === 'archive' ? { alreadyArchived: true } : {}),
+  };
 }

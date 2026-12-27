@@ -13,11 +13,11 @@ Group issues by shared work. Prioritize groups with the most overlap and shortli
 
 Show me the shortlist, proposed scope changes, closures, duplicate issues, and Factory approvals. Let me revise the proposals if needed and wait for my explicit authorization of the agreed plan before changing any issues or approving them.
 
-After I authorize the plan, fold the agreed overlapping work into the shortlisted issues. For a partial overlap, edit the overlapping issue to retain its remaining scope and leave it open.
+After I authorize the plan, use Factory approval for the agreed shortlisted issues before editing their requests. Fold the agreed overlapping work into the shortlisted issues. For a partial overlap, edit the overlapping issue to retain its remaining scope and leave it open.
 
-For a fully absorbed issue, preserve its wording. Use the issue_dispose close action with absorbed set to true and the Duplicate reason. Link the absorbing issue in the closure details. For an Investigation, use Factory's direct Archive action and explain that difference in the proposal. Archive fully absorbed issues before resolving as duplicate.
+For a fully absorbed issue, preserve its wording. Call issue_archive with absorptions for the explicitly authorized sources, each with issueId, targetId, absorbed true, revision and reportBasis. Confirm each Archive and refresh its issues_list snapshot at location archive before using the issue_dispose close action with absorbed set to true and the Duplicate reason. Link the absorbing issue in the closure details. For an Investigation, use Factory's direct Archive action and explain that difference in the proposal. Archive fully absorbed issues before resolving as duplicate.
 
-Use Factory approval for the agreed shortlisted issues. Leave starting work to a separate action.`;
+Leave starting work to a separate action.`;
   const reportingDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const compactReportingDate = new Intl.DateTimeFormat(undefined, {
     month: 'numeric',

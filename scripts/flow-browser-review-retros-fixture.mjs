@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -126,6 +127,7 @@ async function approve(invoke, issue) {
 }
 
 async function applyScope(invoke, data) {
+  await approve(invoke, data.selected);
   await edit(
     invoke,
     data.selected,
@@ -136,7 +138,22 @@ async function applyScope(invoke, data) {
     data.partial,
     'Search: add keyboard shortcuts\n\nRetain existing shortcut behavior in the results list.'
   );
-  const { revision, reportBasis } = await snapshot(invoke, data.full);
+  const source = await snapshot(invoke, data.full);
+  const moved = await invoke('issue_archive', {
+    action: 'archive',
+    issueIds: [data.full.id],
+    absorptions: [
+      {
+        issueId: data.full.id,
+        targetId: data.selected.id,
+        absorbed: true,
+        revision: source.revision,
+        reportBasis: source.reportBasis,
+      },
+    ],
+  });
+  assert.equal(moved.results[0].status, 'archived', moved.results[0].error);
+  const { revision, reportBasis } = await snapshot(invoke, data.full, 'archive');
   const closed = await invoke('issue_dispose', {
     action: 'close',
     issueId: data.full.id,
@@ -148,8 +165,7 @@ async function applyScope(invoke, data) {
     details: 'Fully absorbed into /?issue=' + data.selected.id,
   });
   assert.equal(closed.status, 'closed');
-  await approve(invoke, data.selected);
-  return 'Revised plan applied. The absorbed issue is closed and the agreed Retro issue is approved.';
+  return 'Revised plan applied. The duplicate is archived and closed. The agreed Retro issue is approved.';
 }
 
 async function archiveAndDelete(invoke, issue) {
@@ -179,12 +195,12 @@ async function respond(data, evidence, invoke, prompt) {
   if (prompt.startsWith('Archive and permanently delete the closed duplicate'))
     return archiveAndDelete(invoke, data.full);
   assert.ok(prompt.startsWith('Authorize the Investigation plan'));
+  await approve(invoke, data.investigation);
   await edit(
     invoke,
     data.investigation,
     'Retro: investigate search ranking\n\nCompare ranking against aggregate usage.'
   );
-  await approve(invoke, data.investigation);
   return archiveAndDelete(invoke, data.archive);
 }
 
@@ -259,9 +275,24 @@ async function reviewOrdinary({ page, service, data, evidence, screenshot, poll 
   await response(page, 'Revised proposal');
   assert.deepEqual(allReports(service, data), before);
   await screenshot('review-retros-revised');
-  await send(page, 'Authorize the revised plan.');
-  await response(page, 'Revised plan applied', 45_000);
-  assertApprovedIdle(service, data.selected);
+  await page.locator('#discuss-draft').fill('Authorize the revised plan.');
+  const control = page.locator('#discuss-send[data-discuss-action="send"]');
+  evidence.walkthrough = await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Send the authorization after checking which issue absorbs the complete request.',
+      expected: 'Factory archives the duplicate, records the linked closure and approves the selected Retro proposal.',
+      act: async () => {
+        await control.click();
+        await response(page, 'Revised plan applied', 45000);
+        const saved = service.flows.selected(data.full.id);
+        assert.equal(saved.location, 'archive');
+        assert.equal(saved.closure.details, 'Fully absorbed into /?issue=' + data.selected.id);
+        assertApprovedIdle(service, data.selected);
+      },
+    },
+  ]);
   const partial = service.flows.selected(data.partial.id);
   assert.ok(!partial.closed);
   assert.equal(
@@ -273,7 +304,7 @@ async function reviewOrdinary({ page, service, data, evidence, screenshot, poll 
   const closed = service.flows.selected(data.full.id);
   assert.equal(closed.closure.reason, 'duplicate');
   assert.equal(requestData(service.flows.read(closed)).wording, data.full.title);
-  assert.ok(listIssueStorage(service, 'closed').issues.some(({ id }) => id === data.full.id));
+  assert.ok(listIssueStorage(service, 'archive').issues.some(({ id }) => id === data.full.id));
   assert.equal(service.flows.selected(data.groups[1][0].id).state, 'needs-approval');
   await poll(
     () => service.flows.closureBusy(data.full.id),
