@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { requireThat } from './common.mjs';
-import { conversationState } from './conversation-store.mjs';
+import { conversationMessages, conversationState } from './conversation-store.mjs';
 import { workJournal } from './flow-work-journal.mjs';
 import { createIssueChatConnection } from './issue-chat-runtime.mjs';
 import { requireSavedOperatorConnection } from './openai-operator.mjs';
@@ -9,7 +9,7 @@ function validId(id) {
   return typeof id === 'string' && id.length > 0;
 }
 
-function workReceipt(root, issueId, blockId, attempt) {
+function attemptReceipt(root, issueId, blockId, attempt) {
   const { flowBlocks = {} } = conversationState(root, issueId);
   const { [blockId]: binding = {} } = flowBlocks;
   const { flowReceipt: receipt = {} } = binding;
@@ -30,7 +30,11 @@ function terminalItem(item) {
   return item.type !== 'commandExecution' || ['completed', 'failed', 'declined'].includes(item.status);
 }
 
-function interrupted(thread, { threadId, turnId }) {
+function matchesClient(items, clientId) {
+  return !clientId || items.some((item) => item.type === 'userMessage' && item.clientId === clientId);
+}
+
+function interrupted(thread, { threadId, turnId }, clientId) {
   const turns = thread.turns ?? [];
   const last = turns.at(-1);
   if (!Array.isArray(last?.items)) return false;
@@ -40,19 +44,21 @@ function interrupted(thread, { threadId, turnId }) {
     last.id === turnId,
     last.status === 'interrupted',
     last.items.every(terminalItem),
+    matchesClient(last.items, clientId),
   ].every(Boolean);
 }
 
-async function readInterruption(connection, receipt, checkout) {
+async function readInterruption(connection, receipt, checkout, clientId) {
   const { threadId, turnId } = receipt;
   const read = async () => (await connection.call('thread/read', { threadId, includeTurns: true })).thread;
   let thread = await read();
   if (thread.status.type === 'notLoaded') {
-    if (![checkout, interrupted(thread, receipt)].every(Boolean)) return;
+    if (![checkout, interrupted(thread, receipt, clientId)].every(Boolean)) return;
     await connection.resume(threadId, checkout, 'read-only');
     thread = await read();
   }
-  if ([thread.status.type === 'idle', interrupted(thread, receipt)].every(Boolean)) return { threadId, turnId };
+  if ([thread.status.type === 'idle', interrupted(thread, receipt, clientId)].every(Boolean))
+    return { threadId, turnId };
 }
 
 function providerConnection(service, attempt, threadId, journal, create) {
@@ -62,25 +68,45 @@ function providerConnection(service, attempt, threadId, journal, create) {
   return connect({ root: service.root, profile, threadId, onEvent() {} });
 }
 
-export async function interruptedWorkTurn(service, attempt, flow, blockId, observed, create) {
+function repairRequest(root, issueId, block, attempt) {
+  const latest = conversationMessages(root, issueId).findLast(
+    (message) => message.blockId === block.id && message.attemptId === attempt.id
+  );
+  if (latest?.kind !== 'flow-block-request') return;
+  const prefix = 'flow-request-' + attempt.id + '-repair-';
+  if ([latest.id.startsWith(prefix), /^[1-9]\d*$/.test(latest.id.slice(prefix.length))].every(Boolean))
+    return latest.id.slice('flow-request-'.length);
+}
+
+function interruptionEvidence(root, flow, block, attempt, observed) {
+  const receipt = attemptReceipt(root, flow.issueId, block.id, attempt);
+  if (!receipt) return;
+  const repair = block.kind === 'merge';
+  const clientId = repair ? repairRequest(root, flow.issueId, block, attempt) : undefined;
+  if (repair) requireThat(clientId, 'No matching repair request.');
+  return { receipt, clientId, journal: workJournal(observed, receipt) };
+}
+
+export async function interruptedTurn(service, attempt, flow, block, observed, create) {
   try {
-    const receipt = workReceipt(service.root, flow.issueId, blockId, attempt);
-    if (!receipt) return;
-    const journal = workJournal(observed, receipt);
+    const read = () => interruptionEvidence(service.root, flow, block, attempt, observed);
+    const evidence = read();
+    if (!evidence) return;
+    const { receipt, journal, clientId } = evidence;
     const connection = providerConnection(service, attempt, receipt.threadId, journal, create);
-    const turn = await confirmInterruption(connection, service, receipt, flow);
+    const turn = await confirmInterruption(connection, service, receipt, flow, clientId);
     requireThat(turn, 'Unconfirmed interruption.');
-    requireThat(workJournal(observed, receipt) === journal, 'Journal changed during provider inspection.');
-    return { ...turn, journal };
+    requireThat(isDeepStrictEqual(evidence, read()), 'Interruption evidence changed during provider inspection.');
+    return { ...turn, journal, clientId };
   } catch {
     return undefined;
   }
 }
 
-async function confirmInterruption(connection, service, receipt, flow) {
+async function confirmInterruption(connection, service, receipt, flow, clientId) {
   try {
     await connection.ready();
-    return await readInterruption(connection, receipt, flow.workspace.checkout);
+    return await readInterruption(connection, receipt, flow.workspace?.checkout, clientId);
   } finally {
     if (connection !== service.codex) connection.close();
   }
