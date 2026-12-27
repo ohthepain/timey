@@ -127,7 +127,7 @@
 })();
 
 window.bindFloatingChat = ({ request, post, discuss }) => {
-  const settings = document.getElementById('project-settings');
+  const settings = document.querySelector('.factory-preferences');
   if (!settings || window !== window.top) return;
   const key = 'floating-project-chat';
   const remember = (id) => window.timeyView.write(key, id);
