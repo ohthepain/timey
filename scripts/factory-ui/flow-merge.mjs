@@ -216,12 +216,13 @@ async function requireFreshCandidateTarget(ctx, invoke, state) {
   throw pending('The target advanced during local checks. Preparing the candidate again.');
 }
 
-async function synchronize(workspace, target, invoke, prepare, state) {
+async function synchronize(workspace, target, invoke, prepare, state, onPhase) {
   const pendingMerge = pendingIssueMerge(workspace.checkout);
   if (pendingMerge) await resumePendingTargetMerge(workspace, target, pendingMerge, invoke, prepare, state);
   const head = headOf(workspace);
   if (includesCommit(workspace, head, target)) return;
   requireThat(cleanCheckout(workspace), 'Preserve checkout changes in a commit before merging the target branch.');
+  onPhase('update');
   await prepare('batch-sync-dependencies');
   if (hasBossTarget(state)) requireTargetMergeStart(workspace, head);
   await mergeTarget(workspace, { branch: workspace.branch, head, target }, invoke, prepare, state);
@@ -400,6 +401,7 @@ async function repairCandidate(service, ctx, workspace, error, options, state) {
 async function repairCurrentCandidate(service, ctx, workspace, error, options, state, { before, tree }) {
   const attempt = reserveRepair(error, tree, state);
   state.repairs += 1;
+  ctx.onPhase(error.conflict ? 'conflict' : 'repair');
   ctx.onProgress('Repairing this Merge blocker (' + attempt + '/' + state.workflow.repairAttempts + ').\n', true);
   const record = state.repairHistory.start(
     state.repairs,
@@ -739,6 +741,7 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
   await authorize();
   ctx.signal.throwIfAborted();
   recordApprovalResume(state.timing, identity, approval);
+  ctx.onPhase('github', { pr: pr.number });
   ctx.onProgress('Checking the final GitHub merge gates.\n', true);
   return confirmedMergeOutcome(pr, readiness, () =>
     mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize)
@@ -788,6 +791,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
     await state.boss.markWrite(attempt, identity);
     marked = true;
     ctx.signal.throwIfAborted();
+    ctx.onPhase('merging', { pr: pr.number });
   };
   await state.boss.grant(attempt, identity);
   const candidate = { ...timingOf(state.candidate), pr: pr.number };
@@ -797,14 +801,17 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
       signal: ctx.signal,
       authorize,
       markWrite,
+      onConfirming: () => ctx.onPhase('confirmation'),
       rejected: async () => {
         if (marked) await state.boss.rejectWrite(attempt, identity);
         marked = false;
+        ctx.onPhase('github');
       },
       onConfirmationResume: () =>
         state.timing.mark('confirmation-resume', { ...candidate, reason: 'observe-merge-outcome' }),
     })
   );
+  ctx.onPhase('confirmation');
   return { ...result, slotWait: identity.slotWait };
 }
 
@@ -842,14 +849,18 @@ async function requestVerifiedMerge(
   workspace,
   pr,
   { head, target },
-  { refreshTarget, signal, authorize, markWrite, rejected, onConfirmationResume }
+  { refreshTarget, signal, authorize, markWrite, rejected, onConfirmationResume, onConfirming }
 ) {
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
       requireFreshTarget: true,
       authorize,
-      onConfirmationResume,
+      onConfirming,
+      onConfirmationResume: () => {
+        onConfirming();
+        onConfirmationResume();
+      },
       rejected,
       beforeMerge: async () => {
         if ((await refreshTarget()) !== target)
@@ -869,6 +880,7 @@ async function requestVerifiedMerge(
   } catch (error) {
     signal.throwIfAborted();
     if (!canReconcileMergeError(error)) throw error;
+    onConfirming();
     onConfirmationResume();
     return reconcileMergeRequest(
       provider,
@@ -1043,6 +1055,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
   const { head } = state.candidate;
   const linkedHead = flowPullRequestNumber(ctx.flow, workspace) === pr.number ? pr.head.sha : undefined;
   if ([state.pushed, linkedHead].includes(head)) return;
+  ctx.onPhase('publication', { pr: pr.number });
   const { remote } = deliveryTarget(ctx.flow);
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
   const identity = { ...timingOf(state.candidate), pr: pr.number, branch: workspace.branch };
@@ -1278,6 +1291,10 @@ function retainRepairReplays(state, repair, browsers) {
   state.repairHistory.recordReplays(repair.round, [...commands, ...browserReplays.values()]);
 }
 
+function reportBrowserReplays(ctx, commands) {
+  if (commands.length) ctx.onPhase('browser');
+}
+
 async function prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state, identity) {
   const { head } = candidate;
   if (state.browser.has(head)) return;
@@ -1285,6 +1302,7 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
   const commands = candidateBrowserCommands(ctx, workspace, head, exact);
   const results = [];
   state.browser.set(head, results);
+  reportBrowserReplays(ctx, commands);
   for (const [index, command] of commands.entries()) {
     const folder = index ? join(directory, 'browser-' + (index + 1)) : directory;
     mkdirSync(folder, { recursive: true });
@@ -1479,6 +1497,7 @@ function focusedReplayCommands(ctx, workspace, candidate, repair) {
 async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, state, { identity, origin }) {
   const prior = state.orderedBrowserReplays;
   const open = unresolvedWorkReplays(upstreamBlocks(ctx.block, ctx.flow.blocks), candidate.head, prior);
+  reportBrowserReplays(ctx, open);
   for (const { command } of open) {
     const directory = join(state.folder, 'ordered-browser-' + prior.length);
     mkdirSync(directory, { recursive: true });
@@ -1702,7 +1721,7 @@ async function synchronizeCandidateTarget(ctx, workspace, invoke, state, execute
     !(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)) &&
     (!provider || (await requiresRecoveredBranchUpdate(ctx, provider, state, workspace, target)))
   )
-    await synchronize(workspace, target, invoke, prepareDependencies, state);
+    await synchronize(workspace, target, invoke, prepareDependencies, state, ctx.onPhase);
 }
 
 function resumingMerge(ctx, previous) {
@@ -1789,6 +1808,7 @@ function parkedContributionTarget(block, { sourcePR, boss }) {
 async function projectMovedContribution(ctx, workspace, invoke, moved, target) {
   if ([!moved, pendingIssueMerge(workspace.checkout)].some(Boolean)) return;
   const head = headOf(workspace);
+  ctx.onPhase('update');
   const projected = projectRolledContribution(workspace.checkout, ctx.issue.id, moved, head, target);
   if (head === projected) return;
   requireCleanCandidate(workspace, head);
@@ -1806,6 +1826,7 @@ async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
 async function checkMergeCandidate(ctx, workspace, options, state, head, target) {
   const identity = head + ':' + target;
   if (state.checked === identity) return;
+  ctx.onPhase('verification', { pr: state.pr?.number });
   const folder = join(state.folder, 'audit-' + head + '-' + target);
   const auditWorkspace = { ...workspace, base: target };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
@@ -1872,6 +1893,7 @@ async function checkMergeStack(ctx, workspace, options, state) {
   const proof = state.stackVerification ?? state.stackBase;
   const { head, target } = state.candidate;
   if (!needsStackVerification(proof, head, target)) return;
+  ctx.onPhase('verification');
   const folder = join(state.folder, 'stack-suite-' + head + '-' + target);
   const verify = options.verifyStack ?? runStackVerification;
   const evidence = await measureMergeSuite(state, 'assembled-stack', () =>
@@ -2008,6 +2030,7 @@ async function checkBatchSuite(service, ctx, workspace, options, state, folder) 
       (reuse) => ({ status: reuse ? 'reused' : 'unavailable' })
     ));
   if (reused) return;
+  ctx.onPhase('verification');
   ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
   const evidence = await runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
@@ -2293,6 +2316,14 @@ function recordVerificationGate(state, head, target) {
   });
 }
 
+function reportCheckWait(ctx, state, error) {
+  ctx.onPhase(error.ciProgress && !error.mergeabilityPending ? 'ci' : 'github', {
+    pendingChecks: error.pendingNames,
+    detail: error.message,
+    pr: state.pr?.number,
+  });
+}
+
 async function waitForMergeChecks(ctx, state, error, head, options) {
   const next = observeMergeWait(mergeWait(state, head, options.mergeNow), error.ciProgress);
   requireThat(next.kind !== 'timeout', 'GitHub checks did not finish in time. ' + error.message);
@@ -2300,6 +2331,7 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
     ctx.onProgress('Checking GitHub once more before the CI wait times out.\n', true);
     return;
   }
+  reportCheckWait(ctx, state, error);
   ctx.onProgress(error.message + '\n', true);
   state.wait.poll ??= readinessPoll(state.workflow.pollSeconds * 1000);
   const interval = Math.min(state.wait.poll(error), next.remaining);
@@ -2468,6 +2500,7 @@ async function publishVerifiedContribution(service, ctx, workspace, provider, in
 
 async function publishVerifiedPR(ctx, workspace, provider, state, validate) {
   const { head } = state.candidate;
+  ctx.onPhase('publication');
   const operation = 'GitHub PR creation';
   const identity = { ...timingOf(state.candidate), branch: provider.config.target };
   try {
@@ -2824,7 +2857,8 @@ function requireStackMergeLineage(ctx, workspace, head) {
 export function mergeFlowPR(service, ctx, workspace, folder, options) {
   return withMergeFetches(
     workspace.checkout,
-    (fetchBranch) => runMergeAttempt(service, { ...ctx, fetchBranch }, workspace, folder, options),
+    (fetchBranch) =>
+      runMergeAttempt(service, { ...ctx, fetchBranch, onPhase: ctx.onPhase ?? (() => {}) }, workspace, folder, options),
     (error) => ctx.onProgress(error.message + '\n', true)
   );
 }
@@ -2881,6 +2915,7 @@ async function runMergeAttempt(service, ctx, workspace, folder, options) {
 
 async function prepareBehindBoss(service, ctx, workspace, basis, repository, folder, options) {
   if (!canPrepareBehindBoss(service, workspace)) return;
+  ctx.onPhase('workspace');
   try {
     requireMergeBranch(workspace);
     const { remote } = deliveryTarget(ctx.flow);
@@ -2901,7 +2936,10 @@ async function prepareBehindBoss(service, ctx, workspace, basis, repository, fol
       basis,
       remote,
       invoke,
-      verify: (checkout) => options.verifyWork(ctx, checkout, join(folder, 'queued-merge-verification')),
+      verify: (checkout) => {
+        ctx.onPhase('verification');
+        return options.verifyWork(ctx, checkout, join(folder, 'queued-merge-verification'));
+      },
       folder,
       progress: ctx.onProgress,
     });
@@ -2914,6 +2952,8 @@ async function prepareBehindBoss(service, ctx, workspace, basis, repository, fol
         '. Merge will check the confirmed batch tip after admission.\n',
       true
     );
+  } finally {
+    ctx.onPhase('merge-capacity');
   }
 }
 
@@ -3275,12 +3315,14 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       preparedMerge = prepared;
     });
     const progress = (...args) => {
+      ctx.onPhase('merge-capacity');
       service.flowChanges?.notify('inbox');
       ctx.onProgress(...args);
     };
     await observeMergeStore(service.root, attempt, 'boss-slot-wait', () =>
       waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing, prepareQueued)
     );
+    ctx.onPhase('github', { pr: flowPullRequestNumber(ctx.flow, workspace) });
     service.flowChanges?.notify('inbox');
     await boss.assertOwner(attempt, {
       operation: 'merge-entry',

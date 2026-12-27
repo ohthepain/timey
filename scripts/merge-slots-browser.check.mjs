@@ -30,7 +30,8 @@ async function setup(t) {
   await page.goto(url + '/?issue=20261226-slots-alpha');
   const header = page.locator('#factory-queue-strip [data-queue-status]');
   await header.nth(2).waitFor();
-  assert.deepEqual(await header.allTextContents(), ['Slot held', 'Slot held', 'M1']);
+  assert.deepEqual(await page.locator('#factory-queue-strip [data-queue-position]').allTextContents(), ['M1']);
+  for (const label of await header.allTextContents()) assert.doesNotMatch(label, /Slot held|Merging|M1/);
   const queueHeader = await page.locator('#factory-queue-strip').screenshot({ type: 'jpeg' });
   await page.goto(url + '/?projectTab=boss');
   return { page, boss, queueHeader };

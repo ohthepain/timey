@@ -197,8 +197,11 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
     const snapshot = await page.waitForFunction((expected) => {
       const entries = [...document.querySelectorAll('[data-queue-issue]')].map((link) => {
         const number = link.querySelector('[data-queue-number]').innerText;
-        const status = link.querySelector('[data-queue-status]').innerText;
-        return (status === 'Waiting for Run slot' ? '' : status) + number;
+        const position = link.querySelector('[data-queue-position]')?.innerText;
+        const working = link.querySelector(
+          '[data-activity="unconfirmed"], [data-activity="implementation"], [data-activity="running"]'
+        );
+        return (position || (working ? 'Working' : '')) + number;
       });
       return entries.join() === expected.join() && entries;
     }, expected);
@@ -230,7 +233,7 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
           screen: page.locator('#factory-queue-row'),
           control,
           instruction: 'Open the issue marked M. M1 and M2 show which issues are next.',
-          expected: 'The active merge issue opens.',
+          expected: 'The issue holding the delivery slot opens.',
           async act() {
             await control.click();
             await page.locator('#issue-title').filter({ hasText: 'Search filters' }).waitFor();
@@ -276,7 +279,9 @@ async function checkUnavailableRuns(service, coordination, strip, screenshot) {
     await strip.getByText('#98', { exact: true }).waitFor({ state: 'detached' });
     await screenshot('queue-unavailable');
     const position = (number) =>
-      strip.locator('[data-queue-issue="' + issueId(number) + '"] [data-queue-status]').getAttribute('aria-label');
+      strip
+        .locator('[data-queue-issue="' + issueId(number) + '"] [data-queue-position]')
+        .evaluateAll((items) => items[0]?.getAttribute('aria-label') ?? null);
     assert.equal(await position(126), null);
     assert.equal(await position(116), 'Waiting for Merge slot 1');
     assert.equal(await position(105), 'Waiting for Merge slot 2');
@@ -394,7 +399,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     await strip.getByRole('link').filter({ hasText: 'Help panel' }).waitFor();
     assert.equal(await updatedTile.count(), 0, 'An unstarted issue belongs only in the sidebar.');
     await page.locator('#issue-playback[data-playback-mode="start"]').click();
-    await updatedTile.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    await updatedTile.getByText('Waiting for Run capacity', { exact: true }).waitFor();
     assert.equal((await run.find(themePicker)).state, 'queued');
     assert.equal(await strip.evaluate((node) => !!node.closest('.factory-header')), true);
 
@@ -408,7 +413,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
           reference: String(number),
           number: '#' + number,
           nickname,
-          status: 'Waiting for Run slot',
+          status: 'Waiting for Run capacity',
         }))
     );
     assert.ok(darkRows.every(({ statusOnLeft }) => statusOnLeft));
@@ -429,7 +434,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
     await page.reload();
-    await updatedTile.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    await updatedTile.getByText('Waiting for Run capacity', { exact: true }).waitFor();
     assert.equal(await strip.evaluate((element) => element.scrollLeft), 0);
     const refreshed = verifyOutlines(await queueRows(strip));
     assert.deepEqual(refreshed, light);

@@ -457,10 +457,13 @@ const serverControlUI = (() => {
     clock.dateTime = `PT${seconds}S`;
     clock.textContent = text;
   }
+  function actionActivity(issue) {
+    return window.issueActivityNode?.(issue.id) ?? '';
+  }
   function flowSummary(item, issue) {
     const summary = document.createElement('p');
     const number = issue.issueNumber ? `#${issue.issueNumber}` : issue.id;
-    summary.append(issueLink(issue, `${number}: ${issue.title}: ${item.title}`));
+    summary.append(issueLink(issue, `${number}: ${issue.title}: ${item.title}`), actionActivity(issue));
     return summary;
   }
   function appendActionDetails(card, item) {
@@ -495,7 +498,7 @@ const serverControlUI = (() => {
     links.dataset.serverActionLinks = '';
     for (const issue of issues) {
       const link = issueLink(issue, `Issue: ${issue.title}${issue.issueNumber ? ` (#${issue.issueNumber})` : ''}`);
-      links.append(link, document.createTextNode(' '));
+      links.append(link, actionActivity(issue), document.createTextNode(' '));
     }
     if (item.outputHref) links.append(actionOutputLink(item.outputHref));
     return links;

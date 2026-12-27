@@ -292,6 +292,10 @@ function assertMergeReadiness(live, checks, head, waitForChecks, expected) {
 }
 
 function pendingVerification(error, checks, head, expected) {
+  error.pendingNames = checks
+    .filter(pendingCheck)
+    .map((check) => check.name ?? check.context)
+    .filter(Boolean);
   error.ciProgress = verificationProgress(checks, head);
   if (!canRepairPendingVerification(error, expected)) return error;
   const failed = checks.filter(isFailedVerificationJob);
