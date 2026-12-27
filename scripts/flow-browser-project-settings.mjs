@@ -343,12 +343,13 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
     { pr: 43, repository: 'fixture/timey', branch, issues: [{ id: 'issue-43', title: 'Show the next delivery' }] },
   ];
   let state = null;
-  const change = (phase, reason) => {
-    state = { phase, branch, reason, deliveries };
+  const change = (phase, reason, queued = deliveries) => {
+    state = { phase, branch, reason, deliveries: queued };
     service.flowChanges.notify('actions');
   };
   service.autoRestart = {
     status: () => state,
+    updateProblem: () => state?.updateError,
     retry() {
       assert.equal(state.phase, 'blocked');
       change('pending');
@@ -356,15 +357,38 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
   };
   try {
     await page.goto('/');
-    await page.locator('#project-actions:not([disabled])').waitFor();
+    await page.locator('[data-server-toggle]:enabled').waitFor();
     const health = await page.request.get('/api/health');
     const instance = health.headers()['x-factory-instance'];
     assert.equal(health.status(), 204);
     assert.ok(instance);
     assert.equal(await banner.isVisible(), false);
-    change('pending');
-    await message.filter({ hasText: 'Waiting for the local Factory checkout to include the merge.' }).waitFor();
-    assert.equal(await button.isVisible(), false);
+    const workspace = page.locator('#app');
+    const header = page.locator('.factory-header');
+    const baseline = await workspace.boundingBox();
+    assert.ok(baseline);
+    const actions = header.locator('.project-actions-row');
+    const controls = await actions.ariaSnapshot();
+    const pending = [];
+    for (const count of [1, deliveries.length]) {
+      change('pending', null, deliveries.slice(0, count));
+      await page.reload();
+      await page.locator('#project-actions:not([disabled])').waitFor();
+      assert.equal(await banner.boundingBox(), null);
+      assert.equal(await actions.ariaSnapshot(), controls);
+      assert.doesNotMatch(await header.ariaSnapshot(), /pending|queued for Factory restart|PR #4[23]/i);
+      const box = await workspace.boundingBox();
+      assert.deepEqual(box, baseline);
+      pending.push({ count, box });
+      await screenshot('boss-auto-restart-pending-' + count);
+    }
+    state.updateError = 'Factory could not finish updating. Restore remote access.';
+    service.flowChanges.notify('actions');
+    await header.getByText(state.updateError).waitFor();
+    assert.equal(await banner.isVisible(), false);
+    change('blocked', reason);
+    await message.filter({ hasText: reason }).waitFor();
+    await button.waitFor();
     const list = banner.getByRole('list', { name: 'Merges queued for Factory restart' });
     const rows = list.getByRole('listitem');
     assert.deepEqual(await rows.allTextContents(), [
@@ -379,32 +403,47 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
       await list.getByRole('link', { name: 'Retain the delivery report' }).getAttribute('href'),
       '/?issue=issue-42'
     );
-    const pending = await message.innerText();
-    await screenshot('boss-auto-restart-pending');
-    change('blocked', reason);
-    await message.filter({ hasText: reason }).waitFor();
-    await button.waitFor();
     const blocked = await message.innerText();
     await screenshot('boss-auto-restart-blocked');
     const stillHealthy = await page.request.get('/api/health');
     assert.equal(stillHealthy.status(), 204);
     assert.equal(stillHealthy.headers()['x-factory-instance'], instance);
-    const reply = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === '/api/server-auto-restart-retry'
+    const blockedDeliveries = await rows.allTextContents();
+    const recording = await captureTutorial(
+      'Factory',
+      [
+        {
+          screen: page.locator('body'),
+          control: button,
+          instruction: 'Preserve the local changes, then select Retry restart.',
+          expected: 'The warning clears while Factory waits for the merge.',
+          async act() {
+            const reply = page.waitForResponse(
+              (response) => new URL(response.url()).pathname === '/api/server-auto-restart-retry'
+            );
+            await button.click();
+            assert.equal((await reply).status(), 200);
+            assert.equal(state.phase, 'pending');
+            await banner.waitFor({ state: 'hidden' });
+            assert.deepEqual(await workspace.boundingBox(), baseline);
+          },
+        },
+      ],
+      undefined,
+      process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
     );
-    await button.click();
-    assert.equal((await reply).status(), 200);
-    await message.filter({ hasText: pending }).waitFor();
     writeFileSync(
       join(output, 'boss-auto-restart-browser.json'),
       JSON.stringify(
         {
           candidate,
           setting: { first: true, default: false, persistedAfterReload: true, updatePersistedAfterReload: true, help },
+          walkthroughs: [{ ...recording, command: ['node', 'scripts/flow-browser.mjs', '--boss-auto-restart'] }],
           banner: {
+            baseline,
             pending,
             blocked,
-            deliveries: await rows.allTextContents(),
+            deliveries: blockedDeliveries,
             healthyInstancePreserved: true,
             retryReturnedToPending: true,
           },

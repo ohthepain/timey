@@ -1587,6 +1587,11 @@ tracking ref and fall back to the root commit. The hook ignores tags and
 deletions. The verifier keeps full Fallow JSON in the evidence directory and
 prints a short failure summary.
 
+When the local pre-push Fallow audit fails, Publish PR retries once with
+the same commit. It checks the remote branch again and repeats the publication
+checks before another push. The hook runs in full. A second failure blocks
+publication and leaves both audit runs in the publication log.
+
 For an existing issue checkout with the original dev-only hook, restart Factory
 on the corrected revision and retry Publish PR through the usual confirmation
 flow. Factory recognizes that exact repository hook by its digest and selects
@@ -1858,7 +1863,9 @@ independence, actual permission, merge approval and acceptance guards.
 `node --test scripts/factory-deploy.check.mjs` uses disposable listeners and Git
 fixtures. It includes an unsuccessful candidate (HTTP 503) and unsuccessful
 recovery (runtime identity mismatch) through the real deployment waits, with the
-production timeouts and failed-recovery lock intact. It prints the retained
+production timeouts and failed-recovery lock intact. The fixture advances its
+clock only after recording each expected failure. A separate real-time limit
+bounds the wait if the listener never produces it. The test prints the retained
 absolute evidence directory containing receipt, readiness observations and server
 log. Separate probes verify transport refusal, runtime HTTP rejection, malformed
 JSON, successful readiness, bounded retention and exclusion of response secrets.
@@ -2389,12 +2396,12 @@ Merge compatibility checks read named Node passes from TAP output. They decode
 escaped hashes and backslashes in test names and exclude TAP directives from
 passing evidence.
 
-When a failed compatibility check reports `ENOSPC` in its command log or a
-failed HTTP response for the scenario, Merge retains the evidence and stops
-before requesting a code repair. Free disk space on the runner and retry Merge.
+Merge stops before requesting a code repair if a failed check logs
+`ENOSPC: no space left on device` or a failed HTTP response for the scenario
+contains `ENOSPC`. Merge retains the evidence. Free disk space on the runner and retry Merge.
 The “Merge distinguishes runner disk exhaustion from locator failures” case in
-`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts still
-start a repair.
+`scripts/flow-executor.check.mjs` also verifies that ordinary timeouts and
+assertion failures after a passing `ENOSPC` test still start a repair.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned
@@ -2783,3 +2790,10 @@ A completed replay can still fail the gate. Factory retains the reports,
 configuration, source paths and decisions with the investigation reads.
 Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
 to replay the 61-file case and the disposable control.
+
+Run `node --test --test-name-pattern="Fixer reconciles interrupted Merge" scripts/fixer.check.mjs`
+to replay #440 with a disk-full error while saving the terminal result.
+The fixture restarts Factory with the original claim and running pending Flow.
+Fixer checks the repair request, provider turn and command statuses before
+recording an interruption as blocked. The ordinary Merge route owns the retry,
+approval and any later verification failure.

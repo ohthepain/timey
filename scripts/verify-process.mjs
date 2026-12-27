@@ -19,12 +19,15 @@ export function runVerificationProcess(command, args, options, log) {
       startedAt: new Date().toISOString(),
     };
     let escalation;
+    let cleanupFailed = false;
     const terminate = (signalName) => {
       try {
         if (grouped && child.pid) process.kill(-child.pid, signalName);
         else child.kill(signalName);
       } catch (error) {
-        if (error.code !== 'ESRCH') result.error = 'Could not stop the owned verification process.';
+        if (error.code === 'ESRCH') return;
+        cleanupFailed = true;
+        result.error += `\nCould not stop the owned verification process with ${signalName} (${error.code}): ${error.message}`;
       }
     };
     const stop = (message) => {
@@ -60,6 +63,7 @@ export function runVerificationProcess(command, args, options, log) {
       clearTimeout(deadline);
       if (escalation) terminate('SIGKILL');
       clearTimeout(escalation);
+      if (cleanupFailed) appendFileSync(log, result.error);
       signal?.removeEventListener('abort', abort);
       resolve({ ...result, status, finishedAt: new Date().toISOString() });
     });

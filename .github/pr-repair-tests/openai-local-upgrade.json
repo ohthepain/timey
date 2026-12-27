@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "local fixture rejects an outdated runner and recovers after Check again",
+  "expectedTests": ["local fixture rejects an outdated runner and recovers after Check again"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^local fixture rejects an outdated runner and recovers after Check again$",
+    "scripts/openai-upgrade.check.mjs"
+  ],
+  "source": {
+    "attemptId": "999c80b5-9fa6-4901-9c15-a0d3ca04721a",
+    "checkout": "e76c0af4104b0c118542fbdd6dc43459391073d8",
+    "tree": "8e6437909f23b8159541c09fa3ac2968cd966391"
+  }
+}

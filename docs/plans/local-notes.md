@@ -83,8 +83,10 @@ Factory version on all writers. The shared history retains earlier text even
 after deletion and grows with each change. Only share it with trusted users.
 
 Each save adds a file recording the revisions it saw. Missing parent files
-pause reads until sync catches up. Concurrent edits to the same note appear as
-two versions marked **Sync conflict**. Compare them, combine any text you want
+pause reads until sync catches up. Identical copies of the same note appear once.
+Editing or deleting that note applies to every identical copy already synced.
+Different concurrent versions of the same note appear with **Sync conflict**.
+Compare them, combine any text you want
 to keep, then delete the unwanted version. An edit survives a concurrent
 deletion. Concurrent ordering uses the latest revision generation, with file
 names breaking ties. A sync provider controls delivery time. Factory cannot

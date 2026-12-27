@@ -292,13 +292,66 @@ async function resolveConflicts({ checkout, branch: issueBranch }, target, files
   }
 }
 
-export async function fetchIssueTarget(checkout, { remote, branch: targetBranch, tracking }, invoke) {
+export async function withMergeFetches(checkout, run, reportCleanupError = console.warn) {
+  const scope = 'refs/timey/merge/' + randomUUID();
+  const refs = new Map();
+  const fetchBranch = async ({ remote, branch }, invoke) => {
+    validateFetchBranch(checkout, remote, branch);
+    const key = remote + '/' + branch;
+    if (!refs.has(key)) refs.set(key, scope + '/' + refs.size);
+    const ref = refs.get(key);
+    try {
+      await invoke('git', [
+        'fetch',
+        '--no-tags',
+        '--no-write-fetch-head',
+        '--refmap=',
+        remote,
+        '+refs/heads/' + branch + ':' + ref,
+      ]);
+    } catch (error) {
+      const output = [error.message, error.stderr, error.commandOutput].join('\n');
+      if (
+        error.name !== 'AbortError' &&
+        /incorrect old value|cannot lock ref|is at [a-f0-9]+ but expected/i.test(output)
+      ) {
+        error.name = 'MergeRefConflict';
+        error.message = `Git could not update private Merge ref ${ref} for ${key}. Check for competing writers or a stale lock on that ref. ${error.message}`;
+        error.commandSummary = error.message;
+      }
+      throw error;
+    }
+    return git(checkout, 'rev-parse', '--verify', ref);
+  };
+  try {
+    return await run(fetchBranch);
+  } finally {
+    for (const ref of refs.values()) {
+      try {
+        git(checkout, 'update-ref', '-d', ref);
+      } catch (cause) {
+        const error = new Error(`Could not remove private Merge ref ${ref}. ${cause.message}`, { cause });
+        try {
+          await reportCleanupError(error);
+        } catch {
+          console.warn(error.message);
+        }
+      }
+    }
+  }
+}
+
+function validateFetchBranch(checkout, remote, targetBranch) {
   requireThat(targetBranch, 'Choose a destination branch before updating the issue branch.');
   requireThat(
     /^(?!-)[\w.-]+$/.test(remote ?? ''),
     'Configure a valid destination remote before updating the issue branch.'
   );
   git(checkout, 'check-ref-format', '--branch', targetBranch);
+}
+
+export async function fetchIssueTarget(checkout, { remote, branch: targetBranch, tracking }, invoke) {
+  validateFetchBranch(checkout, remote, targetBranch);
   const refspec = fetchBranchRefspec(targetBranch, tracking ?? 'refs/remotes/' + remote + '/' + targetBranch);
   await invoke('git', ['fetch', '--no-tags', remote, refspec]);
   return git(checkout, 'rev-parse', '--verify', refspec.split(':')[1] ?? 'FETCH_HEAD');

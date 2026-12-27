@@ -97,6 +97,56 @@ test('merge preserves linked and completed notes even when IDs collide, and repe
   assert.deepEqual(destination.view().notes, merged);
 });
 
+test('identical offline merges stay conflict-free through editing and deletion', (t) => {
+  const { root, other, folder } = deployments(t);
+  const mirror = folder + '-mirror';
+  const source = folder + '-source';
+  mkdirSync(source);
+  const sync = () => {
+    cpSync(folder, mirror, { recursive: true, force: false });
+    cpSync(mirror, folder, { recursive: true, force: false });
+  };
+  cpSync(folder, mirror, { recursive: true });
+  select(root, source);
+  select(other, source);
+  const left = new LocalNotes(root);
+  const right = new LocalNotes(other);
+  const id = randomUUID();
+  left.action({ action: 'create', id, text: 'Original', originIssueId: 'origin' });
+  left.action({ action: 'complete', id, done: true, basis: left.view().basis });
+  left.link(id, 'linked', left.view().basis);
+  const original = left.view().notes;
+  assert.equal(original.length, 1);
+  assert.equal(original[0].done, true);
+  assert.equal(original[0].issueId, 'linked');
+  assert.equal(original[0].originIssueId, 'origin');
+  select(root, folder, source, true);
+  select(other, mirror, source, true);
+  sync();
+  for (const store of [left, right]) {
+    assert.deepEqual(store.view().notes, original);
+    assert.deepEqual(store.view().conflicts, []);
+  }
+
+  left.action({ action: 'edit', id, text: 'Edited', basis: left.view().basis });
+  sync();
+  for (const store of [left, right]) {
+    assert.deepEqual(
+      store.view().notes.map((note) => note.text),
+      ['Edited']
+    );
+    assert.deepEqual(store.view().conflicts, []);
+  }
+
+  left.link(id, 'relinked', left.view().basis);
+  right.link(id, 'relinked', right.view().basis);
+  sync();
+  right.action({ action: 'delete', id, basis: right.view().basis });
+  sync();
+  assert.deepEqual(left.view().notes, []);
+  assert.deepEqual(right.view().notes, []);
+});
+
 test('simulated delayed sync retains both offline edits and propagates conflict resolution', (t) => {
   const { root, other, folder } = deployments(t);
   const mirror = folder + '-mirror';

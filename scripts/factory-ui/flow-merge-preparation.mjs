@@ -1,36 +1,19 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git } from './common.mjs';
-import { fetchIssueTarget } from './flow-update-branch.mjs';
 import { includesCommit } from './flow-merge-identity.mjs';
 
 const treeOf = (checkout, revision) => git(checkout, 'rev-parse', revision + '^{tree}');
 const mergeBase = (checkout, source, target) => git(checkout, 'merge-base', '--all', source, target);
 
-export async function prepareQueuedMerge({ workspace, basis, remote, invoke, verify, folder, progress }) {
+export async function prepareQueuedMerge({ fetchBranch, workspace, basis, remote, invoke, verify, folder, progress }) {
   const { checkout } = workspace;
   const source = git(checkout, 'rev-parse', 'HEAD');
-  const scope = `refs/remotes/timey-preparation/${randomUUID()}`;
-  const candidate = await readPreparationCandidate({ workspace, basis, remote, invoke, scope });
-  if (!candidate) return;
+  const batch = await fetchBranch({ remote, branch: basis.batchBranch }, invoke);
+  const candidate = await fetchBranch({ remote, branch: basis.candidateRef }, invoke);
+  if (candidate !== basis.candidateHead || !includesCommit(workspace, candidate, batch)) return;
   return prepareCandidate({ workspace, basis, candidate, source, verify, folder, progress });
-}
-
-async function readPreparationCandidate({ workspace, basis, remote, invoke, scope }) {
-  const { checkout } = workspace;
-  const readBranch = (branch, name) =>
-    fetchIssueTarget(checkout, { remote, branch, tracking: `${scope}/${name}` }, invoke);
-  try {
-    const batch = await readBranch(basis.batchBranch, 'batch');
-    const candidate = await readBranch(basis.candidateRef, 'candidate');
-    if (candidate !== basis.candidateHead) return;
-    if (!includesCommit(workspace, candidate, batch)) return;
-    return candidate;
-  } finally {
-    for (const name of ['batch', 'candidate']) git(checkout, 'update-ref', '-d', `${scope}/${name}`);
-  }
 }
 
 async function prepareCandidate({ workspace, basis, candidate, source, verify, folder, progress }) {

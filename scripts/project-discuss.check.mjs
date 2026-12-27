@@ -281,7 +281,7 @@ test('queued edits freeze settings, retain attachments, and dispatch one respons
   assert.equal(f.discuss.read(id).queue.length, 0);
 });
 
-test('Stop retains partial output and queue; Retry uses original settings and retains previous attempts', async (t) => {
+async function pendingChat(t) {
   const f = fixture(t, async (_session, _message, { event, signal }, number) => {
     event({ method: 'item/agentMessage/delta', params: { delta: 'Kept partial' } });
     if (number === 1)
@@ -297,11 +297,77 @@ test('Stop retains partial output and queue; Retry uses original settings and re
     (n) => n === 1
   );
   await f.discuss.action({ action: 'send', conversationId: id, clientId: 'queued', text: 'Waiting' });
+  return { f, id };
+}
+
+async function stopChat(f, id) {
   await f.discuss.action({ action: 'stop', conversationId: id });
   await until(
     () => f.discuss.read(id),
     (s) => s.status === 'paused' && !s.activeMessageId
   );
+}
+
+for (const action of ['send', 'resume']) {
+  test(action + ' after Stop preserves both queued messages in order without replaying the stopped turn', async (t) => {
+    const { f, id } = await pendingChat(t);
+    await f.discuss.action({ action: 'send', conversationId: id, clientId: 'second', text: 'Also waiting' });
+    await stopChat(f, id);
+    const fresh = {
+      action,
+      conversationId: id,
+      clientId: 'fresh',
+      text: 'Different question',
+      settings: { model: 'model-b' },
+    };
+    await f.discuss.action(fresh);
+    if (action === 'send') await f.discuss.action(fresh);
+    const saved = await until(
+      () => f.discuss.read(id),
+      (s) => s.status === 'idle' && !s.queue.length
+    );
+    const expected = action === 'send' ? ['original', 'fresh', 'queued', 'second'] : ['original', 'queued', 'second'];
+    assert.deepEqual(
+      f.calls.map(({ message }) => message.id),
+      expected
+    );
+    assert.equal(f.calls[1].message.settings.model, action === 'send' ? 'model-b' : 'model-a');
+    assert.equal(saved.messages[1].status, 'stopped');
+    assert.equal(saved.messages[1].text, 'Kept partial');
+    assert.equal(saved.messages.at(-1).status, 'completed');
+  });
+}
+
+test('closing a running chat leaves subsequent sends paused until explicit recovery', async (t) => {
+  const { f, id } = await pendingChat(t);
+  f.discuss.close();
+  await until(
+    () => f.discuss.read(id),
+    (s) => !s.activeMessageId
+  );
+  const reopened = new ProjectDiscuss(f.service, f.options);
+  t.after(() => reopened.close());
+  await reopened.action({ action: 'send', conversationId: id, clientId: 'fresh', text: 'Different question' });
+  assert.equal(reopened.view(id).selected.paused, true);
+  assert.deepEqual(
+    reopened.read(id).queue.map((m) => m.id),
+    ['queued', 'fresh']
+  );
+  assert.equal(f.calls.length, 1);
+  await reopened.action({ action: 'resume', conversationId: id });
+  await until(
+    () => reopened.read(id),
+    (s) => s.status === 'idle' && !s.queue.length
+  );
+  assert.deepEqual(
+    f.calls.map(({ message }) => message.id),
+    ['original', 'queued', 'fresh']
+  );
+});
+
+test('Stop retains partial output and queue; Retry uses original settings and retains previous attempts', async (t) => {
+  const { f, id } = await pendingChat(t);
+  await stopChat(f, id);
   assert.equal(f.stopped(), 1);
   assert.equal(f.discuss.read(id).messages.at(-1).text, 'Kept partial');
   assert.equal(f.discuss.read(id).queue.length, 1);
@@ -325,7 +391,9 @@ test('reopening an interrupted saved conversation never silently dispatches anot
   });
   const reopened = new ProjectDiscuss(f.service, f.options);
   t.after(() => reopened.close());
+  await reopened.action({ action: 'send', conversationId: id, text: 'New question' });
   assert.equal(reopened.view(id).selected.status, 'interrupted');
+  assert.equal(reopened.read(id).queue.length, 1);
   assert.equal(f.calls.length, 0);
   await assert.rejects(() => reopened.action({ action: 'resume', conversationId: id }), /Retry the interrupted/);
 });
@@ -443,7 +511,7 @@ test('a queued OpenAI discussion keeps its operator, machine and billing after a
       () => calls.length,
       (v) => v === 1
     );
-    await openAiAction(service, { machine: 'local', method: 'chatgpt', action: 'save' });
+    await openAiAction(service, { machine: 'local', action: 'select' });
     await send('second-prompt');
     const before = discuss.read(selected.id);
     assert.equal(before.queue[0].executionConnection.machine, 'remote');

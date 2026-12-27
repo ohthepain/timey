@@ -67,14 +67,16 @@ function visibleNotes(live, order) {
   const conflicts = new Set();
   const notes = [];
   const rank = new Map(order.map((id, index) => [id, index]));
-  for (const [key, entry] of live) {
+  const equivalentKeys = Map.groupBy(live.keys(), (key) => JSON.stringify(live.get(key)));
+  for (const keys of equivalentKeys.values()) {
+    const entry = live.get(keys[0]);
     let id = entry.id;
     if (versions.has(id)) {
       conflicts.add(id);
-      id = copyId(key);
+      id = copyId(keys[0]);
       conflicts.add(id);
     }
-    versions.set(id, key);
+    versions.set(id, keys);
     notes.push({ ...entry, id });
   }
   notes.sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
@@ -108,7 +110,7 @@ export function saveShared(directory, current, notes) {
   const put = notes.filter((entry) => before.get(entry.id) !== after.get(entry.id));
   const remove = current.notes
     .filter((entry) => before.get(entry.id) !== after.get(entry.id))
-    .map((entry) => current.versions.get(entry.id));
+    .flatMap((entry) => current.versions.get(entry.id));
   if (!put.length && !remove.length && notes.every((entry, i) => entry.id === current.notes[i].id)) return;
   writeJson(join(directory, 'factory-notes-' + randomUUID() + '.json'), {
     generation: current.generation + 1,

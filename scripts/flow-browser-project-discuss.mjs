@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { bossChatBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
@@ -231,10 +232,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     (value) => value === 'Edited queued question',
     'Queued edit was not retained.'
   );
-  await page.locator('#discuss-send[data-discuss-action="stop"]').click();
-  await page.locator('#discuss-resume').waitFor();
-  await page.locator('#discuss-messages > .activity-indicator').waitFor({ state: 'detached' });
-  assert.equal(calls.length, 4);
+  await stopAndReopen(page, attachedSession, calls);
   await page.locator('#discuss-queue [data-discuss-queue-remove]').click();
   await poll(
     () => attachedSession().queue.length,
@@ -247,19 +245,19 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await page.locator(`[data-discuss-edit="${held.id}"]`).click();
   assert.equal(await page.locator('#discuss-draft').inputValue(), 'Hold response');
   assert.equal(calls.length, 4);
+  await continueStoppedChat(page, attachedSession, calls, poll);
   await page.locator('#discuss-draft').fill('Keep my draft during setup');
   assert.equal(await page.locator('#discuss-clarification option').last().textContent(), 'No Grilling');
   await page.locator('#discuss-clarification').selectOption('__setup_skills__');
-  await page.locator('#discuss-resume').click();
   await poll(
     () => calls.length,
-    (value) => value === 5,
+    (value) => value === 6,
     'Skill setup prompt did not dispatch.'
   );
-  assert.equal(calls[4].settings.clarificationSkill, 'none');
-  assert.deepEqual(calls[4].settings.skills, []);
-  assert.match(calls[4].text, /Set up the missing supported skill collections/);
-  assert.match(calls[4].text, /\(missing skills: grill-me\)/);
+  assert.equal(calls[5].settings.clarificationSkill, 'none');
+  assert.deepEqual(calls[5].settings.skills, []);
+  assert.match(calls[5].text, /Set up the missing supported skill collections/);
+  assert.match(calls[5].text, /\(missing skills: grill-me\)/);
   assert.equal(await page.locator('#discuss-draft').inputValue(), 'Keep my draft during setup');
   availableSkills = requiredSkillSets.flatMap((set) => set.skills.map((name) => ({ name })));
   await page.locator('#discuss-refresh-skills').click();
@@ -1056,4 +1054,68 @@ async function checkPendingPrompt(page, text, send) {
   } finally {
     await page.evaluate(() => window.releaseDiscussDraft());
   }
+}
+
+async function stopAndReopen(page, session, calls) {
+  const control = page.locator('#discuss-send[data-discuss-action="stop"]');
+  const partial = page.locator('#discuss-messages').getByText('Live partial response', { exact: true });
+  async function checkPaused() {
+    await page.locator('#discuss-resume').waitFor();
+    await partial.waitFor();
+    assert.equal(session().activeMessageId, null);
+    assert.equal(session().messages.at(-1).status, 'stopped');
+    assert.equal(session().queue[0].text, 'Edited queued question');
+    assert.equal(calls.length, 4);
+  }
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Click Stop while the reply is streaming.',
+      expected: 'The partial reply stays visible and the queue pauses.',
+      async act() {
+        await control.click();
+        await page.locator('#discuss-messages > .activity-indicator').waitFor({ state: 'detached' });
+        await checkPaused();
+      },
+    },
+  ]);
+  await page.locator('#project-tab-home').click();
+  await page.locator('#project-tab-discuss').click();
+  await checkPaused();
+  await page.reload();
+  await checkPaused();
+}
+
+async function continueStoppedChat(page, session, calls, poll) {
+  const control = page.locator('#discuss-send[data-discuss-action="send"]');
+  const question = 'Describe the project folders';
+  await page.locator('#discuss-model').selectOption('model-a');
+  await page.locator('#discuss-effort').selectOption('high');
+  await page.locator('#discuss-draft').fill(question);
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Send a different question with the new model and effort.',
+      expected: 'The new reply completes once. The stopped reply stays in the chat.',
+      async act() {
+        await control.click();
+        await poll(
+          () => session().messages.at(-1)?.status,
+          (status) => status === 'completed',
+          'New message remained queued after Stop'
+        );
+        await page.locator('#discuss-messages h2').nth(1).waitFor();
+        await page.locator('#discuss-messages').getByText('Live partial response', { exact: true }).waitFor();
+        assert.deepEqual(
+          calls.slice(3).map((m) => m.text),
+          ['Hold response', question]
+        );
+        assert.equal(calls.at(-1).settings.model, 'model-a');
+        assert.equal(calls.at(-1).settings.effort, 'high');
+        assert.equal(session().messages.at(-3).status, 'stopped');
+      },
+    },
+  ]);
 }

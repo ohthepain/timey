@@ -203,10 +203,15 @@ blockers. The assignment and its recovery record survive a Factory
 restart in `.issues/fixers/`, including when the store cannot accept a report.
 The Fixer checks the current Flow, claim, and operation receipts before
 resuming. If a running Work attempt lost its terminal write, Fixer checks
-the matching pending Flow and saved provider receipt. Only an idle thread with
+the matching pending Flow and saved provider receipt. If the saved thread is
+unloaded and its interruption evidence matches, Fixer loads it read-only in
+the original checkout and checks it again. Only an idle thread with
 the exact interrupted turn and terminal commands allows Fixer to record the
 interruption through the original finish operation. The route can then retry
 Work in its existing checkout, including partial edits.
+For a running Merge repair, Fixer also matches the last repair request to the
+provider turn and checks the command journal. It records a confirmed interruption
+as blocked and leaves the retry and any verification failure with Merge.
 Fixer leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.

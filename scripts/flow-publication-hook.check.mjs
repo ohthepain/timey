@@ -41,18 +41,31 @@ function divergentHistory(t) {
     config,
     credentials: { session: async () => ({ slug: 'factory' }) },
     findIssueBranchPR: async () => null,
-    gh: async () => 'dev\t' + dev + '\nnumber_2\t' + inherited,
+    gh: async () =>
+      [
+        'dev\t' + dev,
+        'number_2\t' + inherited,
+        remote.git('for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/heads/issue'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     publish: async () => ({ number: 17 }),
   };
   const folder = join(root, '.issues');
+  const commands = [];
   const options = {
     provider,
     execute(input) {
-      assert.equal(input.args[0], 'push');
+      commands.push(input.args[0]);
       return executeCommand({
         ...input,
-        environment: { ...input.environment, GIT_ALLOW_PROTOCOL: 'file' },
-        args: ['-c', 'url.' + remote.root + '.insteadOf=' + url, ...input.args],
+        environment: {
+          ...input.environment,
+          GIT_ALLOW_PROTOCOL: 'file',
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: 'url.' + remote.root + '.insteadOf',
+          GIT_CONFIG_VALUE_0: url,
+        },
       });
     },
   };
@@ -75,6 +88,8 @@ function divergentHistory(t) {
   return {
     git,
     remote,
+    options,
+    commands,
     common,
     inherited,
     candidate,
@@ -121,6 +136,7 @@ test('Publish uses the pinned destination, rejects a genuine finding and accepts
   assert.equal(result.result.target, 'number_2');
   assert.equal(f.remote.git('rev-parse', 'refs/heads/issue'), f.candidate);
   assert.equal(f.audit().base, f.inherited);
+  f.commands.length = 0;
   f.introduceFinding();
   await assert.rejects(f.publish(), (error) => {
     t.diagnostic(error.commandSummary);
@@ -128,6 +144,7 @@ test('Publish uses the pinned destination, rejects a genuine finding and accepts
     assert.match(error.commandSummary, /introduced dead code/);
     return true;
   });
+  assert.deepEqual(f.commands, ['push', 'ls-remote', 'push']);
   assert.equal(f.audit().base, f.candidate);
   assert.equal(f.remote.git('rev-parse', 'refs/heads/issue'), f.candidate);
   f.git('rm', 'new-dead.js');
@@ -137,4 +154,33 @@ test('Publish uses the pinned destination, rejects a genuine finding and accepts
   await f.publish();
   assert.equal(f.audit().base, f.candidate);
   assert.equal(f.remote.git('rev-parse', 'refs/heads/issue'), f.git('rev-parse', 'HEAD'));
+});
+
+test('Publish retries a transient local Fallow rejection through the real hook', async (t) => {
+  const f = divergentHistory(t);
+  const execute = f.options.execute;
+  const commands = [];
+  f.options.execute = (input) => {
+    commands.push(input.args[0]);
+    if (commands.length === 1)
+      throw Object.assign(Error('Git push failed'), {
+        commandOutput: 'Checking refs/heads/issue before push against ' + f.inherited + '\nFAIL fallow: audit.log',
+      });
+    return execute(input);
+  };
+  await f.publish();
+  assert.deepEqual(commands, ['push', 'ls-remote', 'push']);
+  assert.equal(f.audit().revision, f.candidate);
+  assert.equal(f.remote.git('rev-parse', 'refs/heads/issue'), f.candidate);
+});
+
+test('Publish stops if the remote branch changes after a local Fallow rejection', async (t) => {
+  const f = divergentHistory(t);
+  const execute = f.options.execute;
+  f.options.execute = (input) => {
+    if (input.args[0] === 'ls-remote') return f.common + '\trefs/heads/issue\n';
+    return execute(input);
+  };
+  await assert.rejects(f.publish('dev'), /remote issue branch changed/);
+  assert.deepEqual(f.commands, ['push']);
 });

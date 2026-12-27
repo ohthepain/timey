@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -51,7 +51,9 @@ function stringReference(value, parent, root, field) {
   if (!locators.has(field) || (!isAbsolute(value) && !parent)) return null;
   if (parent && field === 'log') {
     if (!value.trim() || /\p{Cc}/u.test(value)) return null;
-    if (/\s/.test(value) && !value.includes(sep) && !/\.\w+$/.test(value)) return null;
+    if (!isAbsolute(value) && /\s/.test(value) && !value.startsWith('.' + sep) && !value.startsWith('..' + sep)) {
+      return { legacyLog: value };
+    }
   }
   return locator(value, parent, root);
 }
@@ -144,20 +146,30 @@ async function retainReference(artifacts, file, body, journal, previous, upload)
   return { ...file, ref };
 }
 
-function nestedReferences(bytes, path, root) {
+async function resolveLegacyLogs(entries, path, root) {
+  if (!entries.some((entry) => entry.legacyLog)) return entries;
+  const siblings = new Set(await readdir(dirname(path)));
+  return entries.flatMap((entry) => {
+    if (!entry.legacyLog) return [entry];
+    const [first] = entry.legacyLog.split(sep, 1);
+    return siblings.has(first) ? [locator(entry.legacyLog, path, root)] : [];
+  });
+}
+
+async function nestedReferences(bytes, path, root) {
   let nested;
   try {
     nested = JSON.parse(bytes.toString('utf8'));
   } catch {
     return [];
   }
-  if (
+  const leaf =
     ['close-delivery', 'proof-attachments'].includes(nested?.kind) &&
     nested.version === 1 &&
-    Array.isArray(nested.attachments)
-  )
-    return references(nested.attachments, path, root).map((attachment) => ({ ...attachment, leaf: true }));
-  return references(nested?.attachmentIndex ?? nested, path, root);
+    Array.isArray(nested.attachments);
+  const source = leaf ? nested.attachments : (nested?.attachmentIndex ?? nested);
+  const entries = await resolveLegacyLogs(references(source, path, root), path, root);
+  return leaf ? entries.map((attachment) => ({ ...attachment, leaf: true })) : entries;
 }
 
 export async function collectEvidence({
@@ -202,7 +214,7 @@ export async function collectEvidence({
       await retainReference(artifacts, file, bytes, journal, retained.get(fileIdentity(file)), upload)
     );
     if (reference.leaf || extname(reference.path) !== '.json') return;
-    tasks.push(...nestedReferences(bytes, reference.path, root));
+    tasks.push(...(await nestedReferences(bytes, reference.path, root)));
   }
   let cursor = 0;
   const batchSize = 12;

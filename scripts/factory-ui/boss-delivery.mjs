@@ -94,7 +94,7 @@ function isNext(target, entry, now, runs) {
   ].every(Boolean);
 }
 
-function eligibleWaiting(target, entry, runs) {
+export function eligibleWaiting(target, entry, runs) {
   if (entry.state !== 'waiting') return false;
   return !entry.batchFinal || waitsForFinalSlot(target, entry, runs);
 }

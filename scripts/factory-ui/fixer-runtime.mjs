@@ -67,6 +67,15 @@ function operatingCondition(state) {
   return state.condition ?? state.fingerprint;
 }
 
+function mergeFinishedSince(operation, state) {
+  return [
+    operation.receipt?.status === 'running',
+    operation.basis !== state.fingerprint,
+    operation.observedConfirmation !== state.confirmation,
+    state.confirmation === 'finish-' + state.nextAttemptId,
+  ].every(Boolean);
+}
+
 export function createFixerRuntime(service, options) {
   const runtime = new FixerRuntime(service, options);
   return {
@@ -363,9 +372,10 @@ class FixerRuntime {
 
   mayResume(assignment, state) {
     const condition = operatingCondition(state);
-    return !assignment.operations.some(
+    const prior = assignment.operations.filter(
       (operation) => operation.kind === 'resume' && operation.condition === condition && operation.status !== 'pending'
     );
+    return prior.every((operation) => assignment.blocker.blockKind === 'merge' && mergeFinishedSince(operation, state));
   }
 
   begin(assignment, kind, basis, details = {}) {
@@ -396,6 +406,7 @@ class FixerRuntime {
       existing ??
       this.begin(assignment, 'resume', state.fingerprint, {
         attemptId: state.attemptId,
+        observedConfirmation: state.confirmation,
         condition: operatingCondition(state),
       })
     );
