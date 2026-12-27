@@ -50,7 +50,7 @@ function fixture(t, source) {
   const ctx = {
     snapshot: { checkout: root, base: git(root, 'rev-parse', 'HEAD') },
     issue: source
-      ? { source_issue: source.issueId, content: 'Repeat the comparison.' }
+      ? { source_issue: sourceReport.issueId, content: 'Repeat the comparison.' }
       : { content: '5d02f79b compared with ' + input.base + ' ' + 'f'.repeat(40) },
     attempt: { id: 'historical' },
     block: {},
@@ -84,6 +84,12 @@ test('historical replay admits only revisions in the verified source report', as
   assert.match(history.stage, /mismatched candidate/);
   writeFileSync(join(dir, 'source-issue.json'), JSON.stringify(source).replace('Compare', 'Against'));
   assert.match((await invoke(request)).stage, /mismatched candidate/);
+});
+
+test('historical replay rejects a verified report from a different source issue', async (t) => {
+  const { invoke } = fixture(t, { ...sourceReport, issueId: 'unrelated' });
+  const result = await invoke({ ...input, fileCount: 60 });
+  assert.equal(result.stage, 'missing, unrecorded or mismatched candidate');
 });
 
 test('historical #385 comparison retains two independent strict decisions', async (t) => {
