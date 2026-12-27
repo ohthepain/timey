@@ -1,3 +1,4 @@
+import { requireImportedReport } from './import-delivery.mjs';
 import { runOwnedOperation } from './stores/owned-operation.mjs';
 import { recoverOwnership } from './stores/recovery.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
@@ -303,6 +304,7 @@ export class BranchRepairs {
       );
     const apply = () => {
       requireThat(this.current(record, flow), 'The issue checkout changed before shared ownership was confirmed.');
+      requireImportedReport(record.checks, record.checkout, record.comparisonBase);
       applyBranchRepair(record.original, patch);
       this.save(record, {
         status: 'applied',
