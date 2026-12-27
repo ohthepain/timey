@@ -1,3 +1,5 @@
+import { captureTutorial } from './capture-tutorial.mjs';
+import { openRetroDraft } from './flow-browser-review-retros-fixture.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -40,10 +42,15 @@ function installProvider(service, turns) {
     modelSettings: () => ({
       defaults: { model: firstModel, effort: 'high' },
       models: [{ id: firstModel }, { id: secondModel }],
-      efforts: ['high'],
+      efforts: ['high', 'low'],
     }),
     createProvider: () => ({
-      async turn(session, message) {
+      async stop() {},
+      async turn(session, message, { signal }) {
+        if (message.text === 'Wait for stop')
+          await new Promise((resolve, reject) =>
+            signal.addEventListener('abort', () => reject(Error('Stopped')), { once: true })
+          );
         turns.push({
           conversationId: session.id,
           owner: session.ownership,
@@ -185,6 +192,143 @@ async function checkSettingsNavigation(page, ui, conversationId) {
   return { pinnedTarget, backDisplayedOriginalTranscript: true };
 }
 
+async function rowBounds(ui, pinned) {
+  const row = ui.dock.locator('.discuss-composer-actions:visible');
+  assert.equal(await ui.target.isVisible(), pinned);
+  const bounds = await row.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const items = [...node.querySelectorAll('button,select,.discuss-icon-control')]
+      .map((item) => item.getBoundingClientRect())
+      .filter((rect) => rect.width);
+    return {
+      width: node.clientWidth,
+      content: node.scrollWidth,
+      count: items.length,
+      fits: items.every(
+        (rect) =>
+          rect.left >= box.left - 1 &&
+          rect.right <= Math.min(innerWidth, box.right + 1) &&
+          rect.bottom <= innerHeight &&
+          Math.abs(rect.top + rect.height / 2 - box.top - box.height / 2) <= 1
+      ),
+    };
+  });
+  assert.ok(bounds.fits && bounds.count >= 5 && bounds.content <= bounds.width, JSON.stringify(bounds));
+  return bounds;
+}
+
+async function checkSpeech(ui) {
+  const original = await ui.draft.inputValue();
+  await ui.draft.fill('');
+  await ui.dock.getByRole('button', { name: 'Start dictation' }).click();
+  await ui.dock.getByRole('button', { name: 'Stop dictation' }).click();
+  assert.equal(await ui.draft.inputValue(), 'Fixture speech');
+  await ui.draft.fill(original);
+}
+
+async function checkOptions(page, ui) {
+  const menu = ui.dock.locator('#chat-composer-options');
+  const refresh = menu.getByRole('button', { name: 'Refresh skills' });
+  await refresh.click();
+  await ui.dock
+    .locator('[id$="discuss-status"]')
+    .filter({ hasText: 'Skill discovery will refresh' })
+    .waitFor({ state: 'attached' });
+  for (const [name, value] of [
+    ['Discuss model', secondModel],
+    ['Discuss effort', 'low'],
+    ['Clarification skill', 'grill-with-docs'],
+  ]) {
+    const select = menu.getByRole('combobox', { name });
+    const initial = await select.inputValue();
+    await select.selectOption(value);
+    assert.equal(await select.inputValue(), value);
+    await select.selectOption(initial);
+  }
+  await menu.getByRole('button', { name: 'Context usage' }).click();
+  await menu.getByRole('region', { name: 'Context breakdown' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+}
+
+async function checkQueueOptions(page, ui) {
+  const menu = ui.dock.locator('#chat-composer-options');
+  const more = ui.dock.locator('#chat-composer-more');
+  await more.click();
+  const mode = menu.getByRole('combobox', { name: 'Conversation mode' });
+  for (const value of ['Review', 'Chat']) {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/project-discuss-action') && response.request().postDataJSON()?.action === 'mode'
+    );
+    await mode.selectOption(value);
+    assert.equal((await (await saved).json()).selected.mode, value);
+  }
+  await page.keyboard.press('Escape');
+  await ui.draft.fill('Wait for stop');
+  await ui.send.click();
+  const stop = ui.dock.getByRole('button', { name: 'Stop response' });
+  await stop.waitFor();
+  await ui.draft.fill('Queued prompt');
+  await ui.draft.press('Enter');
+  await page.locator('#discuss-queue [data-discuss-queue-edit]').click();
+  await more.click();
+  await menu.getByRole('button', { name: 'Cancel edit' }).click();
+  assert.equal(await ui.draft.inputValue(), '');
+  await stop.click();
+  await more.click();
+  await menu.getByRole('button', { name: 'Resume' }).click();
+  await projectTranscript(page).getByText('Fixture reply to Queued prompt', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+}
+
+async function narrowNavigation(page, ui, button) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ ...viewport, width: 600 });
+  await ui.dock.locator('#chat-composer-more').click();
+  await button.click();
+  await page.setViewportSize(viewport);
+  await ui.model.waitFor();
+}
+
+async function openOptions(page, ui, more, name, pinned) {
+  if (name === 'project' && !pinned) {
+    await captureTutorial('Factory', [
+      {
+        screen: page.locator('#app'),
+        control: more,
+        instruction: 'Open More chat controls in a narrow chat.',
+        expected: 'Model, effort and skill controls appear together.',
+        async act() {
+          await more.click();
+          await ui.model.waitFor();
+        },
+      },
+    ]);
+  } else await more.click();
+}
+
+async function checkComposer(page, ui, evidence, name, pinned) {
+  await ui.draft.waitFor();
+  const viewport = page.viewportSize();
+  const more = ui.dock.locator('#chat-composer-more');
+  await more.waitFor({ state: 'hidden' });
+  const wide = await rowBounds(ui, pinned);
+  await page.setViewportSize({ ...viewport, width: 600 });
+  await more.waitFor();
+  const narrow = await rowBounds(ui, pinned);
+  await page.setViewportSize({ ...viewport, width: 390 });
+  const phone = await rowBounds(ui, pinned);
+  await page.setViewportSize({ ...viewport, width: 600 });
+  if (!pinned) await checkSpeech(ui);
+  await openOptions(page, ui, more, name, pinned);
+  await checkOptions(page, ui);
+  await page.setViewportSize(viewport);
+  await ui.model.waitFor();
+  evidence[name + 'Controls' + (pinned ? 'Pinned' : 'Unpinned')] = { wide, narrow, phone };
+}
+
 async function projectChecks({ page, poll, turns, service, evidence, screenshot }) {
   const ui = controls(page);
   const issue = page.locator('#open-issues [data-issue="' + issueId + '"]');
@@ -193,6 +337,7 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   await projectAction(page, { action: 'draft', conversationId: second, draft: { text: secondDraft } });
   await page.goto('/?projectTab=discuss&conversation=' + first);
   await openProjectChat(page, first, firstTitle);
+  await checkComposer(page, ui, evidence, 'project', false);
   evidence.project = {
     headerVisibility: await assertChatHeaderHidden(page),
     unpinnedBounds: await observeDockLayout(page, ui.dock),
@@ -236,6 +381,7 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   await ui.dock.getByText('composer-fixture.txt', { exact: false }).waitFor();
   await pinComposer(page, ui);
   await ui.target.filter({ hasText: firstTitle }).waitFor();
+  await checkComposer(page, ui, evidence, 'project', true);
 
   await issue.press('Enter');
   await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
@@ -275,14 +421,14 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
     .filter({ hasText: 'Prediction for ' + firstTitle });
   await prediction.waitFor();
   evidence.project.predictionWhileOnSecond = await prediction.innerText();
-  await ui.back.press('Enter');
+  await narrowNavigation(page, ui, ui.back);
   await projectTranscript(page).getByText(firstDraft, { exact: true }).waitFor();
   assert.equal(await projectTab(page, first).getAttribute('aria-selected'), 'true');
   evidence.project.settings = await checkSettingsNavigation(page, ui, first);
 
   await ui.draft.fill(retainedDraft);
   await openProjectChat(page, second, secondTitle);
-  await ui.pinThisChat.press('Enter');
+  await narrowNavigation(page, ui, ui.pinThisChat);
   await ui.target.filter({ hasText: secondTitle }).waitFor();
   await ui.dock.getByRole('button', { name: 'Follow up on ' + secondTitle }).waitFor();
   evidence.project.draftAfterPinSwitch = await expectDraft(ui, poll, secondDraft);
@@ -373,9 +519,11 @@ async function scopedChatChecks({ page, poll, turns, evidence }, surface) {
   assert.equal(original.owner.kind, surface.name);
   assert.ok(surface.owner(original.owner));
 
+  if (surface.name === 'issue') await checkComposer(page, ui, evidence, 'issue', false);
   const text = 'Send from outside ' + surface.name + ' chat';
   await ui.draft.fill(text);
   await pinComposer(page, ui);
+  if (surface.name === 'issue') await checkComposer(page, ui, evidence, 'issue', true);
   await surface.leave();
   await surface.destination.waitFor();
   await surface.transcript.waitFor({ state: 'hidden' });
@@ -459,6 +607,16 @@ export async function pinnedChatComposerBrowserChecks({ page, project, service, 
   const run = await createNight();
   const otherRun = await createNight();
   const restoreProvider = installProvider(service, turns);
+  const speech = await page.addInitScript(() => {
+    window.SpeechRecognition = class {
+      start() {
+        this.onresult({ results: [Object.assign([{ transcript: 'Fixture speech' }], { isFinal: true })] });
+      }
+      stop() {
+        this.onend();
+      }
+    };
+  });
   const context = { page, service, poll, turns, evidence, screenshot };
   try {
     await page.goto('/');
@@ -471,9 +629,18 @@ export async function pinnedChatComposerBrowserChecks({ page, project, service, 
     await page.locator('#folder-chat [role="log"]').waitFor();
     evidence.embeddedFolderChat = await assertChatHeaderHidden(page);
     await unavailableChecks(context, projectChats);
+    await openProjectChat(page, projectChats.first, firstTitle);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, width: 600 });
+    await checkQueueOptions(page, controls(page));
+    await page.setViewportSize(viewport);
     await projectAction(page, { action: 'close', conversationId: projectChats.first });
+    const retro = await openRetroDraft(page);
+    evidence.unsentReviewDraft = retro.id;
+    await projectAction(page, { action: 'close', conversationId: retro.id });
   } finally {
     writeFileSync(join(output, 'pinned-chat-composer.json'), JSON.stringify(evidence, null, 2) + '\n');
+    await speech.dispose();
     restoreProvider();
     for (const draft of [run, otherRun])
       await service.flows.action({ action: 'project-night-close', runId: draft.id, revision: draft.revision });

@@ -579,3 +579,20 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 .home-messages [data-ai-controls] {
   position: static;
 }
+
+.home-review-options:popover-open {
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-block, flip-inline;
+  margin: 4px 0 4px auto;
+}
+.home-review-options .small-button {
+  justify-self: stretch;
+  margin: 0;
+  justify-content: start;
+  text-decoration: none;
+}
