@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { redactValue } from './activity.mjs';
 import { digest, requireThat } from './common.mjs';
 import { readProjectS3Activity } from './diagnostic-activity.mjs';
+import { artifactInput, readInvestigationArtifact } from './investigation-artifacts.mjs';
+import { registeredTests } from './investigation-tests.mjs';
 import { fallowInput, replayFallow } from './investigation-fallow.mjs';
 import { authRuntimeEvidence } from './investigation-runtime.mjs';
 import { investigationText } from './flow-investigation-evidence.mjs';
@@ -157,6 +159,12 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
     ),
   };
   if (ctx.snapshot) {
+    registry.factory_investigation_artifacts = tool(
+      'List verified linked source artifacts by issueId and optional attemptId. Read by artifactId. Supply parent JSON IDs in parents for nested references. Pass nextOffset as offset to continue.',
+      artifactInput,
+      (input) => readInvestigationArtifact(service, ctx, input)
+    );
+    registry.factory_test_runtime = registeredTests(ctx);
     registry.factory_fallow_runtime = tool(
       'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
       fallowInput,
@@ -187,13 +195,16 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       requireThat(Object.hasOwn(registry, name), 'Choose a registered investigation evidence tool.');
       const { schema, run } = registry[name];
       const result = redactValue(await run(schema.parse(input)));
-      ctx.signal.throwIfAborted();
       reads.set(digest(JSON.stringify([name, result])), { name, result });
+      ctx.signal.throwIfAborted();
       if (name === 'factory_fallow_runtime') {
         const { baseline, comparison, config, baseConfig, ...summary } = result;
         return summary;
       }
       return result;
+    },
+    async settled() {
+      await registry.factory_test_runtime?.settled();
     },
     retain(folder) {
       if (!reads.size) return [];
