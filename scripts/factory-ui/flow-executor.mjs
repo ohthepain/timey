@@ -699,17 +699,19 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
   const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
   const original = realpathSync(resolve(workspace.checkout, report.results));
   retainBrowserResultAttachments(file, original);
-  if (comparison)
-    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
   if (replay.singleScenario) {
     file.label = 'Focused Work browser proof';
     file.originalPath = original;
     retained.artifacts.files.proof ??= file;
     retained.evidence.push(file);
     return {
-      diagnostic: 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
+      diagnostic: comparison
+        ? 'Work retained the focused result. The comparison was excluded from orderedBrowserReplay because a single scenario on two revisions still counts as one. List the passing command in focusedTests and put before and after evidence in files.proof.'
+        : 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
     };
   }
+  if (comparison)
+    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
   retained.evidence.push(...[file, comparison].filter(Boolean));
   return { orderedBrowserReplay: replay, diagnostic: replay.comparisonUnavailable };
 }

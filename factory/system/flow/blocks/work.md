@@ -85,15 +85,22 @@ delivering or deploying this candidate, record the prerequisite and the check
 in `hostedProof`. Complete Work once the implementation and all checks available
 to Work pass so the flow can deliver the candidate.
 
-For changes spanning Factory browser scenarios that share state, also run the
-selected `scripts/flow-browser.mjs` scenarios together on the clean committed
-candidate. Preserve the runner's execution order in its `results.json`.
-Record the checkout-local file as top-level
-`"orderedBrowserReplay": {"results":"path/to/results.json"}` even if it failed.
-If you also replayed the same command on a comparison revision, include that
-run's checkout-local `results.json` path as `comparison` in the same object
-when that revision registers every scenario and CI-part flag in the command.
-Continue to list the actual passing focused checks in `focusedTests`.
+Running one Flow browser scenario on two revisions still counts as one
+scenario. List the passing command in `focusedTests`. Put before and after
+evidence in ordinary proof, including whether each checkout was clean.
+Omit `orderedBrowserReplay`.
+
+`{"focusedTests":[["node","scripts/flow-browser.mjs","--queue-header"]],"files":{"proof":"queue-proof.json"}}`
+
+For Factory changes spanning scenarios that share state, run at least two
+distinct registered scenarios together on the clean committed candidate.
+For example, run `node scripts/flow-browser.mjs --local-notes --pinned-chat-composer`.
+Preserve the runner's execution order and submit its checkout-local
+`results.json` even if the run failed. Include `comparison` only if you ran
+the same command on a clean comparison commit that registers every scenario
+and CI-part flag in the command. Keep passing focused checks in `focusedTests`.
+
+`{"orderedBrowserReplay":{"results":"candidate/results.json","comparison":"baseline/results.json"}}`
 
 Keep all work inside the saved issue checkout. Preserve unrelated changes. Report actual evidence and uncertainty. Do not turn advice into execution.
 

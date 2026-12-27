@@ -2201,32 +2201,47 @@ for (const [variant, diagnostic] of [
 
 test('Work saves valid single-scenario evidence submitted in orderedBrowserReplay', async (t) => {
   const f = fixture(t);
-  const name = 'Project Discuss';
-  const command = ['node', 'scripts/flow-browser.mjs', '--project-discuss'];
-  const results = '.issues/single-browser-results.json';
+  const name = 'Queue header';
+  const command = ['node', 'scripts/flow-browser.mjs', '--queue-header'];
+  const results = '.issues/queue/results.json';
   await f.run('understand');
   const { checkout } = f.flow.workspace;
   const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
   mkdirSync(dirname(registry));
-  writeFileSync(registry, `const flowBrowserScenarioNames = { '--project-discuss': '${name}' };`);
+  writeFileSync(registry, `const flowBrowserScenarioNames = { '--queue-header': '${name}' };`);
   f.git('-C', checkout, 'add', 'scripts');
   f.git('-C', checkout, 'commit', '-qm', 'Register browser scenario');
+  const baseline = {
+    revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
+    tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
+  };
+  f.git('-C', checkout, 'commit', '--allow-empty', '-qm', 'Record focused candidate');
   const candidate = {
     revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
     tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
     clean: true,
   };
-  const data = { candidate, command, results: [{ name, passed: true }], passed: true };
-  f.connection.turn = async () =>
-    'Completed browser check.\n```flow-result\n' +
-    JSON.stringify({ tutorialRequirements, focusedTests: [command], orderedBrowserReplay: { results } }) +
-    '\n```';
+  const { screenshot, index } = browserAttachmentFixture(checkout, dirname(join(checkout, results)), candidate);
+  const attachmentIndex = { path: 'browser-attachments.json', sha256: index.sha256 };
+  const manifest = { tutorialRequirements, focusedTests: [command], orderedBrowserReplay: { results } };
+  const data = { attachmentIndex, candidate, command, results: [{ name, passed: true }], passed: true };
+  f.connection.turn = async () => 'Completed browser check.\n```flow-result\n' + JSON.stringify(manifest) + '\n```';
   const submit = (changes) => {
     writeFileSync(join(checkout, results), JSON.stringify({ ...data, ...changes }));
     return f.run('work');
   };
 
   const work = await submit();
+  const instructions = f.calls.findLast((call) => call.method === 'start' || call.method === 'resume').instructions;
+  const guide = readFileSync(new URL('../docs/agents/verification.md', import.meta.url), 'utf8');
+  for (const example of [
+    { focusedTests: [command], files: { proof: 'queue-proof.json' } },
+    { orderedBrowserReplay: { results: 'candidate/results.json', comparison: 'baseline/results.json' } },
+  ]) {
+    assert.ok(instructions.includes(JSON.stringify(example)));
+    assert.ok(guide.includes(JSON.stringify(example)));
+  }
+
   assert.equal(work.status, undefined);
   assert.equal(work.failure, undefined);
   assert.deepEqual(work.result.focusedTests, [command]);
@@ -2238,6 +2253,54 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   assert.deepEqual(JSON.parse(bytes), data);
   assert.equal(proof.sha256, digest(bytes));
   t.diagnostic(work.summary.split('\n')[0]);
+
+  const comparison = '.issues/before.json';
+  manifest.orderedBrowserReplay.comparison = comparison;
+  manifest.files = { proof: '.issues/queue-proof.json' };
+  for (const clean of [false, true]) {
+    await t.test(`single-scenario comparison with clean=${clean}`, async () => {
+      const before = {
+        candidate: { ...baseline, clean },
+        command,
+        results: [{ name, passed: false }],
+        passed: false,
+        failure: 'Waiting for Merge slot 1',
+      };
+      attachmentFixtureFile(join(checkout, comparison), before);
+      const original = attachmentFixtureFile(join(checkout, manifest.files.proof), { before, after: data });
+      const saved = await submit();
+      assert.equal(saved.failure, undefined);
+      assert.equal(
+        saved.evidence.some((file) => file.label === 'Ordered replay comparison'),
+        false
+      );
+      assert.equal(saved.status, undefined);
+      assert.match(saved.summary, /comparison.*excluded.*single scenario/i);
+      assert.match(saved.summary, /focusedTests.*before.*after.*files\.proof/i);
+      t.diagnostic(saved.summary.split('\n')[0]);
+      const focused = saved.evidence.find(({ label }) => label === 'Focused Work browser proof');
+      assert.deepEqual(JSON.parse(readFileSync(focused.path)), data);
+      const { attachments } = JSON.parse(readFileSync(focused.attachmentIndex.path));
+      const image = attachments.find((entry) => entry.sha256 === screenshot.sha256);
+      assert.equal(digest(readFileSync(join(dirname(focused.path), image.path))), screenshot.sha256);
+      assert.equal(saved.artifacts.files.proof.sha256, original.sha256);
+      assert.equal(JSON.parse(readFileSync(saved.artifacts.files.proof.path)).before.candidate.clean, clean);
+      const attempt = { ...saved, id: 'work-1', status: 'completed' };
+      const block = { id: 'work', kind: 'work', after: [], attempts: [attempt] };
+      const delivery = deliveryWorkProof(
+        { ...f, evidenceRoot: f.root, flow: { ...f.flow, blocks: [block] }, block: { after: ['work'] } },
+        saved.result
+      );
+      assert.deepEqual(delivery.openBrowserReplays, []);
+      assert.equal(delivery.attempts[0].orderedBrowserReplay, undefined);
+      assert.deepEqual(delivery.attempts[0].focusedTests, [command]);
+      assert.equal(delivery.attempts[0].status, 'retained');
+    });
+  }
+  await assert.rejects(submit({ candidate: { ...candidate, clean: false } }), /clean commit/);
+  manifest.focusedTests = [];
+  await assert.rejects(submit(), /in focusedTests/);
+  manifest.focusedTests = [command];
 
   await t.test('rejects a different commit', async () => {
     await assert.rejects(
@@ -2311,6 +2374,8 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   );
   gitAt(checkout, 'add', 'scripts');
   gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
+  const registered = identity(checkout);
+  gitAt(checkout, 'commit', '--allow-empty', '-qm', 'Run candidate on a separate revision');
   const failed = identity(checkout);
   function workReport(passed, comparison, replayCommand = command) {
     const { head, tree } = identity(checkout);
@@ -2350,6 +2415,21 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   writeFileSync(join(checkout, mismatch), JSON.stringify({ ...baseRun, command: command.slice(0, -1) }));
   f.connection.turn = async () => workReport(true, mismatch);
   await assert.rejects(f.run('work'), /same ordered replay command/);
+
+  const comparison = '.issues/registered-comparison.json';
+  f.connection.turn = async () => workReport(true, comparison);
+  for (const clean of [false, true]) {
+    attachmentFixtureFile(join(checkout, comparison), {
+      ...baseRun,
+      candidate: { revision: registered.head, tree: registered.tree, clean },
+    });
+    if (!clean) await assert.rejects(f.run('work'), /clean commit/);
+    else {
+      const compared = await f.run('work');
+      assert.equal(compared.status, undefined);
+      assert.deepEqual(compared.result.orderedBrowserReplay.comparison.candidate, registered);
+    }
+  }
 
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
