@@ -157,7 +157,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     escape,
     workflowActivity(folder, number) {
       const url = window.issueGroupUI.githubIssueUrl(githubRepository(folder), number).toLowerCase();
-      return `<span data-activity-issue="${escape(url)}">${activityMarkup(activityIssues.get(url)?.activity)}</span>`;
+      return window.issueActivityNode(url).outerHTML;
     },
     localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
     reload: async () => {
