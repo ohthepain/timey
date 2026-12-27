@@ -387,6 +387,7 @@ export async function moveProjectStore(project, input) {
     role,
     storeId,
     operationId: input.operationId,
+    expected: [{ key: operation.key, revision: operation.revision }],
   });
   if (role === 'coordination') await copyCoordination(project, operation, seal, target);
   else await copyArtifacts(project, operation, seal, target);

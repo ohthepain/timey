@@ -1,3 +1,4 @@
+import { requireDeletionGate } from './deletion-gate.mjs';
 import { deletionContext } from './deletion-context.mjs';
 import { isKilledBossBatch, mergedDelivery } from '../merged-issue.mjs';
 import { createHash } from 'node:crypto';
@@ -817,9 +818,12 @@ async function sealedDeletion(project, operation) {
   const { id, token, input } = operation.value;
   const issueId = proposalTarget(input);
   try {
+    const gate = await project.coordination.get('project/migration');
+    const role = issueId ? 'delete-proposal' : 'delete-evidence';
+    await requireDeletionGate(project.coordination.records, gate, { role, owner: operation.value });
     const seal = await sealCoordination(project.coordination, {
       id: token,
-      role: issueId ? 'delete-proposal' : 'delete-evidence',
+      role,
       operationId: id,
       ...deletionScope(input),
       expected: [{ key: operation.key, revision: operation.revision }],
@@ -881,6 +885,7 @@ export async function resumeDelete(project, { operationId }) {
 }
 
 async function requireIdleForDeletion(coordination, input) {
+  await requireDeletionGate(coordination.records, await coordination.get('project/migration'));
   const { claims, pending } = await deletionBlockers(coordination, deletionScope(input));
   assertStoreState(
     !claims,

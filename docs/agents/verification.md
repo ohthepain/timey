@@ -70,6 +70,12 @@ reports survive permanent deletion. It also checks that the outstanding child
 proof checkbox and label share a row in Close. It saves `closure-review.json` and
 screenshots. The `closure-review-after-retro` PR repair check runs Close and
 Retro before Review so the Issues tab also loads the open Retro follow-ups.
+The Boss batch included issues check also races Permanent Delete against a
+storage lock after rewind and on an ordinary issue. It checks the failure on
+the initiating page, repeated confirmation while blocked, recovery from a
+confirmed migration and persistence after reload. Run
+`node --test scripts/deletion-gate.check.mjs` for lock ownership and replacement races.
+
 The `closure-review-flow-browser-2b` repair check runs Retro and Review in their
 shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the

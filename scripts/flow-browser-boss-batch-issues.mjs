@@ -1,3 +1,4 @@
+import { checkDeletionGate, verifyDeleted } from './flow-browser-deletion-gate.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -334,7 +335,9 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   assert.equal(existsSync(finalCheckout), true);
   git(root, 'worktree', 'unlock', finalCheckout);
 
-  await page.goto('/?issue=' + batch.id);
+  await checkDeletionGate(page, stores, batch);
+  assert.ok((await stores.readIssue(batch.id)).flow.discarded);
+  assert.equal(existsSync(checkout), false);
   await cleanup.click();
   const { actionId, accepted, blocked } = await confirmPermanentDelete(page, dialog);
   assert.deepEqual(accepted, [batch.id], JSON.stringify(blocked));
@@ -350,6 +353,11 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   await action.close();
   assert.equal((await stores.coordination.get('catalog/' + batch.id)).value.state, 'deleted');
   assert.equal(existsSync(join(root, '.issues', batch.id + '.md')), false);
+  await verifyDeleted(page, stores, batch, poll);
+  await checkDeletionGate(page, stores, unassigned);
+  await page.locator('#delete-issue').click();
+  await confirmPermanentDelete(page, dialog);
+  await verifyDeleted(page, stores, unassigned, poll);
   const after = await stores.readIssue(regularIssue.id);
   assert.deepEqual({ report: after.report, flow: after.flow }, { report: before.report, flow: before.flow });
   assert.deepEqual((await boss.batch(batch.id)).included, included);

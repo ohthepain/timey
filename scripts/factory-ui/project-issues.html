@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/project-issues.css" />
     <link rel="stylesheet" href="/issue-group.css" />
     <script src="/issue-group-ui.js" defer></script>
+    <script src="/deletion-feedback.js" defer></script>
     <script src="/view-state.js" defer></script>
     <script src="/queue-sort-ui.js" defer></script>
   </head>
@@ -398,7 +399,7 @@
             confirm.hidden = eligible.length === 0;
           } catch (error) {
             if (!dialog.open || review !== deletionReview) return;
-            status.textContent = 'The selection could not be deleted.';
+            status.textContent = 'Permanent Delete review failed.';
             details.textContent = error.message;
           }
         }
@@ -414,14 +415,21 @@
             if (dismiss.disabled) event.preventDefault();
           };
           try {
-            const { accepted, blocked: rejected } = await request('project-issue-deletion', {
+            const {
+              accepted,
+              actionId,
+              reason,
+              blocked: rejected,
+            } = await request('project-issue-deletion', {
               action: 'delete',
               selected,
               partial: true,
               background: true,
             });
             if (!accepted.length) {
-              status.textContent = 'None of the selected issues can be deleted.';
+              status.textContent = reason
+                ? 'Permanent Delete could not start. ' + reason
+                : 'None of the selected issues can be deleted.';
               details.innerHTML = `<ul>${[...blocked, ...rejected].map(({ id, reason }) => `<li>${esc(titles.get(id))}. ${esc(reason)}</li>`).join('')}</ul>`;
               return;
             }
@@ -433,8 +441,9 @@
             dialog.close();
             render();
             void refresh();
+            void window.followDeletion(actionId, titles, request, refresh);
           } catch (error) {
-            status.textContent = 'Deletion request unavailable.';
+            status.textContent = 'Permanent Delete could not start.';
             details.textContent = error.message;
           } finally {
             dismiss.disabled = false;
