@@ -110,12 +110,15 @@ export class FlowRunCapacity {
 
   async dependencyWait(ticket) {
     const { dependencies = [] } = ticket;
-    if (!['route', 'action'].includes(ticket.kind)) return;
+    if (!['route', 'action', 'night'].includes(ticket.kind)) return;
     try {
       const issue = this.flows.selected(ticket.issueId);
       const flow = this.flows.read(issue);
-      if (!checksDependencies(ticket, flow)) return;
-      return await issueDependencyWait(this.flows, issue, flow, { refresh: true });
+      if (flow.merged) {
+        await this.queue().retireDelivered(ticket.issueId);
+        return { reason: 'This issue has merged.', dependencies };
+      }
+      return await this.prerequisites(ticket, issue, flow);
     } catch (error) {
       return {
         reason: 'Cannot check prerequisites. ' + redactValue(error.message),
@@ -124,6 +127,9 @@ export class FlowRunCapacity {
     }
   }
 
+  prerequisites(ticket, issue, flow) {
+    if (checksDependencies(ticket, flow)) return issueDependencyWait(this.flows, issue, flow, { refresh: true });
+  }
   async run(slot, work) {
     this.slots.set(slot.issueId, slot);
     this.notify();
@@ -252,6 +258,7 @@ export class FlowRunCapacity {
 }
 
 function checksDependencies(ticket, flow) {
+  if (ticket.kind === 'night') return false;
   const block = flow.blocks.find(({ id }) => id === ticket.blockId);
   return ticket.kind === 'route' || (block && requiresIssueDependencies(block));
 }

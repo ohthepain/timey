@@ -1,3 +1,4 @@
+import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
 import { pauseDisconnectedBossEntry, reconcileBossEntry } from './boss-delivery.mjs';
@@ -89,10 +90,15 @@ async function confirmedMerge(poll, flow, scope, write) {
   return acceptedMerge(saved, destination.branch, scope, write) ?? confirmedRemoteMerge(poll, flow, scope, write);
 }
 
+function pendingObservation(flow, number, write) {
+  if (!Number.isSafeInteger(number)) return false;
+  return Boolean(write || !publishedCandidate(flow, number));
+}
+
 async function confirmedRemoteMerge(poll, flow, scope, write) {
   const { destination = {} } = flow;
   const number = write?.pr ?? destination.pr;
-  if (!Number.isSafeInteger(number)) return;
+  if (!pendingObservation(flow, number, write)) return;
   const remote = await observeMerge(poll, number);
   return acceptedMerge(remote, destination.branch, scope, write);
 }

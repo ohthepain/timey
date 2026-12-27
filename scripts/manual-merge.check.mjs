@@ -116,10 +116,10 @@ test('automatic manual merge discovery across runners and restart', async (t) =>
   const log = [];
   const provider = {
     inspect: async (pr) => {
-      const outcome = pr === 533 || seconds >= 120 ? 'merged' : seconds >= 60 ? 'quota' : 'open';
+      const outcome = pr === 533 || seconds >= 180 ? 'merged' : seconds >= 120 ? 'quota' : 'open';
       log.push([seconds, 'inspect', pr, outcome]);
       if (outcome === 'quota')
-        throw Object.assign(Error('GitHub rate limit'), { code: 'GITHUB_QUOTA', retryAt: epoch + 120000 });
+        throw Object.assign(Error('GitHub rate limit'), { code: 'GITHUB_QUOTA', retryAt: epoch + 180000 });
       return github(pr, outcome === 'merged');
     },
     gh: async ([, path]) => {
@@ -143,8 +143,8 @@ test('automatic manual merge discovery across runners and restart', async (t) =>
   const original = await read('473-issue');
   const blocked = await read('497-issue');
   const samples = [];
-  for (seconds = 0; seconds <= 180; seconds += 15) {
-    if (seconds === 90) {
+  for (seconds = 0; seconds <= 240; seconds += 15) {
+    if (seconds === 150) {
       for (const runner of runners) runner.close();
       runners = [await open(), await open()];
     }
@@ -171,7 +171,68 @@ test('automatic manual merge discovery across runners and restart', async (t) =>
   }
   assert.deepEqual(executions, []);
   assert.equal(log.filter((row) => row[2] === 533).length, 1);
-  assert.ok(log.some((row) => row[3] === 'quota'));
-  assert.ok(!log.some(([at]) => at > 75 && at < 120));
-  assert.ok(!log.some(([at]) => at > 120));
+  assert.deepEqual(
+    log.filter((row) => row[1] === 'inspect'),
+    [
+      [0, 'inspect', 533, 'merged'],
+      [15, 'inspect', 552, 'open'],
+      [75, 'inspect', 552, 'open'],
+      [135, 'inspect', 552, 'quota'],
+      [180, 'inspect', 552, 'merged'],
+    ]
+  );
+  assert.equal(log.filter((row) => row[1] === 'compare').length, 4);
+  assert.ok(!log.some(([at]) => at > 135 && at < 180));
+  assert.ok(!log.some(([at]) => at > 180));
+});
+
+test('manual merge discovery waits for claims and retries a failed receipt save', async (t) => {
+  let now = Date.parse(mergedAt);
+  let calls = 0;
+  const { stores, open } = await fixture(
+    t,
+    {
+      inspect: async (pr) => {
+        calls++;
+        return github(pr);
+      },
+      gh: async () => JSON.stringify({ status: 'ahead', behind_by: 0 }),
+    },
+    [['473-issue', 533]]
+  );
+  stores.coordination.now = () => new Date(now).toISOString();
+  const flows = await open();
+  const owner = { issueId: '473-issue', runnerId: 'other', attemptId: 'work', token: 'claim' };
+  await stores.coordination.acquire(owner, 'claim-work');
+  await checkpoint(flows);
+  assert.equal(calls, 0);
+  await stores.coordination.release(owner, 'release-work');
+  const { flow } = await stores.readIssue(owner.issueId);
+  flow.blocks
+    .find((b) => b.kind === 'merge')
+    .attempts.push({ id: 'another-runner', status: 'blocked', summary: 'Waiting for approval.' });
+  const newer = await stores.saveFlow({
+    issueId: owner.issueId,
+    flow,
+    expectedRevision: flow.revision,
+    operationId: 'other-runner-save',
+  });
+  now += 60000;
+  await checkpoint(flows);
+  assert.equal(calls, 0);
+  assert.equal(flows.read(flows.selected(owner.issueId)).revision, newer.revision);
+  now += 60000;
+  const save = flows.store.save.bind(flows.store);
+  flows.store.save = () => {
+    throw Error('Storage unavailable');
+  };
+  await checkpoint(flows);
+  assert.equal((await stores.readIssue(owner.issueId)).flow.merged, undefined);
+  assert.match(flows.deliveryObservations.get(owner.issueId).warning, /Storage unavailable.*retry/);
+  flows.store.save = save;
+  now += 60000;
+  await checkpoint(flows);
+  assert.deepEqual((await stores.readIssue(owner.issueId)).flow.merged, receipt(533));
+  assert.equal(calls, 2);
+  assert.deepEqual((await stores.readIssue(owner.issueId)).flow.blocks, newer.blocks);
 });
