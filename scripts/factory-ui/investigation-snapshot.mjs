@@ -11,7 +11,7 @@ export function investigationSnapshot(root, commit, parent = tmpdir()) {
     git(root, 'clone', '--quiet', '--shared', '--no-checkout', '--', root, checkout);
     git(checkout, 'checkout', '--quiet', '--detach', commit);
     git(checkout, 'remote', 'remove', 'origin');
-    return { checkout, base: commit, temporary: true };
+    return { checkout, base: commit, tree: git(checkout, 'rev-parse', 'HEAD^{tree}'), temporary: true };
   } catch (error) {
     rmSync(checkout, { recursive: true, force: true });
     throw error;
