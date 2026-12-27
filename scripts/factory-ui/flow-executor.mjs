@@ -68,6 +68,7 @@ import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBra
 import { runRetro } from './flow-retro.mjs';
 import {
   groupProofRequest,
+  tutorialSubjects,
   workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
@@ -973,8 +974,10 @@ function modelPrompt(ctx, options) {
     return blockInput(ctx, {
       workExecution: {
         issueId: ctx.issue.id,
+        tutorialSubjectIds: tutorialSubjects(ctx).map(({ id }) => id),
         tutorialRequirements:
-          'In the successful flow-result include one tutorialRequirements entry per attached child or for this issue. Give its id and the exact focused command array capturing a meaningful interaction. Otherwise give command null and a short reason.',
+          'In the successful flow-result include exactly one tutorialRequirements entry for each full id in tutorialSubjectIds and no others. A standalone issue owns all absorbed requirements. Groups list only attached children in this attempt. Source references and tracking instructions preserve scope and attribution without adding tutorial subjects. ' +
+          'Assess every acceptance check for each subject. If any change has a meaningful user interaction, set command to one exact focusedTests argument array recording it. Keep all focused commands and all recordings under the listed owner, including interactions from other checks. Set command to null and give a short reason only if the entire subject has no meaningful user interaction.',
         existingChanges:
           'Review the existing issue changes against the current request. Remove changes that only served an earlier version of the request and preserve unrelated edits.',
         task:
