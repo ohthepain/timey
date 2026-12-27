@@ -1,10 +1,21 @@
 (() => {
   const key = 'factory.appearance';
   let choice = 'system';
+  const device = matchMedia('(prefers-color-scheme: light)');
+
+  function updateLayout() {
+    document.documentElement.toggleAttribute(
+      'data-light',
+      choice === 'light' || (choice === 'system' && device.matches)
+    );
+  }
+
+  device.addEventListener('change', updateLayout);
 
   function apply(value) {
     choice = ['dark', 'light'].includes(value) ? value : 'system';
     document.documentElement.style.colorScheme = choice === 'system' ? 'light dark' : choice;
+    updateLayout();
     const radio = document.querySelector(`input[name="factory-theme"][value="${choice}"]`);
     if (radio) radio.checked = true;
   }
