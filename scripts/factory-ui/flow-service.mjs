@@ -1316,7 +1316,7 @@ class IssueFlows {
     if (!merge && !flow.bossContribution && legacy) return Boolean(resolvedStrategyDelivery(legacy));
     return Boolean(resolvedDelivery(flow, bossBatch));
   }
-  async executionQueues() {
+  async executionQueues(claims) {
     const queue = this.runCapacity.queue();
     if (!queue || this.service.storeStatus?.unavailable)
       return {
@@ -1328,7 +1328,7 @@ class IssueFlows {
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
     let unavailable = false;
     const [{ run, remote, remoteClaims }, targets] = await Promise.all([
-      readActivityQueue(this.service, queue).catch(() => ({ run: undefined })),
+      readActivityQueue(this.service, queue, claims).catch(() => ({ run: undefined })),
       repository &&
         queue.store
           .list('boss/targets/', ({ value }) => (value.repository === repository ? value : undefined))
@@ -1431,7 +1431,8 @@ class IssueFlows {
     };
   }
   async activityRows(rows, issues, readFlow) {
-    const queues = activityContext(await this.executionQueues(), issues, readSnapshot(this.service.root));
+    const snapshot = readSnapshot(this.service.root);
+    const queues = activityContext(await this.executionQueues(snapshot?.claims), issues, snapshot);
     const byId = new Map(issues.map((issue) => [issue.id, issue]));
     for (const row of rows) {
       const issue = byId.get(row.id);
@@ -1667,7 +1668,7 @@ class IssueFlows {
     }
     const [annotations, queues] = await Promise.all([
       this.visibleAnnotations(visibleIssues, issue),
-      this.executionQueues(),
+      this.executionQueues(snapshot?.claims),
     ]);
     if (displayInputs && !issue && !annotations.warning) {
       displayInputs.index = { annotations, queues, snapshot, ids: new Set(visibleIssues.map((row) => row.id)) };

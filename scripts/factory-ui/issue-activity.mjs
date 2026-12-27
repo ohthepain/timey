@@ -1,4 +1,3 @@
-import { readSnapshot } from './stores/snapshots.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { sameOwner } from './stores/coordination.mjs';
@@ -295,10 +294,9 @@ export function trackChildren(rows, issues, selected) {
   }
 }
 
-export async function readActivityQueue(service, queue) {
+export async function readActivityQueue(service, queue, claims = []) {
   const stores = service.projectStores;
   if (!stores?.pinnedRead) return { run: await queue.read() };
-  const { claims = [] } = readSnapshot(service.root) ?? {};
   return stores.pinnedRead(async ({ coordination }) => {
     const run = await queue.read(coordination);
     const remoteIds = remoteOwners(run, claims, stores.runnerId);
