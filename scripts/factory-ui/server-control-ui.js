@@ -154,11 +154,14 @@ const serverControlUI = (() => {
     };
     dialog.showModal();
   }
+  function restartBannerVisible(restart) {
+    return restart && restart.phase !== 'pending';
+  }
   function showAutoRestart(restart, request) {
     const banner = document.getElementById('auto-restart-banner');
     if (!banner) return;
-    banner.hidden = !restart;
-    if (!restart) return;
+    banner.hidden = !restartBannerVisible(restart);
+    if (banner.hidden) return;
     const message = banner.querySelector('[data-auto-restart-message]');
     const text = autoRestartMessage(restart);
     if (message.textContent !== text) message.textContent = text;
@@ -194,13 +197,12 @@ const serverControlUI = (() => {
     link.rel = 'noopener';
     return link;
   }
-  function autoRestartMessage({ branch, phase, stage, reason, push }) {
+  function autoRestartMessage({ phase, stage, reason, push }) {
     if (phase === 'blocked') return 'Factory restart blocked. ' + reason + approvalMessage(push);
-    return restartProgress(branch, phase, stage, reason, push?.status);
+    return restartProgress(phase, stage, push?.status);
   }
-  function restartProgress(branch, phase, stage, reason, status) {
+  function restartProgress(phase, stage, status) {
     const messages = {
-      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the local Factory checkout to include the merge.'}`,
       draining: 'Waiting for running work to finish.',
       pulling: 'Pulling latest changes.',
       resolving: 'Resolving merge conflicts with Codex.',
@@ -527,7 +529,11 @@ const serverControlUI = (() => {
   }
   function watchHeap() {
     const reading = document.querySelector('.server-heap');
-    if (!reading?.getClientRects().length) return;
+    if (!reading) return;
+    function poll() {
+      if (reading.getClientRects().length) void refresh();
+      else document.getElementById('factory-dev-mode')?.addEventListener('change', poll, { once: true });
+    }
     async function refresh() {
       try {
         const response = await fetch('/api/server-heap', { signal: AbortSignal.timeout(4000) });
@@ -539,9 +545,17 @@ const serverControlUI = (() => {
       } catch {
         reading.textContent = 'Heap unavailable';
       }
-      setTimeout(refresh, 2000);
+      setTimeout(poll, 2000);
     }
-    void refresh();
+    poll();
+  }
+  async function checkHealth() {
+    const response = await fetch('/api/health', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => null);
+    return response?.status === 204 ? response : null;
   }
   function watchConnection(onWaiting, onRecovered) {
     watchHeap();
@@ -558,20 +572,15 @@ const serverControlUI = (() => {
       else onRecovered();
     }
     async function probe() {
-      const response = await fetch('/api/health', {
-        cache: 'no-store',
-        credentials: 'same-origin',
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-      const healthy = response?.status === 204;
-      if (healthy && changedInstance(response.headers.get('x-factory-instance'))) {
+      const response = await checkHealth();
+      if (response && changedInstance(response.headers.get('x-factory-instance'))) {
         location.reload();
         return;
       }
-      setWaiting(!healthy);
+      setWaiting(!response);
       setTimeout(probe, 2000);
     }
     void probe();
   }
-  return { show, watchConnection, isWaitingForServer: () => waitingForServer };
+  return { show, checkHealth, watchConnection, isWaitingForServer: () => waitingForServer };
 })();

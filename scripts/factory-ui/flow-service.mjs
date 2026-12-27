@@ -201,7 +201,7 @@ import {
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
 import { closesAttachedSubIssues, groupChildScopes, groupChildren, singleRunMaster } from './issue-group.mjs';
-import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
+import { formatCapturedReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
   FlowStore,
@@ -3124,7 +3124,8 @@ class IssueFlows {
       if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
       if (this.groups.masterId(issue.id, issues)) continue;
       const [decision] = flowDecisions(this.read(issue), issue, issues);
-      if (decision) chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id } });
+      if (decision)
+        chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id, attemptId: decision.attemptId } });
     }
     return chats;
   }
@@ -6191,6 +6192,13 @@ class IssueFlows {
     return { ...(await this.view()), createdFolder: { id, name } };
   }
   async capture(input, grouping = null, storage = null) {
+    const result = await this.persistCapture(input, grouping, storage);
+    if (result.deleted) return result;
+    if (!input.receiptOnly) return this.view(result.issueId);
+    const { id, issueNumber } = this.selected(result.issueId);
+    return { issue: { id, issueNumber } };
+  }
+  async persistCapture(input, grouping, storage) {
     const folder = requireLocalIssueFolder(
       this.service.root,
       input.folder || defaultIssueFolder(this.service.root).name
@@ -6279,7 +6287,7 @@ class IssueFlows {
       ...capturedFolderMetadata(this.service.root, folder),
       ...captureGroupMetadata(grouping, this.service.projectStores),
     };
-    const content = formatIssueReport(
+    const content = await formatCapturedReport(
       '---\n' +
         stringify(metadata) +
         '---\n\n' +
@@ -6323,7 +6331,7 @@ class IssueFlows {
     queueIssueNumbers(this.service.root, [id]);
     writeJson(receiptPath, { ...receipt, flow, complete: true });
     publish(id);
-    return this.view(id);
+    return { issueId: id };
   }
   async resumeCapture({ input, receiptPath, identity, grouping, publish, storage }) {
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
@@ -6338,7 +6346,7 @@ class IssueFlows {
       )
         return { deleted: true, issueId: receipt.id };
       if (existsSync(storedIssuePath(this.service.root, receipt.id))) publish(receipt.id);
-      return this.view(receipt.id);
+      return { issueId: receipt.id };
     }
     if (this.service.projectStores) return this.captureStoredIssue(input, receiptPath, receipt, storage);
     const path = storedIssuePath(this.service.root, receipt.id);
@@ -6357,7 +6365,7 @@ class IssueFlows {
     queueIssueNumbers(this.service.root, [receipt.id]);
     writeJson(receiptPath, { ...receipt, complete: true });
     publish(receipt.id);
-    return this.view(receipt.id);
+    return { issueId: receipt.id };
   }
   async requireCaptureGroupStorage(storage, grouping) {
     if (!grouping?.children?.length) return;
@@ -6386,7 +6394,7 @@ class IssueFlows {
     });
     await this.service.projectStores.refresh({ issueIds: [receipt.id] });
     writeJson(receiptPath, { ...receipt, complete: true });
-    return this.view(receipt.id);
+    return { issueId: receipt.id };
   }
   async decidePendingIssue(issue, flow, input, deletionOptions) {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
