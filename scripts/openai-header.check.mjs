@@ -1,3 +1,4 @@
+import { installCodexFixture } from './codex-schema-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -385,7 +386,6 @@ async function simulatedOperator() {
     './codex-host-isolation.mjs': 'export const isolatedHostedCodex = () => true',
     './codex-runner-settings.mjs': `export const cachedRunnerChat = () => ({status:'signed-in'});
       export async function codexRunnerSettings() {}`,
-    './codex-runner-capabilities.mjs': 'export async function checkCodexRunnerVersion() {}',
     './codex-authentication.mjs': 'export const codexCredentialRef = (_, profile) => "remote-" + profile.method',
   };
   const hooks = registerHooks({
@@ -404,6 +404,7 @@ async function simulatedOperator() {
 
 test('saving either OpenAI connection leaves the header and next dispatch on the selected machine', async (t) => {
   const { root } = gitFixture(t, 'openai-selection-');
+  installCodexFixture(t, root);
   const provider = initializeProviderConfig(root);
   const { openAiOperator, openAiAction, openAiView, currentOperatorConnection } = await simulatedOperator();
   const device = {
