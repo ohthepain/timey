@@ -200,7 +200,7 @@
     const link = document.createElement('a');
     link.href = '/?issue=' + encodeURIComponent(issueId);
     link.textContent = title || issueId;
-    item.append(link, ' · ' + status);
+    item.append(link, window.issueActivityNode?.(issueId) ?? '', ' · ' + status);
     return item;
   }
 
@@ -305,6 +305,11 @@
     strip.scrollLeft = scrollLeft;
   }
 
+  function batchActivity(batch) {
+    if ([batch.killed, batch.delivery].some(Boolean)) return '';
+    return window.issueActivityNode?.(batch.issue) ?? '';
+  }
+
   function batchCard(batch) {
     const card = document.createElement('article');
     card.id = 'boss-batch-' + batch.issue;
@@ -312,6 +317,7 @@
     const status = batch.killed ? 'Killed' : batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
     const heading = document.createElement('h3');
     heading.append(batchTitle(batch, title), ' · ' + status);
+    heading.append(batchActivity(batch));
     card.append(
       heading,
       batchQueue('Run', batch.runQueue.map(batchRunItem)),

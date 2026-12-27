@@ -267,13 +267,18 @@ issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
 
-The Inbox row and the opened issue show the same execution status. A green check
-marks **Implemented** when Work is complete and delivery is pending. A gold
-ribbon marks **Delivered** once Factory confirms delivery to the final target.
-A Boss contribution stays Implemented after integration until its batch lands.
-An hourglass identifies a queued Run or Merge slot. When implemented work queues
-for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
-an Inbox row or focus it with the keyboard to read its status.
+The Inbox, Queue, issue, playback and connected runners show the current
+operation separately from the workflow block and slot ownership. Hover over
+a queue tile or focus it to inspect available timing, checks and reservations.
+Follow **Waiting for #…** to the blocking issue. **Merging** means the merge
+request is in progress. **Implemented** marks completed Work, **Integrated**
+marks a contribution in a batch, and **Delivered** requires confirmation at
+the final target. Closing the issue is a separate decision.
+
+The owner can show changes immediately. Other runners see the latest shared
+checkpoint on their next refresh. An unchanged operation can run for a long
+time. **Unconfirmed** means Factory lacks current evidence, while **Interrupted**
+means the owning runner has confirmed that the execution is no longer active.
 
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
 request. Find unstarted issues in the left sidebar and select **Start** to
@@ -297,7 +302,7 @@ closures first priority. Retros can run together up to the Run limit. Running
 work continues, and regular requests can use any remaining slots. If a Retro
 fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
 
-The active merge appears first with **M** beside the issue title. Admitted issues show **Slot held** while they publish or wait for their turn. Eligible
+The exclusive delivery holder appears first with **M** beside the title. Other slot holders show their current operation. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 An open batch stays visible without a merge number while child work is pending
 or Queue cannot read the run queue to check for it. A successful refresh assigns

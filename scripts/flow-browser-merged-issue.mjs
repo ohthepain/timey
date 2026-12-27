@@ -248,7 +248,7 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
   await page.goto('/?issue=' + batch.id);
   await page
     .locator('#issue-execution-status')
-    .filter({ hasText: /^Implemented\b/ })
+    .filter({ hasText: /^Integrated\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
     await checkResolvedList(page, [id, historical], [unmerged, batch.id]);

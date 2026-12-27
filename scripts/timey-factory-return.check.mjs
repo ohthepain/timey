@@ -72,8 +72,12 @@ function discoveryPath(project) {
   return join(project, '.issues/factory-discovery.json');
 }
 
-function nextDiscovery(page) {
-  return page.waitForResponse((response) => new URL(response.url()).pathname === '/api/factory-status');
+async function nextDiscovery(page) {
+  const request = await page.waitForEvent(
+    'requestfinished',
+    (request) => new URL(request.url()).pathname === '/api/factory-status'
+  );
+  return request.response();
 }
 
 async function setupAccounts(output, cleanup) {

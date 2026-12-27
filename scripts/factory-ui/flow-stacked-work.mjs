@@ -261,9 +261,11 @@ async function mergeStackWithGrant(provider, pr, candidate, target, assertCurren
   const grant = await boss.grant(attempt, identity);
   return provider.merge(pr, head, {
     requireFreshTarget: Boolean(grant),
+    onConfirming: () => owner.onPhase?.('confirmation', { pr, trackingIssueId: owner.childId }),
     beforeMerge: async () => {
       await assertCurrent();
       await boss.markWrite(attempt, identity);
+      owner.onPhase?.('merging', { pr, trackingIssueId: owner.childId });
     },
   });
 }
@@ -327,7 +329,7 @@ class StackedWork {
   constructor(flows, ctx, detach) {
     this.flows = flows;
     this.detach = detach;
-    this.ctx = ctx;
+    this.ctx = { ...ctx, onPhase: ctx.onPhase ?? (() => {}) };
     this.service = flows.service;
     this.root = this.service.root;
     this.options = flows.deliveryOptions;
@@ -552,10 +554,15 @@ class StackedWork {
     return retained ? Promise.resolve(retained) : this.runChildWork(child, base, failure);
   }
 
+  reportChildWork(child, failure) {
+    this.ctx.onPhase(failure ? 'repair' : 'implementation', { trackingIssueId: child.id });
+  }
+
   async runChildWork(child, base, failure) {
     const workspace = this.childWorkspace(child, base);
     if (!workspace) return ineligibleCheckout(child);
     const checkout = { ...workspace, base };
+    this.reportChildWork(child, failure);
     const result = await this.flows.runStackChild(this.ctx.issue.id, child.id, checkout, failure, this.ctx.signal);
     this.retainAttemptLiveProof(result);
     requireStackDecision(child, result, this.ctx.issue);
@@ -571,7 +578,13 @@ class StackedWork {
     const flow = { ...this.flows.read(issue), destination: { branch: this.stack.branch } };
     const output = await publishFlowPR(
       this.service,
-      { ...this.ctx, issue, flow, input: { automaticPublication: true } },
+      {
+        ...this.ctx,
+        issue,
+        flow,
+        input: { automaticPublication: true },
+        onPhase: (code, details) => this.ctx.onPhase(code, { ...details, trackingIssueId: child.id }),
+      },
       workspace,
       this.folder,
       { ...this.options, execute: this.execute, relatedIssues: [this.ctx.issue.id] }
@@ -610,6 +623,7 @@ class StackedWork {
   }
 
   verifyCandidate(workspace, folder, commands) {
+    this.ctx.onPhase('verification');
     const run = () => this.verify(this.ctx, workspace, folder, this.execute, commands);
     if (!this.nightRun) return run();
     const head = checkoutHead(workspace.checkout);
@@ -655,11 +669,25 @@ class StackedWork {
         attempt,
         nightRunId: this.ctx.attempt.nightRunId,
       };
-      await waitForBoss(boss, request, signal, onProgress, this.ctx.waitAtCheckpoint);
+      await waitForBoss(
+        boss,
+        request,
+        signal,
+        (...args) => {
+          this.ctx.onPhase('merge-capacity', { trackingIssueId: child.id });
+          onProgress(...args);
+        },
+        this.ctx.waitAtCheckpoint
+      );
       await boss.assertOwner(attempt, { operation: 'stack-integration', pr: child.pr?.number });
       outcome = recovered
         ? this.finishIntegration(recovered.merge, recovered.identity.target, recovered.identity)
-        : await this.integrateAdmitted(child, workspace, provider, { boss, attempt });
+        : await this.integrateAdmitted(child, workspace, provider, {
+            boss,
+            attempt,
+            onPhase: this.ctx.onPhase,
+            childId: child.id,
+          });
       return outcome;
     } finally {
       await boss.finish(attempt, { paused: !outcome, uncertain: !outcome, result: outcome });
@@ -690,6 +718,7 @@ class StackedWork {
       'merge',
       base
     );
+    this.ctx.onPhase('github', { pr: child.pr.number, trackingIssueId: child.id });
     const merged = await mergeStackWithGrant(provider, child.pr.number, candidate, base, assertCurrent, owner);
     return this.finishIntegration(merged, base, candidate);
   }
@@ -784,6 +813,7 @@ class StackedWork {
   }
 
   async runRepair(work, summary, log) {
+    this.ctx.onPhase('repair');
     const repair = { checkout: work.checkout, startedAt: new Date().toISOString(), status: 'running' };
     this.report.repair = repair;
     this.save();
