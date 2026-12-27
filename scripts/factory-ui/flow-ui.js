@@ -555,14 +555,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issue = activityIssues.get(node.dataset.activityIssue);
     const signature = JSON.stringify(issue?.activity);
     if (activitySignatures.has(node) && activitySignatures.get(node) === signature) return;
-    const markup = activityMarkup(issue?.activity);
+    const activity = issue?.activity;
+    const duplicate = activity?.detail && activity.detail === node.dataset.waitDetail;
+    const markup = activityMarkup(duplicate ? { ...activity, detail: undefined } : activity);
     node.innerHTML = markup ? ' · ' + markup : '';
     activitySignatures.set(node, signature);
   }
 
-  window.issueActivityNode = (issueId) => {
+  window.issueActivityNode = (issueId, waitDetail) => {
     const node = document.createElement('span');
     node.dataset.activityIssue = issueId;
+    if (waitDetail) node.dataset.waitDetail = waitDetail;
     updateActivityNode(node);
     return node;
   };

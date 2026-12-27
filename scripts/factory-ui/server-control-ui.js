@@ -457,13 +457,16 @@ const serverControlUI = (() => {
     clock.dateTime = `PT${seconds}S`;
     clock.textContent = text;
   }
-  function actionActivity(issue) {
-    return window.issueActivityNode?.(issue.id) ?? '';
+  function actionActivity(issue, waitDetail) {
+    return window.issueActivityNode?.(issue.id, waitDetail) ?? '';
   }
   function flowSummary(item, issue) {
     const summary = document.createElement('p');
     const number = issue.issueNumber ? `#${issue.issueNumber}` : issue.id;
-    summary.append(issueLink(issue, `${number}: ${issue.title}: ${item.title}`), actionActivity(issue));
+    summary.append(
+      issueLink(issue, `${number}: ${issue.title}: ${item.title}`),
+      actionActivity(issue, item.status === 'waiting' ? item.details : undefined)
+    );
     return summary;
   }
   function appendActionDetails(card, item) {

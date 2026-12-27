@@ -3,7 +3,7 @@ import { inputDigest } from './factory-ui/stores/coordination.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { captureTutorial } from './capture-tutorial.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -230,16 +230,17 @@ async function complete(app, page, row) {
 }
 
 async function reconnect(observer, remote) {
-  const status = observer.service.storeStatus;
-  observer.service.storeStatus = {
-    unavailable: true,
-    available: false,
-    phase: 'unavailable',
-    warning: 'Fixture outage',
-  };
+  const capacity = observer.flows.runCapacity;
+  const queue = capacity.queue();
+  const outage = mock.method(capacity, 'queue', () => ({
+    ...queue,
+    async read() {
+      throw Error('Shared Run queue unavailable');
+    },
+  }));
   observer.service.flowChanges.notify('inbox');
   await remote.locator('#issue-execution-status [data-activity="unavailable"]').waitFor();
-  observer.service.storeStatus = status;
+  outage.mock.restore();
   observer.service.flowChanges.notify('inbox');
   await remote.locator('#issue-execution-status [data-activity="verification"]').waitFor();
   const connection = remote.locator('#connection-status');

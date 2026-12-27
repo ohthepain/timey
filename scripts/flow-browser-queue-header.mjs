@@ -277,6 +277,9 @@ async function checkUnavailableRuns(service, coordination, strip, screenshot) {
     await other.finish('other-holder');
     service.flowChanges.notify('inbox');
     await strip.getByText('#98', { exact: true }).waitFor({ state: 'detached' });
+    await strip
+      .locator('[data-queue-issue="' + issueId(105) + '"] [data-queue-position]')
+      .waitFor({ state: 'attached' });
     await screenshot('queue-unavailable');
     const position = (number) =>
       strip
