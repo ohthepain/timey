@@ -35,10 +35,10 @@ export function useProjectChatBridge(page: string, factoryOrigin: string) {
   useEffect(() => {
     const report = () =>
       peer.current?.postMessage({ type: 'timey-source', source: source(), active: document.hasFocus() }, factoryOrigin);
-    function answer(id: string, value: ChatView, error: string) {
+    function answer(id: string, value: ChatView, error: string, status?: number) {
       const waiter = pending.current.get(id);
       pending.current.delete(id);
-      if (error) waiter?.reject(new Error(error));
+      if (error) waiter?.reject(Object.assign(new Error(error), { status }));
       else waiter?.resolve(value);
     }
     function probe(sender: Window) {
@@ -65,7 +65,7 @@ export function useProjectChatBridge(page: string, factoryOrigin: string) {
       const actions: Record<string, () => void> = {
         'factory-connected': () => connected(data.conversationId, data.dictateHot, data.tabId),
         'factory-disconnected': disconnect,
-        'factory-chat-response': () => answer(data.id, data.value, data.error),
+        'factory-chat-response': () => answer(data.id, data.value, data.error, data.status),
       };
       dispatch(actions, data.type);
     }
@@ -123,6 +123,14 @@ export type DesignSkill = {
   context: 'page' | 'selection' | 'prototype' | 'manual' | 'always';
   request: string;
 };
+type ChatMessage = {
+  id: string;
+  text: string;
+  role: string;
+  createdAt?: string;
+  error?: string;
+  attachments: Attachment[];
+};
 export type ChatView = {
   designSkills?: DesignSkill[];
   id?: string;
@@ -139,8 +147,8 @@ export type ChatView = {
   }[];
   mode: string;
   draft: { text: string; attachments: Attachment[] };
-  messages: { id: string; text: string; role: string; createdAt?: string }[];
-  queue: { id: string; text: string; role: string; createdAt?: string }[];
+  messages: ChatMessage[];
+  queue: ChatMessage[];
   status: string;
   response?: string;
   suggestion?: string;

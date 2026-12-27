@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { captureScreen, maskScreen, type ScreenCapture } from './screenCapture';
+import { captureScreen, maskScreen, screenTarget, type ScreenCapture } from './screenCapture';
 import type { Attachment } from './useProjectChatBridge';
 import styles from './screen-composer.css?inline';
 
@@ -51,7 +51,10 @@ function hits(capture: ScreenCapture, box: Box) {
   );
 }
 function target(capture: ScreenCapture, point: Point) {
-  return hits(capture, bounds(point, point)).sort((a, b) => a.width * a.height - b.width * b.height || b.id - a.id)[0];
+  const candidates = hits(capture, bounds(point, point)).sort(
+    (a, b) => a.width * a.height - b.width * b.height || b.id - a.id
+  );
+  return screenTarget(candidates, point);
 }
 function group(capture: ScreenCapture, box: Box) {
   return hits(capture, box)

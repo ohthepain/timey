@@ -147,7 +147,7 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
       if (switchesConversation(operation, value.id, conversationId)) await select(value.id);
       send(peer, { type: 'factory-chat-response', id, value });
     } catch (error) {
-      send(peer, { type: 'factory-chat-response', id, error: error.message });
+      send(peer, { type: 'factory-chat-response', id, error: error.message, status: error.status });
     }
   }
 

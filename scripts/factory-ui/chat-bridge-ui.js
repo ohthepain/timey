@@ -1,11 +1,12 @@
 (() => {
   const files = (attachments = []) => attachments.map(({ id, name, mime }) => ({ id, name, mime }));
   const messages = (entries) =>
-    entries.map(({ id, role, text, body, status, createdAt, attachments }) => ({
+    entries.map(({ id, role, text, body, status, error, createdAt, attachments }) => ({
       id,
       role,
       text: text || body || '',
       status,
+      error: status === 'failed' ? error : undefined,
       createdAt,
       attachments: files(attachments),
     }));
