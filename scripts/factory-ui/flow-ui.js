@@ -3679,7 +3679,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function recoveredDeliveryDescription(block, receipt) {
     return block.kind === 'publish'
       ? 'GitHub confirms PR #' + receipt.pr + ' was published.'
-      : 'GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
+      : 'Merged externally. GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
   }
 
   function cardContents(block, style) {

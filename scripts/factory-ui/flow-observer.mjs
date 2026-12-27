@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { cleanEnvironment, digest, readJson, writeJson } from './common.mjs';
+import { cleanEnvironment, digest, readJson, requireThat, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { flowPRLink, lookupFlowPR } from './flow-delivery.mjs';
 import { startingBranchUpstream } from './flow-update-branch.mjs';
@@ -145,6 +145,113 @@ function quotaRefreshes(retry) {
   return { schedule, cancel, close };
 }
 
+export function publishedCandidate({ bossBatch, bossContribution, reopen = {}, retiredBlocks = [], blocks }, number) {
+  if ([!Number.isSafeInteger(number), bossBatch, bossContribution].some(Boolean)) return;
+  return [...retiredBlocks, ...blocks]
+    .filter(({ kind }) => kind === 'publish')
+    .flatMap(({ attempts }) => attempts)
+    .findLast(
+      ({ status, result, reopenId }) => status === 'completed' && reopenId === reopen.id && result?.pr === number
+    )?.result;
+}
+
+async function requireContains(provider, ancestor, descendant, message) {
+  if (ancestor === descendant) return;
+  const comparison = encodeURIComponent(ancestor) + '...' + encodeURIComponent(descendant);
+  const result = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/compare/${comparison}`]));
+  requireThat(result.behind_by === 0 && ['ahead', 'identical'].includes(result.status), message);
+}
+
+function requirePublishedLink(flow, candidate, url) {
+  requireThat(
+    candidate.url === url && (!flow.destination?.url || flow.destination.url === url),
+    'Publish and the linked PR must belong to the configured GitHub repository.'
+  );
+  requireThat(
+    candidate.target === deliveryTarget(flow).branch,
+    'The published PR target differs from the intended target.'
+  );
+  requireThat(/^[0-9a-f]{40}$/.test(candidate.head), 'Missing the published candidate revision.');
+}
+
+function isOpenPR(pr) {
+  return pr.state === 'open' && !pr.merged_at && !pr.merged;
+}
+
+async function verifyPublishedPR(provider, flow, candidate, branch) {
+  const url = `https://github.com/${provider.config.repository}/pull/${candidate.pr}`;
+  requirePublishedLink(flow, candidate, url);
+  requireThat(branch, 'Missing the published source branch.');
+  const pr = await lookupFlowPR(provider, branch, candidate.pr);
+  requireThat(pr, 'GitHub did not return the linked PR.');
+  requireThat(pr.html_url === url, 'GitHub did not confirm the linked PR URL.');
+  requireThat(pr.base.ref === candidate.target, 'The linked PR target changed.');
+  if (isOpenPR(pr)) return pr;
+  requireThat(
+    pr.state === 'closed' && pr.merged === true && Number.isFinite(Date.parse(pr.merged_at)),
+    'GitHub did not confirm a merge of the linked PR.'
+  );
+  requireThat(
+    [pr.head.sha, pr.merge_commit_sha].every((sha) => /^[0-9a-f]{40}$/.test(sha)),
+    'Missing the final PR head or merge revision.'
+  );
+  await requireContains(
+    provider,
+    candidate.head,
+    pr.head.sha,
+    'The final PR head does not contain the published candidate.'
+  );
+  await requireContains(
+    provider,
+    pr.merge_commit_sha,
+    candidate.target,
+    'The intended target does not contain the PR merge.'
+  );
+  return pr;
+}
+
+function observationIdentity(repository, flow, number, branch, candidate) {
+  if (!candidate) return JSON.stringify([repository, number || branch]);
+  return JSON.stringify([
+    repository,
+    number,
+    branch,
+    candidate.head,
+    candidate.url,
+    candidate.target,
+    deliveryTarget(flow).branch,
+    flow.destination?.url,
+  ]);
+}
+
+function sameLegacyLink(cached, repository, number) {
+  return [Number.isSafeInteger(number), cached?.repository === repository, cached?.value?.pr?.number === number].every(
+    Boolean
+  );
+}
+
+function unchangedObservation(discovery, previous, value) {
+  if (![discovery, previous].every(Boolean)) return false;
+  const { pr, remoteError, remoteRetryAt } = previous.value;
+  return (
+    remoteError === value.remoteError &&
+    remoteRetryAt === value.remoteRetryAt &&
+    JSON.stringify(pr) === JSON.stringify(value.pr)
+  );
+}
+
+function saveObservation(service, displays, issueId, path, { identity, repository, value }) {
+  value.remoteAttemptedAt = new Date().toISOString();
+  try {
+    mkdirSync(join(service.root, '.issues/store-runtime/github-observations'), { recursive: true });
+    writeJson(path, { identity, repository, value });
+  } catch {
+    value.remoteError ||= 'Factory could not save the GitHub observation.';
+  }
+  displays.invalidateDisplay(issueId);
+  service.flowChanges?.notify('flow', issueId);
+}
+
 export function createFlowObserver(service, options = {}) {
   const retries = quotaRefreshes(options.retryObservation);
   const displays = checkoutDisplays(service, observe);
@@ -202,7 +309,16 @@ export function createFlowObserver(service, options = {}) {
     const observation = observePR(flow, number, branch, refresh);
     if (!backgroundRemote || refresh) return observation;
   }
-  function observePR(flow, number, branch, refresh) {
+  async function discover(flow) {
+    const workspace = flowWorkspace(service, flow);
+    const number = flowPullRequestNumber(flow, workspace);
+    if (!publishedCandidate(flow, number))
+      return { remoteError: 'Missing a linked PR with a completed Publish. Check the saved delivery.' };
+    const cache = await observePR(flow, number, workspace?.branch, true, true);
+    if (!cache) return { remoteError: 'Check the GitHub project connection.' };
+    return cache.value;
+  }
+  function observePR(flow, number, branch, refresh, discovery = false) {
     const config = readProjectGitSettings(service.root);
     if (!config) return;
     const path = join(service.root, '.issues/store-runtime/github-observations', digest(flow.issueId) + '.json');
@@ -214,54 +330,45 @@ export function createFlowObserver(service, options = {}) {
         /* Missing observations are fetched once. */
       }
     }
-    const identity = JSON.stringify([config.repository, number || branch]);
-    if (
-      cached?.identity !== identity &&
-      !(number && cached?.repository === config.repository && cached?.value?.pr?.number === number)
-    )
+    const candidate = publishedCandidate(flow, number);
+    const identity = observationIdentity(config.repository, flow, number, branch, candidate);
+    if (cached?.identity !== identity && (candidate || !sameLegacyLink(cached, config.repository, number)))
       cached = null;
     if (cached) remote.set(flow.issueId, cached);
     else remote.delete(flow.issueId);
     if (cached?.pending) return cached.promise;
-    if (refresh || !cached) return refreshPR(flow, number, branch, cached, { config, path, identity });
+    if (refresh || !cached)
+      return refreshPR(flow, number, branch, cached, { config, path, identity, candidate, discovery });
     retries.schedule(flow.issueId, cached.value.remoteRetryAt);
   }
-  function refreshPR(flow, number, branch, previous, { config, path, identity }) {
+  function refreshPR(flow, number, branch, previous, { config, path, identity, candidate, discovery }) {
     retries.cancel(flow.issueId);
     const cache = { identity, repository: config.repository, pending: true, value: previous?.value || {} };
     remote.set(flow.issueId, cache);
     cache.promise = Promise.resolve()
       .then(async () => {
         const provider = options.provider || new StrategyProvider(service.root, { ...config, issueId: flow.issueId });
-        const pr = await lookupFlowPR(provider, branch, number, { metadataOnly: true });
-        if (!pr) {
-          if (Number.isSafeInteger(number)) throw Error('GitHub did not return the linked PR.');
-          cache.value = { pr: null, remoteObservedAt: new Date().toISOString() };
-          return;
-        }
-        cache.value = observedPRValue(service.root, config.repository, pr);
+        const pr = candidate
+          ? await verifyPublishedPR(provider, flow, candidate, branch)
+          : await lookupFlowPR(provider, branch, number, { metadataOnly: true });
+        cache.value = observedPRValue(service.root, config.repository, pr, number);
       })
       .catch((error) => {
         const remoteRetryAt = error.code === 'GITHUB_QUOTA' ? error.retryAt : undefined;
         cache.value = { ...cache.value, remoteError: error.message, remoteRetryAt };
+        if (candidate) cache.value.pr = null;
       })
       .finally(() => {
         if (remote.get(flow.issueId) !== cache) return;
         cache.pending = false;
-        retries.schedule(flow.issueId, cache.value.remoteRetryAt);
-        cache.value.remoteAttemptedAt = new Date().toISOString();
-        try {
-          mkdirSync(join(service.root, '.issues/store-runtime/github-observations'), { recursive: true });
-          writeJson(path, { identity, repository: config.repository, value: cache.value });
-        } catch {
-          cache.value.remoteError ||= 'Factory could not save the GitHub observation.';
-        }
-        displays.invalidateDisplay(flow.issueId);
-        service.flowChanges?.notify('flow', flow.issueId);
-      });
+        if (!discovery) retries.schedule(flow.issueId, cache.value.remoteRetryAt);
+        if (unchangedObservation(discovery, previous, cache.value)) return;
+        saveObservation(service, displays, flow.issueId, path, cache);
+      })
+      .then(() => cache);
     return cache.promise;
   }
-  return { observe, beginCheckout, close: retries.close, ...displays };
+  return { observe, discover, beginCheckout, close: retries.close, ...displays };
 }
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };
@@ -275,7 +382,11 @@ function observationDate(pr) {
   return createdAt ?? mergedAt;
 }
 
-function observedPRValue(root, repository, pr) {
+function observedPRValue(root, repository, pr, number) {
+  if (!pr) {
+    if (Number.isSafeInteger(number)) throw Error('GitHub did not return the linked PR.');
+    return { pr: null, remoteObservedAt: new Date().toISOString() };
+  }
   const head = pr.head?.sha;
   observePRReview(root, repository, pr.number, pr.reviewDecision, head);
   return {
