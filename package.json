@@ -11,6 +11,7 @@
     "format": "vp fmt .",
     "format-check": "vp fmt --check .",
     "test": "vp test run",
+    "test:work-tutorials": "node --test --test-name-pattern='Work tutorial subjects|Work binds grouped Daily' scripts/flow-executor.check.mjs",
     "test:watch": "vp test",
     "typecheck": "tsc --noEmit",
     "factory": "node scripts/factory.mjs",

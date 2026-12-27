@@ -42,7 +42,16 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
-import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
+import { deliveryTutorials } from './factory-ui/delivery-tutorials.mjs';
+import { verifiedChecks } from './factory-ui/review-walkthrough.mjs';
+import {
+  childWalkthroughs,
+  closureReviewEntry,
+  prepareClosureReview,
+  retainClosureReviews,
+  reviewScreens,
+} from './factory-ui/closure-review.mjs';
+import { retainedGroupAttempt, groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
@@ -3245,6 +3254,176 @@ test('Work saves a standalone Daily decision and rejects missing or unjustified 
   manifest.tutorialRequirements = tutorialRequirements;
   const work = await f.run('work');
   assert.deepEqual(work.result.tutorialRequirements, tutorialRequirements);
+});
+
+const settingsOwner = '20261226T100000000-0000000000000491';
+const mergeOwner = '20261226T110000000-0000000000000503';
+const absorbedSettings = '20261226T090000000-0000000000000490';
+const absorbedChat = '20261226T103000000-0000000000000502';
+const settings = ['node', '--test', 'scripts/openai-header.check.mjs'];
+const warning = ['node', '--test', 'scripts/merge-warning-browser.check.mjs'];
+const chat = ['node', '--test', 'scripts/sidebar-chat-input.check.mjs'];
+const compatibility = ['node', '--test', 'scripts/flow-compatibility.check.mjs'];
+
+function tutorialResponse(input, checkout, commands, change) {
+  const { tutorialSubjectIds } = input.workExecution;
+  assert.ok(Array.isArray(tutorialSubjectIds), 'Work must list tutorialSubjectIds');
+  const tutorialRequirements = tutorialSubjectIds.map((id, i) => ({ id, command: commands[i] }));
+  const walkthroughs = commands
+    .filter((command) => command !== compatibility)
+    .map((command, i) => ({
+      issueId: tutorialSubjectIds[input.subIssues ? i : 0],
+      command,
+      surface: 'Factory',
+      steps: [
+        {
+          before: '/9j/AA==',
+          after: '/9j/BB==',
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+          instruction: 'Open the control',
+          expected: command.at(-1),
+        },
+      ],
+    }));
+  const files = { proof: '.issues/daily.json' };
+  writeFileSync(join(checkout, files.proof), JSON.stringify({ walkthroughs }));
+  if (input.subIssues) {
+    files.subIssueProof = '.issues/children.json';
+    const verdicts = tutorialRequirements.map(({ id, command }) => ({
+      id,
+      status: 'passed',
+      observation: 'Checked the control',
+      focusedTests: [command],
+    }));
+    writeFileSync(join(checkout, files.subIssueProof), JSON.stringify(verdicts));
+  }
+  change?.(tutorialRequirements);
+  return '```flow-result\n' + JSON.stringify({ focusedTests: commands, tutorialRequirements, files }) + '\n```';
+}
+
+function dailyTutorials(f, work, children) {
+  const checks = work.result.focusedTests.map((command) => ({
+    command,
+    status: 'passed',
+    workAttempt: { file: work.artifacts.files.proof },
+  }));
+  const current = { status: 'passed', checks };
+  const workProof = {
+    attempts: [work.result],
+    children,
+    groupAttempts: children ? [retainedGroupAttempt(f.root, work)] : [],
+  };
+  const artifact = deliveryTutorials(f.root, f.issue, { workProof, featureProof: { current } }, (file) => ({
+    bytes: readFileSync(file.path),
+  }));
+  const closure = { at: '2026-12-27T11:00:00Z', reason: 'fixed' };
+  prepareClosureReview(f.root, f.issue, closure, { ...artifact, verifiedChecks: verifiedChecks(current) });
+  retainClosureReviews(f.root, { ...f.issue, closure });
+  const entry = closureReviewEntry(f.root, closure.review_id);
+  assert.deepEqual(entry.tutorialRequirements, work.result.tutorialRequirements);
+  assert.deepEqual(
+    entry.guide.observations,
+    work.result.focusedTests.map((command) => 'Passed · ' + command.join(' '))
+  );
+  return entry;
+}
+
+for (const { id, source, wording, goal, commands } of [
+  {
+    id: settingsOwner,
+    source: absorbedSettings,
+    wording: 'Check Remote compatibility automatically. Include #490 Settings authentication.',
+    goal: 'Keep automatic Remote checks and show authentication in Settings.',
+    commands: [settings, compatibility],
+  },
+  {
+    id: mergeOwner,
+    source: absorbedChat,
+    wording: 'Show a merge warning and include #502 sidebar chat input.',
+    goal: 'Track the merge warning under ' + mergeOwner + ' and sidebar chat under ' + absorbedChat + '.',
+    commands: [warning, chat],
+  },
+]) {
+  test('Work tutorial subjects after Retro for #' + Number(id.slice(-4)), async (t) => {
+    const details = [
+      { key: 'wording', value: wording },
+      { key: 'goal', value: goal },
+      { key: 'knownFacts', value: 'Absorbed source ' + source },
+    ];
+    let change;
+    const f = fixture(t, {
+      prepareWorkDependencies: async () => {},
+      respond(prompt, checkout) {
+        const input = JSON.parse(prompt);
+        assert.deepEqual(input.details, details);
+        return tutorialResponse(input, checkout, commands, change);
+      },
+    });
+    f.issue.id = f.flow.issueId = id;
+    f.issue.content = wording;
+    f.flow.request.goal = goal;
+    const run = () => f.run('work', { details });
+    const work = await run();
+    assert.deepEqual(work.result.tutorialRequirements, [{ id, command: commands[0] }]);
+    assert.deepEqual(work.result.focusedTests, commands);
+    const entry = dailyTutorials(f, work);
+    const screens = reviewScreens(f.root, entry.id);
+    assert.deepEqual(
+      screens.map((item) => [item.issueId, item.command]),
+      commands.filter((c) => c !== compatibility).map((c) => [id, c])
+    );
+    t.diagnostic(
+      JSON.stringify({
+        owner: entry.issueId,
+        checks: entry.guide.observations,
+        recordings: screens.map((item) => item.command),
+      })
+    );
+    change = (rows) => rows.push({ ...rows[0], id: source });
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => rows.push(rows[0]);
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => rows.pop();
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => (rows[0].command = ['node', '--test', 'scripts/other.check.mjs']);
+    await assert.rejects(run(), /must match a focused Work check/);
+    change = (rows) => (rows[0].command = null);
+    await assert.rejects(run(), /short reason/);
+  });
+}
+
+test('Work tutorial subjects follow attached children in the current attempt', async (t) => {
+  const children = [
+    { id: mergeOwner, title: 'Merge warning' },
+    { id: absorbedChat, title: 'Sidebar chat' },
+  ];
+  const f = fixture(t, {
+    prepareWorkDependencies: async () => {},
+    respond(prompt, checkout) {
+      const input = JSON.parse(prompt);
+      const commands = input.subIssues.attached.map((child) => (child.id === mergeOwner ? warning : chat));
+      return tutorialResponse(input, checkout, commands);
+    },
+  });
+  f.issue.issue_group = { children };
+  for (const scope of [children, children.slice(1)]) {
+    const attempt = scope === children ? {} : { groupIssueIds: [absorbedChat] };
+    const work = await f.run('work', { attempt });
+    const rows = scope.map(({ id }) => ({ id, command: id === mergeOwner ? warning : chat }));
+    assert.deepEqual(work.result.tutorialRequirements, rows);
+    const entry = dailyTutorials(f, work, scope);
+    for (const { id, command } of rows) {
+      const screens = childWalkthroughs(f.root, entry.id, id, [command]);
+      assert.deepEqual(
+        screens.map((item) => item.command),
+        [command]
+      );
+      t.diagnostic(JSON.stringify({ owner: id, recordings: screens.map((item) => item.command) }));
+    }
+  }
 });
 
 test('Work binds grouped Daily recordings to the attached children and passing commands', async (t) => {
