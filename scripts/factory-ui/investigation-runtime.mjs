@@ -71,7 +71,9 @@ export async function runtimeCommand(cwd, signal, command, args, options = {}) {
   signal.throwIfAborted();
   const child = spawn(command, args, launchOptions(cwd, options));
   if (options.onData) {
-    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', options.onData);
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (chunk) => options.onData(chunk, stream));
+    }
   }
   return waitForExit(child, signal, options.timeoutMs, options.accept);
 }
