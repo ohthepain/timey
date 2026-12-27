@@ -23,19 +23,27 @@ export function approvedPlan(root, issueId) {
 export function issueBasis(queue, issue, config, plan) {
   return digest(JSON.stringify({ report: issue.content, config, plan, lifecycle: queue.lifecycle }));
 }
-export function checkedEvidence(paths, base, tree, staged = false) {
+export function checkedEvidence(paths, base, tree, staged = false, candidate) {
   const summaries = paths.map((path) => ({ path, value: readJson(path) }));
   const kinds = ['verification', 'step', ...(staged ? ['commit'] : [])];
   requireThat(
     kinds.every((kind) => summaries.some((s) => s.value.checkpoint === kind)),
     'Full verification, saved-base step and applicable staged audits are required.'
   );
-  for (const { value } of summaries) validateSummary(value, base, tree);
+  for (const { value } of summaries) {
+    validateSummary(value, base, tree);
+    requireCandidateRevision(value, candidate);
+  }
   return summaries.flatMap(({ path, value }) => [
     proof(path),
     ...value.checks.flatMap((check) => [proof(check.log), ...(check.artifacts || []).map((file) => proof(file.path))]),
   ]);
 }
+function requireCandidateRevision(summary, candidate) {
+  if (process.env.FACTORY_IMPORT_ROOT && candidate)
+    requireThat(summary.revision === candidate, 'Project evidence belongs to another commit.');
+}
+
 export function currentContributions(queue, delivery) {
   for (const contribution of delivery.contributions) {
     const action = queue.actions.find((a) => a.id === contribution.actionId);
@@ -96,10 +104,12 @@ export function completionManifest(queue, issue, delivery, manifest, plan) {
   evidence(manifest.review);
   const additional = [...new Set(delivery.contributions.map((c) => c.originalBase))]
     .filter((base) => base !== delivery.originalBase)
-    .flatMap((base) => checkedEvidence(manifest.additionalVerification?.[base] || [], base, delivery.tree, true));
+    .flatMap((base) =>
+      checkedEvidence(manifest.additionalVerification?.[base] || [], base, delivery.tree, true, delivery.candidate)
+    );
   return [
     ...additional,
-    ...checkedEvidence(manifest.verification, delivery.originalBase, delivery.tree, true),
+    ...checkedEvidence(manifest.verification, delivery.originalBase, delivery.tree, true, delivery.candidate),
     manifest.review,
     ...manifest.criteria.flatMap((c) => c.evidence),
   ];

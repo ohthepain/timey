@@ -261,7 +261,17 @@ all affected users' history and clears content references, returning success onl
 MethodsAdminPage, ModuleList and BeatViewer. See the
 [deletion proof and concurrency tradeoff](../../AUTH_SETUP.md#ordinary-author-deletion-verification).
 
-Live startup in `scripts/factory-ui.mjs` waits for the previous process,
+Local startup without a project uses `factory-ui/import-projects.mjs` for
+the installation registry and `import.html` for Setup. `import-audit.mjs`
+reads project sources. `import-history.mjs` records setup ownership and
+archives. `import-workspace.mjs` starts a separate process per open checkout.
+`import-settings.mjs` selects the fields shared in the first application PR.
+`import-review.mjs` records the approved file and owns worktree preparation.
+`import-operations.mjs` runs the reviewed commands and checks candidate evidence.
+`import-delivery.mjs` checks that evidence before publication and confirms the
+delivered tree before retiring pending settings.
+
+Single-project live startup in `scripts/factory-ui.mjs` waits for the previous process,
 takes the project writer lock in `factory-ui/project-writer.mjs` and runs
 `scripts/migrate-delivery-settings.mjs` before constructing the service.
 See [upgrade recovery](issue-delivery.md#configure-delivery-and-migrate-an-existing-project).

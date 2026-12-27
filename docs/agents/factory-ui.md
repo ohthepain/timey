@@ -537,6 +537,48 @@ asynchronous operations, then report success or failure. Use a popup or toast fo
 operations that run outside the block graph, such as updating a worktree. Keep
 block execution progress in its block.
 
+### Import an existing project
+
+Run `pnpm factory:ui` for the local project selector. Without a registration,
+Factory shows Add project and leaves the current checkout alone. Enter an
+absolute primary checkout path. To clone, enter a new destination and a trusted
+HTTPS or SSH Git URL. Use Git's credential store instead of embedding a token.
+Factory keeps registrations, draft overrides, validation logs and history
+archives under `~/.factory` or `FACTORY_INSTALL_HOME`, outside project folders.
+
+Review the audit sources and unknowns. Next saves a private draft. Apply a
+remote change only after reviewing the URL. Stop the selected workspace and
+save local edits before switching its branch. Other open workspaces continue.
+Check deployment triggers and confirm the delivery target independently.
+
+Open **Preview factory.operations.json** in Review to inspect the exact shared
+file. Initialize creates only the local issue store. If the file is missing,
+Factory keeps validated settings private and supplies them in the isolated
+issue checkout before dependencies run. Include the file with the application
+change in the first PR. Setup neither publishes changes nor verifies the
+candidate. Existing settings take precedence over detected commands. Reconcile
+draft overrides and local edits before validation. Keep credentials in the project's ignored `.env`. List only
+variable names in Environment names. Validate runs trusted shell commands with
+your local account in a disposable worktree. A worktree does not sandbox code.
+Review the commands, scripts and database destinations first. Use Test next to a command to run it with its prerequisites without
+authorizing later runs. Services and migrations require this separate action.
+Start scheduled workers manually only after checking their effects. Check
+validation gaps even after a pass. Revalidate changed commands before Work.
+
+If another issue lands first, update your branch from the actual target and
+verify the combined change again. Resolve differing settings in review.
+Factory checks the file from the candidate commit against the private review
+and checks the environment again. Once the delivered tree matches, new issues
+use the versioned file. A new installation needs its own validation.
+
+Open workspace starts the project's Factory on a separate loopback port.
+Use its Settings for active provider, storage and approval controls. Stop it
+before removal. Preview Remove Factory describes the archive and cleanup.
+Resolve nested worktrees and symlinks before archiving. On reimport choose
+Start fresh or Restore history. Deleting archives requires typed confirmation.
+
+### Open a single project
+
 Run `pnpm run factory:ui -- --project /absolute/path/to/timey` from a checkout
 containing this adapter. Open the printed loopback URL. Project settings can initialize
 only a missing lifecycle file; it does not replace reports or create a registry.

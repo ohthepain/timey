@@ -78,7 +78,8 @@ export function projectTargetBranch(root, fallback) {
   const record = readDocument(root);
   if (record.errors.length) return null;
   const branch = record.data?.branch;
-  const value = [undefined, 'default'].includes(branch) ? fallback : branch;
+  const target = importTarget(root, fallback);
+  const value = [undefined, 'default'].includes(branch) ? target : branch;
   return validTarget(value);
 }
 
@@ -94,4 +95,8 @@ function validGitBranch(value) {
   } catch {
     return false;
   }
+}
+
+function importTarget(root, fallback) {
+  return (root === process.env.FACTORY_IMPORT_ROOT && process.env.FACTORY_IMPORT_TARGET) || fallback;
 }

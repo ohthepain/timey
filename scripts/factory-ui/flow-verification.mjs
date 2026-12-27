@@ -1,3 +1,4 @@
+import { runImported } from './import-operations.mjs';
 import { execFileSync } from 'node:child_process';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ const saveDependencyRecovery = (path, recovery) => {
 
 export async function resumeWorkDependencies(ctx, workspace, folder, execute) {
   const checkout = workspace.checkout;
+  if (await runImported(checkout, folder, ctx.signal, 'prepare')) return;
   const recoveryPath = dependencyRecoveryPath(checkout);
   if (!existsSync(recoveryPath)) return;
   const recovery = JSON.parse(readFileSync(recoveryPath, 'utf8'));
@@ -132,6 +134,7 @@ function retryableDependencyFailure(error) {
 }
 
 export async function ensureWorkDependencies(ctx, checkout, folder, execute, preflight = dependencyPreflight) {
+  if (await runImported(checkout, folder, ctx.signal, 'prepare')) return;
   const workspaces = workspacePackages(checkout);
   ctx.signal.throwIfAborted();
   try {
@@ -179,6 +182,11 @@ async function verificationCommand(ctx, checkout, folder, execute) {
 }
 
 export async function runWorkVerification(ctx, workspace, folder, execute) {
+  const imported = await runImported(workspace.checkout, folder, ctx.signal, 'verify', workspace.base);
+  if (imported) return { evidence: imported.evidence };
+  return verifyTimeyWork(ctx, workspace, folder, execute);
+}
+async function verifyTimeyWork(ctx, workspace, folder, execute) {
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   const evidence = [{ path: log, label: 'Work verification output' }];
   try {
@@ -259,6 +267,8 @@ export async function runStackVerification(
   onFailure,
   browserPreflight
 ) {
+  const imported = await runImported(workspace.checkout, folder, ctx.signal, 'verify', workspace.base);
+  if (imported) return imported.evidence;
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, () =>
     focused
@@ -268,6 +278,8 @@ export async function runStackVerification(
 }
 
 export async function runBossCompatibility(ctx, workspace, folder, execute) {
+  const imported = await runImported(workspace.checkout, folder, ctx.signal, 'verify', workspace.base);
+  if (imported) return imported.evidence;
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, async () => {
     const output = await invoke(

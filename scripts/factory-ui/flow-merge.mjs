@@ -1,3 +1,5 @@
+import { checkImportTarget } from './import-review.mjs';
+import { requireImportedReport, confirmProjectMerge } from './import-delivery.mjs';
 import { isAncestor } from './project-branch-resources.mjs';
 import { requiresReviewTutorial, requireReviewTutorial, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { correctedBrowserParser, refreshRepairChecks } from './flow-same-candidate.mjs';
@@ -735,6 +737,7 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
   }
   const authorize = async () => {
     await authorizeBossRepairMerge(service, ctx, provider);
+    requireImportedReport(state.projectChecks, workspace.checkout, target);
     state.repairHistory.validateAttachments();
     service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id], worker_revision: head }, 'merge', target);
   };
@@ -1824,6 +1827,7 @@ async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
 }
 
 async function checkMergeCandidate(ctx, workspace, options, state, head, target) {
+  checkImportTarget(deliveryTarget(ctx.flow).branch);
   const identity = head + ':' + target;
   if (state.checked === identity) return;
   ctx.onPhase('verification', { pr: state.pr?.number });
@@ -1849,6 +1853,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
     });
     requireCleanCandidate(workspace, head);
     state.evidence.push(...check.evidence);
+    state.projectChecks = check.evidence;
     state.checked = identity;
   } catch (error) {
     throw mergeCandidateAuditFailure(error, head);
@@ -1949,7 +1954,7 @@ async function checkBossCompatibility(ctx, workspace, options, state) {
   if (!state.batchFinal || state.bossCompatibility === key) return;
   requireBatchLineage(state.batchFinal, workspace, head);
   const scope = bossVerificationScope(ctx, state);
-  const inputs = bossCompatibilityInputs(workspace, state.candidate, scope);
+  const inputs = reusableCompatibilityInputs(workspace, state.candidate, scope);
   const saved = readBossCompatibility(workspace, inputs, bossVerificationAttempts(ctx));
   if (saved) {
     requireCleanCandidate(workspace, head);
@@ -1964,6 +1969,10 @@ async function checkBossCompatibility(ctx, workspace, options, state) {
     state.evidence.push(...evidence);
   }
   state.bossCompatibility = key;
+}
+
+function reusableCompatibilityInputs(workspace, candidate, scope) {
+  if (!process.env.FACTORY_IMPORT_ROOT) return bossCompatibilityInputs(workspace, candidate, scope);
 }
 
 function retainBossCompatibility(ctx, workspace, candidate, inputs, evidence) {
@@ -2045,7 +2054,8 @@ function saveCurrentBossSuite(ctx, workspace, state, inputs, evidence) {
 }
 
 function currentBossSuiteInputs(ctx, workspace, state) {
-  if (state.batchFinal) return bossSuiteInputs(workspace, state.candidate, bossVerificationScope(ctx, state));
+  if (state.batchFinal && !process.env.FACTORY_IMPORT_ROOT)
+    return bossSuiteInputs(workspace, state.candidate, bossVerificationScope(ctx, state));
 }
 
 function bossVerificationScope(ctx, state) {
@@ -2273,6 +2283,12 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
   const { head, target } = state.candidate;
   recordVerificationGate(state, head, target);
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
+  if (process.env.FACTORY_IMPORT_ROOT) {
+    requireCleanCandidate(workspace, head);
+    requireImportedReport(state.projectChecks, workspace.checkout, target);
+    await checkBossCompatibility(ctx, workspace, options, state);
+    return checkCombinedCandidate(service, ctx, workspace, options, state);
+  }
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
   await checkBossCompatibility(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
@@ -2781,6 +2797,7 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
   const receipt = await state.timing.measure('delivery-receipt-construction', identity, () =>
     buildDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result, candidate)
   );
+  confirmProjectMerge(service.root, outcome.result, receipt);
   outcome.result.tree = receipt.candidate.tree;
   outcome.result.deliveryReceipt = await state.timing.measure(
     'delivery-receipt-persistence',
