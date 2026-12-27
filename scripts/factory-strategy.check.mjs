@@ -219,7 +219,7 @@ test('Full Stop uses one chat/branch, checks once and hands off without merge or
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.status, 'handed-off', record.summary);
   assert.equal(record.workThreadId, 'owning-chat');
-  assert.equal(record.work.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(record.work.branch, 'codex/1-work');
   assert.equal(f.queue.git('rev-parse', olderBranch), olderHead);
   assert.equal(readQueue(f.queue.root).issues[0].state, state);
   assert.deepEqual(f.counts(), { calls: 1, merges: 0, checks: 1 });
@@ -234,6 +234,47 @@ test('Full Stop uses one chat/branch, checks once and hands off without merge or
   assert.equal(f.service.lifecycleRuns[f.issue.id].work.checkout, checkout);
   assert.equal(f.service.lifecycleRuns[f.issue.id].workThreadId, 'owning-chat');
   assert.deepEqual(f.counts(), { calls: 1, merges: 0, checks: 1 }, 'Continue reuses the unchanged checked PR');
+});
+
+test('Continue preserves the legacy issue worktree and open PR without republishing', async (t) => {
+  const f = fixture(t);
+  const { id } = f.issue;
+  const branch = 'codex/issue-' + id;
+  const checkout = join(f.queue.root, '.issues/issue-work', id);
+  const base = f.queue.git('rev-parse', 'HEAD');
+  f.queue.git('worktree', 'add', '-b', branch, checkout, base);
+  f.service.lifecycleRuns[id] = {
+    id: 'legacy',
+    issueId: id,
+    events: [],
+    attempts: [],
+    retriedRuns: [],
+    chatCheckout: {
+      checkout,
+      branch,
+      base,
+      config: { provider: 'github', repository: 'fixture/timey', remote: 'origin', target: 'main' },
+    },
+  };
+  const provider = f.service.strategyProvider();
+  let publications = 0;
+  f.service.strategyProvider = () => ({ ...provider, publish: async () => ({ number: 12 + publications++ }) });
+  const run = async () => {
+    startIssueStrategy(f.service, f.input());
+    await f.service.lifecycleTasks.get(id);
+    const { work, status, summary } = f.service.lifecycleRuns[id];
+    assert.equal(status, 'handed-off', summary);
+    assert.equal(work.pr, 12);
+    assert.equal(work.branch, branch);
+    assert.equal(work.checkout, checkout);
+    assert.equal((await provider.findByBranch()).state, 'open');
+    return f.queue.git('worktree', 'list', '--porcelain');
+  };
+  const before = await run();
+  assert.equal(await run(), before);
+  assert.equal(f.queue.git('branch', '--format=%(refname:short)', '--list', 'codex/*'), branch);
+  assert.equal(publications, 1);
+  t.diagnostic(JSON.stringify({ id, branch, checkout, openPR: 12, publications }));
 });
 
 test('Continue recognizes a manually merged, unchanged checked PR after pending checks without replaying work', async (t) => {
@@ -2090,7 +2131,7 @@ test('editable chat prepares the normal issue checkout without starting a delive
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.work, undefined);
   assert.equal(record.chatCheckout.checkout, cwd);
-  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/issue-' + f.issue.id);
+  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/1-work');
   assert.deepEqual(f.counts(), { calls: 0, merges: 0, checks: 0 });
   assert.equal(await f.service.prepareIssueChatCheckout(f.issue.id), cwd);
   startIssueStrategy(f.service, f.input());

@@ -98,6 +98,9 @@ archive controls above the graph region. The controls attach before
 `investigation-history.mjs` projects retained runs and linked
 current issue states. Legacy custom layouts retain their original execution path
 until explicitly rebuilt.
+`investigation-tests.mjs` schedules registered test runs through
+`investigation-sandbox.mjs`. `investigation-artifacts.mjs` checks linked
+attempt ownership and digests before returning redacted pages.
 `investigation-snapshot.mjs` creates temporary detached copies and removes them
 after the executor retains results; it creates no source-project worktrees or
 branches. `investigation-records.mjs` supplies shared classification for Flow and

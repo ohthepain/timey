@@ -1,0 +1,130 @@
+import { ciSuites, requiredCiSuites } from '../verify-ci-suites.mjs';
+import { digest, requireThat } from './common.mjs';
+
+const suites = requiredCiSuites.map((id) => ciSuites[id]);
+const jobNames = ['test', 'Terraform', ...suites.map((suite) => suite.name)];
+
+function verifyAttempt(suite) {
+  requireThat(
+    suite?.app?.slug === 'github-actions' && suite.workflowRun?.workflow?.name === 'Verify',
+    'Required check lacks trusted GitHub Actions Verify provenance.'
+  );
+  return suite.workflowRun.runAttempt;
+}
+
+function checkIdentity(check, repository, verdict) {
+  const attempt = verifyAttempt(check.checkSuite);
+  requireThat(
+    check.name === 'test' && check.status === 'COMPLETED' && check.conclusion === verdict.toUpperCase(),
+    'Required test check outcome changed.'
+  );
+  const match = /\/actions\/runs\/(\d+)\/job\/(\d+)$/.exec(check.detailsUrl);
+  requireThat(match, 'Missing required test job URL.');
+  const run = Number(match[1]);
+  const requiredJob = Number(match[2]);
+  const url = `https://github.com/${repository}/actions/runs/${run}`;
+  requireThat(
+    check.detailsUrl === `${url}/job/${requiredJob}`,
+    'Cannot identify required test run and job in this repository.'
+  );
+  return { run, requiredJob, url, attempt };
+}
+
+function verifyHead(run, pr) {
+  requireThat(
+    run.repository?.full_name === pr.base.repo.full_name &&
+      run.head_sha === pr.head.sha &&
+      run.head_branch === pr.head.ref,
+    'Verify run belongs to another repository or PR head.'
+  );
+}
+
+function validateRun(run, identity, pr, verdict) {
+  verifyHead(run, pr);
+  requireThat(run.id === identity.run, 'Verify run changed.');
+  requireThat(Number.isSafeInteger(run.run_attempt), 'Missing Verify run attempt.');
+  requireThat(run.run_attempt === identity.attempt, 'Verify run attempt changed.');
+  requireThat(run.event === 'pull_request', 'Untrusted Verify event.');
+  requireThat(run.path === '.github/workflows/test.yml', 'Untrusted Verify workflow.');
+  requireThat(Number.isSafeInteger(run.workflow_id), 'Missing Verify workflow identity.');
+  requireThat(run.status === 'completed', 'Verify run has not completed.');
+  requireThat(run.conclusion === verdict, 'Verify run conclusion changed.');
+}
+
+function verifyJobAttempt(job, run) {
+  requireThat(
+    job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha,
+    `Wrong run, attempt or head for ${job.name}.`
+  );
+  requireThat(job.status === 'completed', `Pending Verify job ${job.name}.`);
+}
+
+function validateJobs({ jobs, total_count }, run) {
+  requireThat(jobs.length === total_count, 'Incomplete Verify job history.');
+  const byName = new Map();
+  const ids = new Set();
+  for (const job of jobs) {
+    verifyJobAttempt(job, run);
+    requireThat(Number.isSafeInteger(job.id), `Missing Verify job ID for ${job.name}.`);
+    requireThat(!ids.has(job.id), `Duplicate Verify job ID ${job.id}.`);
+    requireThat(!byName.has(job.name), `Ambiguous Verify job ${job.name}.`);
+    ids.add(job.id);
+    byName.set(job.name, job);
+  }
+  for (const name of jobNames) requireThat(byName.has(name), `Missing Verify job ${name}.`);
+  return byName;
+}
+
+function verifyResults(jobs, requiredJob, verdict, expectedShard) {
+  const aggregate = jobs.get('test');
+  requireThat(aggregate.id === requiredJob, 'Required test job does not match the Verify attempt.');
+  const gates = aggregate.steps.filter((step) => step.name === 'Require all suites to pass');
+  requireThat(gates.length === 1, 'Missing or ambiguous required suite gate.');
+  requireThat(gates[0].conclusion === verdict, 'Cannot verify the required suite gate.');
+  const shard = expectedShard ?? suites.find((suite) => jobs.get(suite.name).conclusion === 'failure')?.name;
+  const factoryShard = suites.find((suite) => suite.name === shard)?.factoryShard;
+  requireThat(factoryShard, 'Cannot identify the failed Factory shard.');
+  verifySuiteConclusions(jobs, shard, verdict);
+  return { shard, shardJob: jobs.get(shard).id, factoryShard };
+}
+
+function verifySuiteConclusions(jobs, shard, verdict) {
+  const outcomes = new Map([
+    ['test', verdict],
+    [shard, verdict],
+    ['deploy-staging', 'skipped'],
+    ['deploy-production', 'skipped'],
+  ]);
+  for (const [name, job] of jobs) {
+    const expected = outcomes.get(name) ?? 'success';
+    requireThat(job.conclusion === expected, `Unverified Verify job ${name} (${job.conclusion}).`);
+  }
+}
+
+export async function repairRun(api, pr, check, verdict, expectedShard) {
+  const identity = checkIdentity(check, pr.base.repo.full_name, verdict);
+  const path = 'actions/runs/' + identity.run;
+  const run = await api(path);
+  validateRun(run, identity, pr, verdict);
+  const page = await api(`${path}/attempts/${identity.attempt}/jobs?per_page=100`);
+  const jobs = validateJobs(page, run);
+  const result = verifyResults(jobs, identity.requiredJob, verdict, expectedShard);
+  const log = await api(`actions/jobs/${result.shardJob}/logs`);
+  const linked = run.pull_requests?.length
+    ? run.pull_requests.length === 1 && run.pull_requests[0].number === pr.number
+    : log.includes('refs/remotes/pull/' + pr.number + '/merge');
+  requireThat(linked, 'Verify attempt cannot be linked to PR #' + pr.number + '.');
+  requireThat(
+    log.includes('TIMEY_FACTORY_TEST_SHARD=' + result.factoryShard + ' pnpm run test:factory'),
+    'Factory log differs from the expected shard.'
+  );
+  return {
+    ...identity,
+    ...result,
+    workflow: run.workflow_id,
+    verdict,
+    log,
+    logSha256: digest(log),
+    jobs: page.jobs.map(({ name, id, conclusion }) => ({ name, id, conclusion })),
+  };
+}

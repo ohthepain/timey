@@ -6,6 +6,14 @@ follows device appearance changes while it is open. Dark and Light keep the
 chosen appearance. Factory remembers the selection in this browser on this device.
 
 At the right of the header, choose Dark, Light or System. Settings and the profile button follow the theme choices.
+
+Use the Listly setup walkthrough as the light mode reference for new Factory
+views. [The shared palette](../../scripts/factory-ui/factory-theme.css) supplies
+the light side of `light-dark()` for the workspace and issue list. Use white
+panels on grey, teal for primary actions and selections, pale teal for guidance,
+amber for warnings and red for errors. Keep queue rows and Flow cards compact.
+Check both manual choices against the opposite device appearance.
+
 The Factory settings gear opens **General** in a full-page view. The workspace
 header is hidden until you close settings. **Project name** is the first setting.
 It changes the header, Project Home and Boss greetings for this Factory installation.
@@ -1791,12 +1799,18 @@ the expected change. **Review later**, exiting and finishing leave the
 review status unchanged. **Reopen with feedback** saves your explanation
 on an eligible issue.
 
-In Work, include a `tutorialRequirements` array with one entry for the
-standalone issue or each attached child, including those awaiting live checks.
-For a meaningful user interaction, capture the controls with `captureTutorial`
-in a focused check. Pass the child ID for a group. Save the issue or child
-`id` and the exact focused `command` array. Otherwise set `command` to `null`
-and give a short `reason` explaining why there is no interaction to show.
+Work lists full IDs in `workExecution.tutorialSubjectIds`. Return one
+`tutorialRequirements` entry per listed ID, including children awaiting live
+checks. A group lists only attached children in this attempt. After Retro
+consolidation the standalone issue owns every absorbed requirement. Keep
+source references for attribution without adding rows for them.
+
+If any part of a subject has a meaningful interaction, record it with
+`captureTutorial`. Use the listed owner for every recording. Set the row’s
+`command` to one exact recording command from `focusedTests`. Keep every
+passing check and its recordings in the proof so Daily can show them all.
+Use `command: null` with a short `reason` only when the entire subject has
+no interaction to demonstrate.
 A browser check or a UI filename alone does not decide applicability.
 
 Merge and Close match required captures to passing checks and the right child.

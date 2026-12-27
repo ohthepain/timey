@@ -63,12 +63,11 @@
   font-family: ui-monospace, monospace;
 }
 .factory-queue-row {
-  --queue-surface: #272727;
-  --queue-ink: #f2f4ff;
-  --queue-muted: #afb9d0;
+  --queue-surface: light-dark(var(--light-panel), #272727);
+  --queue-ink: light-dark(var(--light-ink), #f2f4ff);
+  --queue-muted: light-dark(var(--light-muted), #afb9d0);
   --queue-neutral: #8792a9;
-  --queue-focus: #b0bbff;
-  color-scheme: dark;
+  --queue-focus: light-dark(var(--light-primary), #b0bbff);
   grid-area: queue;
   display: grid;
   min-width: 0;
@@ -275,7 +274,7 @@
 }
 .factory-theme-choice:has(:checked) {
   color: light-dark(white, #202020);
-  background: light-dark(#35465f, #c4d4e8);
+  background: light-dark(var(--light-primary), #c4d4e8);
 }
 .factory-theme-choice:has(:focus-visible) {
   outline: 2px solid var(--blue);

@@ -42,7 +42,16 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
-import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
+import { deliveryTutorials } from './factory-ui/delivery-tutorials.mjs';
+import { verifiedChecks } from './factory-ui/review-walkthrough.mjs';
+import {
+  childWalkthroughs,
+  closureReviewEntry,
+  prepareClosureReview,
+  retainClosureReviews,
+  reviewScreens,
+} from './factory-ui/closure-review.mjs';
+import { retainedGroupAttempt, groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
@@ -336,7 +345,7 @@ test('an explicit work block makes one model turn and records its managed checko
   assert.match(system, /Use Requested Proof to check the current result/);
   assert.match(system, /If a check depends on\s+delivering or deploying this candidate/);
   assert.doesNotMatch(system, /Do not continue to another block/);
-  assert.equal(result.workspace.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(result.workspace.branch, 'codex/4-make-the-flow-explicit');
   assert.equal(f.service.lifecycleRuns[f.issue.id].chatCheckout.checkout, result.workspace.checkout);
   assert.match(conversationFiles(f.root, f.issue.id).directory, /issue-work.*fixture-issue.*conversations/);
   assert.equal(readFileSync(result.evidence[0].path, 'utf8'), result.output);
@@ -611,7 +620,7 @@ test('first Work creates its issue checkout from the saved Boss batch commit', a
 
   const work = await f.run('work');
 
-  assert.equal(work.workspace.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(work.workspace.branch, 'codex/4-make-the-flow-explicit');
   assert.equal(work.workspace.base, base);
   assert.equal(f.git('-C', work.workspace.checkout, 'rev-parse', 'HEAD'), base);
   assert.equal(f.git('rev-parse', 'dev'), target);
@@ -1162,7 +1171,14 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'github_actions_read',
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const read = await invoke('github_actions_read', request);
       if (read.status === 'retrying')
@@ -1229,7 +1245,13 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const report = await invoke('factory_investigation_report', { reportId });
       assert.equal(report.status, 'retained-output');
@@ -1516,7 +1538,7 @@ test('Work starts in the checkout it prepared after a discard', async (t) => {
 
   const { workspace } = await f.run('work');
 
-  assert.equal(workspace.branch, 'codex/issue-fixture-issue-restart-514d2b12');
+  assert.equal(workspace.branch, 'codex/4-make-the-flow-explicit-restart-514d2b12');
   assert.equal(f.calls.filter(({ method }) => method === 'workspace').length, 1);
   assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
 });
@@ -2201,32 +2223,47 @@ for (const [variant, diagnostic] of [
 
 test('Work saves valid single-scenario evidence submitted in orderedBrowserReplay', async (t) => {
   const f = fixture(t);
-  const name = 'Project Discuss';
-  const command = ['node', 'scripts/flow-browser.mjs', '--project-discuss'];
-  const results = '.issues/single-browser-results.json';
+  const name = 'Queue header';
+  const command = ['node', 'scripts/flow-browser.mjs', '--queue-header'];
+  const results = '.issues/queue/results.json';
   await f.run('understand');
   const { checkout } = f.flow.workspace;
   const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
   mkdirSync(dirname(registry));
-  writeFileSync(registry, `const flowBrowserScenarioNames = { '--project-discuss': '${name}' };`);
+  writeFileSync(registry, `const flowBrowserScenarioNames = { '--queue-header': '${name}' };`);
   f.git('-C', checkout, 'add', 'scripts');
   f.git('-C', checkout, 'commit', '-qm', 'Register browser scenario');
+  const baseline = {
+    revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
+    tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
+  };
+  f.git('-C', checkout, 'commit', '--allow-empty', '-qm', 'Record focused candidate');
   const candidate = {
     revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
     tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
     clean: true,
   };
-  const data = { candidate, command, results: [{ name, passed: true }], passed: true };
-  f.connection.turn = async () =>
-    'Completed browser check.\n```flow-result\n' +
-    JSON.stringify({ tutorialRequirements, focusedTests: [command], orderedBrowserReplay: { results } }) +
-    '\n```';
+  const { screenshot, index } = browserAttachmentFixture(checkout, dirname(join(checkout, results)), candidate);
+  const attachmentIndex = { path: 'browser-attachments.json', sha256: index.sha256 };
+  const manifest = { tutorialRequirements, focusedTests: [command], orderedBrowserReplay: { results } };
+  const data = { attachmentIndex, candidate, command, results: [{ name, passed: true }], passed: true };
+  f.connection.turn = async () => 'Completed browser check.\n```flow-result\n' + JSON.stringify(manifest) + '\n```';
   const submit = (changes) => {
     writeFileSync(join(checkout, results), JSON.stringify({ ...data, ...changes }));
     return f.run('work');
   };
 
   const work = await submit();
+  const instructions = f.calls.findLast((call) => call.method === 'start' || call.method === 'resume').instructions;
+  const guide = readFileSync(new URL('../docs/agents/verification.md', import.meta.url), 'utf8');
+  for (const example of [
+    { focusedTests: [command], files: { proof: 'queue-proof.json' } },
+    { orderedBrowserReplay: { results: 'candidate/results.json', comparison: 'baseline/results.json' } },
+  ]) {
+    assert.ok(instructions.includes(JSON.stringify(example)));
+    assert.ok(guide.includes(JSON.stringify(example)));
+  }
+
   assert.equal(work.status, undefined);
   assert.equal(work.failure, undefined);
   assert.deepEqual(work.result.focusedTests, [command]);
@@ -2238,6 +2275,54 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   assert.deepEqual(JSON.parse(bytes), data);
   assert.equal(proof.sha256, digest(bytes));
   t.diagnostic(work.summary.split('\n')[0]);
+
+  const comparison = '.issues/before.json';
+  manifest.orderedBrowserReplay.comparison = comparison;
+  manifest.files = { proof: '.issues/queue-proof.json' };
+  for (const clean of [false, true]) {
+    await t.test(`single-scenario comparison with clean=${clean}`, async () => {
+      const before = {
+        candidate: { ...baseline, clean },
+        command,
+        results: [{ name, passed: false }],
+        passed: false,
+        failure: 'Waiting for Merge slot 1',
+      };
+      attachmentFixtureFile(join(checkout, comparison), before);
+      const original = attachmentFixtureFile(join(checkout, manifest.files.proof), { before, after: data });
+      const saved = await submit();
+      assert.equal(saved.failure, undefined);
+      assert.equal(
+        saved.evidence.some((file) => file.label === 'Ordered replay comparison'),
+        false
+      );
+      assert.equal(saved.status, undefined);
+      assert.match(saved.summary, /comparison.*excluded.*single scenario/i);
+      assert.match(saved.summary, /focusedTests.*before.*after.*files\.proof/i);
+      t.diagnostic(saved.summary.split('\n')[0]);
+      const focused = saved.evidence.find(({ label }) => label === 'Focused Work browser proof');
+      assert.deepEqual(JSON.parse(readFileSync(focused.path)), data);
+      const { attachments } = JSON.parse(readFileSync(focused.attachmentIndex.path));
+      const image = attachments.find((entry) => entry.sha256 === screenshot.sha256);
+      assert.equal(digest(readFileSync(join(dirname(focused.path), image.path))), screenshot.sha256);
+      assert.equal(saved.artifacts.files.proof.sha256, original.sha256);
+      assert.equal(JSON.parse(readFileSync(saved.artifacts.files.proof.path)).before.candidate.clean, clean);
+      const attempt = { ...saved, id: 'work-1', status: 'completed' };
+      const block = { id: 'work', kind: 'work', after: [], attempts: [attempt] };
+      const delivery = deliveryWorkProof(
+        { ...f, evidenceRoot: f.root, flow: { ...f.flow, blocks: [block] }, block: { after: ['work'] } },
+        saved.result
+      );
+      assert.deepEqual(delivery.openBrowserReplays, []);
+      assert.equal(delivery.attempts[0].orderedBrowserReplay, undefined);
+      assert.deepEqual(delivery.attempts[0].focusedTests, [command]);
+      assert.equal(delivery.attempts[0].status, 'retained');
+    });
+  }
+  await assert.rejects(submit({ candidate: { ...candidate, clean: false } }), /clean commit/);
+  manifest.focusedTests = [];
+  await assert.rejects(submit(), /in focusedTests/);
+  manifest.focusedTests = [command];
 
   await t.test('rejects a different commit', async () => {
     await assert.rejects(
@@ -2311,6 +2396,8 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   );
   gitAt(checkout, 'add', 'scripts');
   gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
+  const registered = identity(checkout);
+  gitAt(checkout, 'commit', '--allow-empty', '-qm', 'Run candidate on a separate revision');
   const failed = identity(checkout);
   function workReport(passed, comparison, replayCommand = command) {
     const { head, tree } = identity(checkout);
@@ -2350,6 +2437,21 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   writeFileSync(join(checkout, mismatch), JSON.stringify({ ...baseRun, command: command.slice(0, -1) }));
   f.connection.turn = async () => workReport(true, mismatch);
   await assert.rejects(f.run('work'), /same ordered replay command/);
+
+  const comparison = '.issues/registered-comparison.json';
+  f.connection.turn = async () => workReport(true, comparison);
+  for (const clean of [false, true]) {
+    attachmentFixtureFile(join(checkout, comparison), {
+      ...baseRun,
+      candidate: { revision: registered.head, tree: registered.tree, clean },
+    });
+    if (!clean) await assert.rejects(f.run('work'), /clean commit/);
+    else {
+      const compared = await f.run('work');
+      assert.equal(compared.status, undefined);
+      assert.deepEqual(compared.result.orderedBrowserReplay.comparison.candidate, registered);
+    }
+  }
 
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
@@ -3165,6 +3267,187 @@ test('Work saves a standalone Daily decision and rejects missing or unjustified 
   manifest.tutorialRequirements = tutorialRequirements;
   const work = await f.run('work');
   assert.deepEqual(work.result.tutorialRequirements, tutorialRequirements);
+});
+
+const settingsOwner = '20261226T100000000-0000000000000491';
+const mergeOwner = '20261226T110000000-0000000000000503';
+const absorbedSettings = '20261226T090000000-0000000000000490';
+const absorbedChat = '20261226T103000000-0000000000000502';
+const settings = ['node', '--test', 'scripts/openai-header.check.mjs'];
+const warning = ['node', '--test', 'scripts/merge-warning-browser.check.mjs'];
+const chat = ['node', '--test', 'scripts/sidebar-chat-input.check.mjs'];
+const compatibility = ['node', '--test', 'scripts/flow-compatibility.check.mjs'];
+
+function tutorialResponse(input, checkout, commands, change) {
+  const { tutorialSubjectIds } = input.workExecution;
+  assert.ok(Array.isArray(tutorialSubjectIds), 'Work must list tutorialSubjectIds');
+  const interactive = commands.filter((command) => command !== compatibility);
+  const tutorialRequirements = tutorialSubjectIds.map((id, i) => ({ id, command: interactive[i] }));
+  const walkthroughs = interactive.map((command, i) => ({
+    issueId: tutorialSubjectIds[input.subIssues ? i : 0],
+    command,
+    surface: 'Factory',
+    steps: [
+      {
+        before: '/9j/AA==',
+        after: '/9j/BB==',
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        instruction: 'Open the control',
+        expected: command.at(-1),
+      },
+    ],
+  }));
+  const files = { proof: '.issues/daily.json' };
+  writeFileSync(join(checkout, files.proof), JSON.stringify({ walkthroughs }));
+  if (input.subIssues) {
+    files.subIssueProof = '.issues/children.json';
+    const verdicts = tutorialRequirements.map(({ id, command }) => ({
+      id,
+      status: 'passed',
+      observation: 'Checked the control',
+      focusedTests: [command],
+    }));
+    writeFileSync(join(checkout, files.subIssueProof), JSON.stringify(verdicts));
+  }
+  change?.(tutorialRequirements);
+  return '```flow-result\n' + JSON.stringify({ focusedTests: commands, tutorialRequirements, files }) + '\n```';
+}
+
+function dailyTutorials(f, work, children) {
+  const checks = work.result.focusedTests.map((command) => ({
+    command,
+    status: 'passed',
+    workAttempt: { file: work.artifacts.files.proof },
+  }));
+  const current = { status: 'passed', checks };
+  const workProof = {
+    attempts: [work.result],
+    children,
+    groupAttempts: children ? [retainedGroupAttempt(f.root, work)] : [],
+  };
+  const artifact = deliveryTutorials(f.root, f.issue, { workProof, featureProof: { current } }, (file) => ({
+    bytes: readFileSync(file.path),
+  }));
+  const closure = { at: '2026-12-27T11:00:00Z', reason: 'fixed' };
+  prepareClosureReview(f.root, f.issue, closure, { ...artifact, verifiedChecks: verifiedChecks(current) });
+  retainClosureReviews(f.root, { ...f.issue, closure });
+  const entry = closureReviewEntry(f.root, closure.review_id);
+  assert.deepEqual(entry.tutorialRequirements, work.result.tutorialRequirements);
+  assert.deepEqual(
+    entry.guide.observations,
+    work.result.focusedTests.map((command) => 'Passed · ' + command.join(' '))
+  );
+  return entry;
+}
+
+for (const { id, source, wording, goal, commands } of [
+  {
+    id: settingsOwner,
+    source: absorbedSettings,
+    wording: 'Check Remote compatibility automatically. Include #490 Settings authentication.',
+    goal: 'Keep automatic Remote checks and show authentication in Settings.',
+    commands: [compatibility, settings],
+  },
+  {
+    id: mergeOwner,
+    source: absorbedChat,
+    wording: 'Show a merge warning and include #502 sidebar chat input.',
+    goal: 'Track the merge warning under ' + mergeOwner + ' and sidebar chat under ' + absorbedChat + '.',
+    commands: [warning, chat],
+  },
+]) {
+  test('Work tutorial subjects after Retro for #' + Number(id.slice(-4)), async (t) => {
+    const details = [
+      { key: 'wording', value: wording },
+      { key: 'goal', value: goal },
+      { key: 'knownFacts', value: 'Absorbed source ' + source },
+    ];
+    let change;
+    const f = fixture(t, {
+      prepareWorkDependencies: async () => {},
+      respond(prompt, checkout) {
+        const input = JSON.parse(prompt);
+        assert.deepEqual(input.details, details);
+        assert.match(
+          input.workExecution.tutorialRequirements,
+          /source references and tracking instructions.*without adding tutorial subjects/i
+        );
+        assert.match(
+          input.workExecution.tutorialRequirements,
+          /only if the entire subject has no meaningful user interaction/
+        );
+        return tutorialResponse(input, checkout, commands, change);
+      },
+    });
+    f.issue.id = f.flow.issueId = id;
+    f.issue.content = wording;
+    f.flow.request.goal = goal;
+    const run = () => f.run('work', { details });
+    const work = await run();
+    assert.deepEqual(work.result.tutorialRequirements, [{ id, command: id === settingsOwner ? settings : warning }]);
+    assert.deepEqual(work.result.focusedTests, commands);
+    const entry = dailyTutorials(f, work);
+    const screens = reviewScreens(f.root, entry.id);
+    assert.deepEqual(
+      screens.map((item) => [item.issueId, item.command]),
+      commands.filter((c) => c !== compatibility).map((c) => [id, c])
+    );
+    t.diagnostic(
+      JSON.stringify({
+        owner: entry.issueId,
+        checks: entry.guide.observations,
+        recordings: screens.map((item) => item.command),
+      })
+    );
+    change = (rows) => {
+      if (id === settingsOwner)
+        Object.assign(rows[0], { command: null, reason: 'Remote compatibility runs automatically.' });
+      rows.push({ id: source, command: commands[1] });
+    };
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => rows.push(rows[0]);
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => rows.pop();
+    await assert.rejects(run(), /one tutorial requirement/);
+    change = (rows) => (rows[0].command = ['node', '--test', 'scripts/other.check.mjs']);
+    await assert.rejects(run(), /must match a focused Work check/);
+    change = (rows) => (rows[0].command = null);
+    await assert.rejects(run(), /short reason/);
+  });
+}
+
+test('Work tutorial subjects follow attached children in the current attempt', async (t) => {
+  const children = [
+    { id: mergeOwner, title: 'Merge warning' },
+    { id: absorbedChat, title: 'Sidebar chat' },
+  ];
+  const f = fixture(t, {
+    prepareWorkDependencies: async () => {},
+    respond(prompt, checkout) {
+      const input = JSON.parse(prompt);
+      const commands = input.subIssues.attached.map((child) => (child.id === mergeOwner ? warning : chat));
+      return tutorialResponse(input, checkout, commands);
+    },
+  });
+  f.issue.issue_group = { children };
+  for (const scope of [children, children.slice(1)]) {
+    const attempt = scope === children ? {} : { groupIssueIds: [absorbedChat] };
+    const work = await f.run('work', { attempt });
+    const rows = scope.map(({ id }) => ({ id, command: id === mergeOwner ? warning : chat }));
+    assert.deepEqual(work.result.tutorialRequirements, rows);
+    const entry = dailyTutorials(f, work, scope);
+    for (const { id, command } of rows) {
+      const screens = childWalkthroughs(f.root, entry.id, id, [command]);
+      assert.deepEqual(
+        screens.map((item) => item.command),
+        [command]
+      );
+      t.diagnostic(JSON.stringify({ owner: id, recordings: screens.map((item) => item.command) }));
+    }
+  }
 });
 
 test('Work binds grouped Daily recordings to the attached children and passing commands', async (t) => {
@@ -5819,12 +6102,21 @@ for (const changed of [false, true]) {
         assert.equal(f.work('rev-parse', 'MERGE_HEAD'), target);
         assert.equal(f.work('show', ':source.txt'), 'Concurrent edit.');
       } else {
-        await f.run('update-branch');
+        const update = await f.run('update-branch');
+        assert.equal(update.result.containsFetchedCommit, true);
+        assert.equal(update.result.fetchedCommit, target);
         assert.equal(f.work('rev-parse', 'HEAD^2'), target);
         assert.equal(f.work('show', 'HEAD:source.txt'), 'Resolved.');
       }
       assert.equal(installs, 1);
       assert.equal(turns, 1);
+      if (!changed) {
+        f.connection.turn = turn;
+        const merged = f.work('rev-parse', 'HEAD');
+        const work = await f.run('work');
+        assert.equal(work.result.head, merged);
+        assert.equal(work.result.base, target);
+      }
     }
   );
 }

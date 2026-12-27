@@ -1,12 +1,11 @@
+@import './factory-theme.css';
+
 :root {
-  color-scheme: light dark;
-  color: light-dark(#1c1c1c, #dfdfdf);
-  background: light-dark(#ffffff, #161616);
   font:
     13px/1.5 system-ui,
     sans-serif;
-  --issue-border: light-dark(#dcdcdc, #373737);
-  --issue-surface: light-dark(#f5f5f5, #202020);
+  --issue-border: light-dark(var(--light-line), #373737);
+  --issue-surface: light-dark(var(--light-panel), #202020);
 }
 
 * {
@@ -37,12 +36,16 @@ button:disabled {
   cursor: default;
   opacity: 0.55;
 }
-button[aria-pressed='true'],
 button.primary {
-  background: light-dark(#d4e8df, #254537);
+  color: light-dark(white, currentColor);
+  background: light-dark(var(--light-primary), #254537);
+}
+button[aria-pressed='true'] {
+  color: light-dark(var(--light-selected-ink), currentColor);
+  background: light-dark(var(--light-selected), #254537);
 }
 button.danger {
-  background: light-dark(#e2c7c7, #512a2a);
+  background: light-dark(var(--light-error), #512a2a);
   border-color: light-dark(#c79393, #814343);
 }
 button:focus-visible,
@@ -50,7 +53,7 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 summary:focus-visible {
-  outline: 2px solid light-dark(#3f7753, #76b78d);
+  outline: 2px solid light-dark(var(--light-primary), #76b78d);
   outline-offset: 2px;
 }
 .issue-workspace {
@@ -66,7 +69,7 @@ summary:focus-visible {
   padding: 12px;
   border: 1px solid var(--issue-border);
   border-radius: 8px;
-  background: light-dark(#f9f9f9, #1d1d1d);
+  background: light-dark(var(--light-panel), #1d1d1d);
 }
 .issue-sidebar-heading,
 .toolbar,
@@ -125,10 +128,10 @@ summary:focus-visible {
   opacity: 0.5;
 }
 .issue-sidebar-item.drop-before {
-  border-top-color: light-dark(#3f7753, #76b78d);
+  border-top-color: light-dark(var(--light-primary), #76b78d);
 }
 .issue-sidebar-item.drop-after {
-  border-bottom-color: light-dark(#3f7753, #76b78d);
+  border-bottom-color: light-dark(var(--light-primary), #76b78d);
 }
 .issue-sidebar-link {
   display: grid;
@@ -138,7 +141,7 @@ summary:focus-visible {
   overflow-wrap: anywhere;
 }
 .issue-sidebar-link:hover {
-  background: light-dark(#e8e8e8, #2c2c2c);
+  background: light-dark(var(--light-hover), #2c2c2c);
 }
 .issue-sidebar-link small,
 .issue-sidebar-empty,
@@ -155,7 +158,7 @@ summary:focus-visible {
 }
 .project-issue-resizer:hover,
 .project-issue-resizer:focus-visible {
-  background: light-dark(#dcdcdc, #373737);
+  background: light-dark(var(--light-line), #373737);
 }
 .project-issue-bulk-field {
   display: grid;
@@ -183,8 +186,27 @@ summary:focus-visible {
   background: rgb(0 0 0 / 55%);
 }
 .queue-error {
-  color: light-dark(#451009, #ffb1a6);
+  color: light-dark(var(--light-error-ink), #ffb1a6);
 }
 .queue-error:empty {
   display: none;
+}
+
+@media (max-width: 340px) {
+  [data-light] body,
+  [data-light] .issue-sidebar {
+    padding: 6px;
+  }
+  [data-light] .issue-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-light] .issue-sidebar-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-light] input,
+  [data-light] select,
+  [data-light] label {
+    min-width: 0;
+    max-width: 100%;
+  }
 }

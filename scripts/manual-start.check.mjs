@@ -164,3 +164,25 @@ test('a fresh route starts Request once and runs the protected block only after 
     [1, 1, 1]
   );
 });
+
+test('Discuss wording edits clarify a pending proposal without approving or starting it', async (t) => {
+  const { service, flows, issue, input, runs } = await fixture(t);
+  const originalPrompt = 'Match titles and normalize spacing. Add regression coverage.';
+  const edit = { ...input, action: 'edit-request', originalPrompt };
+  const tools = createProjectDiscussTools(service);
+  const result = await tools.invoke('issue_edit', edit);
+  assert.equal(result.status, 'accepted', result.error);
+  const saved = flows.read(issue());
+  const [request, ...downstream] = saved.blocks;
+  assert.equal(request.data.wording, originalPrompt);
+  assert.equal(request.attempts.at(-1).status, 'completed');
+  assert.equal(issue().state, 'needs-approval');
+  assert.deepEqual(runs, [[input.issueId, 'request', 'needs-approval']]);
+  assert.deepEqual(
+    downstream.flatMap((block) => block.attempts),
+    []
+  );
+  assert.equal(flows.autoplay.get(input.issueId)?.mode ?? 'paused', 'paused');
+  await assert.rejects(tools.invoke('issue_edit', { ...edit, originalPrompt: 'Stale wording' }), /changed/);
+  await assert.rejects(flows.action({ ...input, revision: saved.revision }), /Approve this issue/);
+});

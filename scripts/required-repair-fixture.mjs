@@ -1,0 +1,86 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { git } from './factory-ui/common.mjs';
+import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
+
+function readiness(item, target) {
+  const pullRequest = {
+    headRefOid: item.pr.head.sha,
+    baseRefName: item.pr.base.ref,
+    baseRefOid: item.pr.base.sha,
+    baseRef: { target: { oid: target } },
+    commits: {
+      nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [item.check, ...(item.other ?? [])] } } } }],
+    },
+  };
+  return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+}
+
+function resources(items) {
+  const paths = new Map();
+  for (const item of items) {
+    const { pr, run, jobs, checkout, log } = item;
+    const shard = jobs.jobs.find((job) => job.name === 'Non-browser tests 1');
+    paths.set('pulls/' + pr.number, pr);
+    paths.set('actions/runs/' + run.id, run);
+    paths.set('actions/runs/' + run.id + '/attempts/1/jobs?per_page=100', jobs);
+    paths.set('actions/jobs/' + shard.id + '/logs', log);
+    paths.set('git/commits/' + checkout.sha, checkout);
+  }
+  return paths;
+}
+
+function fixtureGitHub(state, args) {
+  const [command, resource] = args;
+  state.requests.push(resource);
+  if (state.cooldown) throw Object.assign(Error('Shared GitHub cooldown'), { code: 'GITHUB_QUOTA' });
+  if (command === 'pr') {
+    assert.equal(resource, 'view');
+    return JSON.stringify({ files: [{ path: 'scripts/factory-ui/flow-service.mjs' }] });
+  }
+  const items = [state.original, state.repair, ...state.later];
+  if (resource === 'graphql') {
+    const number = args.find((value) => value.startsWith('number=')).slice(7);
+    return readiness(
+      items.find((item) => item.pr.number === Number(number)),
+      state.target
+    );
+  }
+  assert.equal(command, 'api');
+  const path = resource.slice(('repos/' + state.original.pr.base.repo.full_name + '/').length);
+  if (path.startsWith('pulls?')) return JSON.stringify(items.map((item) => item.pr));
+  if (path.startsWith('compare/')) return JSON.stringify({ status: 'ahead', behind_by: 0 });
+  const result = resources(items).get(path);
+  assert.ok(result, 'Unavailable history for ' + path);
+  return typeof result === 'string' ? result : JSON.stringify(result);
+}
+
+export function repairFixture(f, change = () => {}) {
+  const state = JSON.parse(readFileSync(new URL('./fixtures/required-repair.json', import.meta.url)));
+  state.requests = [];
+  state.later = [];
+  const objects = git(process.cwd(), 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
+  writeFileSync(join(f.workspace.checkout, '.git/objects/info/alternates'), objects + '\n');
+  change(state, f.source.git);
+  state.target ??= state.repair.pr.merge_commit_sha;
+  const { pr } = state.original;
+  const provider = new StrategyProvider(f.workspace.checkout, {
+    ...f.provider.config,
+    repository: pr.base.repo.full_name,
+    target: pr.base.ref,
+  });
+  provider.gh = async (args) => fixtureGitHub(state, args);
+  f.options.provider = provider;
+  f.workspace.branch = pr.head.ref;
+  f.workspace.base = pr.base.sha;
+  f.ctx.flow.target.branch = pr.base.ref;
+  f.ctx.flow.issueId = pr.head.ref.split('issue-').at(-1);
+  f.ctx.flow.merged = { pr: pr.number, head: pr.head.sha, revision: pr.merge_commit_sha, mergedAt: pr.merged_at };
+  Object.assign(f.ctx.flow.blocks[0].attempts[0].result, {
+    head: pr.head.sha,
+    tree: state.original.checkout.tree.sha,
+    base: pr.base.sha,
+  });
+  return state;
+}

@@ -370,12 +370,24 @@ function wrongBatchConclusion(check) {
   return !pendingCheck(check) && check.conclusion !== 'SUCCESS';
 }
 
-export async function inspectRequiredPRChecks(provider, number, head) {
+export async function inspectRequiredPRChecks(provider, number, head, verifyRepair) {
   const { live, checks } = await observeReadiness(provider, number, head);
-  assertRequiredChecks(checks);
   const targetRevision = live.baseRef?.target?.oid;
   requireThat(targetRevision, 'GitHub did not resolve the current target branch for the merged PR.');
+  const required = checks.filter((check) => check.isRequired);
+  const failed = required.filter(failedCheck);
+  if (repairableFailure(failed, verifyRepair)) {
+    assertPassingChecks(required.filter((check) => check !== failed[0]));
+    const requiredRepair = await verifyRepair({ targetRevision, required, failed: failed[0] });
+    requireThat(requiredRepair?.matches?.length, 'Failed checks have no verified repair.');
+    return { targetRevision, checks, requiredRepair };
+  }
+  assertPassingChecks(required);
   return { targetRevision, checks };
+}
+
+function repairableFailure(failed, verifyRepair) {
+  return verifyRepair && failed.length === 1 && failed[0].conclusion === 'FAILURE' && failed[0].detailsUrl;
 }
 
 async function observeReadiness(provider, number, head) {
