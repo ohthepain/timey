@@ -4,16 +4,18 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { STATUS_CODES } from 'node:http';
 
-const stateDirectory = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
 const empty = { total: 0, failed: 0, calls: [] };
 let database;
 
 function history() {
   if (database) return database;
+  const stateDirectory = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
   const directory = join(stateDirectory, 'timey');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(directory, 'github-calls.sqlite'), { timeout: 500 });
   db.exec(`
+    ${quotaTable}
+    CREATE TABLE IF NOT EXISTS github_usage (id INTEGER PRIMARY KEY, details TEXT);
     CREATE TABLE IF NOT EXISTS github_totals (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       total INTEGER NOT NULL,
@@ -143,10 +145,51 @@ export function resetGitHubCalls() {
   db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('UPDATE github_totals SET total = 0, failed = 0, reset_at = ?').run(Date.now());
-    db.exec('DELETE FROM github_calls; COMMIT');
+    db.exec('DELETE FROM github_calls; DELETE FROM github_usage; COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
   return empty;
 }
+
+export function recordGitHubUsage(details) {
+  try {
+    const db = history();
+    const { lastInsertRowid } = db.prepare('INSERT INTO github_usage(details) VALUES (?)').run(JSON.stringify(details));
+    db.prepare('DELETE FROM github_usage WHERE id <= ?').run(lastInsertRowid - 10000);
+  } catch {
+    // Accounting must not change the outcome of a completed write.
+  }
+}
+
+const quotaTable = 'CREATE TABLE IF NOT EXISTS github_quota (key TEXT PRIMARY KEY, revision TEXT, value TEXT);';
+let standalone;
+
+function quotaDatabase() {
+  if (standalone) return standalone;
+  try {
+    return history();
+  } catch {
+    // Sandboxed standalone tools may lack a writable state directory.
+    standalone = new DatabaseSync(':memory:');
+    standalone.exec(quotaTable);
+    return standalone;
+  }
+}
+
+export const localQuota = {
+  runnerId: 'local-' + process.pid,
+  get(key) {
+    const row = quotaDatabase().prepare('SELECT * FROM github_quota WHERE key = ?').get(key);
+    if (row) return { ...row, value: JSON.parse(row.value) };
+  },
+  commit(id, [{ key, revision }], [{ value }]) {
+    const db = quotaDatabase();
+    const json = JSON.stringify(value);
+    const result = revision
+      ? db.prepare('UPDATE github_quota SET revision=?,value=? WHERE key=? AND revision=?').run(id, json, key, revision)
+      : db.prepare('INSERT OR IGNORE INTO github_quota VALUES (?,?,?)').run(key, id, json);
+    if (!result.changes) throw Object.assign(Error('Concurrent quota update'), { code: 'STORE_CONFLICT' });
+  },
+};

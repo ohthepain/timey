@@ -225,6 +225,7 @@ import {
   definitionIdentity,
   definitionMap,
   deliveryTarget,
+  flowPullRequestNumber,
   invalidateBlocks,
   latestCurrentAttempt,
   mergeAttemptPullRequest,
@@ -942,7 +943,12 @@ class IssueFlows {
     this.deliveryOptions = options.deliveryOptions || {};
     this.actionsRecoveryProbe = options.actionsRecoveryProbe ?? probeInvestigationActions;
     this.trashDirectory = options.trashDirectory || trashDirectory;
-    this.observer = options.observer || createFlowObserver(service, { provider: this.deliveryOptions.provider });
+    this.observer =
+      options.observer ||
+      createFlowObserver(service, {
+        provider: this.deliveryOptions.provider,
+        retryObservation: (id) => this.retryObservation(id),
+      });
     this.executor = options.executor || createFlowExecutor(service, this.deliveryOptions);
     this.active = new Map();
     this.runCapacity = new FlowRunCapacity(this);
@@ -2043,25 +2049,38 @@ class IssueFlows {
     if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
     if (flow.bossBatch && current.revision !== flow.revision) return false;
+    const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
+    if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
     return true;
   }
+  async retryObservation(id) {
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    if (issue.closed || mergedDelivery(flow)) return;
+    const observed = await this.observer.observe(flow, { refresh: true });
+    if (!observed.remoteError && observed.pr?.mergedAt) await this.observedDelivery(issue, flow, observed);
+  }
   async refreshMergeState(issue, flow) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
     const workspace = flowWorkspace(this.service, flow);
-    if (!flow.destination?.pr && !workspace?.branch && !workspace?.pr) return flow;
+    const linked = flowPullRequestNumber(flow, workspace);
+    if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true });
     requireThat(
-      !observed.remoteError,
-      'Cannot confirm whether this PR merged. Refresh its GitHub status before editing.'
+      !observed.remoteError && (!linked || observed.pr?.number === linked),
+      'Cannot confirm whether this PR merged. ' +
+        (observed.remoteRetryAt ? observed.remoteError : 'Refresh its GitHub status before editing.')
     );
-    if (observed.pr?.branch !== deliveryTarget(flow).branch || (await this.observedBatchBase(flow, observed.pr.branch)))
-      return flow;
+    if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
+    requireThat(
+      observed.pr.branch === deliveryTarget(flow).branch,
+      'The PR target changed. Reconcile the PR on GitHub.'
+    );
     if (
-      observed.pr?.mergedAt &&
       this.service.projectStores &&
       readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id)
     ) {
@@ -6624,6 +6643,7 @@ class IssueFlows {
     return this.view(issue.id);
   }
   close() {
+    this.observer.close?.();
     this.runCapacity.closed = true;
     this.githubClaims.close();
     this.branchRepairs.close();

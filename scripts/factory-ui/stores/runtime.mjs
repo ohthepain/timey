@@ -1,3 +1,4 @@
+import { registerGitHubCoordination } from '../github-quota.mjs';
 import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { runMetadataOperation } from './metadata-operation.mjs';
 import { beginActivity, observeActivity, diagnosticContext, countStoreRead } from '../diagnostic-activity.mjs';
@@ -309,6 +310,7 @@ function buildProject(runtime, config, runnerId) {
     artifactStores,
     recordStores,
   });
+  registerGitHubCoordination(runtime.service.root, runtime.project.coordination);
   runtime.project.assetUploadRegistry = () => artifactUploadRegistry(runtime);
   if (runtime.service.projectStores) runtime.service.projectStores = runtime.project;
 }
