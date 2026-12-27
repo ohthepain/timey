@@ -239,6 +239,7 @@ export function readyForFinalMerge(target, batch, runs = []) {
 }
 
 function batchDrained(target, batch, runs) {
+  if (runs === null) return false;
   const pending = pendingContributions(target, batch);
   return (
     pending.length === pausedContributions(target, pending).length &&

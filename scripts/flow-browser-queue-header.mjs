@@ -2,6 +2,7 @@ import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mock } from 'node:test';
 import { stringify } from 'yaml';
 import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
@@ -9,6 +10,7 @@ import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { revealInboxRow, importBrowserIssues, removeBrowserIssues } from './flow-browser-fixture.mjs';
 
+const holder = '20261208-queue-header-holder';
 const fixture = [
   [143, 'Help panel'],
   [98, 'App shortcut'],
@@ -251,11 +253,51 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
   } finally {
     for (const number of [20, 8, 116]) await boss.finish('merge-' + number);
   }
-  await checkBatchFinal({ coordination, run, session, observe, page, strip, output, running });
+  await checkBatchFinal({ service, coordination, run, session, observe, page, strip, output, running, screenshot });
   writeFileSync(join(output, 'queue-positions.json'), JSON.stringify(history));
 }
 
-async function checkBatchFinal({ coordination, run, session, observe, page, strip, output, running }) {
+async function checkUnavailableRuns(service, coordination, strip, screenshot) {
+  const other = new BossDelivery(coordination, 'test/fixture', 'queue-header-fixture');
+  const capacity = service.flows.runCapacity;
+  const queue = capacity.queue();
+  const unavailable = mock.method(capacity, 'queue', () => ({
+    ...queue,
+    async read() {
+      throw Error('Run queue unavailable');
+    },
+  }));
+  try {
+    assert.ok(await other.admission(issueId(8), 'other-holder'));
+    assert.equal(await other.admission(issueId(116), 'other-first'), false);
+    assert.equal(await other.admission(issueId(105), 'other-second'), false);
+    await other.finish('other-holder');
+    service.flowChanges.notify('inbox');
+    await strip.getByText('#98', { exact: true }).waitFor({ state: 'detached' });
+    await screenshot('queue-unavailable');
+    const position = (number) =>
+      strip.locator('[data-queue-issue="' + issueId(number) + '"] [data-queue-status]').getAttribute('aria-label');
+    assert.equal(await position(126), null);
+    assert.equal(await position(116), 'Waiting for Merge slot 1');
+    assert.equal(await position(105), 'Waiting for Merge slot 2');
+  } finally {
+    unavailable.mock.restore();
+    for (const attempt of ['other-holder', 'other-first', 'other-second']) await other.finish(attempt);
+  }
+}
+
+async function checkBatchFinal({
+  service,
+  coordination,
+  run,
+  session,
+  observe,
+  page,
+  strip,
+  output,
+  running,
+  screenshot,
+}) {
   const boss = new BossDelivery(coordination, 'test/fixture', bossBatchTarget);
   const batch = savedBatch('workspace', 126, [143, 112], '2026-12-08T11:00:00Z', [66, 149, 189]);
   await boss.update((target) => {
@@ -272,8 +314,10 @@ async function checkBatchFinal({ coordination, run, session, observe, page, stri
       await run.find(issueId(112))
     );
     assert.equal(await finalize(), false);
+    await observe('pending-work', [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8']);
+    await checkUnavailableRuns(service, coordination, strip, screenshot);
+    await observe('recovered-pending', [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8']);
     assert.ok(await boss.admission(issueId(20), 'slot-holder'));
-    await observe('pending-work', ['M#20', ...running, '#143', '#126', '#116', '#112', '#105', '#8']);
     assert.equal(await child(), false);
     await boss.finish('slot-holder');
     await observe('blocked-final', ['M1#112', ...running, '#143', '#126', ...rest]);
@@ -301,8 +345,12 @@ async function checkBatchFinal({ coordination, run, session, observe, page, stri
     await boss.finish('child-112', { result: { revision: 'second' } });
     await run.cancel(issueId(112));
     await observe('eligible-final', ['M1#126', ...running, '#143', ...rest]);
+    for (const { id } of fixture) await run.cancel(id);
+    await run.cancel(holder);
+    assert.deepEqual((await run.read()).entries, []);
+    await observe('empty-queue', ['M1#126']);
     assert.ok(await finalize());
-    await observe('final-merging', ['M#126', ...running, '#143', ...rest]);
+    await observe('final-merging', ['M#126']);
   } finally {
     for (const attempt of ['child-143', 'slot-holder', 'child-112', 'workspace-final']) await boss.finish(attempt);
   }
@@ -316,7 +364,6 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
   const run = bossRunQueue(coordination);
   const { limit } = await run.read();
   const session = service.flows.runCapacity.session;
-  const holder = '20261208-queue-header-holder';
   const themePicker = issueId(101);
   const viewport = page.viewportSize();
   const batches = [

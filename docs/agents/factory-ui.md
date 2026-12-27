@@ -290,8 +290,9 @@ fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro
 
 The active merge appears first with **M** beside the issue title. Admitted issues show **Slot held** while they publish or wait for their turn. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
-A batch waiting for child work stays visible without a merge number. Queue
-assigns its position automatically when Boss can admit the final merge.
+An open batch stays visible without a merge number while child work is pending
+or Queue cannot read the run queue to check for it. A successful refresh assigns
+a position once Boss can admit the final merge.
 Running issues come next, then issues waiting to run. Each Run group shows
 the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
