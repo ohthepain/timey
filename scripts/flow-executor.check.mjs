@@ -115,7 +115,9 @@ function fixture(t, options = {}) {
         method: 'item/agentMessage/delta',
         params: { threadId, delta: 'Observed progress.' },
       });
-      return options.respond?.(prompt, cwd) ?? 'Observed block result.';
+      return (
+        options.respond?.(prompt, cwd) ?? (activeKind === 'work' ? fixtureResponse(issue) : 'Observed block result.')
+      );
     },
     async interrupt(threadId) {
       calls.push({ method: 'interrupt', threadId });
@@ -172,7 +174,9 @@ function fixture(t, options = {}) {
   const progress = [];
   const attempts = [];
   let n = 0;
+  let activeKind;
   async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+    activeKind = kind;
     if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
     attempts.push(attempt);
@@ -277,6 +281,17 @@ test('dependency recovery retains DNS diagnostics across interruption and resume
   assert.match(recovered.attempts[1].diagnostic, /EAI_AGAIN/);
 });
 
+function fixtureResponse(issue) {
+  const tutorialRequirements = (issue.issue_group?.children ?? [issue]).map(({ id }) => ({
+    id,
+    command: null,
+    reason: 'The fixture records a Work turn without changing controls.',
+  }));
+  return 'Observed block result.\n```flow-result\n' + JSON.stringify({ tutorialRequirements }) + '\n```';
+}
+
+const tutorialRequirements = [{ id: 'fixture-issue', command: null, reason: 'Only the test harness changes.' }];
+
 test('an explicit work block makes one model turn and records its managed checkout before connection', async (t) => {
   const f = fixture(t);
   const hostedCheck = 'After deploying the candidate, reload the issue and check that it is still in the same folder.';
@@ -291,6 +306,7 @@ test('an explicit work block makes one model turn and records its managed checko
       '',
       '```flow-result',
       JSON.stringify({
+        tutorialRequirements,
         files: { proof: '.issues/observed-proof.txt' },
         focusedTests: [['node', '--test', 'scripts/folder-operations.check.mjs']],
         hostedProof: [hostedCheck],
@@ -380,7 +396,7 @@ test('Work retains passing Flow scenarios and Node test name filters', async (t)
     );
     execFileSync('git', ['add', 'scripts'], { cwd: checkout });
     execFileSync('git', ['commit', '-qm', 'Add Flow scenarios'], { cwd: checkout });
-    return '```flow-result\n' + JSON.stringify({ focusedTests }) + '\n```';
+    return '```flow-result\n' + JSON.stringify({ tutorialRequirements, focusedTests }) + '\n```';
   };
   const result = await f.run('work');
   assert.deepEqual(result.result.focusedTests, [
@@ -417,7 +433,9 @@ export const flowBrowserCiParts = new Set(['--ci-part=1a', '--ci-part=1b']);
     execFileSync('git', ['commit', '-qm', 'Register candidate browser check'], { cwd: checkout });
     writeFileSync(join(checkout, '.issues/browser-proof.txt'), 'Candidate-selected annotation scenario passed.\n');
     return (
-      '```flow-result\n' + JSON.stringify({ focusedTests, files: { proof: '.issues/browser-proof.txt' } }) + '\n```'
+      '```flow-result\n' +
+      JSON.stringify({ tutorialRequirements, focusedTests, files: { proof: '.issues/browser-proof.txt' } }) +
+      '\n```'
     );
   };
   const result = await f.run('work');
@@ -1853,7 +1871,7 @@ test('Work and Merge retain both named authentication fixtures on the candidate 
     for (const [index, [cmd, ...args]] of focusedTests.entries()) {
       assert.ok(execFileSync(cmd, args, { cwd: checkout, encoding: 'utf8' }).includes('fixture mode ' + flags[index]));
     }
-    return '```flow-result\n' + JSON.stringify({ focusedTests }) + '\n```';
+    return '```flow-result\n' + JSON.stringify({ tutorialRequirements, focusedTests }) + '\n```';
   };
   const work = await f.run('work');
   const system = f.calls.find((c) => c.method === 'start').instructions;
@@ -2201,7 +2219,7 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   const data = { candidate, command, results: [{ name, passed: true }], passed: true };
   f.connection.turn = async () =>
     'Completed browser check.\n```flow-result\n' +
-    JSON.stringify({ focusedTests: [command], orderedBrowserReplay: { results } }) +
+    JSON.stringify({ tutorialRequirements, focusedTests: [command], orderedBrowserReplay: { results } }) +
     '\n```';
   const submit = (changes) => {
     writeFileSync(join(checkout, results), JSON.stringify({ ...data, ...changes }));
@@ -2311,7 +2329,9 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
       })
     );
     return (
-      '```flow-result\n' + JSON.stringify({ focusedTests, orderedBrowserReplay: { results, comparison } }) + '\n```'
+      '```flow-result\n' +
+      JSON.stringify({ tutorialRequirements, focusedTests, orderedBrowserReplay: { results, comparison } }) +
+      '\n```'
     );
   }
   f.connection.turn = async () => workReport(true, baselineResults);
@@ -2463,6 +2483,7 @@ async function workBrowserAttachmentFixture(f, damage) {
     '```flow-result\n' +
     JSON.stringify({
       files: { proof: '.issues/replay-proof.txt' },
+      tutorialRequirements,
       focusedTests: [attachmentCommand],
       orderedBrowserReplay: { results: '.issues/evidence/original-replay/results.json' },
     }) +
@@ -3131,10 +3152,25 @@ const headingsChild = {
   requestedProof: 'Demonstrate the behavior requested in the original issue.',
 };
 
+test('Work saves a standalone Daily decision and rejects missing or unjustified exemptions', async (t) => {
+  const manifest = {};
+  const f = fixture(t, {
+    prepareWorkDependencies: async () => {},
+    respond: () => '```flow-result\n' + JSON.stringify(manifest) + '\n```',
+  });
+  await assert.rejects(f.run('work'), /tutorialRequirements/);
+  manifest.focusedTests = [];
+  manifest.tutorialRequirements = [{ id: f.issue.id, command: null }];
+  await assert.rejects(f.run('work'), /short reason/);
+  manifest.tutorialRequirements = tutorialRequirements;
+  const work = await f.run('work');
+  assert.deepEqual(work.result.tutorialRequirements, tutorialRequirements);
+});
+
 test('Work binds grouped Daily recordings to the attached children and passing commands', async (t) => {
   const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
   const visual = { id: headingsChild.id, command };
-  const storage = { id: 'storage', command: null };
+  const storage = { id: 'storage', command: null, reason: 'Logs are stored automatically.' };
   const manifest = { focusedTests: [command], tutorialRequirements: [visual, storage] };
   const f = fixture(t, {
     prepareWorkDependencies: async () => {},
@@ -3154,7 +3190,9 @@ test('Work binds grouped Daily recordings to the attached children and passing c
 async function groupedTutorialFixture(t, includeHeadings) {
   const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
   const children = [headingsChild, { id: 'sort', title: 'Sort entries' }, { id: 'storage', title: 'Store logs' }];
-  const tutorialRequirements = children.map(({ id }) => ({ id, command: id === 'storage' ? null : command }));
+  const tutorialRequirements = children.map(({ id }) =>
+    id === 'storage' ? { id, command: null, reason: 'Logs are stored automatically.' } : { id, command }
+  );
   const walkthroughs = children.slice(includeHeadings ? 0 : 1, 2).map(({ id, title }) => ({
     issueId: id,
     command,
@@ -3295,6 +3333,7 @@ test('Work surfaces an attached live check before Merge without granting remote 
         [child.id]
       );
       const manifest = {
+        tutorialRequirements: [{ id: child.id, command: null, reason: 'Only the automated checks change.' }],
         liveProofRequirements: [
           { id: child.id, check: child.requestedProof },
           { id: child.id, check: liveMicrophone, source: 'live-observation' },
@@ -5445,7 +5484,11 @@ test('Work declines interactive MCP input and continues the same turn', async (t
         challenge: 'transient-verification-challenge',
       },
     });
-    return 'Checked the prototype using the existing local browser fixture.';
+    return (
+      'Checked the prototype using the existing local browser fixture.\n```flow-result\n' +
+      JSON.stringify({ tutorialRequirements }) +
+      '\n```'
+    );
   };
   const result = await f.run('work');
   assert.deepEqual(sent, [{ id: 41, result: { action: 'decline' } }]);
@@ -5533,7 +5576,9 @@ test('Work recovers a local-listener permission refusal in the same chat before 
     attempts++;
     return attempts === 1
       ? '```flow-result\n{"failure":"Requested proof unavailable: node scripts/flow-browser.mjs --project-discuss failed with listen EPERM on 127.0.0.1."}\n```'
-      : 'The permission-enabled check passed and collected proof.\n```flow-result\n{"focusedTests":[]}\n```';
+      : 'The permission-enabled check passed and collected proof.\n```flow-result\n' +
+          JSON.stringify({ tutorialRequirements, focusedTests: [] }) +
+          '\n```';
   };
   const result = await f.run('work');
   const turns = f.calls.filter(({ method }) => method === 'turn');
@@ -5603,7 +5648,11 @@ test('Work completes ordinary unfinished proof collection in the same run', asyn
       join(folder, 'rendered-style.json'),
       JSON.stringify({ borderBottomStyle: 'none', borderBottomWidth: '0px' })
     );
-    return 'Rendered border styles collected.\n```flow-result\n{"files":{"proof":".issues/rendered-style.json"},"focusedTests":[]}\n```';
+    return (
+      'Rendered border styles collected.\n```flow-result\n' +
+      JSON.stringify({ files: { proof: '.issues/rendered-style.json' }, tutorialRequirements, focusedTests: [] }) +
+      '\n```'
+    );
   };
   const result = await f.run('work');
   const calls = f.calls.filter(({ method }) => method === 'turn');

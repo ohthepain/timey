@@ -12,7 +12,12 @@ const issueId = '20261207-codex-feedback';
 const messageParts = ['I found the relevant check', ' and will run it now.'];
 const message = messageParts.join('');
 const command = "printf '%s\\n' 'The fixture check passed.'";
-const response = 'The fixture Work block finished.';
+const response =
+  'The fixture Work block finished.\n```flow-result\n' +
+  JSON.stringify({
+    tutorialRequirements: [{ id: issueId, command: null, reason: 'The simulated Work turn only emits feedback.' }],
+  }) +
+  '\n```';
 const earlierOutput = 'Output retained from the earlier fixture attempt.';
 const milestone = 'The check passed. I am saving the result.';
 
