@@ -1103,6 +1103,10 @@ and limits that a provider does not expose are marked unavailable.
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
+**Create issue** links the saved issue in the conversation. If confirmation
+is interrupted, retry with the same wording and destination. Factory uses the
+note ID to recover the original local creation receipt. A different request
+against that receipt is rejected.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
