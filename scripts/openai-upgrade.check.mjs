@@ -63,6 +63,24 @@ async function fixture(t, machine) {
   };
 }
 
+test('Remote rejects an incompatible CLI before the first inspection', async (t) => {
+  const runner = await fixture(t, 'remote');
+  assert.throws(runner.launch, /upgrade Codex CLI/);
+  runner.upgrade(false);
+  assert.equal(runner.launch().method, 'apiKey');
+});
+
+test('Remote rechecks CLI replacements between polls', async (t) => {
+  const runner = await fixture(t, 'remote');
+  runner.upgrade(false);
+  assert.equal((await runner.view()).upgrade, undefined);
+  assert.equal(runner.launch().machine, 'remote');
+  runner.upgrade(true);
+  assert.throws(runner.launch, /upgrade Codex CLI/);
+  runner.upgrade(false);
+  assert.equal(runner.launch().machine, 'remote');
+});
+
 async function browserPage(t, runner, initial) {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());

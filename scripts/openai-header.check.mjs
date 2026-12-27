@@ -114,6 +114,138 @@ test('hosted header selects by keyboard, cancels setup, and tests the requested 
   assert.ok(!calls.some(({ action }) => action === 'save'));
 });
 
+test('Settings follows the draft method through provider polls while the header waits for Save', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.install();
+  let method = 'apiKey';
+  let available = false;
+  const profile = () => ({
+    machine: 'remote',
+    selected: 'remote',
+    method,
+    selectedMethod: method,
+    online: true,
+    paired: true,
+    name: 'Remote Factory server',
+    version: String(available),
+    credentials: { apiKey: { available: true }, chatgpt: { available } },
+  });
+  await page.route('https://factory.example/**', async (route) => {
+    const request = route.request();
+    if (request.isNavigationRequest())
+      return route.fulfill({
+        contentType: 'text/html',
+        body:
+          headerFixture(profile()) +
+          '<aside id="provider-status-banner"><span data-provider-status-text></span></aside>',
+      });
+    if (request.url().includes('/api/ai-provider-status'))
+      return route.fulfill({ json: { providers: [], openAi: profile() } });
+    if (request.method() !== 'POST') return route.abort();
+    const input = request.postDataJSON();
+    if (input.action === 'save') method = input.method;
+    return route.fulfill({ json: profile() });
+  });
+  await page.goto('https://factory.example/');
+  await page.addScriptTag({ content: source('openai-connection-ui.js') });
+  await page.addScriptTag({ content: source('provider-settings-ui.js') });
+  const poll = async () => {
+    await page.evaluate(() => {
+      window.polled = false;
+      window.addEventListener(
+        'factory-openai-status',
+        () => {
+          window.polled = true;
+        },
+        { once: true }
+      );
+    });
+    await page.clock.fastForward(10000);
+    await page.waitForFunction(() => window.polled);
+  };
+  const screen = page.locator('html');
+  const panel = page.getByRole('dialog');
+  const settings = page.locator('#openai-settings');
+  const save = panel.getByRole('button', { name: 'Save settings' });
+  const cancel = panel.getByRole('button', { name: 'Cancel' });
+  const chat = panel.getByRole('radio', { name: 'ChatGPT' });
+  const key = panel.getByRole('radio', { name: 'API key' });
+  const header = async (label) => {
+    assert.equal(await settings.locator('span').innerText(), label);
+    assert.equal(await page.locator('#openai-health').innerText(), 'Connected');
+  };
+  const check = async (radio, status) => {
+    assert.ok(await radio.isChecked());
+    assert.ok(await panel.getByText(status, { exact: true }).isVisible(), status);
+    assert.equal(await save.isEnabled(), status === 'Connected');
+    await header('API key');
+  };
+  const select = (control, instruction, expected, status) => ({
+    screen,
+    control,
+    instruction,
+    expected,
+    act: async () => {
+      await control.click();
+      await check(control, status);
+      await poll();
+      await check(control, status);
+    },
+  });
+  await settings.click();
+  await key.waitFor();
+  await captureTutorial(
+    'Factory',
+    [
+      select(
+        chat,
+        'Choose ChatGPT before signing in.',
+        'Settings shows Setup required and disables Save. The header still shows API key.',
+        'Setup required'
+      ),
+      select(key, 'Switch back to API key.', 'Settings shows Connected and enables Save.', 'Connected'),
+      select(chat, 'Select ChatGPT again.', 'The saved API key remains connected.', 'Setup required'),
+      {
+        screen,
+        control: cancel,
+        instruction: 'Cancel without saving.',
+        expected: 'The header keeps the saved API key.',
+        act: async () => {
+          await cancel.click();
+          await panel.waitFor({ state: 'hidden' });
+          await header('API key');
+        },
+      },
+    ],
+    '20261226T165643796-fa6b90ad4e418f70'
+  );
+  await settings.click();
+  await chat.click();
+  available = true;
+  await poll();
+  await check(chat, 'Connected');
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen,
+        control: save,
+        instruction: 'Once ChatGPT is connected, save settings.',
+        expected: 'The header switches to ChatGPT.',
+        act: async () => {
+          await save.click();
+          await panel.waitFor({ state: 'hidden' });
+          await header('ChatGPT');
+        },
+      },
+    ],
+    '20261226T165643796-fa6b90ad4e418f70'
+  );
+});
+
 test('Remote ChatGPT requires explicit save and keeps API-key billing available', async (t) => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   t.after(() => browser.close());
