@@ -26,7 +26,7 @@ if(mode !== 'missing') test('Update Branch last',{skip:mode==='skip'}, async () 
  if(mode==='error') process.exit(3);
  if(mode.includes('timeout') || mode==='cancel'){
    await new Promise(resolve => setTimeout(resolve,40));
-   git('-c','alias.wait=!sleep 30','wait');
+   git('-c','alias.wait=!touch waiting-'+attempt+' && sleep 30','wait');
  }
 });
 `;
@@ -43,16 +43,38 @@ function run(t, scenario, phase = 'work') {
   );
   writeFileSync(join(root, record.command.at(-1)), fixture);
   writeFileSync(
+    join(root, '.github/pr-repair-tests/another.json'),
+    JSON.stringify({
+      ...record,
+      name: 'Neighbor',
+      command: [...record.command.slice(0, -1), 'scripts/neighbor.check.mjs'],
+      expectedTests: ['Update Branch neighbor'],
+    })
+  );
+  writeFileSync(
+    join(root, 'scripts/neighbor.check.mjs'),
+    "import {test} from 'node:test'; test('Update Branch neighbor',()=>{});"
+  );
+
+  writeFileSync(
     join(root, 'clock.mjs'),
     `
+ import {existsSync} from 'node:fs';
  const timer = global.setTimeout;
+ let attempt=0;
  global.setTimeout = (fn,ms,...args) => {
   if(ms!==120000) return timer(fn,ms,...args);
   console.log('deadline '+ms);
-  const mode = process.env.SCENARIO.split(',')[Number(process.clockStarted || 0)];
-  process.clockStarted=true;
-  if(mode==='cancel') timer(()=>process.kill(process.pid,'SIGTERM'),400);
-  return timer(fn, mode?.includes('timeout') ? 600 : ms,...args);
+  const mode = process.env.SCENARIO.split(',')[attempt++];
+  if(!mode.includes('timeout') && mode!=='cancel') return timer(fn,ms,...args);
+  const marker='waiting-'+attempt;
+  const poll=setInterval(()=>{
+    if(!existsSync(marker)) return;
+    clearInterval(poll);
+    if(mode==='cancel') process.kill(process.pid,'SIGTERM');
+    else fn(...args);
+  },10);
+  return poll;
  };
  `
   );
@@ -76,6 +98,7 @@ function run(t, scenario, phase = 'work') {
   );
   const output = result.stdout + result.stderr;
   assert.ifError(result.error);
+  assert.equal(output.match(/PASS PR repair: Neighbor/g)?.length, 1, output);
   const attempts = result.stdout
     .split('\n')
     .filter((line) => line.startsWith('RETRO '))
@@ -103,5 +126,53 @@ for (const phase of ['work', 'merge'])
     );
     assert.equal(last.status, 0);
     assert.equal(last.cases.length, 2);
-    assert.match(output, /PASS PR repair/);
+    assert.match(output, /PASS PR repair: Retro/);
   });
+
+for (const scenario of [
+  'timeout,timeout',
+  'timeout,missing',
+  'timeout,skip',
+  'timeout,assert',
+  'timeout,error',
+  'timeout,cancel',
+  'timeout,commit',
+  'timeout,tree',
+  'commit-timeout',
+  'tree-timeout',
+  'assert-timeout',
+  'assert',
+  'error',
+  'cancel',
+  'skip',
+  'missing',
+]) {
+  test('rejects ' + scenario, (t) => {
+    const { attempts, output, status } = run(t, scenario);
+    assert.notEqual(status, 0, output);
+    assert.equal(attempts.length, scenario.split(',').length, output);
+    assert.doesNotMatch(output, /PASS PR repair: Retro/);
+    if (scenario.includes('commit')) assert.match(output, /candidate commit changed/);
+    if (scenario.includes('tree')) assert.match(output, /candidate tree changed/);
+    if (/skip|missing/.test(scenario)) assert.match(output, /Expected Node cases did not pass/);
+  });
+}
+
+test('direct Merge keeps the optional deadline and does not retry', async (t) => {
+  const { root } = gitFixture(t, 'direct-retro-');
+  for (const timeoutMs of [undefined, 180000]) {
+    const calls = [];
+    const result = await runCompatibilityNode(
+      { signal: new AbortController().signal },
+      { checkout: root },
+      root,
+      { ...record, expectedCases: record.expectedTests, timeoutMs },
+      async (options) => {
+        calls.push(options.timeoutMs);
+        throw Object.assign(Error('deadline'), { exitCode: 124 });
+      }
+    );
+    assert.equal(result.passed, false);
+    assert.deepEqual(calls, [timeoutMs]);
+  }
+});
