@@ -221,7 +221,7 @@
     const list = document.createElement('ol');
     const held = deliveries.filter((entry) => entry.state === 'held').length;
     for (const { issue, title, state } of deliveries) {
-      list.append(issueQueueItem(issue, title, state === 'held' ? 'Slot held' : 'Waiting for a merge slot'));
+      list.append(issueQueueItem(issue, title, state === 'held' ? 'Waiting to merge' : 'Waiting for a merge slot'));
     }
     const panel = document.createElement('div');
     panel.append(held + ' merge slots held · Limit ' + mergeSlots, list);
