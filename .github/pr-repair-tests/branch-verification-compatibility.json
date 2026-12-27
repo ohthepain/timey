@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Branch verification reaches affected compatibility under strict Fallow",
+  "expectedTests": ["branch verification reports missing saved cases and oversized paths before the full suite"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^branch verification reports missing saved cases and oversized paths before the full suite$",
+    "scripts/verify.check.mjs"
+  ],
+  "source": {
+    "runId": "52178495551",
+    "jobId": "161350554131",
+    "checkout": "5e8e5f839ba28babc870201c48fb96c148da3826",
+    "tree": "1f973aaca3c8d4de8ff650f3f348acf48db44824"
+  },
+  "environment": { "CI": "true" }
+}

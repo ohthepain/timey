@@ -1195,6 +1195,16 @@ For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
 pass marker.
+During Work and Merge, affected verification runs the `retro-merge-retry`
+record with a 120-second deadline. Only a subprocess deadline can trigger one
+fresh run of that record alone. The verifier checks the exported commit and
+index tree before replay and before accepting the result. A failed case,
+cancellation or failed cleanup prevents recovery. Every required name must pass
+in the replay. The affected compatibility log retains a `RETRO` JSON line per
+attempt with case times, heartbeat gaps and Git events. Match Git starts to exits
+by `sid` within an attempt. An unmatched start has no recorded finish.
+Direct Merge still uses the record's optional deadline.
+
 Merge compatibility checks select TAP on the replay command line and remove
 inherited Node reporter and destination options from that replay. Other Node
 options remain available to the tests. Verification likewise replaces inherited
