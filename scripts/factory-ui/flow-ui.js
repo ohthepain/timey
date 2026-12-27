@@ -7130,6 +7130,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   });
 
+  async function reviewClosure(preview, flow) {
+    const id = encodeURIComponent(preview.issueId);
+    if (flow.bossBatch) return json('/api/issue-closure?kind=boss-close&issue=' + id);
+    if (!preview.resolved) return preview;
+    try {
+      return { ...preview, ...(await json('/api/issue-closure?kind=repair&issue=' + id)) };
+    } catch (error) {
+      return { ...preview, repairReview: { unavailable: error.message } };
+    }
+  }
+
   function openClosure(suggestedResolution, flowRevision = state.view.flow.revision) {
     if (state.view.issue.batchDeliveryPending) {
       showError(state.view.issue.readOnlyReason);
@@ -7149,9 +7160,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return;
     }
     void closureDialog.open(async () => {
-      const preview = flow.bossBatch
-        ? await json('/api/issue-closure?kind=boss-close&issue=' + encodeURIComponent(closurePreview.issueId))
-        : closurePreview;
+      const preview = await reviewClosure(closurePreview, flow);
       return {
         flowRevision,
         ...preview,
