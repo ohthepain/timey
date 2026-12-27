@@ -41,7 +41,10 @@ function startup(hidden = false, locks) {
     startup: undefined,
     EventSource,
     state,
-    load: (...args) => loads.push(args),
+    async load(...args) {
+      loads.push(args);
+    },
+    restoreCapture() {},
     setTimeout: (callback) => {
       const id = timers.size + 1;
       timers.set(id, callback);
