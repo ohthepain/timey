@@ -341,7 +341,8 @@ extensions; the separate block-skills JSON configuration has been removed.
 ## Connect Project Chat to Timey
 
 Sign in with a [Factory-enabled Timey account](../../AUTH_SETUP.md#factory-link-in-timey).
-Project Chat discovers the same Factory as the account menu at runtime.
+Project Chat and the account menu share the signed-in session’s Factory discovery result.
+Opening the menu retries discovery for both controls if Factory was unavailable at sign-in.
 Local discovery verifies the running instance for this checkout, including
 its current port. Refocus Timey after starting Factory. Hosted Timey uses
 the configured HTTPS Factory origin. Hosted Factory defaults to the Timey

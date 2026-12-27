@@ -11,8 +11,7 @@ import { useEffect, useState } from 'react';
 import MidiSelector from '~/components/DeviceSelector/MidiSelector';
 import MetronomeMidiSettings from '~/components/DeviceSelector/MetronomeMidiSettings';
 import { AppHeader } from '~/components/AppHeader';
-import { useSession } from '~/server/auth-runtime/client';
-import { useFactoryUrl } from '~/components/FactoryReturnLink';
+import { FactoryDiscovery, useFactoryUrl } from '~/components/FactoryReturnLink';
 import { TimeyProjectChat } from '~/components/TimeyProjectChat';
 import { SettingsModal } from '~/components/SettingsModal';
 import { useRestoreLastUrl } from '~/hooks/useRestoreLastUrl';
@@ -54,7 +53,13 @@ function RootComponent() {
         <HeadContent />
       </head>
       <body style={frameStyle}>
-        {accountFrame ? <Outlet /> : <TimeyApp />}
+        {accountFrame ? (
+          <Outlet />
+        ) : (
+          <FactoryDiscovery>
+            <TimeyApp />
+          </FactoryDiscovery>
+        )}
         <Scripts />
       </body>
     </html>
@@ -100,13 +105,8 @@ function TimeyApp() {
 }
 
 function ProjectChat() {
-  const { data: session } = useSession();
-  if (import.meta.env.VITE_FACTORY_ORIGIN) return <TimeyProjectChat />;
-  return session ? <DiscoveredChat key={session.session.id} /> : null;
-}
-
-function DiscoveredChat() {
   const url = useFactoryUrl();
+  if (import.meta.env.VITE_FACTORY_ORIGIN) return <TimeyProjectChat />;
   return url ? <TimeyProjectChat origin={new URL(url).origin} /> : null;
 }
 
