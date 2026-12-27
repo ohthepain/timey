@@ -397,6 +397,18 @@ but grants no permission to import arbitrary files. Missing or altered retained
 files, symlinks, changed contribution identity and failed or mismatched verifier
 proof still block readiness. Publication and acceptance remain separate decisions.
 
+### Recover an independently updated PR
+
+When the issue checkout lacks the PR head or the histories diverge, Merge
+fetches the issue branch and checks the same PR again. If both merges have
+the same tree and the same two parents in order, with the fetched destination
+second, Merge can move the clean local branch to the PR head. The branch
+reflog retains the previous commit. Approval and checks apply to the PR head.
+
+If the fetch fails or the PR moves, check branch access and retry Merge.
+If the histories differ, compare both branches and reconcile the changes
+before retrying the same PR.
+
 ### Focused browser evidence
 
 Merge fetches the destination and resolves any conflicts before it pushes a

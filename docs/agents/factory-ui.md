@@ -50,9 +50,11 @@ previous revision and records diagnostics in `.issues/factory-ui/server-restart.
 **Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
-It restarts automatically only to load a newer upstream commit. A dirty or
-diverged checkout leaves the local files and branch intact and shows an error
-in the header. Live permission prompts and active operations delay shutdown.
+It restarts automatically only to load a newer upstream commit. If the installed
+branch also has local commits, Update merges the two histories locally and
+restarts on the merge commit. It never pushes those commits. Uncommitted
+changes or merge conflicts leave the files and branch intact. The header
+shows the error. Live permission prompts and active operations delay shutdown.
 The replacement restores saved Flow approval waits and per-issue pauses.
 If the operator paused Factory itself, playing routes resume when they press
 **Play Factory**.
@@ -1103,6 +1105,10 @@ and limits that a provider does not expose are marked unavailable.
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
+**Create issue** links the saved issue in the conversation. If confirmation
+is interrupted, retry with the same wording and destination. Factory uses the
+note ID to recover the original local creation receipt. A different request
+against that receipt is rejected.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
@@ -1777,17 +1783,27 @@ the expected change. **Review later**, exiting and finishing leave the
 review status unchanged. **Reopen with feedback** saves your explanation
 on an eligible issue.
 
-Previously, Daily offered Review even when a check had never saved a
-recording. Reusing a passing Work check could skip capture, and a generic
-one-step exercise obscured the gap. Factory now checks changed interface
-files and focused checks during verification and Close. Capture the actual
-controls with `captureTutorial` in the focused check. For groups, pass
-the child issue ID. In the Work result, include a `tutorialRequirements`
-entry for every attached child, including those awaiting live checks.
-Use the child's `id` and the exact focused `command` that captured its
-controls. Set `command` to `null` for nonvisual work. Merge and Close check
-each recording against its child and command. Missing required captures block delivery verification
-and closure until a passing check supplies them. Daily looks for older
+In Work, include a `tutorialRequirements` array with one entry for the
+standalone issue or each attached child, including those awaiting live checks.
+For a meaningful user interaction, capture the controls with `captureTutorial`
+in a focused check. Pass the child ID for a group. Save the issue or child
+`id` and the exact focused `command` array. Otherwise set `command` to `null`
+and give a short `reason` explaining why there is no interaction to show.
+A browser check or a UI filename alone does not decide applicability.
+
+Merge and Close match required captures to passing checks and the right child.
+Close saves the decisions with delivery evidence. Retro checks those decisions
+against the retained recordings. Other proof requirements still apply.
+
+For older work, Factory checks the changed paths, focused commands and verified
+recordings. If a possible interaction remains unresolved, open the reported
+`.issues/tutorial-reviews/*.review.json` and inspect the delivered diff and
+linked proof. Save a JSON object with `tutorialRequirements` for the listed
+IDs at the answer path in the message. Retry Close or Retro without rerunning
+Work. The answer applies only to that issue, delivery and set of missing IDs.
+An interactive decision still needs a verified capture.
+
+Daily looks for older
 recordings in verified Close attachments and matching group recordings.
 If a known recording is unavailable, Daily identifies the gap.
 

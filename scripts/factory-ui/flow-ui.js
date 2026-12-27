@@ -3392,6 +3392,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     isBusy: () => state.pending,
   });
 
+  function renderObservationWarning(environment, chips) {
+    const error = environment.error || environment.remoteError;
+    if (!error) return;
+    const message = environment.remoteRetryAt
+      ? 'GitHub rate limit · Retrying ' + date(environment.remoteRetryAt)
+      : 'Check failed · Refresh to retry';
+    chips.push(`<span class="environment-chip warning" title="${escape(error)}">${escape(message)}</span>`);
+  }
+
   function renderEnvironment() {
     branchRepairUI.update(state.view);
     window.timeyActivity.sync($('issue-activity'), Boolean(state.view?.issue) && issueWorking());
@@ -3414,10 +3423,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       chips.push(
         `<span class="environment-chip" title="Saved GitHub observation. Use Refresh to check again.">GitHub checked ${escape(date(environment.remoteObservedAt))}</span>`
       );
-    if (environment.error || environment.remoteError)
-      chips.push(
-        `<span class="environment-chip warning" title="${escape(environment.error || environment.remoteError)}">Check failed · Refresh to retry</span>`
-      );
+    renderObservationWarning(environment, chips);
     $('environment-status').innerHTML = chips.join('');
     $('environment').title = environment.observedAt ? `Git observed ${date(environment.observedAt)}` : '';
   }

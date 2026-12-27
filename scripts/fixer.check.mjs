@@ -7,8 +7,8 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FactoryUI } from './factory-test-service.mjs';
 import { BlockCatalog, userBlocks } from './factory-ui/block-catalog.mjs';
+import { appendMessage, conversationState, saveConversationState } from './factory-ui/conversation-store.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import { saveConversationState } from './factory-ui/conversation-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -946,6 +946,185 @@ for (const action of ['pause', 'stop', 'expire']) {
     );
   });
 }
+
+const repairIssue = {
+  id: '20261225T042303437-bebb5ede41a0a3e2',
+  number: 440,
+  title: 'Interrupted repair',
+  block: 'merge',
+};
+const repairAttempt = 'd20ce81a-06e3-4935-acf1-c6b98e02e54d';
+
+function repairCommand(stores, owner, method, status) {
+  const item = { type: 'commandExecution', id: 'cmd', status };
+  stores.recordProgress(owner, {
+    kind: 'provider',
+    event: { method, params: { threadId: 'repair', turnId: 'turn', item } },
+  });
+}
+
+async function loseRepairResult(t, fixture) {
+  const before = await startFactory(fixture, () => assert.fail('Unexpected execution'));
+  const { flow } = await issueFlow(before, repairIssue);
+  const issueId = repairIssue.id;
+  flow.workspace = { checkout: fixture.root };
+  const blockId = flow.blocks.find((block) => block.kind === 'merge').id;
+  const { owner, flow: running } = await before.stores.beginAttempt({
+    issueId,
+    blockId,
+    flow,
+    expectedRevision: flow.revision,
+    operationId: 'attempt-' + repairAttempt,
+    attempt: { id: repairAttempt, startedAt: '2026-12-25T14:58:04.119Z', status: 'running', summary: '.' },
+  });
+  await before.stores.refresh({ issueIds: [issueId] });
+  const { active, store } = before.service.flows;
+  active.set(issueId, { storeOwner: owner });
+  store.stage(running);
+  const flowReceipt = { attemptId: repairAttempt, threadId: 'repair', turnId: 'turn', round: 1 };
+  saveConversationState(fixture.root, issueId, {
+    flowBlocks: { [blockId]: { threadId: 'repair', messageId: repairAttempt, flowReceipt } },
+  });
+  appendMessage(fixture.root, issueId, {
+    id: 'flow-request-' + repairAttempt + '-repair-1',
+    actor: 'human',
+    role: 'You',
+    body: 'Repair',
+    kind: 'flow-block-request',
+    blockId,
+    attemptId: repairAttempt,
+  });
+  repairCommand(before.stores, owner, 'item/started', 'inProgress');
+  t.mock.method(store, 'writePending', () => {
+    throw Object.assign(Error('Disk full'), { code: 'ENOSPC' });
+  });
+  running.blocks.find((block) => block.id === blockId).attempts.at(-1).status = 'blocked';
+  assert.throws(() => store.stage(running), { code: 'ENOSPC' });
+  active.delete(issueId);
+  await before.close();
+  return owner;
+}
+
+test('Fixer reconciles interrupted Merge repair #440 once after ENOSPC', async (t) => {
+  const fixture = fixtureProject(t, [repairIssue]);
+  const owner = await loseRepairResult(t, fixture);
+  const calls = [];
+  const after = await startFactory(
+    fixture,
+    ({ block, continuing }) => {
+      calls.push({ kind: block.kind, continuing });
+      return { status: 'failed', summary: 'Project Discuss verification failed.' };
+    },
+    { fixer: { manual: true, advise: () => assert.fail('Unexpected diagnosis') } }
+  );
+  const { flows, fixer } = after.service;
+  const command = { id: 'cmd', type: 'commandExecution', status: 'failed' };
+  const turn = {
+    id: 'turn',
+    status: 'interrupted',
+    items: [{ type: 'userMessage', clientId: repairAttempt + '-repair-1' }, command],
+  };
+  const thread = { id: 'repair', status: { type: 'notLoaded' }, turns: [turn] };
+  const resumes = [];
+  flows.deliveryOptions.createConnection = () => ({
+    ready() {},
+    resume(...args) {
+      resumes.push(args);
+      thread.status.type = 'idle';
+    },
+    call(method, args) {
+      assert.equal(method, 'thread/read');
+      assert.equal(args.threadId, 'repair');
+      assert.equal(args.includeTurns, true);
+      return { thread };
+    },
+    close() {},
+  });
+  const pending = flows.store.pendingFlow(repairIssue.id);
+  assert.deepEqual(pending.owner, owner);
+  assert.equal(pending.flow.blocks.at(-1).attempts.at(-1).status, 'running');
+  await flows.fixerScan();
+  const [assignment] = fixer.assignments();
+  const inspect = () => flows.fixerState(assignment);
+  assert.equal((await inspect()).status, 'owned');
+  after.stores.openJournal(owner);
+  repairCommand(after.stores, owner, 'item/completed', 'failed');
+  const state = conversationState(fixture.root, repairIssue.id);
+  const binding = state.flowBlocks[pending.flow.blocks.at(-1).id];
+  binding.messageId = 'another-attempt';
+  saveConversationState(fixture.root, repairIssue.id, state);
+  assert.equal((await inspect()).status, 'owned');
+  binding.messageId = repairAttempt;
+  saveConversationState(fixture.root, repairIssue.id, state);
+  command.status = 'inProgress';
+  assert.equal((await inspect()).status, 'owned');
+  assert.deepEqual(resumes, []);
+  command.status = 'failed';
+  const eligible = await inspect();
+  assert.equal(eligible.status, 'retryable', eligible.reason);
+  assert.deepEqual(resumes, [['repair', fixture.root, 'read-only']]);
+  for (const [target, key, value] of [
+    [pending.flow, 'workspaceRunnerId', 'different-runner'],
+    [pending.flow.blocks.at(-1).attempts.at(-1), 'executionConnection', { machine: 'local' }],
+    [turn, 'status', 'inProgress'],
+    [turn, 'status', 'completed'],
+    [turn, 'id', 'different'],
+    [turn.items[0], 'clientId', repairAttempt + '-repair-2'],
+    [thread, 'status', { type: 'active' }],
+    [pending.flow.blocks.at(-1).attempts.at(-1), 'result', approvalIssue.approval.result],
+    [command, 'status', 'inProgress'],
+    [command, 'status', undefined],
+    [pending.owner, 'token', 'replaced'],
+    [pending.flow, 'merged', { pr: 501, revision: 'delivered' }],
+  ]) {
+    const original = target[key];
+    target[key] = value;
+    await flows.fixerResume(assignment, eligible);
+    assert.deepEqual((await after.stores.coordination.get('claims/' + repairIssue.id)).value, owner);
+    assert.deepEqual(calls, []);
+    target[key] = original;
+  }
+  fixer.control(repairIssue.id, 'pause');
+  await fixer.tick();
+  assert.deepEqual(calls, []);
+  assert.equal((await savedAttempt(after.stores, repairIssue, repairAttempt)).status, 'running');
+  fixer.control(repairIssue.id, 'play');
+  await fixer.tick();
+  const original = await savedAttempt(after.stores, repairIssue, repairAttempt);
+  assert.equal(original.status, 'blocked', original.summary);
+  assert.equal(original.operationalBlocker, 'FLOW_STALLED');
+  assert.deepEqual(calls, []);
+  await fixer.tick();
+  await waitFor(() => calls.length && !flows.active.has(repairIssue.id), 'Merge retry');
+  await fixer.tick();
+  await fixer.tick();
+  assert.deepEqual(calls, [{ kind: 'merge', continuing: true }]);
+  const { flow } = await after.stores.readIssue(repairIssue.id);
+  const retry = flow.blocks.at(-1).attempts.at(-1);
+  assert.match(retry.summary, /Project Discuss/);
+  assert.equal(retry.operationalBlocker, undefined);
+  saveProof('fixer-interrupted-merge.json', { issue: 440, repairAttempt, thread, original, calls, retry });
+});
+
+test('Fixer reconciles interrupted Merge only without a user Stop', async (t) => {
+  const fixture = fixtureProject(t, [repairIssue]);
+  const owner = await loseRepairResult(t, fixture);
+  const after = await startFactory(fixture, () => assert.fail('Stopped Merge restarted'));
+  const { flows, fixer } = after.service;
+  await flows.fixerScan();
+  const [assignment] = fixer.assignments();
+  const issueId = repairIssue.id;
+  await after.stores.requestStop({
+    issueId,
+    attemptId: repairAttempt,
+    ownerToken: owner.token,
+    operationId: 'stop-repair',
+  });
+  assert.equal((await flows.fixerState(assignment)).status, 'paused');
+  await fixer.tick();
+  assert.equal((await after.stores.commands(owner)).length, 1);
+  assert.equal((await savedAttempt(after.stores, repairIssue, repairAttempt)).status, 'running');
+});
 
 async function stalledWork(t, initial = 'idle') {
   const issue = { id: '20261225T152128191-480b2932a945e3fe', number: 448, title: 'Recover Work' };

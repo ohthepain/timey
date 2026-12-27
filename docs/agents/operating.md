@@ -209,6 +209,9 @@ the original checkout and checks it again. Only an idle thread with
 the exact interrupted turn and terminal commands allows Fixer to record the
 interruption through the original finish operation. The route can then retry
 Work in its existing checkout, including partial edits.
+For a running Merge repair, Fixer also matches the last repair request to the
+provider turn and checks the command journal. It records a confirmed interruption
+as blocked and leaves the retry and any verification failure with Merge.
 Fixer leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.

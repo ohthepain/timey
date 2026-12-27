@@ -201,7 +201,7 @@ import {
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
 import { closesAttachedSubIssues, groupChildScopes, groupChildren, singleRunMaster } from './issue-group.mjs';
-import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
+import { formatCapturedReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
   FlowStore,
@@ -225,6 +225,7 @@ import {
   definitionIdentity,
   definitionMap,
   deliveryTarget,
+  flowPullRequestNumber,
   invalidateBlocks,
   latestCurrentAttempt,
   mergeAttemptPullRequest,
@@ -942,7 +943,12 @@ class IssueFlows {
     this.deliveryOptions = options.deliveryOptions || {};
     this.actionsRecoveryProbe = options.actionsRecoveryProbe ?? probeInvestigationActions;
     this.trashDirectory = options.trashDirectory || trashDirectory;
-    this.observer = options.observer || createFlowObserver(service, { provider: this.deliveryOptions.provider });
+    this.observer =
+      options.observer ||
+      createFlowObserver(service, {
+        provider: this.deliveryOptions.provider,
+        retryObservation: (id) => this.retryObservation(id),
+      });
     this.executor = options.executor || createFlowExecutor(service, this.deliveryOptions);
     this.active = new Map();
     this.runCapacity = new FlowRunCapacity(this);
@@ -2043,25 +2049,38 @@ class IssueFlows {
     if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
     if (flow.bossBatch && current.revision !== flow.revision) return false;
+    const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
+    if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
     return true;
   }
+  async retryObservation(id) {
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    if (issue.closed || mergedDelivery(flow)) return;
+    const observed = await this.observer.observe(flow, { refresh: true });
+    if (!observed.remoteError && observed.pr?.mergedAt) await this.observedDelivery(issue, flow, observed);
+  }
   async refreshMergeState(issue, flow) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
     const workspace = flowWorkspace(this.service, flow);
-    if (!flow.destination?.pr && !workspace?.branch && !workspace?.pr) return flow;
+    const linked = flowPullRequestNumber(flow, workspace);
+    if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true });
     requireThat(
-      !observed.remoteError,
-      'Cannot confirm whether this PR merged. Refresh its GitHub status before editing.'
+      !observed.remoteError && (!linked || observed.pr?.number === linked),
+      'Cannot confirm whether this PR merged. ' +
+        (observed.remoteRetryAt ? observed.remoteError : 'Refresh its GitHub status before editing.')
     );
-    if (observed.pr?.branch !== deliveryTarget(flow).branch || (await this.observedBatchBase(flow, observed.pr.branch)))
-      return flow;
+    if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
+    requireThat(
+      observed.pr.branch === deliveryTarget(flow).branch,
+      'The PR target changed. Reconcile the PR on GitHub.'
+    );
     if (
-      observed.pr?.mergedAt &&
       this.service.projectStores &&
       readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id)
     ) {
@@ -6193,6 +6212,13 @@ class IssueFlows {
     return { ...(await this.view()), createdFolder: { id, name } };
   }
   async capture(input, grouping = null, storage = null) {
+    const result = await this.persistCapture(input, grouping, storage);
+    if (result.deleted) return result;
+    if (!input.receiptOnly) return this.view(result.issueId);
+    const { id, issueNumber } = this.selected(result.issueId);
+    return { issue: { id, issueNumber } };
+  }
+  async persistCapture(input, grouping, storage) {
     const folder = requireLocalIssueFolder(
       this.service.root,
       input.folder || defaultIssueFolder(this.service.root).name
@@ -6281,7 +6307,7 @@ class IssueFlows {
       ...capturedFolderMetadata(this.service.root, folder),
       ...captureGroupMetadata(grouping, this.service.projectStores),
     };
-    const content = formatIssueReport(
+    const content = await formatCapturedReport(
       '---\n' +
         stringify(metadata) +
         '---\n\n' +
@@ -6325,7 +6351,7 @@ class IssueFlows {
     queueIssueNumbers(this.service.root, [id]);
     writeJson(receiptPath, { ...receipt, flow, complete: true });
     publish(id);
-    return this.view(id);
+    return { issueId: id };
   }
   async resumeCapture({ input, receiptPath, identity, grouping, publish, storage }) {
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
@@ -6340,7 +6366,7 @@ class IssueFlows {
       )
         return { deleted: true, issueId: receipt.id };
       if (existsSync(storedIssuePath(this.service.root, receipt.id))) publish(receipt.id);
-      return this.view(receipt.id);
+      return { issueId: receipt.id };
     }
     if (this.service.projectStores) return this.captureStoredIssue(input, receiptPath, receipt, storage);
     const path = storedIssuePath(this.service.root, receipt.id);
@@ -6359,7 +6385,7 @@ class IssueFlows {
     queueIssueNumbers(this.service.root, [receipt.id]);
     writeJson(receiptPath, { ...receipt, complete: true });
     publish(receipt.id);
-    return this.view(receipt.id);
+    return { issueId: receipt.id };
   }
   async requireCaptureGroupStorage(storage, grouping) {
     if (!grouping?.children?.length) return;
@@ -6388,7 +6414,7 @@ class IssueFlows {
     });
     await this.service.projectStores.refresh({ issueIds: [receipt.id] });
     writeJson(receiptPath, { ...receipt, complete: true });
-    return this.view(receipt.id);
+    return { issueId: receipt.id };
   }
   async decidePendingIssue(issue, flow, input, deletionOptions) {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
@@ -6618,6 +6644,7 @@ class IssueFlows {
     return this.view(issue.id);
   }
   close() {
+    this.observer.close?.();
     this.runCapacity.closed = true;
     this.githubClaims.close();
     this.branchRepairs.close();

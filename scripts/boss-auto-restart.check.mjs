@@ -488,6 +488,24 @@ test('Restart server updates the installed branch when Update is enabled and ret
   assert.deepEqual(f.blocks()[1], { issue: 'active-route', block: 'second', pid: runtime.pid });
 });
 
+test('Update restarts with the pending delivery and unpublished local commits', async (t) => {
+  const f = await startFixture(t);
+  const local = updateFile(f.checkout, 'local.txt', 'private\n', 'Keep local changes');
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true, update: false });
+  await f.send({ merge: request(f, 'batch') });
+  assert.equal((await readRuntime(f.url)).server.autoRestart.phase, 'pending');
+  useLocalUpstream(f);
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true, update: true });
+  await waitFor(() => git(f.checkout, 'rev-parse', 'HEAD') !== local, 'local merge before restart');
+  const runtime = await replacement(f, git(f.checkout, 'rev-parse', 'HEAD'));
+  assert.ok(!runtime.server.autoRestart);
+  assert.equal(git(f.checkout, 'merge-base', local, runtime.revision), local);
+  assert.equal(git(f.checkout, 'merge-base', f.revision, runtime.revision), f.revision);
+  assert.equal(git(f.upstream, 'rev-parse', 'HEAD'), f.revision);
+  assert.equal(readFileSync(join(f.checkout, 'local.txt'), 'utf8'), 'private\n');
+  assert.equal(readFileSync(join(f.checkout, 'tracked.txt'), 'utf8'), 'delivered\n');
+});
+
 test('Update waits for work to finish and restarts only for a newer upstream revision', async (t) => {
   const f = await startFixture(t);
   useLocalUpstream(f);

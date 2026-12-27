@@ -1,5 +1,5 @@
 import { acceptedReview, reviewReports } from './daily-evidence.mjs';
-import { reviewGuide, validRecording, requiresTutorial } from './review-walkthrough.mjs';
+import { reviewGuide, validRecording, requiresTutorial, requireReviewTutorial } from './review-walkthrough.mjs';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -118,15 +118,21 @@ function pendingClosureReview(root, issue, closure, artifact, id) {
     reason: closure.reason,
     reviewedAt: null,
     ...observations,
+    tutorialRequirements: artifact?.tutorialRequirements,
     guide: reviewGuide(observations.behaviors, artifact, screens),
     tutorials,
   };
 }
 
-function checkRecording(issue, { changedFiles, focusedTests, tutorials = [] }, screens) {
-  const { delivery = {} } = issue;
+function checkRecording(issue, { tutorialRequirements = [], ...source }, screens) {
   if (issue.issue_group) return;
-  if (!requiresTutorial(changedFiles ?? delivery.files, focusedTests)) return;
+  const saved = tutorialRequirements.find((row) => row.id === issue.id);
+  if (saved) return requireReviewTutorial(issue, { tutorialRequirements: [saved] }, [], screens);
+  checkLegacyRecording(issue, source, screens);
+}
+
+function checkLegacyRecording(issue, { changedFiles, focusedTests, tutorials = [] }, screens) {
+  if (!requiresTutorial(changedFiles ?? issue.delivery?.files, focusedTests)) return;
   requireThat(
     ownScreens({ issueId: issue.id }, screens).length + tutorials.length,
     'Record a tutorial for this UI change before closing.'
@@ -257,7 +263,8 @@ function populateReview(entry, own, { checks, required }, reportUrl) {
     observations: [...new Set([...observations, ...checks])],
   };
   entry.reportUrl = reportUrl;
-  entry.reviewKind = reviewKind(entry, required || surfaces.length);
+  const saved = entry.tutorialRequirements?.find((row) => row.id === entry.issueId);
+  entry.reviewKind = reviewKind(entry, saved ? saved.command !== null : required || surfaces.length);
 }
 
 function reviewEvidence(root, entry, original) {

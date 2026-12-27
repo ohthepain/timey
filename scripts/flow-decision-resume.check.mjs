@@ -164,7 +164,16 @@ function captureWork(service, inputs) {
         const rows = children.map(({ id }) => ({ id, status: 'passed', observation: 'Fixture checked' }));
         mkdirSync(join(cwd, '.issues'), { recursive: true });
         writeFileSync(join(cwd, '.issues/verdicts.json'), JSON.stringify(rows));
-        return 'Done\n```flow-result\n{"files":{"subIssueProof":".issues/verdicts.json"}}\n```';
+        const tutorialRequirements = subIssues.attached.map(({ id }) => ({
+          id,
+          command: null,
+          reason: 'The fixture verifies decision routing.',
+        }));
+        return (
+          'Done\n```flow-result\n' +
+          JSON.stringify({ files: { subIssueProof: '.issues/verdicts.json' }, tutorialRequirements }) +
+          '\n```'
+        );
       },
       close() {},
     }),

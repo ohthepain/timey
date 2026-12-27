@@ -33,29 +33,43 @@ function attachedProofChildren({ issue, attempt }) {
 }
 
 const tutorialTask =
-  ' For each attached child, read its original requirements and acceptance checks even when requested proof is generic. Include a top-level tutorialRequirements array in flow-result, including children awaiting live proof. Each entry has id and command. For an interactive Factory or Timey change, set command to the exact focusedTests argument array that records this child with captureTutorial. Include that command in the child’s focusedTests when reporting a verdict. Set command to null only for a nonvisual change.';
+  ' For each attached child, read its original requirements and acceptance checks even when requested proof is generic. Include a top-level tutorialRequirements array in flow-result, including children awaiting live proof. Each entry has id and command. For an interactive Factory or Timey change, set command to the exact focusedTests argument array that records this child with captureTutorial. Include that command in the child’s focusedTests when reporting a verdict. When there is no meaningful user-facing interaction, set command to null and use the reason field to explain why.';
 
-function hasTutorialReport(failure, rows, commands) {
-  return !failure && (rows !== undefined || commands !== undefined);
+function tutorialSubjects(ctx) {
+  return ctx.issue.issue_group ? attachedProofChildren(ctx) : [ctx.issue];
 }
 
 export function workTutorialRequirements(ctx, { tutorialRequirements: rows, failure }, commands) {
-  if (!hasTutorialReport(failure, rows, commands)) return;
-  const parsed = parseTutorialRequirements(attachedProofChildren(ctx), rows ?? []);
-  const focused = new Set((commands ?? []).map((command) => JSON.stringify(command)));
+  if (failure) return;
+  const parsed = parseTutorialRequirements(tutorialSubjects(ctx), rows ?? []);
+  checkTutorialCommands(parsed, commands);
+  return parsed;
+}
+
+function checkTutorialCommands(parsed, commands = []) {
+  const focused = new Set(commands.map((command) => JSON.stringify(command)));
   requireThat(
     parsed.every(({ command }) => command === null || focused.has(JSON.stringify(command))),
     'Each tutorial command must match a focused Work check.'
   );
-  return parsed;
 }
 
-function parseTutorialRequirements(children, rows) {
-  const parsed = z.array(z.object({ id: z.string(), command: z.array(z.string()).min(1).nullable() })).parse(rows);
+const tutorialRequirement = z.object({
+  id: z.string(),
+  command: z.array(z.string().min(1)).min(1).nullable(),
+  reason: z.string().trim().min(1).optional(),
+});
+
+export function parseTutorialRequirements(children, rows) {
+  const parsed = z.array(tutorialRequirement).parse(rows);
+  requireThat(
+    parsed.every(({ command, reason }) => command !== null || reason),
+    'Give a short reason for each Daily tutorial exemption.'
+  );
   const ids = new Set(parsed.map(({ id }) => id));
   requireThat(
     ids.size === parsed.length && ids.size === children.length && children.every(({ id }) => ids.has(id)),
-    'Record one tutorial requirement for each attached child.'
+    'Record one tutorial requirement for each attached child or the standalone issue in tutorialRequirements.'
   );
   return parsed;
 }

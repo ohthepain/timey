@@ -62,7 +62,7 @@ function issueCreationTool(service, options, flows) {
       if (destination) return publishIssue(service, flows, destination, prepared.description);
       const capture = capturedIssue(prepared, options.reportContext?.());
       capture.storageProfile = prepared.storageProfile ?? inheritedIssueCaptureProfile(service);
-      return issueCreationReceipt(await flows().capture(capture), options.issueCreated);
+      return issueCreationReceipt(await flows().capture({ ...capture, receiptOnly: true }), options.issueCreated);
     },
   };
 }
