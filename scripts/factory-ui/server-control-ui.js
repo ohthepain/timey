@@ -529,7 +529,11 @@ const serverControlUI = (() => {
   }
   function watchHeap() {
     const reading = document.querySelector('.server-heap');
-    if (!reading?.getClientRects().length) return;
+    if (!reading) return;
+    function poll() {
+      if (reading.getClientRects().length) void refresh();
+      else document.getElementById('factory-dev-mode')?.addEventListener('change', poll, { once: true });
+    }
     async function refresh() {
       try {
         const response = await fetch('/api/server-heap', { signal: AbortSignal.timeout(4000) });
@@ -541,9 +545,9 @@ const serverControlUI = (() => {
       } catch {
         reading.textContent = 'Heap unavailable';
       }
-      setTimeout(refresh, 2000);
+      setTimeout(poll, 2000);
     }
-    void refresh();
+    poll();
   }
   async function checkHealth() {
     const response = await fetch('/api/health', {

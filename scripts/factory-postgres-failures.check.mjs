@@ -200,6 +200,7 @@ test(
     assert.equal(slow.status, 'Completed');
     assert.ok(Number.isFinite(slow.waitMs) && slow.waitMs >= 350 && slow.waitMs < 5000);
     await settings.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('switch', { name: 'Dev mode' }).check();
     await page.locator('#diagnostics-trigger').click();
     await page.locator('#diagnostics-view').selectOption('stores');
     const displayed = [];
