@@ -1052,8 +1052,17 @@ test('browser interaction failures block aggregate verification while remaining 
 });
 
 test('branch verification reports missing saved cases and oversized paths before the full suite', (t) => {
-  const { root, run, interfacePath } = aggregateFixture(t);
-  for (const script of ['pr-repair-tests.mjs', 'pr-repair-case-reporter.mjs', 'flow-integration-tests.json']) {
+  const { root, run, interfacePath } = aggregateFixture(t, {
+    TIMEY_FALLOW_ENFORCE: '1',
+    TIMEY_FALLOW_WARNINGS: 'error',
+  });
+  for (const script of [
+    'pr-repair-tests.mjs',
+    'pr-repair-case-reporter.mjs',
+    'retro-replay.mjs',
+    'retro-git-trace.mjs',
+    'flow-integration-tests.json',
+  ]) {
     writeFileSync(join(root, 'scripts', script), readFileSync(join('scripts', script)));
     formatFixtureFile(root, join('scripts', script));
   }
