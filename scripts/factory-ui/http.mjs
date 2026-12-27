@@ -895,10 +895,12 @@ export function createFactoryServer(service, options = {}) {
     const projectIssueEmbed = request.method === 'GET' && request.url.split('?')[0] === '/project-issues';
     const projectIssueRequestEmbed =
       request.method === 'GET' && request.url.startsWith('/?embed=project-issue-request');
+    const parent = process.env.FACTORY_PARENT_ORIGIN;
+    const ancestor = /^http:\/\/127\.0\.0\.1:\d+$/.test(parent) ? parent : "'none'";
     const accountFrameOrigin = frameAccountOrigin(request, projectIssueRequestEmbed, accountOrigin);
     response.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
+      `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : ancestor}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
       if (request.url === '/factory-device') return await deviceRoute(request, response);

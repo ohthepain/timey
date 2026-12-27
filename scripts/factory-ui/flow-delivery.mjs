@@ -1,3 +1,6 @@
+import { checkImportTarget } from './import-review.mjs';
+import { requireImportedReport } from './import-delivery.mjs';
+import { importedOperations, runImported } from './import-operations.mjs';
 import { verifySubsequentRepair, retainRequiredRepair } from './required-repair.mjs';
 import { withPullRequestFiles } from './close-delivery-record.mjs';
 import {
@@ -166,6 +169,7 @@ export function assertFlowRemote(workspace, remote, repository, direction = 'pus
 }
 
 function committedCandidate(workspace) {
+  importedOperations(workspace.checkout);
   const head = git(workspace.checkout, 'rev-parse', 'HEAD');
   const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
   requireThat(
@@ -285,6 +289,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const connection = publicationConnection(ctx, options);
   const { branch: target, remote } = deliveryTarget(ctx.flow);
+  checkImportTarget(target);
   requireThat(target, 'Choose a destination on the configured remote before publishing.');
   requireThat(workspace.branch !== target, 'Publication must use the saved issue branch, separate from the target.');
   requireThat(provider.credentials, 'PR publication requires configured GitHub App credentials.');
@@ -563,7 +568,12 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
     requirePublicationHead(workspace, candidate.head);
     if (preview.status === 'confirm') {
       service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
-      evidence.push(...(await prePublishBrowserEvidence(ctx, workspace, candidate, folder, options.execute)));
+      const project = await runImported(workspace.checkout, folder, ctx.signal, 'verify', prepared.destinationRevision);
+      evidence.push(
+        ...(project?.evidence ?? (await prePublishBrowserEvidence(ctx, workspace, candidate, folder, options.execute)))
+      );
+      requirePublicationHead(workspace, candidate.head);
+      requireImportedReport(evidence, workspace.checkout, prepared.destinationRevision);
     }
     if (preview.push) {
       await pushPublication(ctx, workspace, options, prepared, log);

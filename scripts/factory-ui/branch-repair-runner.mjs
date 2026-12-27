@@ -1,3 +1,4 @@
+import { importedOperations } from './import-operations.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,7 +34,7 @@ export async function runBranchRepair(input, options = {}) {
       executionPermissionInstructions,
       'This run prepares a candidate for explicit human approval. Do not publish, merge, commit in another checkout, or apply the repair to the original issue branch.',
       'The checkout is an isolated snapshot including the user’s uncommitted changes. Keep all work here. Keep checks and thresholds enabled. You may correct analyzer inputs when actual consumers prove they are incomplete; demonstrate that genuinely unused code still fails.',
-      `Comparison base: ${run.comparisonBase}. Blocking check command: ${JSON.stringify([process.execPath, workVerificationScript, '--work-checks', '--base', run.comparisonBase])}.`,
+      repairInstructions(run),
     ].join('\n\n');
     signal.throwIfAborted();
     await connection.ready();
@@ -75,7 +76,7 @@ export async function runBranchRepair(input, options = {}) {
 }
 
 async function checkBranchRepair({ run, signal, progress, step, retain }, round, verify) {
-  step('Checking branch formatting and Fallow');
+  step(checkLabel());
   const execute = (command) =>
     executeCommand({ ...command, signal: AbortSignal.any([command.signal, AbortSignal.timeout(900000)]) });
   try {
@@ -135,4 +136,18 @@ export async function reconcileBranchRepair(record, options = {}) {
   } finally {
     connection.close();
   }
+}
+
+function repairInstructions(run) {
+  const operations = importedOperations(run.checkout);
+  return operations
+    ? 'Commit the repair in this detached snapshot before verification. Repair the approved project checks. ' +
+        JSON.stringify(operations)
+    : `Comparison base: ${run.comparisonBase}. Blocking check command: ${JSON.stringify([process.execPath, workVerificationScript, '--work-checks', '--base', run.comparisonBase])}.`;
+}
+
+function checkLabel() {
+  return process.env.FACTORY_IMPORT_ROOT
+    ? 'Checking reviewed project commands'
+    : 'Checking branch formatting and Fallow';
 }

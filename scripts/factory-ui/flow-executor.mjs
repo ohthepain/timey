@@ -1,4 +1,5 @@
 import { reserveIssueBranch } from './issue-branch.mjs';
+import { importedOperations, prepareImportedWorkspace, runImported } from './import-operations.mjs';
 import { withDeliverySlot } from './flow-delivery-slot.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
@@ -198,6 +199,8 @@ export function createFlowExecutor(service, options = {}) {
             : startingRevision(service.root, ctx.flow);
           owned.snapshot = investigationSnapshot(service.root, revision);
           context.snapshot = owned.snapshot;
+          prepareImportedWorkspace(context.snapshot, deliveryTarget(ctx.flow));
+          await runImported(context.snapshot.checkout, evidenceDirectory(service, context), context.signal, 'prepare');
         }
         if (ctx.attempt.workIssueIds) {
           sourceWorkspace = await workspaceFor(service, context);
@@ -205,6 +208,7 @@ export function createFlowExecutor(service, options = {}) {
         }
         if (!command && context.block.kind === 'work') {
           sourceWorkspace ??= await workspaceFor(service, context);
+          prepareImportedWorkspace(sourceWorkspace, deliveryTarget(ctx.flow));
           await prepareWorkDependencies(context, sourceWorkspace, evidenceDirectory(service, context));
         }
         const result = !command
@@ -993,14 +997,17 @@ function modelPrompt(ctx, options) {
       ...(ctx.attempt.nightRetry && { retainedRetry: ctx.block.attempts.at(-2)?.summary }),
       workComparisonBase: options.workBase,
       destinationRevision: options.destinationRevision,
-      formatAndAuditCommand: [
-        'node',
-        ctx.attempt.executionConnection?.machine === 'local' ? 'scripts/verify.mjs' : workVerificationScript,
-        '--work-checks',
-        '--write-format',
-        '--base',
-        options.workBase,
-      ],
+      projectOperations: options.operations,
+      formatAndAuditCommand: options.operations
+        ? undefined
+        : [
+            'node',
+            ctx.attempt.executionConnection?.machine === 'local' ? 'scripts/verify.mjs' : workVerificationScript,
+            '--work-checks',
+            '--write-format',
+            '--base',
+            options.workBase,
+          ],
     });
   if (!options.repair) return blockInput(ctx, factoryBugHandoff ? { factoryBugHandoff } : {});
   return JSON.stringify({
@@ -1190,6 +1197,9 @@ function modelReply(attempt, output) {
 function modelInstructions(ctx, workspace, outputExecution, inquiry) {
   return [
     ctx.definition.prompt,
+    process.env.FACTORY_IMPORT_HOME &&
+      process.env.FACTORY_IMPORT_ROOT &&
+      'Include the supplied factory.operations.json unchanged in the same commit as the first application change. Never run changed commands without renewed Setup validation. Use the reviewed commands in factory.operations.json and the project working directory. These replace Timey-specific pnpm, Fallow and scripts/verify.mjs requirements. Keep verification, approval and evidence requirements. Run formatting writes separately from checks. Report missing tests as gaps. Factory replays the project verification sequence. Do not run workers or migrations without explicit authorization.',
     ctx.details?.stackedRepair
       ? 'Diagnose the retained stack failure in this checkout and commit the smallest repair that preserves the requested child behavior. Run focused checks for your repair. Factory reruns the full suite after a changed stack.'
       : '',
@@ -1518,8 +1528,14 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     saveConversationState(service.root, ctx.issue.id, state);
   };
   const attach = connection.device ? (_connection, ...args) => connection.attach(...args) : options.attach;
-  const scope = ctx.block.kind === 'work' ? workScope(ctx, workspace) : {};
-  const prompt = modelPrompt(ctx, { ...options, ...scope });
+  const scope =
+    ctx.block.kind === 'work'
+      ? { ...workScope(ctx, workspace), operations: importedOperations(workspace.checkout) }
+      : {};
+  const prompt = modelPrompt(ctx, {
+    ...options,
+    ...scope,
+  });
   const instructions = modelInstructions(ctx, workspace, outputExecution, inquiry);
   const outputs = [];
   let suggestion;

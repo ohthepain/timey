@@ -1,4 +1,5 @@
 import { discoverManualMerge } from './manual-merge.mjs';
+import { runImported } from './import-operations.mjs';
 import { pumpRunCapacity, runQueueStarted } from './flow-run-capacity.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
@@ -47,6 +48,8 @@ async function verifyMorningCommit(service, remote, scope, commit, id, signal) {
     executeCommand({ command, args, cwd, signal, log, onProgress() {} });
   const url = git(service.root, 'remote', 'get-url', remote);
   const ref = 'refs/heads/' + scope.branch;
+  if (process.env.FACTORY_IMPORT_ROOT)
+    return verifyManagedProject({ root: service.root, remote, ref, checkout, directory, commit, signal, invoke });
   await invoke('git', ['init', checkout]);
   await invoke('git', ['fetch', '--no-tags', '--', url, ref], checkout);
   const fetched = git(checkout, 'rev-parse', 'FETCH_HEAD');
@@ -59,6 +62,21 @@ async function verifyMorningCommit(service, remote, scope, commit, id, signal) {
     return { passed: true, log };
   } catch (error) {
     return { passed: false, log, error: error.message };
+  }
+}
+
+async function verifyManagedProject({ root, remote, ref, checkout, directory, commit, signal, invoke }) {
+  await invoke('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--', remote, ref], root);
+  const latest = await remoteTip({ root }, remote, { branch: ref.slice('refs/heads/'.length) }, signal);
+  requireThat(latest === commit, 'The managed target moved before project verification.');
+  git(root, 'worktree', 'add', '--detach', checkout, commit);
+  try {
+    const imported = await runImported(checkout, directory, signal, 'verify', commit);
+    return { passed: true, log: imported.report.path };
+  } catch (error) {
+    return { passed: false, log: error.verificationFailure?.summaries?.[0], error: error.message };
+  } finally {
+    git(root, 'worktree', 'remove', '--force', checkout);
   }
 }
 
