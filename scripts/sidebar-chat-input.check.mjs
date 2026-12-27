@@ -16,6 +16,8 @@ import {
 import { answerBoss, recordDeliveryMessage } from './factory-ui/boss-chat.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 
+const expiryIssue = '20261227T022146324-e9c1fc7cfafe1a07';
+
 function reply(id, text, role = 'assistant') {
   return { id, text, role, status: 'completed', createdAt: new Date().toISOString() };
 }
@@ -136,19 +138,23 @@ async function answerNote(page, answers) {
   await note.waitFor();
   const control = page.locator('[data-discuss-approval="permission"]').first();
   await control.waitFor();
-  await captureTutorial('Factory', [
-    {
-      screen: page.locator('body'),
-      control,
-      instruction: 'Answer the last request in the local note.',
-      expected: 'The note disappears from Chats while the conversation stays open.',
-      async act() {
-        await control.click();
-        await note.waitFor({ state: 'detached' });
-        assert.equal(await page.locator('#sidebar-chat-list a').count(), 2);
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('body'),
+        control,
+        instruction: 'Answer the last request in the local note.',
+        expected: 'The note disappears from Chats while the conversation stays open.',
+        async act() {
+          await control.click();
+          await note.waitFor({ state: 'detached' });
+          assert.equal(await page.locator('#sidebar-chat-list a').count(), 2);
+        },
       },
-    },
-  ]);
+    ],
+    expiryIssue
+  );
   assert.deepEqual(answers, ['question', 'permission']);
 }
 
@@ -219,32 +225,36 @@ async function hideFlag(page, name, action, pinned) {
   const menu = page.getByRole('menu');
   const choice = menu.getByText(action, { exact: true });
   const expected = pinned ? 'The chat stays pinned without its flag.' : 'The chat disappears from the sidebar.';
-  return captureTutorial('Factory', [
-    {
-      screen,
-      control,
-      instruction: 'Right-click Needs input beside ' + name + '.',
-      expected: 'Dismiss and Postpone for 24 hours appear.',
-      async act() {
-        const url = page.url();
-        await control.click({ button: 'right' });
-        await menu.getByText('Dismiss', { exact: true }).waitFor();
-        await menu.getByText(postpone, { exact: true }).waitFor();
-        assert.equal(page.url(), url);
+  return captureTutorial(
+    'Factory',
+    [
+      {
+        screen,
+        control,
+        instruction: 'Right-click Needs input beside ' + name + '.',
+        expected: 'Dismiss and Postpone for 24 hours appear.',
+        async act() {
+          const url = page.url();
+          await control.click({ button: 'right' });
+          await menu.getByText('Dismiss', { exact: true }).waitFor();
+          await menu.getByText(postpone, { exact: true }).waitFor();
+          assert.equal(page.url(), url);
+        },
       },
-    },
-    {
-      screen,
-      control: choice,
-      instruction: 'Choose ' + action + '.',
-      expected,
-      async act() {
-        await choice.click();
-        await control.waitFor({ state: 'detached' });
-        assert.equal(await page.locator('#sidebar-chats a').filter({ hasText: name }).count(), Number(pinned));
+      {
+        screen,
+        control: choice,
+        instruction: 'Choose ' + action + '.',
+        expected,
+        async act() {
+          await choice.click();
+          await control.waitFor({ state: 'detached' });
+          assert.equal(await page.locator('#sidebar-chats a').filter({ hasText: name }).count(), Number(pinned));
+        },
       },
-    },
-  ]);
+    ],
+    expiryIssue
+  );
 }
 
 async function loadIndex(page, url) {
@@ -280,7 +290,16 @@ async function hideRequests(page) {
   return { walkthroughs, deadlines };
 }
 
-async function restartedPage({ service, server, browser }, deadlines) {
+async function checkHidden(page, deadlines, url) {
+  const entries = await loadIndex(page, url);
+  for (const [id, until] of Object.entries(deadlines)) {
+    assert.equal(entries.find((chat) => chat.input?.id === id)?.input.hiddenUntil, until, id);
+  }
+  await onlyPinned(page);
+  assert.equal(await page.locator('#sidebar-chats .warning').count(), 0);
+}
+
+async function restartedPages({ service, server }, pages, deadlines, clock) {
   server.closeAllConnections();
   await new Promise((done) => server.close(done));
   service.close();
@@ -290,18 +309,42 @@ async function restartedPage({ service, server, browser }, deadlines) {
   replacement.listen(0, '127.0.0.1');
   await once(replacement, 'listening');
   try {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10000);
-    await page.clock.install({ time: new Date(deadlines.project - 61_000) });
-    await page.clock.pauseAt(new Date(deadlines.project - 7000));
-    const entries = await loadIndex(page, 'http://127.0.0.1:' + replacement.address().port + '/?projectTab=boss');
-    for (const [id, until] of Object.entries(deadlines)) {
-      assert.equal(entries.find((chat) => chat.input?.id === id)?.input.hiddenUntil, until, id);
+    const url = 'http://127.0.0.1:' + replacement.address().port + '/?projectTab=boss';
+    for (const page of pages) await checkHidden(page, deadlines, url);
+    const discuss = fresh.projectDiscuss;
+    const entries = await discussChatIndex(discuss);
+    const chatId = (id) => entries.find((chat) => chat.input?.id === id).id;
+    discuss.change(chatId('decision'), (s) => s.messages.push(reply('new-decision', 'What is the new destination?')));
+    discuss.change(chatId('question'), (s) =>
+      s.approvals.push({
+        requestId: 'next',
+        notificationId: 'new-generation',
+        params: { reason: 'Run another check?' },
+      })
+    );
+    discuss.change(chatId('temporary'), (s) => s.messages.push(reply('done', 'Yes', 'user')));
+    clock.setTime(deadlines.project - 2000);
+    for (const page of pages) {
+      const current = await loadIndex(page);
+      assert.equal(current.find((chat) => chat.input?.id === 'project').input.remainingMs, 2000);
+      await checkChanges(page, current, chatId);
     }
-    await onlyPinned(page);
-    assert.equal(await page.locator('#sidebar-chats .warning').count(), 0);
-    await checkExpiry(page, deadlines, fresh.projectDiscuss);
-    await page.close();
+    clock.setTime(deadlines.project - 1);
+    for (const page of pages) {
+      await page.clock.fastForward(1999);
+      assert.equal(await flag(page, 'Project Discussion').count(), 0);
+    }
+    clock.setTime(deadlines.project);
+    for (const page of pages) {
+      await page.clock.fastForward(1);
+      await flag(page, 'Project Discussion').waitFor();
+    }
+    clock.setTime(deadlines.temporary);
+    for (const page of pages) {
+      await checkChanges(page, await loadIndex(page), chatId);
+      await flag(page, 'Fixer').waitFor();
+      assert.equal(await page.locator('#sidebar-chats .warning').count(), 4);
+    }
   } finally {
     replacement.closeAllConnections();
     await new Promise((done) => replacement.close(done));
@@ -309,38 +352,14 @@ async function restartedPage({ service, server, browser }, deadlines) {
   }
 }
 
-async function checkExpiry(page, deadlines, discuss) {
-  const entries = await discussChatIndex(discuss);
-  const chatId = (id) => entries.find((chat) => chat.input?.id === id).id;
-  discuss.change(chatId('decision'), (s) => s.messages.push(reply('new-decision', 'What is the new destination?')));
-  discuss.change(chatId('question'), (s) =>
-    s.approvals.push({ requestId: 'next', notificationId: 'new-generation', params: { reason: 'Run another check?' } })
-  );
-  await page.clock.fastForward(5000);
-  const next = ['Issue decision', 'A very long'];
-  for (const name of next) await flag(page, name).waitFor();
-  for (const [id, name] of [
-    ['project', 'Project Discussion'],
-    ['fix', 'Fixer'],
-  ]) {
-    const delta = deadlines[id] - (await page.evaluate(() => Date.now()));
-    await page.clock.fastForward(delta - 1);
-    assert.equal(await flag(page, name).count(), 0);
-    await page.clock.fastForward(1);
-    await flag(page, name).waitFor();
-  }
-  discuss.change(chatId('temporary'), (s) => s.messages.push(reply('done', 'Yes', 'user')));
-  const refreshed = page.waitForResponse((response) => response.url().endsWith('/api/chat-index'));
-  await page.clock.fastForward(deadlines.temporary - deadlines.fix);
-  const current = await (await refreshed).json();
+async function checkChanges(page, current, chatId) {
   const pending = (id) => current.find((entry) => entry.id === chatId(id)).input?.id;
   assert.equal(pending('temporary'), undefined);
   assert.equal(pending('decision'), 'new-decision');
   assert.equal(pending('question'), 'next');
-  for (const name of next) await flag(page, name).waitFor();
+  for (const name of ['Issue decision', 'A very long']) await flag(page, name).waitFor();
   assert.equal(await flag(page, 'The Boss').count(), 0);
   assert.equal(await flag(page, 'Temporary request').count(), 0);
-  assert.equal(await page.locator('#sidebar-chats .warning').count(), 4);
 }
 
 test('Chat notification choices persist across restart and expire only for the pending request', async (t) => {
@@ -349,6 +368,10 @@ test('Chat notification choices persist across restart and expire only for the p
   const answers = [];
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
+  const behind = await browser.newPage();
+  behind.setDefaultTimeout(10000);
+  await page.clock.install({ time: Date.now() + 2 * day });
+  await behind.clock.install({ time: Date.now() - 2 * day });
   const { discuss, noteId } = await prepare(
     service,
     answers,
@@ -357,13 +380,20 @@ test('Chat notification choices persist across restart and expire only for the p
   );
   const { selected } = await discuss.prepareNote({ id: 'temporary', text: 'Temporary request' });
   discuss.change(selected.id, (s) => s.messages.push(reply('temporary', 'Is this still needed?')));
+  await loadIndex(behind, page.url());
+  await flag(behind, 'Project Discussion').waitFor();
   const approvals = discuss.read(noteId).approvals;
   const { walkthroughs, deadlines } = await hideRequests(page);
   assert.deepEqual(discuss.read(noteId).approvals, approvals);
   assert.deepEqual(answers, []);
   assert.deepEqual(executions, []);
-  await page.close();
-  await restartedPage(fixture, deadlines);
+  const pages = [page, behind];
+  for (const contextPage of pages) {
+    await contextPage.clock.pauseAt(await contextPage.evaluate(() => Date.now() + 60000));
+    await checkHidden(contextPage, deadlines);
+  }
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await restartedPages(fixture, pages, deadlines, t.mock.timers);
   const command = ['node', '--test', 'scripts/sidebar-chat-input.check.mjs'];
   await mkdir('.issues/evidence', { recursive: true });
   await writeFile(

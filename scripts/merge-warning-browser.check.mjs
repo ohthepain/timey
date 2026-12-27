@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { captureTutorial } from './capture-tutorial.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { flowChromeFixture, issuePage, savedIssue } from './flow-chrome-fixture.mjs';
@@ -47,20 +48,24 @@ test('The Factory header distinguishes coordination failures from optional batch
   await warning.getByText(/example\/demo.*number_2/).waitFor();
   for (const id of target.active) assert.ok((await warning.innerText()).includes(id));
   const control = warning.getByRole('link', { name: 'Open diagnostic report' });
-  await captureTutorial('Factory', [
-    {
-      screen: page.locator('body'),
-      control,
-      instruction: 'Open the diagnostic report in the Merge safety warning.',
-      expected: 'The report identifies the affected target and shows the saved incident timeline.',
-      async act() {
-        await control.click();
-        const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
-        await dialog.getByText('Git push', { exact: false }).waitFor();
-        assert.match(await dialog.innerText(), /number_2/);
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('body'),
+        control,
+        instruction: 'Open the diagnostic report in the Merge safety warning.',
+        expected: 'The report identifies the affected target and shows the saved incident timeline.',
+        async act() {
+          await control.click();
+          const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
+          await dialog.getByText('Git push', { exact: false }).waitFor();
+          assert.match(await dialog.innerText(), /number_2/);
+        },
       },
-    },
-  ]);
+    ],
+    '20261227T022330857-2a49200bc4d0239a'
+  );
   assert.deepEqual(errors, []);
 });
 
@@ -121,20 +126,69 @@ test('Factory shows only Waiting for server offline and immediately checks owner
   await refresh(page);
   await link.waitFor();
   await expectBlocked(boss);
-  await captureTutorial('Factory', [
-    {
-      screen: page.locator('body'),
-      control: link,
-      instruction: 'Open the diagnostic report while merge coordination is unavailable.',
-      expected: 'The report explains that admissions and writes are suspended.',
-      async act() {
-        const history = page.waitForResponse('**/api/merge-diagnostics?history');
-        await link.click();
-        assert.ok((await history).ok());
-        const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
-        await dialog.getByText(/Merge coordination unavailable.*Admissions and writes suspended/).waitFor();
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('body'),
+        control: link,
+        instruction: 'Open the diagnostic report while merge coordination is unavailable.',
+        expected: 'The report explains that admissions and writes are suspended.',
+        async act() {
+          const history = page.waitForResponse('**/api/merge-diagnostics?history');
+          await link.click();
+          assert.ok((await history).ok());
+          const dialog = page.getByRole('dialog', { name: 'Merge diagnostic report' });
+          await dialog.getByText(/Merge coordination unavailable.*Admissions and writes suspended/).waitFor();
+        },
       },
-    },
-  ]);
+    ],
+    '20261227T022330857-2a49200bc4d0239a'
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('Slow successful health probes preserve merge warnings until disconnect and reject stale diagnostics', async (t) => {
+  const app = await flowChromeFixture(t);
+  const { page, errors } = await issuePage(app, await savedIssue(app.service, 'slow-diagnostics'));
+  const warning = page.locator('#merge-warning');
+  const waiting = page.getByText('Waiting for server…', { exact: true });
+  const endpoint = '**/api/merge-diagnostics';
+  const health = '**/api/health';
+  await page.route(health, async (route) => {
+    await delay(1000);
+    await route.fulfill({ status: 204 });
+  });
+  const pending = Promise.withResolvers();
+  let requests = 0;
+  await page.route(endpoint, (route) => {
+    if (++requests === 3) pending.resolve(route);
+  });
+  const timeout = () =>
+    page.waitForEvent('requestfailed', {
+      predicate: (request) => request.url().endsWith('/api/merge-diagnostics'),
+      timeout: 12000,
+    });
+  const first = timeout();
+  await page.reload();
+  await first;
+  const second = timeout();
+  await warning.getByText(/Cannot verify ownership/).waitFor({ timeout: 3000 });
+  await warning.getByRole('link', { name: 'Open diagnostic report' }).waitFor();
+  await second;
+  const stale = await pending.promise;
+  assert.ok(await warning.isVisible());
+  await page.route(health, (route) => route.abort());
+  await waiting.waitFor();
+  assert.ok(await warning.isHidden());
+  const delivered = page.waitForResponse(endpoint);
+  await stale.fulfill({ json: { warnings: ['Stale ownership warning'] } });
+  await (await delivered).finished();
+  await page.unroute(endpoint);
+  app.service.projectStores.coordination.status = 'unavailable';
+  await page.unroute(health);
+  await page.waitForResponse(health);
+  await warning.getByText(/Merge coordination unavailable/).waitFor({ timeout: 1500 });
+  assert.ok(await waiting.isHidden());
   assert.deepEqual(errors, []);
 });
