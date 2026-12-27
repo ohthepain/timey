@@ -1,3 +1,4 @@
+import { isAncestor } from './project-branch-resources.mjs';
 import { requiresReviewTutorial, requireReviewTutorial, verifiedWalkthroughs } from './review-walkthrough.mjs';
 import { correctedBrowserParser, refreshRepairChecks } from './flow-same-candidate.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
@@ -1594,11 +1595,87 @@ function requireMergeBranch(workspace) {
   );
 }
 
+async function fetchMergeHead(ctx, workspace, state, provider) {
+  const { remote } = deliveryTarget(ctx.flow);
+  const { branch } = workspace;
+  assertFlowRemote(workspace, remote, provider.config.repository, 'fetch');
+  try {
+    return await state.connection.read('Fetch PR branch', () => ctx.fetchBranch({ remote, branch }, state.invoke));
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    error.message = `Could not fetch PR branch ${remote}/${branch}. Check branch access and retry Merge. ${error.message}`;
+    throw error;
+  }
+}
+
+async function refreshMergeHead(ctx, workspace, state, provider) {
+  const { pr } = state;
+  const remote = pr.head.sha;
+  const fetched = await fetchMergeHead(ctx, workspace, state, provider);
+  requireThat(fetched === remote, 'The PR branch moved during fetch. Refresh the existing PR and retry Merge.');
+  const actual = await lookupFlowPR(provider, workspace.branch, pr.number);
+  requireThat(
+    actual?.head.sha === remote,
+    'The PR head changed during fetch. Refresh the existing PR and retry Merge.'
+  );
+  requireThat(!actual.merged_at, 'The PR merged during recovery. Refresh the issue to confirm delivery.');
+  await requireOpenMergePR(workspace, provider, actual, pr.base.ref);
+}
+
+function equivalentTargetMerge(workspace, local, remote, target) {
+  const left = commitIdentity(workspace, local);
+  const right = commitIdentity(workspace, remote);
+  return (
+    left.tree === right.tree &&
+    left.parents.length === 2 &&
+    left.parents[1] === target &&
+    right.parents.join(' ') === left.parents.join(' ')
+  );
+}
+
+async function reconcileMergeHead(ctx, workspace, state, provider, target, local) {
+  const { pr } = state;
+  const remote = pr.head.sha;
+  const available = publicationCommitAvailable(workspace, remote);
+  if (!available) await refreshMergeHead(ctx, workspace, state, provider);
+  if (isAncestor(workspace.checkout, remote, local)) return;
+  if (available) await refreshMergeHead(ctx, workspace, state, provider);
+  await adoptEquivalentMerge(ctx, workspace, state, target, local);
+}
+
+async function adoptEquivalentMerge(ctx, workspace, state, target, local) {
+  const { pr } = state;
+  const remote = pr.head.sha;
+  requireThat(
+    equivalentTargetMerge(workspace, local, remote, target),
+    'The PR branch changed independently. Reconcile it before merging.'
+  );
+  requireStackMergeLineage(ctx, workspace, remote);
+  await state.authorizeDelivery();
+  await state.boss.assertOwner(ctx.attempt.id, { operation: 'adopt', head: remote, target, pr: pr.number });
+  ctx.signal.throwIfAborted();
+  requireCleanCandidate(workspace, local);
+  git(
+    workspace.checkout,
+    'update-ref',
+    '--create-reflog',
+    '-m',
+    `Adopt equivalent PR #${pr.number} merge`,
+    'refs/heads/' + workspace.branch,
+    remote,
+    local
+  );
+  state.pushed = remote;
+  ctx.onProgress(`Adopted the equivalent merge ${remote} from PR #${pr.number}.\n`, true);
+}
+
 async function updateMergeCandidate(ctx, workspace, invoke, state, execute, provider) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
   const prepare = async () => {
     await synchronizeCandidateTarget(ctx, workspace, invoke, state, execute, target, provider);
+    if (provider && !state.batchFinal)
+      await reconcileMergeHead(ctx, workspace, state, provider, target, headOf(workspace));
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
     return { head, tree: treeOf(workspace), target };
