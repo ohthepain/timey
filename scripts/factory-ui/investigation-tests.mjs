@@ -173,7 +173,7 @@ async function testWorkspace({ single, template, ctx }, folder) {
   return cwd;
 }
 
-async function repeat(job, run) {
+export async function runInvestigationTest(job, run) {
   const { root, ctx } = job;
   const folder = mkdtempSync(join(root, 'run-'));
   const output = capture(run, root);
@@ -197,7 +197,7 @@ async function schedule(job, result) {
     while (!job.ctx.signal.aborted && result.runs.length < result.repetitions) {
       const run = { index: result.runs.length + 1 };
       result.runs.push(run);
-      await repeat(job, run);
+      await runInvestigationTest(job, run);
     }
   }
   const outcomes = await Promise.allSettled(Array.from({ length: result.concurrency }, worker));
