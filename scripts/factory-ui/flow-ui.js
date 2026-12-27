@@ -533,6 +533,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const description = descriptionId
       ? `<span id="${escape(descriptionId)}" role="tooltip" data-activity="${escape(code)}">${escape(label)}${activity ? activityTime(activity) : ''}</span>`
       : activityMarkup(activity) || escape(indicator.label);
+    if (activity?.trackingIssueId) {
+      const child = sequentialChildBlock(issue, progressMaster(issue));
+      if (child) return activeSpinner(child, activity.label) + description;
+    }
     if (!indicator) return activityIcon(issue, activity) + description;
     return `<span class="status-icon ${escape(code)}" data-execution-status="${escape(status || code)}" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${executionIcons[indicator.icon]}</svg></span>${description}`;
   }
@@ -1950,9 +1954,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function issueProgress(issue, master = progressMaster(issue)) {
     if (master && !master.subIssueOrder) return progressLock(issue, master) + activityMarkup(issue.activity);
-    if (issue.activity) return activityMarkup(issue.activity);
     const block = sequentialChildBlock(issue, master) || issue.activeBlock;
-    return block ? activeSpinner(block) : '';
+    return (block ? activeSpinner(block, issue.activity?.label) : '') + activityMarkup(issue.activity);
   }
 
   function issueStatusIndicator(issue, master, descriptionId) {
@@ -3446,9 +3449,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     'cancel-bulk': () => closeFolderPreview('bulk'),
   };
 
-  function activeSpinner(block) {
+  function activeSpinner(block, label = `Running ${words(block.kind)}`) {
     const color = blockStyle(block.definition ?? block.kind).color;
-    return `<span class="status-icon active-spinner" style="--spinner-color:${color}" aria-label="Running ${escape(words(block.kind))}" title="Running ${escape(words(block.kind))}"></span>`;
+    return `<span class="status-icon active-spinner" style="--spinner-color:${color}" aria-label="${escape(label)}" title="${escape(label)}"></span>`;
   }
 
   async function updateProjectActions(actionsChanged = false) {

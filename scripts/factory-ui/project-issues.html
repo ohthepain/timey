@@ -493,7 +493,7 @@
             activity.pendingChecks?.join(', '),
             activity.resources?.join(', '),
           ];
-          return `<small data-activity="${esc(activity.code)}">${esc(details.filter(Boolean).join(' · '))}</small>`;
+          return `<span data-activity="${esc(activity.code)}">${esc(details.filter(Boolean).join(' · '))}</span>`;
         }
         function issueSidebarStatus(issue) {
           if (projectIssueMode === 'archive') return 'Archived';
@@ -974,7 +974,7 @@
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>${window.issueGroupUI.sourceIcon('factory')} #${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
-        <span id="issue-sidebar-status-${id}">${activitySummary(item.activity) || `<small>${esc(issueSidebarStatus(item))}</small>`}${item.status === 'resolved' && item.activity ? ' <small>Resolved</small>' : ''}</span>
+        <small id="issue-sidebar-status-${id}">${activitySummary(item.activity) || esc(issueSidebarStatus(item))}${item.status === 'resolved' && item.activity ? ' · Resolved' : ''}</small>
       </a>
     </div>`;
         }
