@@ -24,9 +24,13 @@ New issues select the configured delivery branch. When Work creates its first
 checkout, Factory fetches the selected remote branch or reads the selected local
 branch tip and records that commit as the workspace base. If the remote fetch
 fails, Work reports the error before creating the checkout. Factory names new
-issue branches with the internal issue ID so a reused display number cannot
-collide with an older checkout. Later runs reuse the saved checkout and branch,
-including branches named with a display number. Destination follows the
+numbered issue branches `codex/<number>-<title-slug>`. Each store reserves
+the name with an exclusive file in the common Git directory under
+`factory-issue-branches`. The file records the internal issue ID and workspace
+suffix. Factory skips existing local and remote-tracking branches and adds
+`-2`, `-3` and so on for collisions. Later runs reuse the saved checkout and
+branch even after title changes, including branches with older names.
+Destination follows the
 starting branch on the configured remote until explicitly pinned. An existing
 PR establishes the locked Destination. External base changes require explicit
 acceptance before Publish or Merge. For an idle, unpublished issue, choose a new
