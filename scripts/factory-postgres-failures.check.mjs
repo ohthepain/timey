@@ -40,6 +40,7 @@ async function listen(server) {
 
 function databaseFixture(context) {
   const sockets = new Set();
+  const reservations = new Map();
   let mode;
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -56,12 +57,14 @@ function databaseFixture(context) {
     });
   });
   context.after(() => {
+    for (const clients of reservations.values()) {
+      while (clients.length) clients.pop().release(true);
+    }
     for (const socket of sockets) socket.destroy();
     server.close();
   });
   const query = pg.Pool.prototype.query;
   const end = pg.Pool.prototype.end;
-  const reservations = new WeakMap();
   context.mock.method(pg.Pool.prototype, 'query', async function (...args) {
     if (!['pool-timeout', 'pool-wait'].includes(mode) || this.options.database !== 'failure_fixture')
       return query.apply(this, args);
@@ -76,6 +79,7 @@ function databaseFixture(context) {
   });
   context.mock.method(pg.Pool.prototype, 'end', function (...args) {
     for (const client of reservations.get(this) ?? []) client.release();
+    reservations.delete(this);
     return end.apply(this, args);
   });
   return { server, setMode: (value) => (mode = value) };
@@ -155,9 +159,11 @@ test(
     await page.goto('/');
     await page.locator('#project-settings').click();
     const settings = page.locator('#project-settings-view');
-    await settings.getByRole('link', { name: 'Postgres', exact: true }).click();
-    const status = page.locator('[data-postgres-server-result]');
-    const check = page.getByRole('button', { name: 'Test server connection' });
+    await settings.getByRole('link', { name: 'Data Connections', exact: true }).click();
+    const fixture = settings.locator('[data-connection-row]').filter({ hasText: 'Failure fixture' });
+    await fixture.locator('summary').click();
+    const status = fixture.getByRole('status');
+    const check = fixture.getByRole('button', { name: 'Test connection', exact: true });
     const observations = [];
     for (const [reason, explanation] of scenarios) {
       db.setMode(reason);
