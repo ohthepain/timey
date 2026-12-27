@@ -1,3 +1,4 @@
+import { discoverManualMerge } from './manual-merge.mjs';
 import { pumpRunCapacity, runQueueStarted } from './flow-run-capacity.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
@@ -66,6 +67,7 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
   const config = bossDeliveryConfig(service.root);
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
+  dispatch('manual-merge', () => discoverManualMerge(openFlows(), config.repository, signal));
   dispatch('status-requests', () => resumeBossRequests(coordination));
   dispatch('asset-cleanup', () =>
     runBossAssetCleanups(coordination, service.projectStores.assetUploadRegistry(), (only, authorize) =>
