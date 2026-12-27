@@ -436,7 +436,9 @@ Expand **Shared context** to inspect the page and component details.
 Choose **Add reference** or press Escape with components selected to keep
 the numbered group. Adding an empty selection attaches the whole screen.
 **Cancel** discards the current selection. Click a reference chip to remove
-it. References keep their original page and number across navigation.
+it. References keep their page, number and screenshot across navigation,
+follow-up messages and reloads in the same conversation. Removing the last
+reference resumes automatic previews of the current page.
 
 Sending from compact chat automatically expands the window to show the
 conversation. Suggested prompts stay directly above the input. Three dots
@@ -444,9 +446,10 @@ bounce while a response is pending and stay still with reduced motion.
 
 **Send** shares saved references or, when there are none, the current
 preview. Factory receives an image and a component description per screen.
-Timey reconstructs the layout, recognized labels, method and module titles
-and score notation. It omits other unverified text, general media, form
-values, URL parameters and dynamic path values. Mark private regions with
+Factory and connected apps reconstruct visible text, icons and score notation.
+This includes issue titles, conversations and errors. The preview excludes
+form values, detected credentials, general media, URL parameters and dynamic
+path values. Mark private regions with
 `data-factory-sensitive`. The chat window itself is excluded. Turn off
 **Screen awareness** to clear references and send text without a capture.
 In a detached chat following another tab, use that tab’s composer for capture.
@@ -454,6 +457,12 @@ If a pinned tab leaves Timey, the detached
 composer stays unavailable until the tab returns, you pin a connected page or
 you choose **Unpin tab** to follow the most recently active connected tab.
 Your draft stays with the conversation.
+
+Suggested follow-ups use the same screen settings as typed messages.
+If a suggestion expires, edit the prompt or send a new message. Factory keeps
+the references and shows the rejection. When delivery is uncertain, **Retry**
+checks the conversation for the original message before sending it again.
+Opening the conversation checks history without resending a saved request.
 
 ## Connect another web app
 
