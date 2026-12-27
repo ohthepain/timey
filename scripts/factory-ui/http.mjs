@@ -1710,6 +1710,7 @@ function readResource(service, request, response, owner) {
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
     '/issue-links.js': 'issue-links.js',
+    '/factory-theme.css': 'factory-theme.css',
     '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',
