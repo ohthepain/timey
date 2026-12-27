@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { gitFixture, configureFixtureBranch } from './git-fixture.mjs';
+import { fixture } from './grouping-fixture.mjs';
 import { digest, git as checkoutGit } from './factory-ui/common.mjs';
 import { closureReviewDays } from './factory-ui/closure-review.mjs';
 import { latestCurrentAttempt, requestBlock } from './factory-ui/flow-block-data.mjs';
@@ -12,47 +12,9 @@ import { groupLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { activeGroupRequest, sourceObservation } from './factory-ui/flow-group-scope.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { createIssueFlows } from './factory-ui/flow-service.mjs';
+
 import { requireIndependentIssue } from './factory-ui/issue-group.mjs';
 import { moveStoredIssue, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
-
-function fixture(t) {
-  const { root, git } = gitFixture(t, 'flow-grouping-');
-  mkdirSync(join(root, '.issues'));
-  writeFileSync(join(root, 'source.txt'), 'original');
-  git('add', '.');
-  git('commit', '-qm', 'original');
-  git('branch', 'dev');
-  configureFixtureBranch(root);
-  const service = {
-    root,
-    lifecycleRuns: {},
-    lifecycleTasks: new Map(),
-    store: { runs: [], connected: new Set() },
-    issueChats: { active: new Map() },
-    ownServer() {},
-  };
-  const newFlows = (options = {}) => {
-    const flows = createIssueFlows(service, {
-      ...options,
-      observer: {
-        async observe() {
-          return {};
-        },
-      },
-      executor: {
-        async run() {
-          assert.fail('Grouping started issue work.');
-        },
-        close() {},
-      },
-      ...options,
-    });
-    t.after(() => flows.close());
-    return flows;
-  };
-  return { root, git, newFlows, service };
-}
 
 async function group(flows, configure = () => {}) {
   const folder = 'Save repairs';
@@ -294,7 +256,13 @@ for (const existing of [true, false]) {
       );
       const input = existing
         ? { action: 'folder-attach', issueId: master.issue.id, revision: master.flow.revision, subIssueId: work }
-        : { action: 'folder-group-create', previewId: preview.id, wording: preview.wording, requestId: randomUUID() };
+        : {
+            action: 'folder-group-create',
+            workMode: 'discard',
+            previewId: preview.id,
+            wording: preview.wording,
+            requestId: randomUUID(),
+          };
       const before = flows.read(flows.selected(work));
       await assert.rejects(flows.action({ ...input, confirmed: true }), /Confirm rewinding/);
       assert.deepEqual(flows.read(flows.selected(work)), before);

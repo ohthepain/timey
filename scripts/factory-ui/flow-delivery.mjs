@@ -305,6 +305,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
   const candidate = committedCandidate(workspace);
+  if (ctx.flow.preservedContributions?.length) requireGroupProof(ctx.issue, ctx.flow, candidate.tree, {}, service.root);
   requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))

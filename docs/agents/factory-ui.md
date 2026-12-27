@@ -350,6 +350,54 @@ master, the lock on a sub-issue identifies where Factory tracks its progress.
 Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
+#### Preserve work when creating a single-run master
+
+Select the issues in the folder and review **Group into one**. For started
+work, check each implementation commit, evidence count and local change.
+**Preserve and reuse existing work** is selected when all contributions qualify.
+A blocked or failed Work attempt can qualify even if it never published a source
+checkpoint. Stacked and sequential masters cannot reuse work this way.
+
+Finish or stop active runs and reconcile uncertain ownership before trying
+again. Commit pending edits, including staged and untracked files. Resolve
+published PRs, remote cleanup, missing evidence and incompatible stores or
+delivery targets separately. Preservation never closes a PR or removes a
+remote branch. To intentionally lose work instead, select **Discard existing
+work** and confirm the destructive rewind. Approving a proposal does not
+confirm a rewind. Cancel any confirmation to leave the selection unchanged.
+
+Factory reserves the selected issues and the master identity together.
+Before rewind, Factory protects each implementation with a Git reference
+and verifies a full source bundle in an independent checkout. The contribution
+manifest identifies the original base, commit, tree, history and evidence,
+including ignored evidence files. It retains artifact references separately
+from the recovery log. Keep those references until the master or restored
+issue owns and verifies them. Garbage collection must respect surviving
+owners, including archived masters and shared evidence chunks.
+
+If **Grouping interrupted** appears, open **View details** on the form or an
+affected issue. Check the last saved actions and confirm the earlier runner
+has stopped. A timeout does not transfer ownership. **Retry grouping** claims
+the saved operation with a new token and reuses its master identity.
+**Restore original work** detaches partially attached issues and restores the
+original contributions without resuming execution. An abandoned master returns
+to **Needs approval**. Resolve newer edits or conflicting ownership before
+retrying. Restoration is unavailable after explicit discard.
+
+Use the original runner for local recovery. A replacement runner with shared
+storage must reconstruct all preserved contributions and retrieve their
+evidence. Resolve outstanding local cleanup on the original runner when
+available. Shared recovery cannot remove a worktree on another runner.
+
+The master starts idle. Select all attached issues for **Work**. Factory uses
+the master's normal delivery baseline and
+integrates the preserved contributions in review order before agent execution.
+Resolve conflicts before continuing. **View preserved work** opens the original
+execution history and evidence. The combined candidate still needs fresh
+verification, separate proof for each issue and the usual review for one PR.
+Include the current Work attempt ID (`attemptId`) and combined Git tree
+(`candidateTree`) in each `subIssueProof` entry.
+
 A single-run master shows live Codex progress and keeps its commentary after
 the run. An attached sub-issue's **Request** tab replaces its block graph and
 shows its original request and proof status. The sub-issue also links to the

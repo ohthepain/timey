@@ -1250,6 +1250,9 @@
               <span class="muted" id="playback-status" aria-live="polite"></span>
             </div>
           </div>
+          <p class="inline-error" id="group-pending-cleanup" hidden></p>
+          <section class="issue-grouping" id="issue-recovery" hidden></section>
+          <button class="small-button" type="button" id="group-history" hidden>View preserved work</button>
           <div id="issue-master" class="folder-controls" role="group" aria-label="Master issue" hidden></div>
           <ul id="issue-sub-issues" class="folder-issues issue-sub-issues" aria-label="Sub-issues" hidden></ul>
           <section id="included-issues" aria-labelledby="included-issues-title" hidden>
@@ -1667,11 +1670,23 @@
                 <ul id="folder-member-list" class="folder-issues" aria-label="Issues in this folder"></ul>
                 <form id="folder-group-form" class="folder-preview" hidden>
                   <h2>Combined request</h2>
+                  <section id="folder-preservation" hidden>
+                    <div id="group-eligibility"></div>
+                    <label class="check-row"
+                      ><input type="radio" id="group-preserve" name="workMode" value="preserve" />Preserve and reuse
+                      existing work</label
+                    >
+                    <label class="check-row"
+                      ><input type="radio" id="group-discard" name="workMode" value="discard" />Discard existing
+                      work</label
+                    >
+                  </section>
                   <label for="folder-master-wording">Review and edit the master issue request</label>
                   <label id="folder-stacked-option" class="check-row">
                     <input type="checkbox" id="folder-stacked-master" /> Stacked Master
                   </label>
                   <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
+                  <section id="folder-recovery" hidden></section>
                   <p id="folder-group-status" class="muted" role="status" hidden>Creating master issue…</p>
                   <p id="folder-group-error" class="inline-error" role="alert" hidden></p>
                   <div class="folder-controls">
@@ -2651,6 +2666,12 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal" id="group-history-dialog" aria-labelledby="group-history-title">
+      <div class="modal-heading"><h2 id="group-history-title">Preserved work</h2></div>
+      <p>Historical evidence only. Verify each issue again on the combined candidate.</p>
+      <div id="group-history-content"></div>
+      <form method="dialog" class="modal-footer"><button>Close</button></form>
+    </dialog>
     <dialog class="modal" id="restart-server-dialog" aria-labelledby="restart-server-title">
       <div class="modal-heading"><h2 id="restart-server-title">Restart server</h2></div>
       <p>Factory pauses new work and waits for active work to finish.</p>

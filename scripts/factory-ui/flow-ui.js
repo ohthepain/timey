@@ -1,3 +1,4 @@
+import { preservationUI } from './preservation-ui.js';
 import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
@@ -2885,7 +2886,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<details data-preserve="${escape(state.issueId)}-${title}"><summary>${title}</summary>${body}</details>`;
   }
 
+  const preservation = preservationUI({ $, escape, postFlowAction, action, selectIssue, load, showError });
   function renderIssueGrouping() {
+    preservation.issue(state.view?.issue ?? {}, state.view?.flow?.pendingGroupingCleanup);
     const panel = $('issue-grouping');
     const grouping = state.view?.grouping;
     const masterDrop = document.querySelector('.flow-main');
@@ -3234,6 +3237,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-stacked-master').checked = false;
     $('folder-stacked-master').disabled = !preview.stackedAvailable;
     $('folder-stacked-option').hidden = !preview.stackedAvailable;
+    preservation.preview(preview.preservation);
     renderFolderWorkspace();
     $('folder-master-wording').focus();
   }
@@ -3249,6 +3253,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         'folder-group-create',
         {
           previewId: preview.id,
+          workMode: preservation.workMode(),
           wording: $('folder-master-wording').value,
           requestId: preview.requestId,
           mode: $('folder-stacked-master').checked ? 'stacked' : 'master',
@@ -3259,6 +3264,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         }
       );
       if (result) selectIssue(result.issue.id);
+      else if (preview === folderSelection.group && !$('folder-group-error').hidden && preview.preservation)
+        await preservation.failure(preview.rewinds[0].issueId);
     } finally {
       $('folder-group-status').hidden = true;
     }
@@ -7453,7 +7460,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ? folderSelection.group?.rewinds
         : [state.index.issues.find((issue) => issue.id === fields.subIssueId)?.groupingConfirmation].filter(Boolean);
     if (!rewinds?.length) return true;
-    if (!rewinds.every(({ title }) => confirmRewind(title, 'Attaching this issue requires a rewind.\n\n')))
+    if (fields.workMode === 'preserve') {
+      if (
+        !rewinds.every(({ title, revision }) =>
+          window.confirm(
+            'Preserve work and rewind ' +
+              title +
+              ' (revision ' +
+              revision +
+              ')?\n\nFactory will verify the saved work before resetting this issue. Start Work on the master to combine changes.'
+          )
+        )
+      )
+        return false;
+    } else if (!rewinds.every(({ title }) => confirmRewind(title, 'Attaching this issue requires a rewind.\n\n')))
       return false;
     fields.confirmedRewinds = rewinds;
     return true;
