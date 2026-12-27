@@ -1,3 +1,4 @@
+import { flowPRLink } from './factory-ui/flow-delivery.mjs';
 import { initializeProviderConfig, readProviderConfig, saveProviderEnabled } from './factory-ui/provider-config.mjs';
 import { observeProvider, saveProviderSettings } from './factory-ui/provider-runtime.mjs';
 import { test } from 'node:test';
@@ -3331,7 +3332,7 @@ test('a revised request keeps the open PR and requires fresh Work for manual del
     }),
     observer: {
       async observe() {
-        return {};
+        return { pr: flowPRLink(pr) };
       },
     },
     deliveryOptions: {

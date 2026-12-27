@@ -2,11 +2,11 @@
   grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
 }
 .workspace[data-project-home-tab='issues'] #issue-list,
-body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) .search-box,
 body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new-issue,
 .workspace[data-project-home-tab='issues'] #migrate-issue-folders {
   display: none;
 }
+
 .workspace[data-project-home-tab='issues'] #issue-list {
   display: block;
 }

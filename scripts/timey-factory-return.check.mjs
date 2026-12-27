@@ -168,7 +168,12 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     const observedFactory = observer.getByRole('link', { name: 'Factory', exact: true });
     const landing = await page.goto(timeyOrigin);
     assert.equal(landing.status(), 200, 'Timey served its landing page');
+    const statusRoute = '**/api/factory-status';
+    await observer.route(statusRoute, (route) => route.fulfill({ json: { url: null } }));
+    const initialDiscovery = nextDiscovery(observer);
     await observer.goto(timeyOrigin);
+    assert.deepEqual(await (await initialDiscovery).json(), { url: null });
+    await observer.unroute(statusRoute);
     const adminDiscovery = nextDiscovery(page);
     await openMenu(page);
     assert.deepEqual(await (await adminDiscovery).json(), { url: matchingOrigin + '/' });

@@ -101,7 +101,7 @@ function withReportRecommendations(view, report) {
 function reportRecommendations(session, report) {
   const reply = session.messages.findLast(({ role, status }) => role === 'assistant' && status === 'completed');
   const current = recommendationsForReply(reply, report.id);
-  return current?.length ? current : suggestedReportPrompts(report.title, latestExchange(session, reply));
+  return current ?? suggestedReportPrompts(report.title, latestExchange(session, reply));
 }
 
 function recommendationsForReply(reply, reportId) {

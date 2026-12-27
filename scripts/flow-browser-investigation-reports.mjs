@@ -22,6 +22,8 @@ export async function investigationReportsBrowserChecks({ page, service, project
     createProvider: () => ({
       async turn(_session, message) {
         calls.push(message);
+        if (message.text === 'Explain this report')
+          return { text: 'No findings remain unresolved.', recommendations: [] };
         return {
           text: 'Retained report answer.',
           suggestion: 'Explain the evidence',
@@ -318,6 +320,8 @@ export async function investigationReportsBrowserChecks({ page, service, project
     'Spoken send did not submit.'
   );
   assert.equal(calls[3].text, 'Explain this report');
+  await page.getByText('No findings remain unresolved.', { exact: true }).waitFor();
+  assert.deepEqual(await contextualPrompts.allTextContents(), []);
   assert.equal(service.flows.selected(source.issueId).location, 'archive', 'Discussion leaves the source archived.');
   await screenshot('investigation-reports');
   await checkEditorialReport({ page, editorial, poll, screenshot, output });

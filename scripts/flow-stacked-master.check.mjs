@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
+import { flowPullRequestNumber, latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
+import { flowPRLink } from './factory-ui/flow-delivery.mjs';
 import { fixtureFlowExecutor } from './project-flow-fixture.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { groupProofRows } from './factory-ui/flow-group-proof.mjs';
@@ -231,8 +232,11 @@ async function project(
   const flows = createIssueFlows(service, {
     deliveryOptions: options,
     observer: {
-      async observe() {
-        return {};
+      async observe(flow) {
+        const number = flowPullRequestNumber(flow, flow.workspace);
+        if (!number) return {};
+        const pr = await remote.provider.inspect(number);
+        return { pr: { ...flowPRLink(pr), head: pr.head.sha, revision: pr.merge_commit_sha } };
       },
     },
     clarify: async (_root, _def, attempt, _signal, _options, _tools) => ({

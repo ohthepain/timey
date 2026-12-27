@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { desktopThreadWriter } from './factory-ui/codex-thread-writer.mjs';
 import { createProjectDiscussProvider } from './factory-ui/project-discuss-provider.mjs';
@@ -538,7 +539,14 @@ test('current chat capabilities filter actionable recommendations', async (t) =>
     { label: 'Trace the scroll reset', prompt: 'Trace the reset after the latest stream.' },
     { label: 'Use a private skill', prompt: 'Invoke the unavailable skill.', skill: 'grill-with-docs' },
     { label: 'Deploy this', prompt: 'Deploy this now.', tool: 'unknown' },
+    { steps: ['delete'] },
+    { catchUp: true },
+    { label: 'TRACE THE SCROLL RESET', prompt: 'A repeated label.' },
     { label: 'Define a regression check', prompt: 'Define a regression check for the observed stream.' },
+    { prototypePrompt: 'Build a prototype preserving the scroll position.' },
+    { label: 'Repeated', prompt: 'Trace the reset after the latest stream.' },
+    { label: 'Check mobile', prompt: 'Inspect the mobile layout.' },
+    { label: 'Compare versions', prompt: 'Compare the latest versions.' },
   ];
   const output =
     'Here is the reply.\n\n```timey-recommendations\n' + JSON.stringify({ recommendations: options }) + '\n```';
@@ -546,13 +554,41 @@ test('current chat capabilities filter actionable recommendations', async (t) =>
   const reply = await f.provider.turn(f.session, f.message, f.context);
   assert.deepEqual(
     reply.recommendations.map(({ label }) => label),
-    ['Trace the scroll reset', 'Define a regression check']
+    ['Trace the scroll reset', 'Catch up', 'Define a regression check', 'Prototype', 'Check mobile', 'Compare versions']
   );
   const turn = f.calls.find(({ method }) => method === 'provider/turn').params.prompt;
   assert.match(turn, /decisions already made/);
-  assert.match(turn, /one clear next step/);
+  assert.match(turn, /decreasing order of relevance/);
   assert.match(turn, /empty list when nothing remains/);
   assert.match(turn, /Available tools: \["known"\]/);
+});
+
+test('note suggestions use the current destinations and issue link without acting on them', async (t) => {
+  const recommendations = [
+    { steps: ['create'] },
+    { steps: ['delete', 'next'] },
+    { steps: ['create', 'delete'] },
+    { steps: ['delete'] },
+    { steps: ['prev'] },
+  ];
+  const f = fixture(
+    t,
+    async () => 'Ready.\n```timey-recommendations\n' + JSON.stringify({ recommendations }) + '\n```',
+    { useProjectTools: true }
+  );
+  const notes = new LocalNotes(f.root);
+  notes.action({ action: 'create', text: 'Restore Undo.' });
+  const {
+    notes: [note],
+    basis,
+  } = notes.view();
+  f.session.noteContext = note;
+  f.session.settings = f.message.settings;
+  const run = async () => (await f.provider.turn(f.session, f.message, f.context)).recommendations;
+  assert.deepEqual(await run(), [recommendations[0], recommendations[2], recommendations[3]]);
+  assert.equal(notes.view().basis, basis);
+  notes.link(note.id, 'other-issue', basis);
+  assert.deepEqual(await run(), [recommendations[3]]);
 });
 
 test('local-note turns offer Prototype and Yes to all only from their dedicated suggestion fields', async (t) => {
@@ -563,8 +599,9 @@ test('local-note turns offer Prototype and Yes to all only from their dedicated 
     async () =>
       'Should Undo restore the latest issue? Should it appear above the list?\n\n```timey-recommendations\n' +
       JSON.stringify({
-        ...suggestions,
         recommendations: [
+          { prototypePrompt: suggestions.prototypePrompt },
+          { yesToAll: suggestions.yesToAll },
           { label: 'Prototype', prompt: 'Prototype something different.' },
           { label: 'Yes to all', prompt: 'Approve every operation.' },
         ],
@@ -647,7 +684,7 @@ test('connected design uses read-only generation and returns only the requested 
   const message = { ...f.message, mode: 'Design', source: { page: '/', revision: 'test' } };
   const run = (text) => f.provider.turn(f.session, { ...message, text }, f.context);
   assert.equal((await run('Critique this layout')).design, undefined);
-  fields.prototypePrompt = 'Try two layouts';
+  fields.recommendations = [{ prototypePrompt: 'Try two layouts' }];
   const suggestions = await run('Suggest layouts');
   assert.equal(suggestions.design, undefined);
   assert.ok(suggestions.recommendations.some((item) => item.label === 'Prototype'));
