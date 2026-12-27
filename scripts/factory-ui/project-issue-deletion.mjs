@@ -141,15 +141,7 @@ async function deleteIssue(service, workflow, row, options) {
   requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
   if (row.killedBossBatch)
     requireThat(service.projectStores, 'The project Issue Store is required to delete a killed Boss batch.');
-  let revision = row.revision;
-  if (row.rewind) {
-    if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row, options);
-    requireIdle(service, workflow, row.id);
-    const flow = workflow.read(issue);
-    requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
-    await deletionContext.getStore()?.checkpoint();
-    revision = (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
-  }
+  const revision = row.rewind ? await rewindForDeletion(service, workflow, row, issue, options) : row.revision;
   if (service.sharedIssues && !row.killedBossBatch)
     return deletionPublication(service.sharedIssues.deleteProposal(issue));
   const purpose = row.killedBossBatch ? 'killed-boss-batch' : 'open';
@@ -160,6 +152,20 @@ async function deleteIssue(service, workflow, row, options) {
   if (children.length) await service.projectStores.refresh({ issueIds: children });
   if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');
   return 'deleted';
+}
+
+async function rewindForDeletion(service, workflow, row, issue, options) {
+  if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row, options);
+  requireIdle(service, workflow, row.id);
+  const flow = workflow.read(issue);
+  requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
+  await deletionContext.getStore()?.checkpoint();
+  try {
+    return (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
+  } catch (error) {
+    error.message = 'Rewind failed before Permanent Delete. ' + error.message;
+    throw error;
+  }
 }
 
 async function deleteProposal(workflow, row, options) {
@@ -301,14 +307,17 @@ async function acceptDeletion(service, workflow, selected) {
     return [];
   });
   rows.sort((a, b) => Number(Boolean(a.masterId)) - Number(Boolean(b.masterId)));
-  const accepted = await enqueueBackgroundJob(service, {
+  const result = await enqueueBackgroundJob(service, {
     kind: deletionKind,
     title: 'Permanent Delete',
     rows,
     blocked,
+  }).catch((error) => {
+    if (error.code !== 'STORE_MIGRATING') throw error;
+    return { accepted: [], blocked, reason: error.message };
   });
-  startDeletionJobs(service, workflow);
-  return accepted;
+  if (result.accepted.length) startDeletionJobs(service, workflow);
+  return result;
 }
 
 function finishItem(job, rows, index, result) {
@@ -399,6 +408,7 @@ function canDefer(error, job, rows, index) {
 function isTransient(error) {
   if (!error.code) return /temporar|timed out|network|connection|outage/i.test(error.message);
   return ![
+    'STORE_MIGRATING',
     'STORE_ISSUE_REFERENCED',
     'STORE_CONFLICT',
     'STORE_BUSY',

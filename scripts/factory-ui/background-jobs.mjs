@@ -1,3 +1,4 @@
+import { requireDeletionGate } from './stores/deletion-gate.mjs';
 import { processGone } from './project-writer.mjs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -33,12 +34,21 @@ async function retryConflict(run) {
   }
 }
 
-async function save(records, changes) {
-  const gate = await records.get('project/migration');
+async function jobGate(records, admittingDeletion) {
+  let gate = await records.get('project/migration');
+  if (admittingDeletion) {
+    await requireDeletionGate(records, gate);
+    gate = null;
+  }
   requireThat(
     !gate || ['delete-proposal', 'delete-evidence'].includes(gate.value.role),
     'Wait for the project storage migration.'
   );
+  return gate;
+}
+
+async function save(records, changes, { admittingDeletion = false } = {}) {
+  const gate = await jobGate(records, admittingDeletion);
   const expected = changes.map(({ key, revision }) => ({ key, revision: revision ?? null }));
   expected.push({ key: 'project/migration', revision: gate?.revision ?? null });
   await records.commit({
@@ -65,11 +75,15 @@ export async function enqueueBackgroundJob(service, { kind, title, rows, blocked
     const active = index ? index.value : {};
     conflicts(active, [...rows, ...blocked]);
     if (!ids.length) return;
-    await save(records, [
-      { key: activeKey, revision: index && index.revision, value: { ...active, [id]: ids } },
-      { key: selection(id), value: { rows, blocked } },
-      { key: prefix + id, value: job },
-    ]);
+    await save(
+      records,
+      [
+        { key: activeKey, revision: index && index.revision, value: { ...active, [id]: ids } },
+        { key: selection(id), value: { rows, blocked } },
+        { key: prefix + id, value: job },
+      ],
+      { admittingDeletion: true }
+    );
     service.pendingIssueDeletions = new Set([...Object.values(active).flat(), ...ids]);
   });
   notify(service);
@@ -99,6 +113,26 @@ function summary(job, { rows, blocked }) {
     completed: count('deleted'),
     retained: count('kept'),
     failed: count('failed'),
+  };
+}
+
+export async function readBackgroundJob(service, id) {
+  requireThat(/^[a-f0-9-]{36}$/.test(id), 'Choose a background job.');
+  const records = await recordsFor(service);
+  const job = await records.get(prefix + id);
+  if (!job) return null;
+  if (!terminal(job.value)) return deletionWait(records, job.value);
+  const saved = await records.get(selection(id));
+  return saved ? { results: summary(job.value, saved.value).results } : null;
+}
+
+async function deletionWait(records, job) {
+  const gate = await records.get('project/migration');
+  const blocked = gate && !['delete-proposal', 'delete-evidence'].includes(gate.value.role);
+  return {
+    waiting: blocked
+      ? 'Project storage is locked. Verify the migration in Project settings and wait for this job to resume.'
+      : job.error,
   };
 }
 
@@ -158,7 +192,7 @@ function controlled(job, action) {
 
 export async function controlBackgroundJob(service, { id, action }) {
   service.ownServer();
-  requireThat(typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id), 'Choose a background job.');
+  requireThat(/^[a-f0-9-]{36}$/.test(id), 'Choose a background job.');
   const job = await update(await recordsFor(service), id, (current) => controlled(current, action));
   notify(service);
   schedulers.get(service)?.wake();

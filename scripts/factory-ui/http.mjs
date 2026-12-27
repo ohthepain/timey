@@ -128,7 +128,7 @@ import { investigationCreatedIssues } from './investigation-history.mjs';
 import { linkedReportContext, reportDiscussionView, reportDiscussionAction } from './report-discussion.mjs';
 import { LocalNotes } from './local-notes.mjs';
 import { localNoteAction, captureNote } from './local-note-routes.mjs';
-import { controlBackgroundJob, listBackgroundJobs } from './background-jobs.mjs';
+import { controlBackgroundJob, listBackgroundJobs, readBackgroundJob } from './background-jobs.mjs';
 import { controlServerAction } from './server-action.mjs';
 import {
   ensureProjectStores,
@@ -1378,6 +1378,7 @@ async function read(service, request, response, owner) {
         : await readCodexQuota({ root: service.root, force });
       return providerIsActive(service.root, 'codex') ? quota : { status: 'disabled' };
     },
+    '/api/background-job': () => readBackgroundJob(service, url.searchParams.get('id')),
     '/api/server-actions': () => serverActions(service),
     '/api/document': () => service.readPlan(url.searchParams.get('path')),
     '/api/shown-file': async () => {
@@ -1659,6 +1660,7 @@ function readResource(service, request, response, owner) {
   const scripts = {
     '/ai-text-ui.js': 'ai-text-ui.js',
     '/ai-text.css': 'ai-text.css',
+    '/deletion-feedback.js': 'deletion-feedback.js',
     '/view-state.js': 'view-state.js',
     '/sidebar-list-resize-ui.js': 'sidebar-list-resize-ui.js',
     '/activity-indicator-ui.js': 'activity-indicator-ui.js',

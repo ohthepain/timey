@@ -1384,6 +1384,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     });
   }
 
+  function showActionFailure(name, message) {
+    if (name === 'delete-pending-issue') showError('Permanent Delete failed. ' + message);
+    else if (state.view?.lastBlockingError?.message !== message) showError(message);
+  }
+
   async function action(name, fields = {}, options = {}) {
     if (state.pending) return null;
     if (storeUnavailable() && !localStoreControl(name)) {
@@ -1432,7 +1437,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         $(options.errorId).hidden = false;
       }
       if (!options.global && selected === state.issueId) await load(true, timedOut);
-      if (state.view?.lastBlockingError?.message !== message) showError(message);
+      showActionFailure(name, message);
       return null;
     } finally {
       state.pending = false;
@@ -2683,7 +2688,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         void applyIssueDeletion(selection, confirmed, preview.blocked, labels);
       };
     } catch (error) {
-      if (dialog.open && review === folderDeletionReview) status.textContent = error.message;
+      if (dialog.open && review === folderDeletionReview)
+        status.textContent = 'Permanent Delete review failed. ' + error.message;
     }
   }
 
@@ -2696,14 +2702,21 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     dismiss.disabled = true;
     status.textContent = 'Accepting deletion request…';
     try {
-      const { accepted, blocked: rejected } = await post('project-issue-deletion', {
+      const {
+        accepted,
+        actionId,
+        reason,
+        blocked: rejected,
+      } = await post('project-issue-deletion', {
         action: 'delete',
         partial: true,
         background: true,
         selected,
       });
       if (!accepted.length) {
-        status.textContent = 'None of the selected issues can be deleted.';
+        status.textContent = reason
+          ? 'Permanent Delete could not start. ' + reason
+          : 'None of the selected issues can be deleted.';
         renderFolderDeletionBlocked([...blocked, ...rejected], labels);
         return;
       }
@@ -2719,8 +2732,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         void load(true);
       }
       toast('Deletion started. See Actions for progress.');
+      void window.followDeletion(actionId, labels, requestServerControl, () => load(true));
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = 'Permanent Delete could not start. ' + error.message;
     } finally {
       dismiss.disabled = false;
       if (dialog.open) {

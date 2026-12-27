@@ -113,7 +113,13 @@ async function deleteArchiveRow(service, row) {
       eligible: selectedBranches.filter((name) => owned.has(name)),
     };
   } catch (error) {
-    return { id, status: 'kept', reason: error.message, branches: selectedBranches, eligible: [] };
+    return {
+      id,
+      status: 'kept',
+      reason: 'Permanent Delete failed. ' + error.message,
+      branches: selectedBranches,
+      eligible: [],
+    };
   }
 }
 
