@@ -3268,26 +3268,25 @@ const compatibility = ['node', '--test', 'scripts/flow-compatibility.check.mjs']
 function tutorialResponse(input, checkout, commands, change) {
   const { tutorialSubjectIds } = input.workExecution;
   assert.ok(Array.isArray(tutorialSubjectIds), 'Work must list tutorialSubjectIds');
-  const tutorialRequirements = tutorialSubjectIds.map((id, i) => ({ id, command: commands[i] }));
-  const walkthroughs = commands
-    .filter((command) => command !== compatibility)
-    .map((command, i) => ({
-      issueId: tutorialSubjectIds[input.subIssues ? i : 0],
-      command,
-      surface: 'Factory',
-      steps: [
-        {
-          before: '/9j/AA==',
-          after: '/9j/BB==',
-          x: 0,
-          y: 0,
-          width: 1,
-          height: 1,
-          instruction: 'Open the control',
-          expected: command.at(-1),
-        },
-      ],
-    }));
+  const interactive = commands.filter((command) => command !== compatibility);
+  const tutorialRequirements = tutorialSubjectIds.map((id, i) => ({ id, command: interactive[i] }));
+  const walkthroughs = interactive.map((command, i) => ({
+    issueId: tutorialSubjectIds[input.subIssues ? i : 0],
+    command,
+    surface: 'Factory',
+    steps: [
+      {
+        before: '/9j/AA==',
+        after: '/9j/BB==',
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        instruction: 'Open the control',
+        expected: command.at(-1),
+      },
+    ],
+  }));
   const files = { proof: '.issues/daily.json' };
   writeFileSync(join(checkout, files.proof), JSON.stringify({ walkthroughs }));
   if (input.subIssues) {
@@ -3337,7 +3336,7 @@ for (const { id, source, wording, goal, commands } of [
     source: absorbedSettings,
     wording: 'Check Remote compatibility automatically. Include #490 Settings authentication.',
     goal: 'Keep automatic Remote checks and show authentication in Settings.',
-    commands: [settings, compatibility],
+    commands: [compatibility, settings],
   },
   {
     id: mergeOwner,
@@ -3359,6 +3358,14 @@ for (const { id, source, wording, goal, commands } of [
       respond(prompt, checkout) {
         const input = JSON.parse(prompt);
         assert.deepEqual(input.details, details);
+        assert.match(
+          input.workExecution.tutorialRequirements,
+          /source references and tracking instructions.*without adding tutorial subjects/i
+        );
+        assert.match(
+          input.workExecution.tutorialRequirements,
+          /only if the entire subject has no meaningful user interaction/
+        );
         return tutorialResponse(input, checkout, commands, change);
       },
     });
@@ -3367,7 +3374,7 @@ for (const { id, source, wording, goal, commands } of [
     f.flow.request.goal = goal;
     const run = () => f.run('work', { details });
     const work = await run();
-    assert.deepEqual(work.result.tutorialRequirements, [{ id, command: commands[0] }]);
+    assert.deepEqual(work.result.tutorialRequirements, [{ id, command: id === settingsOwner ? settings : warning }]);
     assert.deepEqual(work.result.focusedTests, commands);
     const entry = dailyTutorials(f, work);
     const screens = reviewScreens(f.root, entry.id);
@@ -3382,7 +3389,11 @@ for (const { id, source, wording, goal, commands } of [
         recordings: screens.map((item) => item.command),
       })
     );
-    change = (rows) => rows.push({ ...rows[0], id: source });
+    change = (rows) => {
+      if (id === settingsOwner)
+        Object.assign(rows[0], { command: null, reason: 'Remote compatibility runs automatically.' });
+      rows.push({ id: source, command: commands[1] });
+    };
     await assert.rejects(run(), /one tutorial requirement/);
     change = (rows) => rows.push(rows[0]);
     await assert.rejects(run(), /one tutorial requirement/);
