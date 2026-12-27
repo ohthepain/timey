@@ -259,6 +259,7 @@ import {
   assertFlowRemote,
   batchCloseEvidence,
   flowDeliveryProvider,
+  previewRequiredRepair,
   flowPRLink,
   flowRemoteBranches,
   flowVerificationHead,
@@ -2191,6 +2192,19 @@ class IssueFlows {
     const root = this.service.root;
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
+  }
+  async reviewRequiredRepair(id) {
+    await this.requireResolved(id);
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    const workspace = flowWorkspace(this.service, flow);
+    if (!workspace?.checkout) return {};
+    const proof = await previewRequiredRepair(this.service, issue, flow, workspace, this.deliveryOptions);
+    if (!proof) return {};
+    const run = ({ url, pr, run }) => ({ url, pr, run });
+    return {
+      repairReview: { original: run(proof.original), repair: run(proof.repair), matched: proof.matches.length },
+    };
   }
   async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
     await this.requireResolved(id);

@@ -55,13 +55,19 @@ export class StrategyProvider {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Return the actual issue PR number.');
     return JSON.parse(await this.gh(['api', `repos/${this.config.repository}/pulls/${number}`]));
   }
-  async inspectExternalDelivery(number, { requiredChecksOnly = false } = {}) {
+  async inspectExternalDelivery(number, { requiredChecksOnly = false, verifyRepair } = {}) {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Enter the pull request number to verify.');
     const pr = await this.inspect(number);
     assertExternalPRState(pr);
     assertExternalPRRepository(pr, this.config.repository);
     assertExternalPRTarget(pr, this.config.target, this.config.repository);
-    const { targetRevision, checks, files } = await externalDeliveryEvidence(this, number, pr, requiredChecksOnly);
+    const { targetRevision, checks, files, requiredRepair } = await externalDeliveryEvidence(
+      this,
+      number,
+      pr,
+      requiredChecksOnly,
+      verifyRepair
+    );
     assertExternalFiles(files);
     return {
       number,
@@ -73,6 +79,7 @@ export class StrategyProvider {
       mergedAt: pr.merged_at,
       mergeCommit: pr.merge_commit_sha,
       checks,
+      ...(requiredRepair && { requiredRepair }),
       files: files.map((file) => file.path),
     };
   }
@@ -325,9 +332,14 @@ function classicBatchCheck(classic, expected) {
   return hasExpectedCheck(expected, [...checks, ...contexts.map((context) => ({ context }))]);
 }
 
-async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly) {
+async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly, verifyRepair) {
   if (requiredChecksOnly) {
-    const ready = await inspectRequiredPRChecks(provider, number, pr.head.sha);
+    const ready = await inspectRequiredPRChecks(
+      provider,
+      number,
+      pr.head.sha,
+      verifyRepair && ((state) => verifyRepair(pr, state))
+    );
     await compareExternalTarget(provider, pr.merge_commit_sha, ready.targetRevision);
     const { files } = await externalPRFields(provider, number, 'files');
     return { ...ready, files };

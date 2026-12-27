@@ -1387,6 +1387,7 @@ async function read(service, request, response, owner) {
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
+      if (kind === 'repair') return flows(service).reviewRequiredRepair(id);
       return kind === 'boss-close'
         ? flows(service).reviewBossClosure(id)
         : issueClosureContext(service, id, kind === 'reopen');
