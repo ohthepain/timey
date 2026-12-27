@@ -730,6 +730,10 @@
           selected.clarificationSkill = 'none';
         }
         await action('send', { clientId, text: prompt, recommendationId: id, settings: selected });
+        if (id === 'create')
+          setTimeout(() => {
+            if (selectedId === conversationId && !session()?.noteContext?.issueId) void refresh();
+          }, 400);
         void saveDraft();
       });
     }

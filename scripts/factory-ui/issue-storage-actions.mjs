@@ -15,7 +15,7 @@ import { groupMaster } from './issue-group.mjs';
 import { investigationReport } from './investigation-records.mjs';
 import { startBackgroundAction } from './server-action-inventory.mjs';
 
-function displayNumbers(root) {
+export function displayNumbers(root) {
   const path = join(root, '.issues/issue-numbers.json');
   return existsSync(path) ? readJson(path).issues : {};
 }

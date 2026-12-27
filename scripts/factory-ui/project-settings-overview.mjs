@@ -2,7 +2,6 @@ import { readFolderSettings, updateFolderSettings } from './issue-folder-setting
 import { projectTargetBranch } from './folder-document.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { checkGitHubIssues } from './github-issues-client.mjs';
-import { githubFetch } from './github-http.mjs';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -213,7 +212,7 @@ async function testGitConnection(root) {
     const credentials = githubAppCredentials(root, view.repository);
     requireThat(credentials, 'Configure GitHub App credentials before testing its connection.');
     const session = await credentials.refresh();
-    const response = await githubFetch(view.repository, `https://api.github.com/repos/${view.repository}`, {
+    const response = await credentials.request(`https://api.github.com/repos/${view.repository}`, {
       headers: {
         Authorization: 'Bearer ' + session.token,
         Accept: 'application/vnd.github+json',
@@ -242,12 +241,12 @@ async function testGitConnection(root) {
         ? 'Authentication and required GitHub App permissions passed.'
         : 'Authenticated. Required contents and pull request write permissions are missing.',
     };
-  } catch {
+  } catch (error) {
     return {
       authenticated: false,
       ok: false,
       permissions: null,
-      message: 'GitHub App authentication or permission check failed. Verify the configured references and connection.',
+      message: connectionFailureMessage(error),
     };
   }
 }
@@ -351,4 +350,9 @@ function saveProjectBranch(root, branch = '') {
       changes: { branch: branch || 'default' },
     });
   }
+}
+
+function connectionFailureMessage(error) {
+  if (error.code === 'GITHUB_QUOTA') return error.message;
+  return 'GitHub App authentication or permission check failed. Verify the configured references and connection.';
 }

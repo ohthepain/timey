@@ -416,7 +416,7 @@ async function useSidebarWorkflow(
   await issueRow.locator('.issue-row').hover();
   await chat.click();
   await page.getByRole('tabpanel', { name: 'Chat', exact: true }).getByText(message, { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), String(flows.selected(issueId).issueNumber));
   await page.getByRole('tab', { name: 'Flow', exact: true }).click();
   await page.locator('#approve-issue').click();
   await page.locator('#approve-issue').waitFor({ state: 'hidden' });

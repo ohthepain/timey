@@ -1,3 +1,4 @@
+import { readinessPoll } from './flow-merge-wait.mjs';
 import { requireThat } from './common.mjs';
 import { repairableBlocker, strategyDelay } from './strategy-repair.mjs';
 import { observePRReview, requiredPRReview } from './flow-human-input.mjs';
@@ -398,16 +399,22 @@ function pendingObservation(error, deadline) {
 
 export async function waitStrategyReadiness(service, record, observe) {
   const deadline = readinessDeadline(service);
+  const poll = readinessPoll(5000);
   for (;;) {
     try {
       return await observe();
     } catch (error) {
-      if (!pendingObservation(error, deadline)) throw error;
-      await strategyDelay(service, record, 5000);
+      await strategyDelay(service, record, readinessDelay(error, deadline, poll));
     }
   }
 }
 
 function readinessDeadline(service) {
   return Date.now() + (service.strategyReadinessTimeout ?? 15 * 60 * 1000);
+}
+
+function readinessDelay(error, deadline, poll) {
+  if (error.code === 'GITHUB_QUOTA') return Math.max(1, error.retryAt - Date.now());
+  if (!pendingObservation(error, deadline)) throw error;
+  return Math.min(poll(error), deadline - Date.now());
 }

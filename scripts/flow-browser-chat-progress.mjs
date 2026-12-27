@@ -76,7 +76,7 @@ async function exerciseMasterProgress({ page, service, project, poll, screenshot
     if (expectedStatus) {
       status = await sharedStatus.textContent();
       assert.equal(status, expectedStatus);
-      assert.equal(await masterLink.getAttribute('href'), '/?issue=' + issue.id + '#master-run-progress');
+      assert.equal(await masterLink.getAttribute('href'), '/?issue=' + issue.issueNumber + '#master-run-progress');
     }
     await screenshot('shared-commentary-' + phase + '-' + name);
     return { commentary, status };
@@ -93,7 +93,7 @@ async function exerciseMasterProgress({ page, service, project, poll, screenshot
     commentary(emit, 'whole', '[Progress: Verifying] Shared delivery checks are running.');
     const active = { second: await observe('second', 'active', 'Running') };
     await masterLink.click();
-    await page.waitForURL('**/?issue=' + issue.id + '#master-run-progress');
+    await page.waitForURL('**/?issue=' + issue.issueNumber + '#master-run-progress');
     active.master = await observe('master', 'active');
     await page.goto('/?issue=' + first);
     active.first = await observe('first', 'active', 'Running');
@@ -112,7 +112,7 @@ async function exerciseMasterProgress({ page, service, project, poll, screenshot
     await page.goto('/?issue=' + second);
     retained.second = await observe('second', 'retained', 'Implemented');
     await masterLink.click();
-    await page.waitForURL('**/?issue=' + issue.id + '#master-run-progress');
+    await page.waitForURL('**/?issue=' + issue.issueNumber + '#master-run-progress');
     retained.master = await observe('master', 'retained');
     return { active, retained };
   } finally {

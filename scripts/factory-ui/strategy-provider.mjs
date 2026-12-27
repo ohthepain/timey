@@ -6,6 +6,16 @@ import { repairableBlocker } from './strategy-repair.mjs';
 import { findIssueBranchPR, findStrategyPR, publishStrategyPR } from './strategy-publication.mjs';
 import { safeGitHubFailure } from './github-request-failure.mjs';
 
+function cliEnvironment(session) {
+  const env = cleanEnvironment();
+  if (session) {
+    env.GH_TOKEN = session.token;
+    env.GH_HOST = 'github.com';
+    delete env.GITHUB_TOKEN;
+  }
+  return env;
+}
+
 export class StrategyProvider {
   constructor(root, config, credentialRoot = root) {
     this.root = root;
@@ -14,13 +24,8 @@ export class StrategyProvider {
     this.credentials = githubAppCredentials(credentialRoot, config.repository);
   }
   async gh(args, outputPath) {
-    const env = cleanEnvironment();
-    const session = this.credentials ? await this.credentials.session() : null;
-    if (session) {
-      env.GH_TOKEN = session.token;
-      env.GH_HOST = 'github.com';
-      delete env.GITHUB_TOKEN;
-    }
+    const session = await this.credentials?.session();
+    const env = cliEnvironment(session);
     try {
       const stdout = await runGitHubCli(
         args,
@@ -28,11 +33,17 @@ export class StrategyProvider {
           cwd: this.root,
           env,
           encoding: 'utf8',
-          timeout: args[0] === 'run' && args[1] === 'download' ? 120000 : 30000,
+          timeout: args.slice(0, 2).join(' ') === 'run download' ? 120000 : 30000,
           maxBuffer: 8 * 1024 * 1024,
         },
         this.config.repository,
-        outputPath
+        outputPath,
+        {
+          root: this.reviewRoot,
+          installationId: session?.installationId,
+          issueId: this.config.issueId,
+          operation: this.config.operation,
+        }
       );
       return stdout?.trim();
     } catch (error) {
@@ -384,6 +395,7 @@ function githubStatus(error) {
 }
 
 function githubFailure(error, session) {
+  if (error.code === 'GITHUB_QUOTA') return error;
   const status = githubStatus(error);
   if (status === '409')
     return repairableBlocker(

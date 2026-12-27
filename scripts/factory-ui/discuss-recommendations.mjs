@@ -153,10 +153,14 @@ export async function executeNoteRecommendation(root, message, visit, noteContex
   if (issueId) requireThat(source.issueId === issueId, 'The linked issue changed.');
   const finish = () => {
     requireThat(notes.view().basis === basis, 'Local notes changed. Choose a current prompt.');
-    if (steps.includes('delete')) notes.action({ action: 'delete', id: source.id, basis });
+    if (steps.includes('delete')) notes.deleteDiscussed(source, noteContext, basis);
   };
   if (target) await visit(target, finish);
   else finish();
+  return noteOutcome(steps, target);
+}
+
+function noteOutcome(steps, target) {
   return {
     text: [
       steps.includes('delete') && 'Deleted the source note.',

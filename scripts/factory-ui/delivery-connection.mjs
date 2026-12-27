@@ -7,7 +7,8 @@ const timeoutMs = 30000;
 const backoff = Array.from({ length: blockerRepairPolicy.infrastructureRetries }, (_, index) => 1000 * 2 ** index);
 
 function transportFailure(error) {
-  if (error.deliveryRecovery || error.name === 'AbortError' || permissionFailure(error)) return false;
+  if (error.deliveryRecovery || ['AbortError', 'MergeRefConflict'].includes(error.name) || permissionFailure(error))
+    return false;
   return transientDiagnostic(error);
 }
 
@@ -66,7 +67,7 @@ function protectUpdate(boss, attempt, operation, request) {
 }
 
 export function deliveryConnection(
-  { signal = new AbortController().signal, onProgress = () => {}, attempt },
+  { signal = new AbortController().signal, onProgress = () => {}, waitAtCheckpoint, attempt },
   wait = delay,
   boss
 ) {
@@ -75,9 +76,21 @@ export function deliveryConnection(
     try {
       return await request();
     } catch (error) {
+      if (error.code === 'GITHUB_QUOTA') {
+        await waitForQuota(error);
+        return retry(operation, request, uncertain, index);
+      }
       await waitForRetry(operation, error, uncertain, index);
       return retry(operation, request, uncertain, index + 1);
     }
+  }
+
+  async function waitForQuota(error) {
+    signal.throwIfAborted();
+    onProgress(error.message + '\n', true);
+    const pause = () => wait(Math.max(1, error.retryAt - Date.now()), undefined, { signal });
+    if (waitAtCheckpoint) await waitAtCheckpoint(error.message, pause);
+    else await pause();
   }
 
   async function waitForRetry(operation, error, uncertain, index) {

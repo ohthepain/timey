@@ -428,7 +428,7 @@ export async function projectIssuesBrowserChecks({ page, project, root, output, 
     await frame.getByText('Edit shared fields across the selection.', { exact: true }).waitFor();
     assert.equal(await frame.locator('.issue-workspace-content').count(), 1);
     await frame.locator(`[data-issue-row="${open}"] .issue-sidebar-link`).click();
-    await page.waitForURL((url) => url.searchParams.get('issue') === open);
+    await page.waitForURL((url) => url.searchParams.get('issue') === String(service.flows.selected(open).issueNumber));
     await page.getByRole('heading', { name: 'Open this normal issue', exact: true }).waitFor();
     assert.equal(await page.locator('#graph-scroll').isVisible(), true);
     await page.screenshot({ path: join(output, 'issue-opened-from-issues.png'), fullPage: true });

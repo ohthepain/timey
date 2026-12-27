@@ -1,3 +1,4 @@
+import { registerGitHubCoordination } from '../github-quota.mjs';
 import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { runMetadataOperation } from './metadata-operation.mjs';
 import { beginActivity, observeActivity, diagnosticContext, countStoreRead } from '../diagnostic-activity.mjs';
@@ -148,7 +149,7 @@ function lazyProvider(runtime, kind, config) {
   const proxy = {
     id: config.id,
     ...(kind !== 'artifact' && config.kind === 'postgres' && { indexedRetention: true }),
-    ...(kind === 'artifact' && { kind: config.kind }),
+    ...(kind !== 'issue' && { kind: config.kind }),
     ...(kind === 'issue' && { supportsCoordinatedCommit: true }),
   };
   const role = { issue: 'issue', records: 'coordination', artifact: 'artifact' }[kind];
@@ -309,6 +310,7 @@ function buildProject(runtime, config, runnerId) {
     artifactStores,
     recordStores,
   });
+  registerGitHubCoordination(runtime.service.root, runtime.project.coordination);
   runtime.project.assetUploadRegistry = () => artifactUploadRegistry(runtime);
   if (runtime.service.projectStores) runtime.service.projectStores = runtime.project;
 }

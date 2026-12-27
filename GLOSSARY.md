@@ -329,6 +329,11 @@ Issue stores.
 Capacity for one issue Flow worker. A saved wait can release Run capacity while
 retaining ownership of the attempt and any Merge slot.
 
+**Merge slot**:
+Capacity for an ordinary issue to publish its PR and keep it in CI through
+Merge. The repository and destination branch share a limit across runners.
+Holders take turns using the exclusive Boss delivery slot in admission order.
+
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update or merge its pull request on a
 repository and target branch. Every Factory delivery needs this exclusive slot, regardless of Run capacity or batching.
@@ -542,7 +547,7 @@ action. It retains the source finding and evidence, independently of a retro or
 acceptance of the investigation.
 
 **Needs approval**:
-The state of an issue that awaits an explicit decision before work can start.
+An issue awaiting approval. Starting it manually grants approval when Factory admits the attempt. Automated starts require prior approval.
 
 **Flow definition**:
 A reusable description of how to build an issue flow and which issue types

@@ -135,7 +135,11 @@ import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './f
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
 import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
-import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
+import {
+  actionCardsWithoutDeletionHistory,
+  actionsMenuBrowserChecks,
+  artifactCleanupActionsBrowserChecks,
+} from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
 import { closeFeatureProofBrowserCheck } from './flow-browser-close-feature-proof.mjs';
@@ -161,12 +165,15 @@ assert.ok(
   !ciPart || flowBrowserCiParts.has(ciPart),
   'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
 );
+const discussionParts = ['--ci-part=1b-project', '--ci-part=1b-issues'];
 const parts = {
-  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', '--ci-part=1b'],
+  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', ...discussionParts],
   '--ci-part=1a': ['--ci-part=1a-workspace', '--ci-part=1a-inbox'],
   '--ci-part=1a-workspace': ['--ci-part=1a-workspace'],
   '--ci-part=1a-inbox': ['--ci-part=1a-inbox'],
-  '--ci-part=1b': ['--ci-part=1b'],
+  '--ci-part=1b': discussionParts,
+  '--ci-part=1b-project': ['--ci-part=1b-project'],
+  '--ci-part=1b-issues': ['--ci-part=1b-issues'],
   '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
   '--ci-part=2a': ['--ci-part=2a'],
   '--ci-part=2b': ['--ci-part=2b'],
@@ -223,6 +230,7 @@ const assets = [
   'issue-group-ui.js',
   'flow.css',
   'flow-ui.js',
+  'issue-links.js',
   'flow-order.mjs',
   'flow-interactions.css',
   'issue-store-ui.js',
@@ -992,7 +1000,12 @@ async function configureSidebarSelection(ids) {
   const order = page.locator('#issue-badge-controls [data-issue-attention-first]');
   await filter.selectOption('not-ready');
   await order.check();
-  await page.locator('#issue-search').fill('Overflowing issue');
+  const search = page.getByRole('searchbox', { name: 'Search notes and issues' });
+  await search.fill('Overflowing issue');
+  await page.getByRole('navigation', { name: 'Search results' }).getByRole('link').first().waitFor();
+  await search.clear();
+  assert.equal(await filter.inputValue(), 'not-ready');
+  assert.ok(await order.isChecked());
   await page.locator('#blocked-status-issues summary').click();
   const more = list.locator('..').locator('[data-sidebar-list-more]');
   while (await more.isVisible()) await more.click();
@@ -1425,7 +1438,7 @@ try {
       investigationFlowsBrowserChecks({ page, service, poll, screenshot })
     )
   );
-  part = '--ci-part=1b';
+  part = '--ci-part=1b-project';
   await check(discussCheck, async () => {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
     await assertCleanBrowser();
@@ -1503,6 +1516,7 @@ try {
   );
   await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
+  part = '--ci-part=1b-issues';
   await check(aiTextCheck, () => aiTextBrowserChecks({ page, project, service, poll, screenshot }));
   async function withIsolatedClock(run) {
     const isolated = await browser.newContext({ baseURL, viewport: page.viewportSize() });
@@ -1988,13 +2002,16 @@ try {
   await check(flowBrowserScenarioNames['--action-list-toggle'], () =>
     withQueueConfiguration({ page, project, root }, async () => {
       await page.goto('/');
+      await page.getByRole('switch', { name: 'Dev mode' }).check();
       const count = page.locator('#project-actions');
       await count.click();
       const dialog = page.getByRole('dialog', { name: 'Action list' });
       await dialog
         .getByRole('status')
-        .filter({ hasText: /^No current actions\.$/ })
+        .filter({ hasText: /^(No current actions|\d+ actions? listed)\.$/ })
         .waitFor();
+      assert.equal(await actionCardsWithoutDeletionHistory(dialog).count(), 0);
+      assert.equal(await count.innerText(), '0 open actions');
       assert.equal(await count.getAttribute('aria-expanded'), 'true');
       const close = dialog.getByRole('button', { name: 'Close action list', exact: true });
       const appearance = await close.evaluate((button) => {
@@ -2123,6 +2140,7 @@ try {
       assert.equal(refreshes.length, 0);
       assert.equal(await page.locator('#run-block').isEnabled(), true);
       assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
+      await page.getByRole('switch', { name: 'Dev mode' }).check();
       const pulse = page.locator('#diagnostics-trigger');
       const panel = page.locator('#diagnostics-panel');
       await pulse.scrollIntoViewIfNeeded();
@@ -2422,7 +2440,7 @@ try {
     const disclosure = page.locator('#issue-list [data-toggle-folder="Browser folder"]');
     await disclosure.click();
     assert.equal(await sidebarIssue(issueId).isVisible(), false);
-    assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(service.flows.selected(issueId).issueNumber));
     await disclosure.click();
     await openFolder();
 
@@ -2538,7 +2556,7 @@ try {
     await masterRow.waitFor({ state: 'visible' });
     await screenshot('issue-master-row');
     await clickAction(masterRow.locator('#remove-issue-master'));
-    assert.equal(new URL(page.url()).searchParams.get('issue'), second.issue.id);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(second.issue.issueNumber));
     assert.equal(await masterRow.isVisible(), false);
     await page.reload();
     await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
@@ -2547,7 +2565,7 @@ try {
     await subIssues.waitFor();
     assert.equal(await subIssues.getByRole('link').count(), 1);
     await clickAction(subIssues.locator(`[data-detach-sub-issue="${issueId}"]`));
-    assert.equal(new URL(page.url()).searchParams.get('issue'), master.issue.id);
+    assert.equal(new URL(page.url()).searchParams.get('issue'), String(master.issue.issueNumber));
     await subIssues.waitFor({ state: 'hidden' });
     await page.goto('/?issue=' + issueId);
     await page.getByRole('tab', { name: 'Issue settings' }).waitFor();

@@ -94,9 +94,15 @@ function isNext(target, entry, now, runs) {
   ].every(Boolean);
 }
 
-function eligibleWaiting(target, entry, runs) {
+export function eligibleWaiting(target, entry, runs) {
   if (entry.state !== 'waiting') return false;
+  if (!deliveryTurn(target, entry.issue)) return false;
   return !entry.batchFinal || waitsForFinalSlot(target, entry, runs);
+}
+
+function deliveryTurn({ deliveries = [] }, issue) {
+  const index = deliveries.findIndex((item) => item.issue === issue);
+  return index < 0 || (index === 0 && deliveries[0].state === 'held');
 }
 
 function waitsForFinalSlot(target, { issue, batchFinal }, runs) {
@@ -350,11 +356,19 @@ function openForBossWait(target) {
   return !target?.cutoff || usesBossBatches(target);
 }
 
+function blockingAttempt({ holder, incident, active }, writeAttempt) {
+  if (incident) return holder;
+  return [holder, active[0], writeAttempt].find(Boolean) ?? null;
+}
+
 function deliveryBlocker(target, now) {
+  const { incident } = target;
   const writeAttempt = Object.keys(target.writes)[0];
-  const ownerAttempt = [target.holder, target.active[0], writeAttempt].find(Boolean) ?? null;
+  const ownerAttempt = blockingAttempt(target, writeAttempt);
   const ownerIssue = target.queue.find(({ attempt }) => attempt === ownerAttempt)?.issue ?? null;
-  const operation = blockingOperation(target, now, ownerAttempt, writeAttempt);
+  const operation = incident
+    ? `Merge suspended by ownership incident ${incident.reason} for attempt ${incident.attempt}. See the diagnostic report (/api/merge-diagnostics?history)`
+    : blockingOperation(target, now, ownerAttempt, writeAttempt);
   return { ownerAttempt, ownerIssue, operation };
 }
 
@@ -652,6 +666,41 @@ function outcomeReason({ movement, denied } = {}) {
   return movement ?? denied?.code ?? 'accepted';
 }
 
+function deliveryOwned(entry, attempt, target) {
+  return entry?.attempt === attempt && entry.state === 'held' && !publicationSuspended(target);
+}
+
+function publicationSuspended(target) {
+  return target.hold || target.incident || Object.keys(target.writes).length;
+}
+
+function reserveDelivery(target, { issueId: issue, attempt, blockId, merging, title = issue }, now) {
+  const entries = (target.deliveries ??= []);
+  let entry = entries.find((item) => item.issue === issue);
+  if (!entry) {
+    entry = { issue, queuedAt: now, state: 'waiting' };
+    entries.push(entry);
+  }
+  Object.assign(entry, { attempt, blockId, title });
+  if (!deliveryOpen(target, merging, now)) return false;
+  return admitDelivery(entries, entry, target.mergeSlots);
+}
+
+function deliveryOpen(target, merging, now) {
+  if (![merging, !publicationSuspended(target)].some(Boolean)) return false;
+  if (usesBossBatches(target)) return true;
+  assertStoreState(!target.cutoff && !atMorningCutoff(target, now), 'BOSS_CUTOFF', 'Morning cutoff paused delivery.');
+  return !tooLateForDelivery(target, now);
+}
+
+function admitDelivery(entries, entry, limit = 2) {
+  if (entry.state === 'held') return true;
+  const available = limit - entries.filter((item) => item.state === 'held').length;
+  if (available <= 0 || entries.find((item) => item.state === 'waiting') !== entry) return false;
+  entry.state = 'held';
+  return true;
+}
+
 export class BossDelivery {
   constructor(coordination, repository, branch) {
     this.store = coordination;
@@ -681,6 +730,17 @@ export class BossDelivery {
   }
 
   async authorizeClaim(owner, event, expected, change) {
+    if (event.path === 'delivery') {
+      const key = 'claims/' + event.issue;
+      const claim = await this.store.get(key);
+      expected.push({ key, revision: readRevision(claim) });
+      this.checkDeliveryClaim(claim, event);
+      return change;
+    }
+    return this.authorizeMergeClaim(owner, event, expected, change);
+  }
+
+  async authorizeMergeClaim(owner, event, expected, change) {
     if (![owner?.claim, event.always].every(Boolean)) return change;
     const key = 'claims/' + owner.issue;
     const claim = await this.store.get(key);
@@ -730,6 +790,56 @@ export class BossDelivery {
       if (error.code !== 'STORE_CONFLICT') throw error;
       return false;
     }
+  }
+
+  setMergeSlots(limit) {
+    assertStoreState(
+      Number.isSafeInteger(limit) && limit > 0,
+      'BOSS_INVALID_LIMIT',
+      'Merge slots must be a positive whole number.'
+    );
+    return this.update((target) => {
+      target.mergeSlots = limit;
+      return limit;
+    });
+  }
+
+  requestDelivery(request) {
+    return this.update((target) => reserveDelivery(target, request, this.store.now()), undefined, false, {
+      path: 'delivery',
+      claim: request.claim,
+      attempt: request.attempt,
+      issue: request.issueId,
+    });
+  }
+
+  async assertDelivery(request) {
+    const { issueId, attempt } = request;
+    const [read, claim] = await this.store.getMany([this.key, 'claims/' + issueId]);
+    const { value: target } = read ?? {};
+    const entry = target?.deliveries?.find((item) => item.issue === issueId);
+    assertStoreState(
+      deliveryOwned(entry, attempt, target),
+      'BOSS_NOT_OWNER',
+      'Publication was suspended or lost its merge slot.'
+    );
+    this.checkDeliveryClaim(claim, request);
+  }
+
+  checkDeliveryClaim(read, { attempt, claim }) {
+    if (!read && !claim) return;
+    const runner = this.store.runnerId;
+    assertStoreState(
+      matchesClaim({ attempt, runner, claim }, read),
+      'BOSS_NOT_OWNER',
+      'Delivery ownership changed. Refresh the issue.'
+    );
+  }
+
+  releaseDelivery(attempt) {
+    return this.update((target) => {
+      if (target.deliveries) target.deliveries = target.deliveries.filter((entry) => entry.attempt !== attempt);
+    });
   }
 
   enable({ batching = false } = {}) {

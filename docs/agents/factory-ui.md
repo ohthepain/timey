@@ -12,11 +12,9 @@ Clear it and save to use the folder name again.
 
 **Auto-restart** is off by
 default. When you enable it, a confirmed Boss issue or final batch merge records
-a restart request for that merge revision and destination branch. The pending
-banner appears while the installed Factory checkout still needs the revision.
-It lists the confirmed delivery PRs and their issues, including the issues in a
-Boss batch. Each PR is already merged into its destination branch. Other issues
-and batches can continue while the checkout catches up.
+a restart request for that merge revision and destination branch. Factory waits
+for the installed checkout to catch up without showing a pending banner or
+delivery list. Other issues and batches can continue during this wait.
 
 Update the installed checkout on the destination branch. Once it contains the
 confirmed merge, Factory pauses new Flow blocks and lets active work finish.
@@ -52,9 +50,11 @@ previous revision and records diagnostics in `.issues/factory-ui/server-restart.
 **Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
 queued work and the runner is clear to restart.
-It restarts automatically only to load a newer upstream commit. A dirty or
-diverged checkout leaves the local files and branch intact and shows an error
-in the header. Live permission prompts and active operations delay shutdown.
+It restarts automatically only to load a newer upstream commit. If the installed
+branch also has local commits, Update merges the two histories locally and
+restarts on the merge commit. It never pushes those commits. Uncommitted
+changes or merge conflicts leave the files and branch intact. The header
+shows the error. Live permission prompts and active operations delay shutdown.
 The replacement restores saved Flow approval waits and per-issue pauses.
 If the operator paused Factory itself, playing routes resume when they press
 **Play Factory**.
@@ -66,6 +66,11 @@ Factory saves the result for its Fixer and releases the active action so
 restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
 shows the storage error and provides the Pause and Stop controls.
+
+If Merge is still running when Fixer tries to resume it, that check does
+not use the retry for a later confirmed blocked result. Fixer can resume
+the same run once after storage reconnects and confirms that attempt.
+Pause, Stop and required Merge approval still take precedence.
 
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.
@@ -145,10 +150,13 @@ and Automate me, **Close** returns to the previous workspace. If you opened
 the page directly, **Close** returns to Project home.
 
 On wide screens, the tabs sit at the center of the top row, with **Admin**
-immediately after **Night Run**. The Git hash, Chat button, Factory settings gear, developer account button, and theme choices
-appear in that order at the right edge. The GitHub, PostgreSQL, and Codex monitors sit together at the
-start of the second row. On narrow screens, the monitors wrap within the available
-width and the tabs sit below the header controls.
+immediately after **Night Run**. **Running** or **Paused** and **Restart server** stay in the top row.
+**Dev mode** sits immediately left of the Git hash. It starts off. Turn it on
+to show the GitHub, PostgreSQL and Codex monitors, open actions, heap usage
+and **Publish** in a second row. The switch turns Hemi Orange when enabled.
+The browser remembers the choice across sessions and projects on the same
+hostname, including projects on different ports. On narrow screens, the
+controls wrap and the tabs sit below them.
 
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
@@ -199,6 +207,12 @@ A changed Flow revision, a project change notification or a manual refresh
 forces a new read. Save and Run always use the current stored state.
 The `flow` entry in the response's `Server-Timing` header measures milliseconds
 from the start of the API read through encoding, before network transfer.
+
+Share a Factory issue by copying its link or address, for example `/?issue=421`.
+Factory uses its saved issue number across Open, Closed and Archive. Older
+links containing the report ID open the same issue and update the address
+without adding a history entry. An unknown number shows “Issue #421 not found”
+for that number. API requests and storage still use the report ID.
 
 The browser's Back and Forward buttons and history menu traverse project pages,
 folders, issues, investigations, and blocks. A block URL opens the same block;
@@ -263,8 +277,23 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
 Stop the issue to withdraw its request.
 
-Each tile shows the current status to the left of the issue
-title. Tiles open with the newest issue numbers first. Scroll right or tab
+Select **Compact queue** beside **Queue** to show just the status or merge
+position, issue number and GitHub icon where applicable. Hover over a tile
+or tab to its link to read the title and any dependency details. Select
+**Expand queue** to restore inline titles and prerequisite links. The Queue
+starts expanded and remembers your choice when you reload the tab.
+
+When a Run slot opens, Boss gives eligible Retros from individual and bulk
+closures first priority. Retros can run together up to the Run limit. Running
+work continues, and regular requests can use any remaining slots. If a Retro
+fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
+
+The active merge appears first with **M** beside the issue title. Admitted issues show **Slot held** while they publish or wait for their turn. Eligible
+merges follow in Boss admission order, starting at **M1** even when the slot is idle.
+A batch waiting for child work stays visible without a merge number. Queue
+assigns its position automatically when Boss can admit the final merge.
+Running issues come next, then issues waiting to run. Each Run group shows
+the newest issue numbers first. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
@@ -553,7 +582,16 @@ Unmatched assignment kinds stay visible under Other work.
 
 ### Files and issue folders
 
-The left column scrolls as a whole. Inside it, Local notes and each issue folder
+Search at the top of the left column matches saved note text, issue titles and
+issue numbers across folders, including closed and archived issues and saved
+GitHub issues. An exact issue number comes first. Clear Search to return to
+your folders and Inbox filters.
+
+In Local notes, use the checkbox on the left to complete a note. Click the
+text to edit it. Drag the handle on the right or focus it and press Alt+Up
+or Alt+Down to reorder the note.
+
+The lists below Search scroll together. Local notes and each issue folder
 also have their own scroll region. Drag the bottom-right grip or focus it and use
 the Up and Down arrow keys to change that list's height. Each height is saved
 across browser sessions. The column's width handle stays at its outer edge.
@@ -745,11 +783,19 @@ inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
 
-Every manual and automatic GitHub issue run acquires a claim in the issue’s
-repository and reads it back before starting. The claim identifies the run and
-the Timey instance. It stays in place during pauses and approval waits. Timey
-releases it when the run finishes. If GitHub cannot confirm ownership, the run
-stays unstarted and Factory shows the reason.
+Every GitHub issue run verifies ownership before starting. With **Issue coordination**
+set to PostgreSQL, Factory stores the claim in the project's Coordination store
+under `github-run-claims/`, keyed by the GitHub issue node ID digest. Other
+coordination providers use a branch in the issue's repository. The Issue store
+selection alone has no effect on ownership. If verification fails, the run stays
+unstarted. Factory releases the claim when the run finishes.
+
+Before switching, drain active runs and update every runner for the repository
+to use the same PostgreSQL database, project ID and Coordination store ID.
+Older runners cannot see PostgreSQL claims. Factory checks GitHub for existing
+claim branches before acquiring a PostgreSQL claim. Wait for the old runner to
+release its branch or review it in **Ownership** and confirm recovery if eligible.
+Factory never automatically replaces a branch when using PostgreSQL.
 
 Choose **Ownership** to see the runner, its last check-in, the current block
 and GitHub status. **Refresh** checks again. Use **Stop paused run** to release
@@ -769,7 +815,8 @@ legacy or protected release. Recovery does not stop another machine or change
 GitHub’s closure reason. Recover retained attempts in Issue settings first.
 A changed claim requires a fresh inspection.
 
-GitHub credentials need Contents write access, and repository rules must permit
+Checking for existing branches requires Contents read access. For branch-based
+claims and manual branch recovery, credentials need Contents write access and rules must permit
 Timey to create and delete the reserved `timey-issue-claims/*` branches. The
 claim commit contains a run ID and a runner identifier that includes the host
 name. These identifiers are visible to readers of the repository.
@@ -975,6 +1022,13 @@ bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 Choose **Needs input** to jump to a pending question, approval or decision.
+Right-click the flag and choose **Dismiss** to hide it permanently for that
+request or **Postpone for 24 hours** to see it again if it still needs input.
+Project Discussion and The Boss stay pinned without the flag. Other rows
+disappear while hidden. Factory remembers the choice across devices and
+restarts. A new request in the same chat gets its own flag. Neither choice
+answers the request, grants approval or resumes work.
+
 Reading the chat keeps the flag. After the last answer, the sidebar removes
 the entry. Reopen issue and Fixer chats from the issue’s **Chat** tab and local
 note chats from the note’s notepad.
@@ -1051,6 +1105,10 @@ and limits that a provider does not expose are marked unavailable.
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
+**Create issue** links the saved issue in the conversation. If confirmation
+is interrupted, retry with the same wording and destination. Factory uses the
+note ID to recover the original local creation receipt. A different request
+against that receipt is rejected.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
@@ -1254,12 +1312,12 @@ normal source freshness and approval checks apply before the task starts.
 
 ## Header action control and version
 
-The header shows the running Factory server's Node.js heap usage and effective
+In **Dev mode**, the header shows the running Factory server's Node.js heap usage and effective
 heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
-The server controls reserve a stable space for the reading as its value changes.
+The reading keeps the same width as its value changes.
 
-The header counts open actions and temporary chats on this server.
+The Dev mode row counts open actions and temporary chats on this server.
 The Boss Run queue shows usage across runners and the configured limit. The Action list shows when
 a Flow action has released its Run slot while waiting, for example for a Merge
 slot or a check. Factory still tracks those actions until they finish. Select
@@ -1389,7 +1447,11 @@ closure to reach the shared queue.
 
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
-keeps the item in its folder and restores normal controls. **Delete** names the
+keeps the item in its folder without starting work. **Start**, **Resume**, running
+a block, and an explicit start in Factory chat approve the selected issue when
+its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+Night Runs and other automated starts require prior approval. Later confirmations
+still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
 Factory checks and removes the proposal and its exclusively owned evidence.
 Work and pending operations for other issues can stay in progress. If the
@@ -1466,7 +1528,9 @@ then choose **Refresh models and quota** to check the selected sign-in.
 
 In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
 
-**OpenAI settings** names the machine. Select **ChatGPT** or **API key**, then **Save settings**. The header remembers the choice for this operator, project and browser. New work uses that choice. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+**OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+
+If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 
@@ -1654,9 +1718,21 @@ master to resume work.
 ## Issue relationships and pull requests
 
 Timey disables new Boss batches with `"bossBatches": false` in
-`factory.config.json`. Restart Factory after changing it. New issues use
-their own PR and wait for the shared Merge slot. Existing contributions and
+`factory.config.json`. Restart Factory after changing it. Existing contributions and
 deferred work keep their batch route. Manual additions are disabled.
+
+Ordinary issues wait for a merge slot before Publish PR. In **Boss coordination**,
+choose a managed target, enter a positive whole number in **Merge slots** and
+select **Save merge slots**. Each repository and destination branch starts
+with two slots shared across runners. Lowering the limit keeps current holders
+until they finish. Set it to one to publish and merge one issue at a time.
+
+The Boss queue lists holders and waiting issues in admission order. A waiting
+issue makes no delivery push. Once admitted, Publish updates the issue branch
+from its destination. If that changes a manually reviewed commit, review the
+new preview before publishing. PR checks can overlap. Only the first holder can
+merge, and a destination update can require another round of checks. A failed
+or stopped attempt releases its slot. Retrying can reuse the existing PR.
 
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
@@ -1707,17 +1783,27 @@ the expected change. **Review later**, exiting and finishing leave the
 review status unchanged. **Reopen with feedback** saves your explanation
 on an eligible issue.
 
-Previously, Daily offered Review even when a check had never saved a
-recording. Reusing a passing Work check could skip capture, and a generic
-one-step exercise obscured the gap. Factory now checks changed interface
-files and focused checks during verification and Close. Capture the actual
-controls with `captureTutorial` in the focused check. For groups, pass
-the child issue ID. In the Work result, include a `tutorialRequirements`
-entry for every attached child, including those awaiting live checks.
-Use the child's `id` and the exact focused `command` that captured its
-controls. Set `command` to `null` for nonvisual work. Merge and Close check
-each recording against its child and command. Missing required captures block delivery verification
-and closure until a passing check supplies them. Daily looks for older
+In Work, include a `tutorialRequirements` array with one entry for the
+standalone issue or each attached child, including those awaiting live checks.
+For a meaningful user interaction, capture the controls with `captureTutorial`
+in a focused check. Pass the child ID for a group. Save the issue or child
+`id` and the exact focused `command` array. Otherwise set `command` to `null`
+and give a short `reason` explaining why there is no interaction to show.
+A browser check or a UI filename alone does not decide applicability.
+
+Merge and Close match required captures to passing checks and the right child.
+Close saves the decisions with delivery evidence. Retro checks those decisions
+against the retained recordings. Other proof requirements still apply.
+
+For older work, Factory checks the changed paths, focused commands and verified
+recordings. If a possible interaction remains unresolved, open the reported
+`.issues/tutorial-reviews/*.review.json` and inspect the delivered diff and
+linked proof. Save a JSON object with `tutorialRequirements` for the listed
+IDs at the answer path in the message. Retry Close or Retro without rerunning
+Work. The answer applies only to that issue, delivery and set of missing IDs.
+An interactive decision still needs a verified capture.
+
+Daily looks for older
 recordings in verified Close attachments and matching group recordings.
 If a known recording is unavailable, Daily identifies the gap.
 

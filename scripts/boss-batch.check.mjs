@@ -27,6 +27,7 @@ import { newFlow } from './factory-ui/flow-store.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { retainFlowEvidence } from './factory-ui/stores/flow-evidence.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
+import { prepareBatchWorkspace } from './factory-ui/boss-batch-flow.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
 import { projectBatchHead } from './factory-ui/boss-batch-isolation.mjs';
 import { batchFinalBranch, sealedBatchMembership, withBatchQueues } from './factory-ui/boss-batches.mjs';
@@ -4036,8 +4037,10 @@ for (const advanced of [false, true]) {
     assert.equal(third.contribution.batchId, first.contribution.batchId);
     const newTarget = advanced && advanceBatchAfterMerge(f, world, first);
     const checks = holdContributionChecks(world, first);
+    observePrivateFetches(world);
     const observed = await observeQueuedPreparation(f, world, { first, second, third }, checks);
     assert.deepEqual(observed.promotions, advanced ? [] : ['second']);
+    assertNoFetchRefs(f.root);
     assert.deepEqual(
       observed.results.map(({ pr }) => pr),
       [...world.prs.keys()]
@@ -6345,6 +6348,54 @@ test('preparing a deferred Boss contribution preserves its original delivery and
   );
 });
 
+function observePrivateFetches(world) {
+  const branches = new Set();
+  const execute = world.execute;
+  world.execute = (input) => {
+    const { args } = input;
+    if (args[0] === 'fetch') {
+      assert.ok(args.includes('--refmap='));
+      assert.ok(args.includes('--no-write-fetch-head'));
+      const match = args.at(-1).match(/^\+refs\/heads\/([^:]+):refs\/timey\/merge\//);
+      assert.ok(match, args.at(-1));
+      branches.add(match[1]);
+    }
+    return execute(input);
+  };
+  return branches;
+}
+
+function assertNoFetchRefs(root) {
+  assert.equal(git(root, 'for-each-ref', 'refs/timey/merge', 'refs/remotes'), '');
+}
+
+for (const carryover of [false, true]) {
+  test('missing Boss workspace restores a private ' + (carryover ? 'carryover' : 'batch') + ' tip', async (t) => {
+    const { root } = await fixture(t);
+    const batch = generateBatch('restored', { included: {} });
+    if (carryover) batch.carriedFrom = { branch: 'boss/batch/earlier' };
+    const remote = join(root, '.issues', 'source');
+    git(root, 'clone', '--no-local', root, remote);
+    git(remote, 'config', 'user.name', 'Source runner');
+    git(remote, 'config', 'user.email', 'source@example.invalid');
+    git(remote, 'switch', '-c', batch.carriedFrom?.branch ?? batch.branch);
+    batch.tip = addChange(remote, 'integrated.txt');
+    if (carryover) addChange(remote, 'after-seal.txt');
+    const transport = join(root, '.issues', 'upload.sh');
+    writeFileSync(transport, `exec git-upload-pack '${remote}'\n`);
+    git(root, 'config', 'core.sshCommand', `sh '${transport}'`);
+    git(root, 'config', 'ssh.variant', 'ssh');
+    git(root, 'remote', 'set-url', 'origin', 'git@github.com:' + repository);
+    const fetchHead = join(root, '.git', 'FETCH_HEAD');
+    writeFileSync(fetchHead, 'previous fetch');
+    assert.throws(() => git(root, 'cat-file', '-e', batch.tip));
+    const { checkout } = await prepareBatchWorkspace({ root, guard() {} }, {}, { remote: 'origin', repository }, batch);
+    assert.equal(git(checkout, 'rev-parse', 'HEAD'), batch.tip);
+    assert.equal(readFileSync(fetchHead, 'utf8'), 'previous fetch');
+    assertNoFetchRefs(root);
+  });
+}
+
 async function waitingBatch(t) {
   const f = await fixture(t);
   const { root } = f;
@@ -6368,9 +6419,10 @@ async function waitingBatch(t) {
   world.execute = (input) => {
     const { cwd, args } = input;
     if (args[0] === 'fetch' && args.at(-1).startsWith('+refs/heads/' + batch.branch + ':'))
-      return git(cwd, 'fetch', '--no-tags', remote, args.at(-1));
+      return git(cwd, ...args.slice(0, -2), remote, args.at(-1));
     return execute(input);
   };
+  observePrivateFetches(world);
   assert.throws(() => git(checkout, 'cat-file', '-e', batch.tip));
   return { f, world, batch, base, checkout };
 }
@@ -6391,6 +6443,7 @@ test('resumed final Merge fetches a missing sealed contribution before isolating
     }),
     /could not be isolated/
   );
+  assertNoFetchRefs(f.root);
   assert.equal(git(checkout, 'cat-file', '-t', batch.tip), 'commit');
   assert.equal(world.refs.get(target), base);
 });
@@ -6406,6 +6459,7 @@ test('final Merge fetches a sealed contribution that landed while the batch chec
     [],
     { batch }
   );
+  assertNoFetchRefs(root);
   assert.equal(git(root, 'diff', '--name-only', base, result.revision), 'late.txt');
   assert.equal(git(checkout, 'rev-parse', 'HEAD'), base);
 });
@@ -6444,6 +6498,7 @@ test('Boss projects the exact edited membership while preserving the original Gi
   const world = repositoryWorld(root);
   world.refs.set(batch.branch, retained);
   world.refs.set('boss/batch/original', imported);
+  const fetched = observePrivateFetches(world);
   await f.boss.update((record) => {
     record.batches = [batch];
   });
@@ -6457,6 +6512,8 @@ test('Boss projects the exact edited membership while preserving the original Gi
     [],
     { batch }
   );
+  assert.ok(fetched.has('boss/batch/original'));
+  assertNoFetchRefs(root);
   assert.equal(git(root, 'diff', '--name-only', base, result.result.revision), 'imported.txt\nretained.txt');
   const flow = {
     target: { branch: target },

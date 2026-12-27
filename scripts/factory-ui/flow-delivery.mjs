@@ -11,7 +11,8 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
-import { requireReviewTutorial, verifiedChecks, verifiedWalkthroughs } from './review-walkthrough.mjs';
+import { verifiedChecks } from './review-walkthrough.mjs';
+import { deliveryTutorials } from './delivery-tutorials.mjs';
 import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -57,7 +58,7 @@ import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 import { ensureWorkDependencies } from './flow-verification.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
-import { fetchIssueTarget } from './flow-update-branch.mjs';
+import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -388,10 +389,69 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
   });
 }
 
+async function refreshPublication(service, ctx, workspace, folder, options, prepared) {
+  const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
+  const { checkout, branch } = workspace;
+  const blocker = await publicationTargetBlocker(
+    workspace,
+    { branch: preview.target, remote },
+    revision,
+    provider.config.repository,
+    connection
+  );
+  requireThat(!blocker, blocker);
+  if (git(checkout, 'merge-base', revision, candidate.head) === revision) return prepared;
+  service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+  requireThat(git(checkout, 'branch', '--show-current') === branch, 'Open the managed issue branch and retry Publish.');
+  requirePublicationHead(workspace, candidate.head);
+  ctx.onProgress('Updating the issue branch from ' + preview.target + ' at ' + revision + '.\n', true);
+  const invoke = (command, args) =>
+    options.execute({
+      command,
+      args,
+      cwd: checkout,
+      log: join(folder, 'publish.log'),
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+    });
+  await mergeIssueTarget(checkout, revision, invoke, (files) => {
+    throw Error('Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', '));
+  });
+  const updated = committedCandidate(workspace);
+  requireThat(
+    git(checkout, 'show', '-s', '--format=%P', updated.head) === candidate.head + ' ' + revision,
+    'The updated branch differs from the expected issue and destination. Review Publish again.'
+  );
+  const refreshed = await preparePublicationAttempt(service, ctx, workspace, options);
+  requireThat(
+    refreshed.candidate.head === updated.head && refreshed.destinationRevision === revision,
+    'The issue or destination changed during the update. Retry Publish.'
+  );
+  return refreshed;
+}
+
+async function authorizePublication(service, ctx, options, prepared) {
+  await requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+  if (!options.deliverySlot) return;
+  const { connection, provider, preview, destinationRevision } = prepared;
+  const branches = await connection.read('GitHub branch lookup', () => flowRemoteBranches(provider));
+  requireThat(
+    branches.get(preview.target) === destinationRevision,
+    'The destination changed before publication. Retry Publish to update the issue branch.'
+  );
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+}
+
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
-    const prepared = await preparePublicationAttempt(service, ctx, workspace, options);
-    const authorize = () => requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+    const initial = await preparePublicationAttempt(service, ctx, workspace, options);
+    const prepared = options.deliverySlot
+      ? await refreshPublication(service, ctx, workspace, folder, options, initial)
+      : initial;
+    const authorize = () => authorizePublication(service, ctx, options, prepared);
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;
@@ -431,10 +491,17 @@ function publicationEnvironment(checkout, revision) {
   return { ...environment, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
 }
 
+function rejectedPublicationAudit(error, branch, before) {
+  const output = error.commandOutput ?? '';
+  const check = output.match(/^Checking refs\/heads\/(\S+) before push against ([a-f0-9]{40,64})$/m);
+  if (!check || check[1] !== branch || (before && check[2] !== before)) return false;
+  return /^FAIL fallow: /m.test(output);
+}
+
 async function pushPublication(ctx, workspace, options, prepared, log) {
   const { preview, candidate, provider, remote, connection } = prepared;
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
-  await recoverDeliveryPush(connection, {
+  const request = {
     workspace,
     remote,
     head: candidate.head,
@@ -458,7 +525,18 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       await prepared.authorize();
     },
     resume: resumeDeliveryWrite(ctx, 'Git push'),
-  });
+  };
+  try {
+    await recoverDeliveryPush(connection, request);
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    if (!rejectedPublicationAudit(error, workspace.branch, preview.previousHead)) throw error;
+    ctx.onProgress(
+      'The pre-push Fallow audit failed. Rechecking the branch and retrying once with the same commit.\n',
+      true
+    );
+    await recoverDeliveryPush(connection, { ...request, resume: true });
+  }
 }
 
 function requirePublicationHead(workspace, head) {
@@ -966,14 +1044,12 @@ function closureDeliveryReceipt(ctx, candidate, delivered, boss) {
 }
 
 function closureWalkthroughs(ctx, workspace, candidate, record, read) {
-  const recordings = verifiedWalkthroughs(read, record.featureProof?.current);
-  if (ctx.flow.bossBatch) return recordings;
-  const files =
-    record.batchDelivery || !record.changedFiles
+  const changedFiles =
+    !ctx.flow.bossBatch && (record.batchDelivery || !record.changedFiles)
       ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
       : record.changedFiles;
-  requireReviewTutorial(ctx.issue, deliveryWorkProof(ctx, candidate, record.delivered?.tree), files, recordings);
-  return recordings;
+  const workProof = deliveryWorkProof(ctx, candidate, record.delivered?.tree);
+  return deliveryTutorials(ctx.evidenceRoot, ctx.issue, { ...record, changedFiles, workProof }, read);
 }
 
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, replayBossProof) {
@@ -1069,9 +1145,9 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
-  const walkthroughs = closureWalkthroughs(ctx, workspace, candidate, record, read);
+  const { walkthroughs, tutorialRequirements } = closureWalkthroughs(ctx, workspace, candidate, record, read);
   const retained = closeReceiptProof(ctx, deliveryReceipt, read);
-  const snapshot = { ...record, ...retained.recovered };
+  const snapshot = { ...record, tutorialRequirements, ...retained.recovered };
   const proofRevisions = deliveryProofRevisions(read, snapshot, retained.receipt);
   writeJson(path, { ...snapshot, proofRevisions });
   const deliveryRecord = { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) };
@@ -1084,6 +1160,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     checkout: workspace.checkout,
     verifiedChecks: verifiedChecks(featureProof?.current),
     walkthroughs,
+    tutorialRequirements,
     ...deliveryBehaviors(browser ? retainedBrowserReplay(read, browser) : verifiedFeatures(featureProof)),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };

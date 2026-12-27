@@ -1,3 +1,4 @@
+import { deliveryTutorials, TutorialError } from './delivery-tutorials.mjs';
 import {
   archivedAttachmentKey,
   closeRecordAttachmentReader,
@@ -163,7 +164,7 @@ function retroEvidence(
 ) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const fixtures = deliveryRepairFixtures(root, mergeAttempts, mergeRepairs);
-  const delivery = exportCloseDelivery(root, directory, closeDelivery, history.groupClosure, fixtures);
+  const delivery = exportCloseDelivery(root, directory, closeDelivery, history.groupClosure, fixtures, issueId);
   const safe = redactValue({
     ...history,
     groupClosure: retroGroupClosure(history.groupClosure, delivery, childProof),
@@ -606,23 +607,35 @@ function exportRepairAttachment(root, directory, file, name, parentPath) {
   }
 }
 
-function exportCloseDelivery(root, directory, file, groupProof, fixtures) {
+function exportCloseDelivery(root, directory, file, groupProof, fixtures, issueId) {
   if (!file) return { unavailable: 'No Close delivery manifest was retained.' };
   try {
-    return exportSavedCloseDelivery(root, directory, file, groupProof, fixtures);
+    return exportSavedCloseDelivery(root, directory, file, groupProof, fixtures, issueId);
   } catch (error) {
+    if (error instanceof TutorialError) throw error;
     return { sha256: file.sha256, unavailable: error.message };
   }
 }
 
-function exportSavedCloseDelivery(root, directory, file, groupProof, fixtures) {
+function exportSavedCloseDelivery(root, directory, file, groupProof, fixtures, issueId) {
   const bytes = readRetroEvidence(root, file);
   const record = JSON.parse(bytes);
   const read = retroCloseReader(root, file, record);
   const archive = (record.attachments ?? []).map((entry) => exportCloseAttachment(directory, entry, read));
   const refreshed = refreshCloseExport(root, directory, record, groupProof, archive) ?? { record, bytes, read };
   const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', refreshed.bytes);
-  return { manifest, archive, ...closeDeliveryDetails(root, directory, refreshed.record, refreshed.read, fixtures) };
+  const { tutorialRequirements } = deliveryTutorials(
+    root,
+    { id: issueId, title: issueId },
+    refreshed.record,
+    refreshed.read
+  );
+  return {
+    manifest,
+    archive,
+    tutorialRequirements,
+    ...closeDeliveryDetails(root, directory, refreshed.record, refreshed.read, fixtures),
+  };
 }
 
 function refreshCloseExport(root, directory, record, groupProof, archive) {

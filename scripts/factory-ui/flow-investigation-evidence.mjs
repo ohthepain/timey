@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
+import { storedIssueId } from './issue-storage-actions.mjs';
 import { redactValue } from './activity.mjs';
 import { digest } from './common.mjs';
 import { savedAttemptFinish } from './flow-merge-recovery.mjs';
@@ -264,7 +265,7 @@ async function relatedAttempts(service, text, directory) {
   const named = namedAttempts(text, directory).map((attemptId) => [attemptId, { attemptId }]);
   const links = [
     ...new Set([
-      ...[...text.matchAll(issueReference)].map(([, id]) => id),
+      ...[...text.matchAll(issueReference)].map(([, id]) => storedIssueId(service.root, id)),
       ...pullRequestIssues(service.root, flows, text),
     ]),
   ].slice(0, attemptLimit);

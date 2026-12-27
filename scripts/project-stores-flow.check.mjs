@@ -1297,6 +1297,27 @@ test('manual operation displays live progress and preserves step timing while wa
   assert.match(attempt.output, /Resolving branch conflicts/);
 });
 
+test('manual operation stops blocking restart when saving completion fails and keeps the shared claim', async (t) => {
+  const f = await fixture(t);
+  const { runOwnedOperation } = await import('./factory-ui/stores/owned-operation.mjs');
+  const issue = f.flows.selected(f.id);
+  f.flows.confirmAttempt = async () => {
+    throw Error('Completion could not be saved');
+  };
+  await assert.rejects(
+    runOwnedOperation(f.flows, {
+      issue,
+      flow: f.flows.read(issue),
+      label: 'Prepare isolated branch repair',
+      operation: 'prepare-branch-repair',
+      run: async () => ({ summary: 'Worker stopped', status: 'stopped' }),
+    }),
+    /Completion could not be saved/
+  );
+  assert.equal(f.flows.active.has(f.id), false);
+  assert.ok(await f.records.get('claims/' + f.id));
+});
+
 test('an uncertain retired manual operation remains an active ownership guard until explicit recovery', async (t) => {
   const f = await fixture(t);
   const { runOwnedOperation } = await import('./factory-ui/stores/owned-operation.mjs');

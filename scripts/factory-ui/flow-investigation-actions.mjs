@@ -7,7 +7,6 @@ import { ciSuiteId, ciSuites, flowSuiteParts } from '../verify-ci-suites.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { runGitHubCli } from './github-cli.mjs';
-import { githubFetch } from './github-http.mjs';
 import { safeGitHubFailure } from './github-request-failure.mjs';
 import { githubProjectConnection, readProjectGitSettings } from './project-git-settings.mjs';
 
@@ -142,7 +141,7 @@ async function actionsApi(repository, session, path, signal) {
   const url = `https://api.github.com/repos/${repository}/actions/${path}`;
   let response;
   try {
-    response = await githubFetch(repository, url, {
+    response = await session.request(url, {
       method: 'GET',
       redirect: 'error',
       headers: {
@@ -152,7 +151,8 @@ async function actionsApi(repository, session, path, signal) {
       },
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     });
-  } catch {
+  } catch (error) {
+    if (error.code === 'GITHUB_QUOTA') throw error;
     signal.throwIfAborted();
     throw Object.assign(Error('GitHub Actions could not be reached.'), { transient: true });
   }
@@ -192,9 +192,12 @@ async function downloadTimings(repository, session, runId, { name, filename, sch
     await runGitHubCli(
       ['run', 'download', String(runId), '--repo', repository, '--name', name, '--dir', directory],
       { env, encoding: 'utf8', timeout: 8000, maxBuffer: artifactLimit, signal },
-      repository
+      repository,
+      undefined,
+      { root: session.root, installationId: session.installationId }
     ).catch((error) => {
       signal.throwIfAborted();
+      if (error.code === 'GITHUB_QUOTA') throw error;
       throw safeGitHubFailure(error, /HTTP (\d{3})/.exec(error.stderr ?? '')?.[1], session);
     });
     const path = join(directory, filename);
@@ -280,7 +283,7 @@ async function readActions(root, repository, request, signal) {
   requireThat(credentials, 'Configure the project GitHub App to read Actions.');
   const session = await credentials.session();
   signal.throwIfAborted();
-  return runOperations(repository, session, signal)[request.kind](request);
+  return runOperations(repository, { ...session, request: credentials.request, root }, signal)[request.kind](request);
 }
 
 function actionsReader(service, options) {
@@ -296,8 +299,9 @@ async function observe(read, repository, request, signal) {
     return { status: 'ok', value: await read(repository, request, signal) };
   } catch (error) {
     signal.throwIfAborted();
-    if (!error.transient) return unavailable(error);
-    return { status: 'retrying', message: error.message, retryAt: error.retryAt || 0 };
+    if (!error.transient && error.code !== 'GITHUB_QUOTA') return unavailable(error);
+    const { message, retryAt = 0 } = error;
+    return { status: 'retrying', message, retryAt };
   }
 }
 

@@ -8,7 +8,7 @@ import { waitForBoss, assignmentFor, BossDelivery, deliverBatch } from './factor
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 
@@ -671,9 +671,6 @@ test('independent delivery observations stop bypasses and retain the original ow
   await assert.rejects(waitForBoss(bypass, { issueId: 'other', attempt: 'intruder' }, new AbortController().signal), {
     code: 'BOSS_NOT_OWNER',
   });
-  await assert.rejects(bypass.beginUpdate('intruder', { operation: 'Git push', secret: 'never-store-this' }), {
-    code: 'BOSS_NOT_OWNER',
-  });
   await assert.rejects(bypass.grant('holder', write), { code: 'BOSS_NOT_OWNER' });
   assert.deepEqual((await read()).writes, {});
   await boss.update((target) => target.active.push('intruder'));
@@ -681,9 +678,29 @@ test('independent delivery observations stop bypasses and retain the original ow
   await boss.grant('holder', write);
   await boss.markWrite('holder', write);
   await assert.rejects(boss.markWrite('holder', write), { code: 'BOSS_UNCERTAIN_MERGE' });
+  await assert.rejects(bypass.beginUpdate('unauthorized', { operation: 'Git push', secret: 'never-store-this' }), {
+    code: 'BOSS_NOT_OWNER',
+  });
   await boss.finish('holder', { result: { ...write, revision: 'merged' } });
   assert.equal(await boss.admission('queued', 'next'), false);
   await bypass.recover('intruder', () => assert.fail());
+  assert.equal(await boss.admission('queued', 'next'), false);
+  const controller = new AbortController();
+  const request = { issueId: 'queued', attempt: 'next', blockId: 'merge' };
+  let message;
+  const waiting = waitForBoss(boss, request, controller.signal, (progress) => {
+    message = progress;
+    controller.abort();
+  });
+  await assert.rejects(waiting, { name: 'AbortError' });
+  assert.match(message, /suspended/i);
+  assert.match(message, /ownership incident/i);
+  assert.match(message, /BOSS_NOT_OWNER/);
+  assert.match(message, /attempt unauthorized/);
+  assert.match(message, /diagnostic report/i);
+  assert.ok(message.includes('/api/merge-diagnostics?history'));
+  await bypass.recover('unauthorized', () => assert.fail());
+  assert.deepEqual(mergeWarnings(await read()), []);
   assert.ok(await boss.admission('queued', 'next'));
   await boss.finish('next');
   const restarted = await open();
@@ -779,4 +796,115 @@ test('sleep does not transfer the claim and changed claims fence stale writes', 
   assert.ok(events.some(({ reason }) => reason === 'external target advance'));
   assert.ok(events.some(({ reason }) => reason === 'BOSS_NOT_OWNER'));
   assert.ok(!JSON.stringify(events).includes('hidden-token'));
+});
+
+function publishRequest(issueId) {
+  return { issueId, attempt: 'publish-' + issueId, blockId: 'publish' };
+}
+
+test('merge slot reduction survives restart, drains in publication admission order and isolates branches', async (t) => {
+  const open = await fixture(t);
+  const runner = async (branch = 'dev', repo = 'fixture/timey') => new BossDelivery(await open(), repo, branch);
+  const a = await runner(),
+    b = await runner(),
+    c = await runner();
+  const [alpha, beta, gamma, delta] = ['alpha', 'beta', 'gamma', 'delta'].map(publishRequest);
+  for (const limit of [0, -1, 0.5, '1', null]) assert.throws(() => a.setMergeSlots(limit), /positive whole/);
+  assert.equal(await a.requestDelivery(alpha), true);
+  assert.equal(await b.requestDelivery(beta), true);
+  assert.equal(await c.requestDelivery(gamma), false);
+  assert.equal(await (await runner('release')).requestDelivery(delta), true);
+  assert.equal(await (await runner('dev', 'other/repo')).requestDelivery(delta), true);
+  await c.setMergeSlots(1);
+  const restarted = await runner();
+  const read = async () => (await restarted.store.get(restarted.key)).value;
+  assert.equal((await read()).mergeSlots, 1);
+  assert.equal(await restarted.requestDelivery(alpha), true);
+  assert.deepEqual(
+    (await read()).deliveries.map((item) => item.issue),
+    ['alpha', 'beta', 'gamma']
+  );
+  const handoff = async (boss, issueId) => {
+    const attempt = 'merge-' + issueId;
+    assert.ok(await boss.requestDelivery({ issueId, attempt, blockId: 'merge', merging: true }));
+    return boss.admission(issueId, attempt);
+  };
+  assert.equal(await handoff(b, 'beta'), false);
+  assert.equal(await handoff(restarted, 'alpha'), true);
+  await a.releaseDelivery(alpha.attempt);
+  assert.equal((await read()).deliveries.length, 3);
+  assert.equal(await handoff(b, 'beta'), false);
+  await restarted.finish('merge-alpha');
+  await restarted.releaseDelivery('merge-alpha');
+  assert.equal(await c.requestDelivery(gamma), false);
+  assert.equal(await handoff(b, 'beta'), true);
+  await b.finish('merge-beta');
+  await b.releaseDelivery('merge-beta');
+  assert.equal(await c.requestDelivery(gamma), true);
+  assert.equal(await a.requestDelivery(delta), false);
+  await c.releaseDelivery(gamma.attempt);
+  assert.equal(await a.requestDelivery(delta), true);
+});
+
+test('reconciliation keeps published holders once and releases abandoned slots', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const [first, second, third] = ['a', 'b', 'c'].map(publishRequest);
+  await boss.requestDelivery(first);
+  await boss.requestDelivery(second);
+  assert.equal(await boss.requestDelivery(third), false);
+  const restarted = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const flow = {
+    target: { branch: 'dev' },
+    blocks: [{ kind: 'publish', id: 'publish', attempts: [{ id: first.attempt, status: 'completed' }] }],
+  };
+  const stores = { readIssue: async (id) => (id === 'a' ? { flow, location: 'open' } : { location: 'archive' }) };
+  const read = async () => (await restarted.store.get(restarted.key)).value;
+  for (let pass = 0; pass < 2; pass++) await reconcileBossQueue(restarted, await read(), stores, null, assert.fail);
+  assert.deepEqual(
+    (await read()).deliveries.map((item) => item.issue),
+    ['a']
+  );
+  assert.ok(await restarted.requestDelivery(third));
+  flow.blocks[0].attempts[0].invalidatedAt = new Date().toISOString();
+  await reconcileBossQueue(restarted, await read(), stores, null, assert.fail);
+  assert.deepEqual((await read()).deliveries, []);
+});
+
+test('simultaneous runners respect holds and only two can publish on an unset target', async (t) => {
+  const open = await fixture(t);
+  const runners = await Promise.all(
+    ['one', 'two', 'three'].map(async (issue) => ({
+      boss: new BossDelivery(await open(), 'fixture/timey', 'dev'),
+      request: publishRequest(issue),
+    }))
+  );
+  const { boss, request } = runners[0];
+  await boss.update((target) => {
+    target.hold = 'Review';
+  });
+  assert.equal(await boss.requestDelivery(request), false);
+  await boss.update((target) => {
+    delete target.hold;
+  });
+  const results = await Promise.all(runners.map((actor) => actor.boss.requestDelivery(actor.request)));
+  assert.ok(results[0]);
+  const retry = await Promise.all(runners.map((actor) => actor.boss.requestDelivery(actor.request)));
+  assert.equal(retry.filter(Boolean).length, 2);
+  assert.equal((await boss.store.get(boss.key)).value.deliveries.length, 3);
+});
+
+test('losing a delivery claim fences publication before a write or renewed admission', async (t) => {
+  const open = await fixture(t);
+  const store = await open();
+  const boss = new BossDelivery(store, 'fixture/timey', 'dev');
+  const request = publishRequest('owned');
+  const owner = { issueId: 'owned', attemptId: request.attempt, runnerId: store.runnerId, token: 'fixture' };
+  await store.acquire(owner, 'acquire');
+  request.claim = inputDigest(owner.token);
+  assert.ok(await boss.requestDelivery(request));
+  await boss.assertDelivery(request);
+  await store.release(owner, 'release');
+  await assert.rejects(boss.assertDelivery(request), { code: 'BOSS_NOT_OWNER' });
+  await assert.rejects(boss.requestDelivery(request), { code: 'BOSS_NOT_OWNER' });
 });

@@ -100,13 +100,16 @@ async function coordinatedTargets(store, { repository, target }) {
   if (target && !targets.some((entry) => entry.branch === target)) targets.push({ branch: target, repository });
   for (const entry of targets.filter((item) => !item.managed))
     await new BossDelivery(store, repository, entry.branch).enable();
-  return targets.filter((entry) => entry.managed && (entry.handoff || entry.queue.length || usesBossBatches(entry)));
+  return targets.filter((entry) => entry.managed && (needsHandoff(entry) || hasQueue(entry)));
 }
 
+const hasQueue = (target) => target.queue.length || target.deliveries?.length;
+const needsHandoff = (target) => target.handoff || usesBossBatches(target);
+
 function dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows }) {
-  if (target.handoff || usesBossBatches(target))
+  if (needsHandoff(target))
     dispatch('handoff/' + target.branch, () => tickTarget(service, config, boss, target, signal, runner, openFlows));
-  if (target.queue.length) dispatch('queue/' + target.branch, () => reconcileTarget(service, config, boss, target));
+  if (hasQueue(target)) dispatch('queue/' + target.branch, () => reconcileTarget(service, config, boss, target));
 }
 
 function reconcileTarget(service, config, boss, target) {

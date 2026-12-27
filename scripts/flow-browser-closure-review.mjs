@@ -85,11 +85,11 @@ async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingPr
 
 async function readOriginal(page, entry, issue) {
   await original(entry).click();
-  await page.waitForURL((url) => url.searchParams.get('issue') === issue.id);
+  await page.waitForURL((url) => url.searchParams.get('issue') === String(issue.issueNumber));
   await page.locator('#issue-title').filter({ hasText: issue.title }).waitFor();
 }
 
-async function firstReview(page) {
+async function firstReview(page, flows) {
   const entry = entries(page, repeat);
   await entry.waitFor();
   assert.equal(await entry.count(), 1);
@@ -103,7 +103,7 @@ async function firstReview(page) {
   await page.reload();
   await page.locator('#closure-review-today').click();
   await entry.getByText('Reviewed', { exact: true }).waitFor();
-  await readOriginal(page, entry, repeat);
+  await readOriginal(page, entry, flows.selected(repeat.id));
   await page.locator('#closed-issue-indicator').waitFor();
   await openReview(page);
   return text;
@@ -215,7 +215,7 @@ async function exerciseReview({ page, service, output, candidate, runner, comman
   await closeIssue(page, poll, flows, earlier, true);
   await closeIssue(page, poll, flows, repeat);
   await openReview(page);
-  const firstReport = await firstReview(page);
+  const firstReport = await firstReview(page, flows);
   await reopenAndConfirmComment(page);
   await closeIssue(page, poll, flows, repeat);
   await closeIssue(page, poll, flows, boss);
