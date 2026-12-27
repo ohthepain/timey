@@ -72,9 +72,27 @@ def sql(label, statement):
     return command(label, ['psql', TARGET['database'], '-v', 'ON_ERROR_STOP=1', '-Atc', statement]).strip()
 
 
-def reset_link(number):
+def verification_rows():
+    query = "SELECT coalesce(json_object_agg(id, v), '{}') FROM auth.verification v"
+    return json.loads(subprocess.check_output(['psql', TARGET['database'], '-Atc', query]))
+
+
+def request_reset(number, user_id):
+    before = verification_rows()
+    code(f'reset-email-request-{number}', """
+      await page.goto(base + '/auth/forgot-password'); await fill('Email', 'screenfixture@example.test');
+      await page.getByRole('button', {name:'Send reset link'}).click(); await page.getByRole('status').waitFor();
+      return {capturedRequest:true, message:await page.getByRole('status').innerText()};
+    """)
     message = email.message_from_bytes((OUT / f'mail-{number}.eml').read_bytes(), policy=email.policy.default)
-    return re.search(r'http://[^\s]+', message.get_content()).group(0)
+    link = re.search(r'http://[^\s]+', message.get_content()).group(0)
+    token = link.split('/reset-password/')[1].split('?')[0]
+    rows = verification_rows()
+    reset_id, = rows.keys() - before.keys()
+    assert rows[reset_id]['value'] == user_id
+    assert token and all(token not in row['identifier'] for row in rows.values())
+    CHECKS[f'reset-storage-{number}'] = {'newRecordForAccount': True, 'rawTokenAbsent': True}
+    return link, token, reset_id
 
 
 try:
@@ -172,31 +190,29 @@ try:
       await visible('If an account exists for that email, a password reset link is on its way.'); return true;
     ''')
     assert not list(OUT.glob('mail-*.eml'))
-    code('reset-email-expired-request', '''
-      await page.goto(base + '/auth/forgot-password'); await fill('Email', 'screenfixture@example.test');
-      await page.getByRole('button', {name:'Send reset link'}).click(); await page.getByRole('status').waitFor();
-      return {capturedRequest:true, message:await page.getByRole('status').innerText()};
-    ''')
-    link1 = reset_link(1)
-    sql('expire-reset', "UPDATE auth.verification SET expires_at=now()-interval '1 day' WHERE identifier LIKE 'reset-password:%'")
+    valid_link, valid_token, valid_id = request_reset(1, check_id)
+    expired_link, expired_token, expired_id = request_reset(2, check_id)
+    pending = verification_rows()
+    assert valid_id in pending and valid_id != expired_id
+    assert re.fullmatch(r'[a-zA-Z0-9_-]+', expired_id)
+    updated = sql('expire-reset', f"UPDATE auth.verification SET expires_at=now()-interval '1 day' WHERE id='{expired_id}'")
+    assert updated == 'UPDATE 1'
+    after = verification_rows()
+    assert after.pop(expired_id)['expires_at'] != pending.pop(expired_id)['expires_at']
+    assert after == pending
+    CHECKS['expire-reset'] = {'expiredOne': True, 'unchangedRecords': len(after)}
     code('expired-link', f'''
-      await page.goto({json.dumps(link1)}); await visible('This reset link is invalid or expired. Request a new link below.');
+      await page.goto({json.dumps(expired_link)}); await visible('This reset link is invalid or expired. Request a new link below.');
       return {{expiredLinkRejected:true}};
     ''')
-    token1 = link1.split('/reset-password/')[1].split('?')[0]
     code('expired-token-submission', f'''
-      await page.goto(base + '/auth/reset-password?token={token1}');
+      await page.goto(base + '/auth/reset-password?token={expired_token}');
       await fill('Password', changed); await fill('Confirm password', changed);
       await page.getByRole('button', {{name:'Reset password',exact:true}}).click(); await page.getByRole('alert').waitFor();
       return {{expiredSubmissionRejected:await page.getByRole('alert').innerText()}};
     ''')
-    code('reset-email-valid-request', '''
-      await page.goto(base + '/auth/forgot-password'); await fill('Email', 'screenfixture@example.test');
-      await page.getByRole('button', {name:'Send reset link'}).click(); await page.getByRole('status').waitFor(); return true;
-    ''')
-    link2 = reset_link(2)
     code('reset-screen-success', f'''
-      await page.goto({json.dumps(link2)}); await fill('Password', changed); await fill('Confirm password', password);
+      await page.goto({json.dumps(valid_link)}); await fill('Password', changed); await fill('Confirm password', password);
       await page.getByRole('button', {{name:'Reset password',exact:true}}).click(); await visible('Passwords do not match.');
       await fill('Confirm password', changed); await page.getByRole('button', {{name:'Reset password',exact:true}}).click();
       await visible('Your password has been reset. Sign in with your new password.'); return {{confirmation:true,reset:true}};
@@ -209,11 +225,10 @@ try:
           return {renderedSignedOut:true, oldCookieRejected:true};
         ''', session=session)
     code('reused-link', f'''
-      await page.goto({json.dumps(link2)}); await visible('This reset link is invalid or expired. Request a new link below.'); return true;
+      await page.goto({json.dumps(valid_link)}); await visible('This reset link is invalid or expired. Request a new link below.'); return true;
     ''')
-    token2 = link2.split('/reset-password/')[1].split('?')[0]
     code('reused-token-submission', f'''
-      await page.goto(base + '/auth/reset-password?token={token2}'); await fill('Password', changed); await fill('Confirm password', changed);
+      await page.goto(base + '/auth/reset-password?token={valid_token}'); await fill('Password', changed); await fill('Confirm password', changed);
       await page.getByRole('button', {{name:'Reset password',exact:true}}).click(); await page.getByRole('alert').waitFor();
       return {{reusedSubmissionRejected:await page.getByRole('alert').innerText()}};
     ''')
