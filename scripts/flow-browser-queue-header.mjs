@@ -423,7 +423,8 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     await page.emulateMedia({ colorScheme: 'light' });
     const light = verifyOutlines(await queueRows(strip));
-    assert.deepEqual(light, dark);
+    assert.equal(dark.background, 'rgb(39, 39, 39)');
+    assert.deepEqual(light, { ...dark, background: 'rgb(255, 255, 255)' });
     await screenshot('queue-header-light');
 
     assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
