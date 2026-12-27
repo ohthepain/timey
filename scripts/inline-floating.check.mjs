@@ -66,7 +66,7 @@ async function openChat(page) {
     },
   });
   await page.route('https://example.test/', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="project-settings"></div>' })
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><div class="factory-preferences"></div>' })
   );
   await page.route('https://example.test/floating-chat.js', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: bundle })
