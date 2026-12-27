@@ -1,5 +1,7 @@
+import { hostname } from 'node:os';
+import { processGone } from '../../project-writer.mjs';
 import { constants } from 'node:fs';
-import { mkdir, open, rename, rm, lstat } from 'node:fs/promises';
+import { mkdir, open, rename, rm, lstat, readdir, rmdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -50,13 +52,30 @@ async function replaceState(directory, path, state) {
   }
 }
 
+const writerPrefix = hash(hostname()) + '-';
+const ownerPattern = new RegExp('^' + writerPrefix + '([0-9]+)_[a-f0-9-]{36}$');
+const ownerPid = (name) => Number(name.match(ownerPattern)?.[1]);
+
+async function recoverWriter(path) {
+  if (!(await lstat(path)).isDirectory()) return;
+  const entries = await readdir(path);
+  if (entries.length !== 1) return;
+  const [name] = entries;
+  if (processGone(ownerPid(name))) {
+    await rmdir(join(path, name));
+    await rmdir(path);
+  }
+}
+
 async function lock(path) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       await mkdir(path);
+      await mkdir(join(path, writerPrefix + process.pid + '_' + randomUUID()));
       return;
     } catch (error) {
       if (error.code !== 'EEXIST') throw storeError('STORE_UNAVAILABLE', 'The local store could not be locked.');
+      await recoverWriter(path).catch(() => {});
       await delay(10);
     }
   }

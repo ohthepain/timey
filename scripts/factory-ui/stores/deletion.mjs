@@ -1,3 +1,4 @@
+import { deletionContext } from './deletion-context.mjs';
 import { isKilledBossBatch, mergedDelivery } from '../merged-issue.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -119,10 +120,11 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
   const refs = new Map();
   const surviving = new Set();
   const pairedKeys = new Set(annotationPairs.flat().map(({ key }) => key));
-  let checkAfter = performance.now() + 1000;
+  let checkAfter = performance.now() + 100;
   async function checkPreparation() {
-    if (seal.role !== 'delete-proposal' || performance.now() < checkAfter) return;
-    checkAfter = performance.now() + 1000;
+    if (performance.now() < checkAfter) return;
+    await deletionContext.getStore()?.checkpoint();
+    checkAfter = performance.now() + 100;
     requireDeletionSeal(await project.coordination.get('project/migration'), seal);
   }
   const stores = indexed ? [[project.records.id, project.records]] : await usedStores(project);
@@ -315,12 +317,12 @@ async function prepare(project, operation, seal) {
   const gate = await coordination.get('project/migration');
   requireDeletionSeal(gate, seal);
   const saved = await coordination.commit(
-    operation.value.id + '/cleanup-plan/' + seal.token,
+    operation.value.id + '/cleanup-plan/' + seal.token + '/' + operation.revision,
     [
       { key: operation.key, revision: operation.revision },
       { key: gate.key, revision: gate.revision },
     ],
-    [{ key: operation.key, value: { ...operation.value, cleanup } }],
+    [{ key: operation.key, value: { ...operation.value, status: 'pending', cleanup } }],
     seal.token
   );
   return saved.records[0];
@@ -396,10 +398,20 @@ async function releaseMembershipReferences(coordination, { value, seal }) {
 async function eraseRecords(project, operation, stores) {
   const catalogKey = 'catalog/' + operation.value.input.issueId;
   const catalog = await project.coordination.get(catalogKey);
-  if (catalog.value.state !== 'deleted') await saveTombstone(project, operation, catalog);
+  if (catalog.value.state !== 'deleted') {
+    await saveTombstone(project, operation, catalog);
+  } else {
+    assertStoreState(
+      catalog.value.deletionOperation === operation.value.id,
+      'STORE_CONFLICT',
+      'Another deletion owns this issue’s cleanup.'
+    );
+  }
+  await deletionContext.getStore()?.deleted();
   await removeAnnotationPairs(project.coordination, operation);
   await releaseMembershipReferences(project.coordination, operation);
   for (const scope of operation.value.cleanup.scopes) {
+    await deletionContext.getStore()?.checkpoint(true);
     const store = stores.get(scope.id);
     for (const replacement of scope.replacements) {
       const current = await store.get(replacement.key);
@@ -446,6 +458,7 @@ async function saveTombstone(project, operation, catalog) {
       deletedAt: new Date().toISOString(),
     },
   };
+  await deletionContext.getStore()?.checkpoint();
   if (master) return tombstoneWithMaster(project, { operation, catalog, tombstone, seal: operation.seal, master });
   return project.coordination.commit(
     operation.value.id + '/tombstone',
@@ -456,14 +469,18 @@ async function saveTombstone(project, operation, catalog) {
 }
 
 async function scanRetainedArtifacts(stores, retain, retainLocal) {
+  const yieldScan = scanCheckpoint();
   for (const store of stores.values()) {
+    await deletionContext.getStore()?.checkpoint(true);
     await store.retainedPayloads({
       excludeArtifactInventory: true,
-      onRecord(record) {
+      async onRecord(record) {
+        await yieldScan();
         retainLocal(record);
         if (!record.key.startsWith('artifact-locations/')) retain(record.refs);
       },
-      onReceipt(receipt) {
+      async onReceipt(receipt) {
+        await yieldScan();
         receipt.records.forEach(retainLocal);
         if (!receipt.records.length || !receipt.records.every((record) => record.key.startsWith('artifact-locations/')))
           retain(receipt.refs);
@@ -560,7 +577,9 @@ async function planArtifactRemovals(project, candidates, retained, seal) {
     .flat()
     .filter(Boolean);
   const removals = [];
+  const yieldScan = scanCheckpoint();
   for (const candidate of candidates) {
+    await yieldScan();
     const keepLocal = retained.hashes.has(candidate[0]);
     if (keepLocal && !removeS3) continue;
     const removal = await artifactRemoval(project, root, physical, migratedHomes, removeS3, keepLocal, candidate);
@@ -571,6 +590,7 @@ async function planArtifactRemovals(project, candidates, retained, seal) {
 
 async function removeArtifactCopies(project, operationId, removals, token) {
   for (let offset = 0; offset < removals.length; offset += 8) {
+    await deletionContext.getStore()?.checkpoint(true);
     const batch = removals.slice(offset, offset + 8);
     const outcomes = await Promise.allSettled(
       batch.map(async ({ ref, stores }) => {
@@ -605,7 +625,7 @@ async function eraseArtifacts(project, operation, stores, seal) {
   files.own(cleanup.localFiles);
   const retained = await retainedArtifacts(project, stores, operation, files);
   assertStoreState(
-    cleanup.phase !== 'pending' || !retained.incomplete,
+    !retained.incomplete || (cleanup.phase !== 'pending' && !deletionContext.getStore()),
     'STORE_RETENTION_UNKNOWN',
     'Restore access to the retained reference sources before resuming artifact cleanup.'
   );
@@ -667,7 +687,7 @@ function deletionStores(project, scopes) {
 async function needsPreparation(project, operation) {
   const { input, cleanup } = operation.value;
   if (!cleanup) return true;
-  if (!proposalTarget(input)) return false;
+  if (!proposalTarget(input) && !deletionContext.getStore()) return false;
   const catalog = await project.coordination.get('catalog/' + input.issueId);
   return catalog.value.state !== 'deleted';
 }
@@ -738,7 +758,7 @@ async function retainDeleteFailure(coordination, current, error, seal) {
     error: String(error.message),
     ...(cleanup && { cleanup: { ...cleanup, phase: 'pending' } }),
   };
-  if (proposalTarget(input)) {
+  if (proposalTarget(input) || deletionContext.getStore()) {
     await releaseDeletionSeal(coordination, current, { ...current.value, ...changes }, 'cleanup-error', seal);
     return;
   }
@@ -760,6 +780,14 @@ async function deleteFailure(project, operation, error, seal) {
   }
   requireDeletionSeal(gate, seal);
   const operationId = operation.value.id;
+  if (
+    deletionContext.getStore() &&
+    (await coordination.get('catalog/' + current.value.input.issueId))?.value.state !== 'deleted'
+  ) {
+    const { cleanup, ...prior } = current.value;
+    await releaseDeletionSeal(coordination, current, { ...prior, status: 'retryable' }, 'interrupt', seal);
+    throw error;
+  }
   if (error.code === 'STORE_ISSUE_REFERENCED') {
     await releaseDeletionSeal(
       coordination,
@@ -837,6 +865,7 @@ export async function pauseProposalDelete(project, { operationId }) {
 }
 
 export async function resumeDelete(project, { operationId }) {
+  if (operationId?.startsWith('background-delete-')) requireJobClaim(operationId);
   const operation = await project.coordination.get('operations/' + encodeURIComponent(operationId));
   assertStoreState(
     operation?.value.kind === 'delete-issue',
@@ -908,6 +937,25 @@ export async function deleteIssue(
     requireDeletionTarget(issue, input);
     await indexedRetentionForDeletion(project, issue);
   }
-  await project.coordination.operation(operationId, 'delete-issue', input);
+  const initialStatus = deletionContext.getStore() ? 'retryable' : 'pending';
+  await project.coordination.operation(operationId, 'delete-issue', input, { initialStatus });
   return resumeDelete(project, { operationId });
+}
+
+function scanCheckpoint() {
+  let next = performance.now() + 100;
+  return async () => {
+    if (performance.now() < next) return;
+    await deletionContext.getStore()?.checkpoint(true);
+    next = performance.now() + 100;
+  };
+}
+
+function requireJobClaim(operationId) {
+  const owner = deletionContext.getStore();
+  assertStoreState(
+    owner && operationId.startsWith('background-delete-' + owner.id + '-'),
+    'STORE_BUSY',
+    'Manage this deletion in Actions → Background Jobs.'
+  );
 }

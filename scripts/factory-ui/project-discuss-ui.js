@@ -1,10 +1,7 @@
 (() => {
   'use strict';
-  const escape = (value) =>
-    String(value ?? '').replace(
-      /[&<>"']/g,
-      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
-    );
+  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => entities[c]);
   const capitalize = (value) => String(value ?? '').replace(/^./, (character) => character.toUpperCase());
   const byId = (id) => document.getElementById(id);
   const running = (status) => ['running', 'starting', 'stopping', 'dispatching'].includes(status);
@@ -710,8 +707,36 @@
       }
       return buttons;
     }
+    function captureDraft(note) {
+      if (!note) return { description: draft.value };
+      const { id, text } = note;
+      return { requestId: id, description: text, note: { id, text } };
+    }
+
+    function canCaptureDraft(note) {
+      return note ? !note.issueId : draft.value.trim();
+    }
+
+    function drainButtons(note) {
+      if (!canCaptureDraft(note)) return [];
+      const button = promptButton(
+        note ? { id: 'capture-note', label: 'Create issue' } : { id: 'capture-draft', label: 'Save draft as issue' }
+      );
+      button.onclick = () => window.openFlowCapture(null, captureDraft(note));
+      return [button];
+    }
+
+    document.addEventListener('factory-actions-paused', () => {
+      if (visible && projectChat) renderRecommendations();
+    });
+
+    function recommendationButtons({ noteContext, recommendations = [] } = {}) {
+      if (projectChat && document.body.hasAttribute('data-restart-pending')) return drainButtons(noteContext);
+      return promptButtons(recommendations);
+    }
+
     function renderRecommendations() {
-      const buttons = promptButtons(session()?.recommendations || []);
+      const buttons = recommendationButtons(session() ?? undefined);
       const content = document.createDocumentFragment();
       content.append(...buttons);
       view.render(byId('discuss-recommendations'), content, 'discuss-recommendations:' + selectedId);
