@@ -1863,7 +1863,9 @@ independence, actual permission, merge approval and acceptance guards.
 `node --test scripts/factory-deploy.check.mjs` uses disposable listeners and Git
 fixtures. It includes an unsuccessful candidate (HTTP 503) and unsuccessful
 recovery (runtime identity mismatch) through the real deployment waits, with the
-production timeouts and failed-recovery lock intact. It prints the retained
+production timeouts and failed-recovery lock intact. The fixture advances its
+clock only after recording each expected failure. A separate real-time limit
+bounds the wait if the listener never produces it. The test prints the retained
 absolute evidence directory containing receipt, readiness observations and server
 log. Separate probes verify transport refusal, runtime HTTP rejection, malformed
 JSON, successful readiness, bounded retention and exclusion of response secrets.

@@ -357,7 +357,7 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
   };
   try {
     await page.goto('/');
-    await page.locator('#project-actions:not([disabled])').waitFor();
+    await page.locator('[data-server-toggle]:enabled').waitFor();
     const health = await page.request.get('/api/health');
     const instance = health.headers()['x-factory-instance'];
     assert.equal(health.status(), 204);
