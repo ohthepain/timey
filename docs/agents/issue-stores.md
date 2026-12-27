@@ -400,7 +400,9 @@ When Factory accepts a confirmed Permanent Delete from an issue or issue list,
 it saves the reviewed selection, closes the dialog and hides the accepted
 issues while the job runs. A failed removal returns any surviving issue to
 the list. Factory shows a storage blocker in the confirmation dialog or, if
-the job already started, on the initiating page. A completed rewind can leave
+the job already started, on the initiating page. When a job resumes or finishes,
+its waiting alert clears automatically. Other jobs’ warnings stay in place.
+Failure messages remain visible until dismissed. A completed rewind can leave
 the report intact. Review and confirm deletion again after resolving the blocker.
 
 Migrations and deletions share the project storage lock. Factory releases a

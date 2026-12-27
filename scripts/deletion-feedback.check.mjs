@@ -73,10 +73,13 @@ for (const name of ['Flow', 'Project Issues']) {
     jobs.set(second.id, { waiting: lock });
     await (await review(screen, second, project)).click();
     await alerts.filter({ hasText: lock }).waitFor();
-    jobs.set(third.id, { waiting: 'Another storage lock.' });
+    jobs.set(third.id, { waiting: lock });
     await (await review(screen, third, project)).click();
+    await alerts.filter({ hasText: lock }).nth(1).waitFor();
+    jobs.set(third.id, { waiting: 'Another storage lock.' });
     const other = alerts.filter({ hasText: 'Another storage lock.' });
     await other.waitFor();
+    assert.equal(await alerts.filter({ hasText: lock }).count(), 1);
     jobs.set(second.id, { results: [{ id: second.id, reason: 'Evidence is still in use.' }] });
     const failure = alerts.filter({ hasText: second.title }).filter({ hasText: 'Evidence is still in use.' });
     await failure.waitFor();
