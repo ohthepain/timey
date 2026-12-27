@@ -465,6 +465,18 @@
         <button type="button" class="small-button" id="project-app">App</button>
         <button type="button" class="small-button" id="project-app-stop" hidden>Stop app</button>
         <span id="project-app-status" role="status"></span>
+        <div class="project-actions-row">
+          <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
+            Factory
+          </button>
+          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
+            Restart server
+          </button>
+        </div>
+        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
+        <div id="factory-project-account" class="factory-project-account">
+          <!-- project-account -->
+        </div>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
         <a
@@ -554,7 +566,20 @@
           <button type="button" id="openai-settings" aria-haspopup="dialog">OpenAI settings ▾ · <span></span></button>
           <small id="openai-health" role="status"></small>
         </div>
-        <!-- factory-revision -->
+        <div class="factory-version">
+          <label class="dev-mode">
+            Dev mode
+            <input
+              id="factory-dev-mode"
+              class="dev-switch"
+              type="checkbox"
+              role="switch"
+              aria-controls="factory-tools"
+              autocomplete="off"
+            />
+          </label>
+          <!-- factory-revision -->
+        </div>
         <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
           <svg
             width="18"
@@ -613,7 +638,7 @@
           ></label>
         </div>
       </div>
-      <div class="factory-header-tools">
+      <div class="factory-header-tools" id="factory-tools" hidden>
         <div class="project-monitors">
           <button
             class="call-history-button"
@@ -670,29 +695,17 @@
             <span id="codex-call-total">–</span>
           </button>
         </div>
-        <div class="project-actions-row">
-          <button
-            class="project-actions"
-            id="project-actions"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            disabled
-          >
-            0 open actions
-          </button>
-          <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
-            Factory
-          </button>
-          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
-            Restart server
-          </button>
-        </div>
+        <button
+          class="project-actions"
+          id="project-actions"
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          disabled
+        >
+          0 open actions
+        </button>
         <small class="server-heap" title="Node.js heap usage and limit">Heap unavailable</small>
-        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
-        <div id="factory-project-account" class="factory-project-account">
-          <!-- project-account -->
-        </div>
         <a
           id="project-tab-publish"
           class="small-button"
@@ -714,7 +727,15 @@
         <pre id="merge-events"></pre>
       </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
-        <strong id="factory-queue-label">Queue</strong>
+        <div class="factory-queue-heading">
+          <strong id="factory-queue-label">Queue</strong>
+          <button
+            type="button"
+            class="icon-button"
+            id="factory-queue-toggle"
+            aria-controls="factory-queue-strip"
+          ></button>
+        </div>
         <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
         <div id="factory-queue-tooltip" role="tooltip" aria-hidden="true" hidden></div>
       </div>
@@ -2199,17 +2220,35 @@
             </div>
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
-              <p>Every target allows one Merge at a time. Manage a target to set holds and morning handoffs.</p>
-              <form id="boss-enable">
+              <p>Merge slots let issues publish PRs and run checks together. Final merges run one at a time.</p>
+              <form id="boss-slot-form">
                 <div class="boss-settings-row">
                   <label
                     >Managed target
-                    <select name="branch" required>
+                    <select name="branch" form="boss-enable" required>
                       <option value="" disabled selected>Choose a branch</option>
                     </select></label
                   >
                   <p>Boss coordination is always on. Only one Merge can update each target at a time.</p>
                 </div>
+                <div class="boss-settings-row">
+                  <label
+                    >Merge slots
+                    <input
+                      id="boss-merge-slots"
+                      type="number"
+                      required
+                      min="1"
+                      step="1"
+                      max="9007199254740991"
+                      value="2"
+                  /></label>
+                  <button name="action" value="merge-slots" type="submit" class="small-button">Save merge slots</button>
+                  <span id="boss-slot-status" role="status"></span>
+                  <p>Default 2 per branch. Lowering the limit lets current holders finish.</p>
+                </div>
+              </form>
+              <form id="boss-enable">
                 <div class="boss-settings-row">
                   <label>Reason <input name="reason" maxlength="500" /></label>
                   <button name="action" value="hold" type="submit" class="small-button">Hold target</button>

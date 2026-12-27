@@ -119,7 +119,34 @@ function checkoutDisplays(service, observe) {
   return { display, invalidateDisplay, needsCheckout };
 }
 
+function quotaRefreshes(retry) {
+  const scheduled = new Map();
+
+  function cancel(id) {
+    clearTimeout(scheduled.get(id));
+    scheduled.delete(id);
+  }
+  function schedule(id, retryAt) {
+    if (!retry || scheduled.has(id)) return;
+    if (!Number.isFinite(retryAt)) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, retryAt - Date.now()));
+    const timer = setTimeout(() => {
+      scheduled.delete(id);
+      if (Date.now() < retryAt) return schedule(id, retryAt);
+      retry(id).catch((error) => console.warn('GitHub PR recovery failed', id, error.message));
+    }, delay);
+    timer.unref();
+    scheduled.set(id, timer);
+  }
+  function close() {
+    retry = null;
+    for (const id of scheduled.keys()) cancel(id);
+  }
+  return { schedule, cancel, close };
+}
+
 export function createFlowObserver(service, options = {}) {
+  const retries = quotaRefreshes(options.retryObservation);
   const displays = checkoutDisplays(service, observe);
   const remote = new Map();
   function beginCheckout(flow) {
@@ -197,8 +224,10 @@ export function createFlowObserver(service, options = {}) {
     else remote.delete(flow.issueId);
     if (cached?.pending) return cached.promise;
     if (refresh || !cached) return refreshPR(flow, number, branch, cached, { config, path, identity });
+    retries.schedule(flow.issueId, cached.value.remoteRetryAt);
   }
   function refreshPR(flow, number, branch, previous, { config, path, identity }) {
+    retries.cancel(flow.issueId);
     const cache = { identity, repository: config.repository, pending: true, value: previous?.value || {} };
     remote.set(flow.issueId, cache);
     cache.promise = Promise.resolve()
@@ -206,16 +235,20 @@ export function createFlowObserver(service, options = {}) {
         const provider = options.provider || new StrategyProvider(service.root, { ...config, issueId: flow.issueId });
         const pr = await lookupFlowPR(provider, branch, number, { metadataOnly: true });
         if (!pr) {
+          if (Number.isSafeInteger(number)) throw Error('GitHub did not return the linked PR.');
           cache.value = { pr: null, remoteObservedAt: new Date().toISOString() };
           return;
         }
         cache.value = observedPRValue(service.root, config.repository, pr);
       })
       .catch((error) => {
-        cache.value = { ...cache.value, remoteError: error.message };
+        const remoteRetryAt = error.code === 'GITHUB_QUOTA' ? error.retryAt : undefined;
+        cache.value = { ...cache.value, remoteError: error.message, remoteRetryAt };
       })
       .finally(() => {
+        if (remote.get(flow.issueId) !== cache) return;
         cache.pending = false;
+        retries.schedule(flow.issueId, cache.value.remoteRetryAt);
         cache.value.remoteAttemptedAt = new Date().toISOString();
         try {
           mkdirSync(join(service.root, '.issues/store-runtime/github-observations'), { recursive: true });
@@ -228,7 +261,7 @@ export function createFlowObserver(service, options = {}) {
       });
     return cache.promise;
   }
-  return { observe, beginCheckout, ...displays };
+  return { observe, beginCheckout, close: retries.close, ...displays };
 }
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };

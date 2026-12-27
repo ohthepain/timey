@@ -1,3 +1,4 @@
+import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
 import { pauseDisconnectedBossEntry, reconcileBossEntry } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
@@ -31,8 +32,47 @@ function matchesWrite(write, pr, head) {
   return write.pr === pr && write.head === head;
 }
 
-async function observeMerge(provider, flow, number) {
-  const pr = await lookupFlowPR(provider, flow.workspace?.branch, number);
+const observations = new WeakMap();
+
+function prepareObservations(store) {
+  if (!observations.has(store)) observations.set(store, new Map());
+  const saved = observations.get(store);
+  const now = Date.parse(store.now());
+  for (const [key, { next }] of saved) if (next + 60_000 < now) saved.delete(key);
+}
+
+function nextObservation(last = {}, head, now) {
+  const interval = last.interval && last.head === head ? Math.min(last.interval * 2, 60_000) : 15_000;
+  return { head, interval, next: now + interval };
+}
+
+function pendingOpenPR(pr) {
+  return pr?.state === 'open' && !pr.merged_at;
+}
+
+function queuePoll(boss, entry, issue, write, provider) {
+  const { destination = {}, workspace } = issue.flow ?? {};
+  const branch = workspace?.branch;
+  if ([write, issue.location !== 'open'].some(Boolean)) return (number) => lookupFlowPR(provider, branch, number);
+  const key = JSON.stringify([boss.scope, entry.attempt, entry.state, destination.pr, branch]);
+  const saved = observations.get(boss.store);
+  const now = Date.parse(boss.store.now());
+  const last = saved.get(key);
+
+  return async (number) => {
+    if (last?.next > now) return;
+    saved.delete(key);
+    const pr = await lookupFlowPR(provider, branch, number).catch((error) => {
+      if (error.code === 'GITHUB_QUOTA') saved.set(key, { next: Math.min(now + 60_000, error.retryAt) });
+      throw error;
+    });
+    if (pendingOpenPR(pr)) saved.set(key, nextObservation(last, pr.head.sha, now));
+    return pr;
+  };
+}
+
+async function observeMerge(poll, number) {
+  const pr = await poll(number);
   if (!pr?.merged_at) return;
   return {
     pr: number,
@@ -43,17 +83,17 @@ async function observeMerge(provider, flow, number) {
   };
 }
 
-async function confirmedMerge(provider, flow, scope, write) {
+async function confirmedMerge(poll, flow, scope, write) {
   const { destination = {} } = flow;
   const saved = mergedDelivery(flow);
-  return acceptedMerge(saved, destination.branch, scope, write) ?? confirmedRemoteMerge(provider, flow, scope, write);
+  return acceptedMerge(saved, destination.branch, scope, write) ?? confirmedRemoteMerge(poll, flow, scope, write);
 }
 
-async function confirmedRemoteMerge(provider, flow, scope, write) {
+async function confirmedRemoteMerge(poll, flow, scope, write) {
   const { destination = {} } = flow;
   const number = write?.pr ?? destination.pr;
   if (!Number.isSafeInteger(number)) return;
-  const remote = await observeMerge(provider, flow, number);
+  const remote = await observeMerge(poll, number);
   return acceptedMerge(remote, destination.branch, scope, write);
 }
 
@@ -61,14 +101,21 @@ function acceptedMerge(merged, branch, scope, write) {
   if (merged && matchesMerge(merged, merged.branch ?? branch, scope, write)) return merged;
 }
 
-async function reconcileEntry(boss, entry, write, stores, provider) {
+async function reconcileEntry(boss, entry, write, stores, source) {
+  const provider = Object.create(source);
+  provider.config = {
+    ...source.config,
+    issueId: entry.issue,
+    operation: 'Boss reconciliation',
+  };
   const issue = await stores.readIssue(entry.issue);
   const { flow } = issue;
   if ([entry.batchFinal, write].every(Boolean)) return reconcileFinalWrite(boss, entry, write, provider, flow);
   const input = messageInput(entry, flow);
   const name = issue.number ? 'Issue #' + issue.number : 'Issue ' + entry.issue;
   await recordQueueEntry(boss, entry, input, name);
-  const outcome = await entryOutcome(issue, provider, boss.scope, write, name);
+  const poll = queuePoll(boss, entry, issue, write, provider);
+  const outcome = await entryOutcome(issue, poll, boss.scope, write, name);
   if (outcome) await recordEntryOutcome(boss, entry, write, input, outcome);
 }
 
@@ -96,9 +143,9 @@ async function recordEntryOutcome(boss, entry, write, input, { merged, summary }
   await reconcileBossEntry(boss, entry, write, deliveryOutcomeWrite(boss.store, message));
 }
 
-async function entryOutcome(issue, provider, scope, write, name) {
+async function entryOutcome(issue, poll, scope, write, name) {
   const flow = issue.flow ?? { blocks: [] };
-  const merged = await confirmedMerge(provider, flow, scope, write);
+  const merged = await confirmedMerge(poll, flow, scope, write);
   const summary = merged
     ? name + ' merged into `' + scope.branch + '` in [PR #' + merged.pr + '](' + merged.url + ').'
     : closedEntrySummary(issue, write, name);
@@ -122,7 +169,48 @@ async function reconcileDisconnectedMerge(boss, entry, write, localAttemptActive
   return true;
 }
 
+function publishedSlot({ location, flow }, entry, branch) {
+  if (!flow || ['closed', 'archive'].includes(location)) return false;
+  if (mergedDelivery(flow)) return false;
+  return [deliveryTarget(flow).branch === branch, completedPublication(flow, entry)].every(Boolean);
+}
+
+function completedPublication(flow, entry) {
+  const block = flow.blocks.find((item) => item.id === entry.blockId && item.kind === 'publish');
+  const attempt = block && latestCurrentAttempt(block);
+  return attempt?.id === entry.attempt && attempt.status === 'completed';
+}
+
+async function reconcileDelivery(boss, entry, stores, localAttemptActive) {
+  const claim = await boss.store.get('claims/' + entry.issue);
+  if (claim) {
+    if (!disconnectedClaim(boss, entry, claim.value, localAttemptActive)) return;
+  } else {
+    const issue = await stores.readIssue(entry.issue);
+    if (publishedSlot(issue, entry, boss.scope.branch)) return;
+  }
+  await boss.releaseDelivery(entry.attempt);
+}
+
+function disconnectedClaim(boss, entry, claim, active) {
+  if (!active || claim.runnerId !== boss.store.runnerId || claim.attemptId !== entry.attempt) return false;
+  return !active(entry);
+}
+
+async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, localAttemptActive) {
+  for (const entry of deliveries) {
+    try {
+      await reconcileDelivery(boss, entry, stores, localAttemptActive);
+    } catch (error) {
+      if (error.code === 'STORE_ISSUE_MISSING') await boss.releaseDelivery(entry.attempt);
+      else onError(error);
+    }
+  }
+}
+
 export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive) {
+  await reconcileDeliveries(boss, target, stores, onError, localAttemptActive);
+  prepareObservations(boss.store);
   for (const entry of target.queue) {
     try {
       const write = target.writes[entry.attempt];

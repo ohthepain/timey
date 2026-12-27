@@ -251,6 +251,7 @@ test('PostgreSQL header tracks real reads, writes, and automatic disk usage refr
     await settings.locator('[data-saved-connection] summary').filter({ hasText: 'Usage fixture' }).click();
   };
   const usage = settings.getByRole('group', { name: 'Usage fixture' }).locator('[data-store-usage]');
+  await page.getByRole('switch', { name: 'Dev mode' }).check();
   const layout = await observeHeader(page);
   const counts = await exerciseCalls(page, monitored);
   const original = await postgresSizes(db);

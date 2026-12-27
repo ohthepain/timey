@@ -106,3 +106,13 @@ test('Fixed blocks a missing capture and Daily restores only verified historical
   assert.deepEqual(reviewScreens(root, id), [{ ...recording, command }]);
   assert.equal(entry().reviewedAt, null);
 });
+
+test('Daily accepts a justified startup migration even with interface files and browser checks', () => {
+  const migration = { id: 'migration', title: 'Automatic migration' };
+  const tutorialRequirements = [
+    { id: migration.id, command: null, reason: 'Startup migrates settings without input.' },
+  ];
+  const saved = { attempts: [{ focusedTests: [command], tutorialRequirements }] };
+  for (const file of ['scripts/factory-ui/settings.js', 'src/hooks/useSettings.ts'])
+    requireReviewTutorial(migration, saved, [file], []);
+});

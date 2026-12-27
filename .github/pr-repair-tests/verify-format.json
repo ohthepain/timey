@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Verification distinguishes cancellation, cleanup errors, formatting defects and timeouts",
+  "command": ["node", "--test", "scripts/verify-format.check.mjs"],
+  "source": {
+    "attemptId": "eae7da93-1fae-443d-a656-cd1d88e63cac",
+    "checkout": "4ba6fdc1fb810669459153372b0f7ac6fd0cc346",
+    "tree": "9547d2fcb317d299f7012c3550c8b0d7dfeb4f8d"
+  },
+  "expectedTests": [
+    "Verify formatting reports cancel",
+    "Verify formatting reports cleanup failure",
+    "Verify formatting reports unformatted",
+    "Verify formatting reports timeout"
+  ]
+}

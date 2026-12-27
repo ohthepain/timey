@@ -37,9 +37,9 @@
     url.searchParams.set(kind === 'boss' ? 'operation' : 'input', input.id);
     if (decision) link.href = url.href;
     else if (kind === 'issue') url.searchParams.set('conversation', id);
-    return inputRow(title, link, url);
+    return inputRow(title, link, url, input.notificationKey);
   }
-  function inputRow(title, link, url) {
+  function inputRow(title, link, url, notificationKey) {
     const row = document.createElement('div');
     row.dataset.chatInputRow = '';
     const button = document.createElement('button');
@@ -47,12 +47,71 @@
     button.className = 'environment-chip warning';
     button.textContent = 'Needs input';
     button.title = title;
+    button.dataset.notificationKey = notificationKey;
+    button.setAttribute('aria-haspopup', 'menu');
     button.onclick = () => location.assign(url.href);
     row.append(link, button);
     return row;
   }
 
-  function showChats(request) {
+  function notificationMenu(event, save) {
+    const flag = event.target.closest('[data-notification-key]');
+    if (!flag) return;
+    event.preventDefault();
+    const menu = document.createElement('div');
+    menu.popover = 'auto';
+    menu.dataset.chatMessageMenu = '';
+    menu.role = 'menu';
+    menu.setAttribute('aria-label', 'Needs input');
+    for (const [action, label] of [
+      ['dismiss', 'Dismiss'],
+      ['postpone', 'Postpone for 24 hours'],
+    ]) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.role = 'menuitem';
+      option.textContent = label;
+      option.onclick = () => {
+        menu.hidePopover();
+        save(flag.dataset.notificationKey, action);
+      };
+      menu.append(option);
+    }
+    menu.ontoggle = () => {
+      if (!menu.matches(':popover-open')) menu.remove();
+    };
+    flag.after(menu);
+    menu.showPopover({ source: flag });
+    menu.firstElementChild.focus();
+  }
+
+  function notificationSchedule(chats = [], now) {
+    const pending = chats.filter(({ input }) => input && input.hiddenUntil !== null);
+    const visible = pending.filter(({ input }) => !(input.hiddenUntil > now));
+    const deadlines = pending.map(({ input }) => input.hiddenUntil).filter((time) => time > now);
+    return { visible, deadline: Math.min(now + 5000, ...deadlines) };
+  }
+
+  function watchChats(request, update) {
+    let latest = 0;
+    let timer;
+    const refresh = async () => {
+      clearTimeout(timer);
+      const revision = ++latest;
+      if (document.hidden) return;
+      const started = Date.now();
+      const chats = await request('/api/chat-index').catch(() => undefined);
+      if (revision !== latest) return;
+      const schedule = notificationSchedule(chats, started);
+      if (chats) update(schedule.visible);
+      timer = setTimeout(refresh, Math.max(0, schedule.deadline - Date.now()));
+    };
+    document.addEventListener('visibilitychange', refresh);
+    void refresh();
+    return refresh;
+  }
+
+  function showChats(request, post) {
     const nav = byId('sidebar-chat-list');
     const pinned = [
       { kind: 'project', title: 'Project Discussion' },
@@ -68,21 +127,8 @@
         chatLink({ ...chat, input: entries.find((entry) => entry.kind === chat.kind)?.input })
       );
       byId('sidebar-chat-shortcuts').replaceChildren(...shortcuts);
-      nav.replaceChildren(
-        ...entries.filter(({ kind, input }) => input && !['project', 'boss'].includes(kind)).map(chatLink)
-      );
+      nav.replaceChildren(...entries.filter(({ kind }) => !['project', 'boss'].includes(kind)).map(chatLink));
       window.sidebarListResize.updateList(nav);
-    };
-    let reading = false;
-    const refresh = () => {
-      if (document.hidden || reading) return;
-      reading = true;
-      request('/api/chat-index')
-        .then(update)
-        .catch(() => {})
-        .finally(() => {
-          reading = false;
-        });
     };
     const section = byId('sidebar-chats');
     section.open = window.timeyView.read('sidebar-chats-open', true);
@@ -94,8 +140,21 @@
     section.addEventListener('toggle', toggle);
     toggle();
     const watch = () => {
-      refresh();
-      setInterval(refresh, 5000);
+      const refresh = watchChats(request, update);
+      const failure = document.createElement('p');
+      failure.className = 'inline-error';
+      failure.role = 'alert';
+      const save = async (notificationKey, action) => {
+        failure.remove();
+        try {
+          await post('chat-notification', { notificationKey, action });
+        } catch (error) {
+          failure.textContent = error.message;
+          section.append(failure);
+        }
+        void refresh();
+      };
+      section.addEventListener('contextmenu', (event) => notificationMenu(event, save));
     };
     const ready = window.factoryIssueStartup?.ready;
     if (ready) void ready.then(watch);
@@ -151,14 +210,28 @@
 
   function renderTarget(target, remove) {
     const section = document.createElement('section');
-    section.append(targetHeading(target), queueList(target, remove));
+    section.append(targetHeading(target));
+    if (target.deliveries?.length) section.append(mergeSlots(target));
+    section.append(queueList(target, remove));
     appendTargetDetails(section, target);
     return section;
   }
 
-  function targetHeading({ repository, branch, active, holder }) {
+  function mergeSlots({ deliveries, mergeSlots = 2 }) {
+    const list = document.createElement('ol');
+    const held = deliveries.filter((entry) => entry.state === 'held').length;
+    for (const { issue, title, state } of deliveries) {
+      list.append(issueQueueItem(issue, title, state === 'held' ? 'Slot held' : 'Waiting for a merge slot'));
+    }
+    const panel = document.createElement('div');
+    panel.append(held + ' merge slots held · Limit ' + mergeSlots, list);
+    return panel;
+  }
+
+  function targetHeading({ repository, branch, active, holder, deliveries }) {
     const heading = document.createElement('p');
-    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active, holder);
+    const label = deliveries?.length && !active.length ? 'Awaiting final merge' : deliveryLabel(active, holder);
+    heading.textContent = repository + ' / ' + branch + ' · ' + label;
     return heading;
   }
 
@@ -385,6 +458,7 @@
     const id = crypto.randomUUID();
     const confirmed = true;
     for (const key of ['fullSuite', 'branchAssignments', 'automaticCleanup']) fields[key] = form.elements[key].checked;
+    if (action === 'merge-slots') fields.mergeSlots = byId('boss-merge-slots').valueAsNumber;
     if (action === 'assign-branch') {
       const current = await request('/api/flow?issue=' + encodeURIComponent(fields.issueId));
       fields.revision = current.flow.revision;
@@ -396,16 +470,32 @@
     const form = byId('boss-enable');
     const error = byId('boss-error');
     const status = byId('boss-control-status');
-    form.addEventListener('submit', async (event) => {
+    const slots = byId('boss-merge-slots');
+    const slotStatus = byId('boss-slot-status');
+    form.elements.branch.addEventListener('change', () => {
+      slots.value = form.elements.branch.selectedOptions[0]?.dataset.limit ?? '2';
+      slotStatus.textContent = '';
+    });
+    function reportSaved(input, selected) {
+      if (input.action === 'merge-slots') {
+        selected.dataset.limit = input.mergeSlots;
+        slotStatus.textContent = 'Saved ' + input.mergeSlots + ' for ' + input.branch + '.';
+      } else status.textContent = input.action === 'schedule-asset' ? 'Cleanup scheduled.' : 'Coordination saved.';
+    }
+    byId('boss-settings').addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = event.submitter;
+      const settingSlots = button.value === 'merge-slots';
+      slotStatus.textContent = '';
+      if (settingSlots && !form.elements.branch.reportValidity()) return;
+      const selected = form.elements.branch.selectedOptions[0];
       button.disabled = true;
       error.hidden = true;
       status.textContent = '';
       try {
         const input = await controlInput(request, form, button.value);
         render(await post('boss-action', input));
-        status.textContent = button.value === 'schedule-asset' ? 'Cleanup scheduled.' : 'Coordination saved.';
+        reportSaved(input, selected);
       } catch (failure) {
         error.hidden = false;
         error.textContent = failure.message;
@@ -426,11 +516,19 @@
       if (!visible || loading) return;
       placeholder.textContent = 'Loading branches…';
       loading = request('/api/boss-branches')
-        .then(({ branches }) => {
+        .then(({ branches, limits = {} }) => {
           const selected = select.value;
           placeholder.textContent = branches.length ? 'Choose a branch' : 'No delivery branches found';
-          select.replaceChildren(placeholder, ...branches.map((branch) => new Option(branch, branch)));
+          select.replaceChildren(
+            placeholder,
+            ...branches.map((branch) => {
+              const option = new Option(branch, branch);
+              option.dataset.limit = Object.hasOwn(limits, branch) ? limits[branch] : 2;
+              return option;
+            })
+          );
           select.value = branches.includes(selected) ? selected : '';
+          select.dispatchEvent(new Event('change'));
         })
         .catch(() => {
           placeholder.textContent = 'Could not load delivery branches';
@@ -443,6 +541,11 @@
     };
   }
 
+  async function diagnosticsUnavailable() {
+    const healthy = await serverControlUI.checkHealth();
+    return { warnings: healthy ? ['Merge coordination unavailable. Cannot verify ownership.'] : [] };
+  }
+
   function monitorMerge(request) {
     const warning = byId('merge-warning');
     const reasons = byId('merge-reasons');
@@ -450,13 +553,15 @@
     const events = byId('merge-events');
     let last;
     async function refresh() {
-      if (document.hidden) return;
+      if (document.hidden || serverControlUI.isWaitingForServer()) return;
       const token = (last = {});
-      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(() => ({
-        warnings: ['Merge coordination unavailable. Cannot verify ownership.'],
-      }));
+      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(
+        diagnosticsUnavailable
+      );
       if (last !== token) return;
-      const message = warnings.join('\n');
+      showWarnings(warnings.join('\n'));
+    }
+    function showWarnings(message) {
       if (message !== reasons.textContent) reasons.textContent = message;
       warning.hidden = !message;
     }
@@ -470,13 +575,18 @@
         message + '\n\n' + (report?.events ? JSON.stringify(report.events, null, 2) : 'History unavailable.');
     };
     void refresh();
+    window.addEventListener('factory-connection-changed', () => {
+      last = null;
+      warning.hidden = true;
+      void refresh();
+    });
     document.addEventListener('visibilitychange', refresh);
     setInterval(refresh, 5000);
   }
 
   window.createBossChatUI = ({ request, post }) => {
     monitorMerge(request);
-    showChats(request);
+    showChats(request, post);
     const panel = byId('project-boss');
     const scroll = scrollAfterRender(panel);
     const log = byId('boss-messages');

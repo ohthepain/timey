@@ -6,6 +6,8 @@ import { assertStoreState, sameOwner, validIdentity } from './stores/coordinatio
 export const bossRunKey = 'boss/run';
 const key = bossRunKey;
 const initial = () => ({ limit: null, entries: [] });
+const isRetro = ({ kind, blockId }) => kind === 'internal' && blockId === 'closure-retro';
+const waitingRetro = (row) => row.state === 'queued' && isRetro(row) && !row.dependencies;
 const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner);
 
 export function implicitRunRequest({ kind, state, owner }) {
@@ -88,7 +90,7 @@ export function bossRunQueue(store) {
       const requestedAt = store.now();
       const ticket = {
         ...intent,
-        ...(hasCapacity(state) ? {} : { waitStartedAt: requestedAt }),
+        ...(freeSlots(state) > 0 ? {} : { waitStartedAt: requestedAt }),
         id: randomUUID(),
         runnerId: store.runnerId,
         state: 'queued',
@@ -100,8 +102,8 @@ export function bossRunQueue(store) {
     });
   }
 
-  function hasCapacity({ entries, limit }) {
-    return limit === null || entries.filter(({ state }) => state === 'granted').length < limit;
+  function freeSlots({ entries, limit }) {
+    return (limit ?? Infinity) - entries.filter(({ state }) => state === 'granted').length;
   }
 
   function canGrant(entry, session) {
@@ -133,19 +135,40 @@ export function bossRunQueue(store) {
       const entry = state.entries.find((row) => row.id === ticket.id && canGrant(row, session));
       if (!entry) return;
       if (wait) return observeDependencyWait(entry, wait);
-      if (!hasCapacity(state)) return observeDispatchWait(entry);
-      return reserveWithClaim(entry, session);
+      const skipped = await admissionConditions(state, entry);
+      if (!skipped) return observeDispatchWait(entry);
+      return reserveWithClaim(entry, session, skipped);
     });
   }
 
-  async function reserveWithClaim(entry, session) {
+  function admissionConditions(state, entry) {
+    const free = freeSlots(state);
+    if (free <= 0) return;
+    if (isRetro(entry)) return [];
+    const waiting = state.entries.filter(waitingRetro);
+    if (waiting.length < free) return [];
+    return skippedRetroClaims(waiting, free);
+  }
+
+  async function skippedRetroClaims(waiting, free) {
+    const skipped = [];
+    let eligible = 0;
+    for (const retro of waiting) {
+      const { key, value, revision } = await claimFor(retro.issueId);
+      if (!matchesClaim(value, retro.owner)) skipped.push({ key, revision });
+      else if (++eligible === free) return;
+    }
+    return skipped;
+  }
+
+  async function reserveWithClaim(entry, session, skipped) {
     const { key: claimKey, value, revision } = await claimFor(entry.issueId);
     if (!matchesClaim(value, entry.owner)) return;
     const { expected, writes } = await grantReply(entry);
     reserve(entry, session);
     return {
       result: entry,
-      expected: [{ key: claimKey, revision }, ...expected],
+      expected: [{ key: claimKey, revision }, ...skipped, ...expected],
       writes,
     };
   }

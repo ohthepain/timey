@@ -15,8 +15,12 @@
     "scripts/factory-deploy.check.mjs"
   ],
   "source": {
-    "attemptId": "e5941460-f7d7-4be2-8ef8-63cd59601dfd",
-    "checkout": "6d5df3034adda6372aceedf816e2e9e042b67907",
-    "tree": "a31c3fd307a6114d54f144a71940c2736316cc59"
+    "runId": "52020171792",
+    "jobId": "160843270891",
+    "checkout": "e48698eea62942701e6850f131a036471b739b71",
+    "tree": "1d937f566f540b00320477fe61d16d16d38bc2d2"
+  },
+  "environment": {
+    "CI": "true"
   }
 }

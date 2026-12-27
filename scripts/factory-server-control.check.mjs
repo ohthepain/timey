@@ -172,7 +172,7 @@ test('restart waits for project operations before stopping the server', async (t
   }
 });
 
-test('Factory Update preserves dirty and diverged checkout changes', async (t) => {
+test('Factory Update preserves edits, merges local commits once and leaves conflicts untouched', async (t) => {
   const checkout = gitFixture(t, 'factory-update-checkout-');
   const upstream = gitFixture(t, 'factory-update-upstream-');
   const source = join(checkout.root, 'source.txt');
@@ -193,8 +193,19 @@ test('Factory Update preserves dirty and diverged checkout changes', async (t) =
   assert.equal(checkout.git('rev-parse', 'HEAD'), revision);
   checkout.git('commit', '-qam', 'Keep the local edit');
   const local = checkout.git('rev-parse', 'HEAD');
-  await assert.rejects(fetchFactoryUpdate({ checkout: checkout.root, revision }), /have diverged/);
+  const update = await fetchFactoryUpdate({ checkout: checkout.root, revision: local });
   assert.equal(checkout.git('rev-parse', 'HEAD'), local);
+  const installed = applyFactoryUpdate(checkout.root, update);
+  assert.equal(checkout.git('rev-parse', 'HEAD'), installed);
+  assert.equal(applyFactoryUpdate(checkout.root, update), installed);
+  assert.equal(await fetchFactoryUpdate({ checkout: checkout.root, revision: installed }), null);
+  assert.equal(readFileSync(source, 'utf8'), 'local edit\n');
+  writeFileSync(join(upstream.root, 'source.txt'), 'conflicting edit\n');
+  upstream.git('commit', '-qam', 'Change the same line upstream');
+  await assert.rejects(fetchFactoryUpdate({ checkout: checkout.root, revision: installed }), /merge conflicts/i);
+  assert.equal(checkout.git('rev-parse', 'HEAD'), installed);
+  assert.equal(checkout.git('status', '--porcelain'), '');
+  assert.equal(readFileSync(source, 'utf8'), 'local edit\n');
 });
 
 test('restart counts actual work once, blocks new work and waits for chats, permissions and locks', async (t) => {

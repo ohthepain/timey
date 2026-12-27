@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { finishGitHubCall, startGitHubCall } from './github-call-history.mjs';
 import { githubCallMetadata, networkFailure } from './github-http.mjs';
+import { githubQuotaRequest } from './github-quota.mjs';
 
 const durationUnits = { h: 3600000, m: 60000, s: 1000, ms: 1, µs: 0.001, ns: 0.000001 };
 
@@ -23,7 +24,7 @@ function requestStart(line) {
   return match && Date.parse(`${match[1]}T${match[2]}${match[3]}`);
 }
 
-function cliTrace(repository, args, diagnosticLimit = Infinity) {
+function cliTrace(repository, args, pages, diagnosticLimit = Infinity) {
   const graphqlOperation = ['pr', 'run'].includes(args[0]) ? args.slice(0, 2).join(' ') : null;
   let request;
   let diagnostic = '';
@@ -31,6 +32,12 @@ function cliTrace(repository, args, diagnosticLimit = Infinity) {
   function complete(durationMs, failure) {
     if (!request.metadata) return;
     const id = request.id ?? startGitHubCall({ ...request.metadata, startedAt: request.startedAt });
+    pages?.push({
+      endpoint: request.metadata.operation,
+      headers: request.headers,
+      status: request.status,
+      ok: !failure && request.status < 400,
+    });
     finishGitHubCall(id, { durationMs, status: request.status, failure });
   }
 
@@ -38,7 +45,7 @@ function cliTrace(repository, args, diagnosticLimit = Infinity) {
     line(line) {
       const startedAt = requestStart(line);
       if (Number.isFinite(startedAt)) {
-        request = { startedAt };
+        request = { startedAt, headers: new Headers() };
       } else if (request) {
         readRequestLine(line);
       } else if (!line.startsWith('* ')) {
@@ -54,7 +61,13 @@ function cliTrace(repository, args, diagnosticLimit = Infinity) {
   function readRequestLine(line) {
     if (line.startsWith('> ')) return readMethod(line);
     if (line.startsWith('< HTTP/')) return readStatus(line);
-    if (line.startsWith('* ')) readTraceEvent(line);
+    if (line.startsWith('* ')) return readTraceEvent(line);
+    readQuotaHeader(line);
+  }
+
+  function readQuotaHeader(line) {
+    const header = /^< (retry-after|x-ratelimit-(?:remaining|reset|resource)): (.*)$/i.exec(line);
+    if (header) request.headers.set(header[1], header[2]);
   }
 
   function readMethod(line) {
@@ -99,9 +112,9 @@ function cleanError(error, diagnostic, stdout) {
   return error;
 }
 
-export function runGitHubCli(args, options, repository, outputPath) {
-  if (outputPath) return runGitHubCliToFile(args, options, repository, outputPath);
-  const trace = cliTrace(repository, args);
+function invoke(args, options, repository, outputPath, pages) {
+  if (outputPath) return runGitHubCliToFile(args, options, repository, outputPath, pages);
+  const trace = cliTrace(repository, args, pages);
   return new Promise((resolve, reject) => {
     const child = execFile('gh', args, { ...options, env: tracedEnvironment(options.env) }, (error, stdout) => {
       const diagnostic = trace.finish(error?.killed);
@@ -112,8 +125,8 @@ export function runGitHubCli(args, options, repository, outputPath) {
   });
 }
 
-async function runGitHubCliToFile(args, { cwd, env, timeout }, repository, outputPath) {
-  const trace = cliTrace(repository, args, 8192);
+async function runGitHubCliToFile(args, { cwd, env, timeout }, repository, outputPath, pages) {
+  const trace = cliTrace(repository, args, pages, 8192);
   const output = await open(outputPath, 'w', 0o600);
   try {
     const child = spawn('gh', args, {
@@ -153,4 +166,79 @@ function assertCliSuccess(result, diagnostic) {
     stderr: diagnostic,
     stdout: result.stdout,
   });
+}
+
+export function isGitHubRead(args) {
+  const [command, route] = args;
+  if (command !== 'api')
+    return ['pr view', 'pr list', 'run view', 'run download', 'run list'].includes(command + ' ' + route);
+  if (route === 'graphql') return args.some((arg) => /^query=\s*(query\b|\{)/.test(arg));
+  const method = args.findIndex((arg) => ['-X', '--method'].includes(arg));
+  if (method >= 0) return args[method + 1] === 'GET';
+  return !args.some((arg) => /^(-[fF]|--(method|field|raw-field|input))/.test(arg));
+}
+
+function cliVerb(args) {
+  if (isGitHubRead(args)) return 'GET';
+  const method = args[args.indexOf('--method') + 1];
+  return ['PUT', 'DELETE', 'PATCH'].includes(method) ? method : 'POST';
+}
+
+function pullNumber([command, route, id, ...fields]) {
+  if (command === 'pr') return Number(id);
+  const field = fields.find((arg) => /^number=\d+$/.test(arg));
+  const match = /\/pulls\/(\d+)/.exec(route);
+  if (match) return Number(match[1]);
+  if (field) return Number(field.slice(7));
+}
+
+function cliMetadata(args, repository) {
+  const [command, route, id] = args;
+  if (route === 'graphql' || command === 'pr')
+    return { endpoint: 'POST /graphql', resource: 'graphql', pr: pullNumber(args), operation: 'PR readiness' };
+  const path = command === 'api' ? route : 'repos/' + repository + '/actions/runs/' + id;
+  const endpoint = githubCallMetadata('https://api.github.com/' + path, cliVerb(args), repository).operation;
+  return { endpoint, pr: pullNumber(args), operation: endpoint };
+}
+
+function fallbackStatus(error, diagnostic) {
+  if (!error) return 200;
+  return Number(/HTTP (\d{3})/.exec(diagnostic)?.[1]) || null;
+}
+
+function cliResult(pages, stdout, error) {
+  const diagnostic = error ? [error.stderr, error.stdout].join('\n') : '';
+  const status = fallbackStatus(error, diagnostic);
+  if (!pages.length) pages.push({ status, ok: !error });
+  if (error) {
+    const last = pages.at(-1);
+    last.ok = false;
+    last.rateLimited = /rate limit|RATE_LIMITED|abuse detection/i.test(diagnostic);
+  }
+  return { pages, stdout, error };
+}
+
+function shareable(args, outputPath) {
+  return !outputPath && isGitHubRead(args) && args[1] !== 'download';
+}
+
+export async function runGitHubCli(args, options, repository, outputPath, scope = {}) {
+  if (!scope.installationId) return invoke(args, options, repository, outputPath);
+  const meta = { ...scope, ...cliMetadata(args, repository), repository };
+  if (scope.operation) meta.operation = scope.operation;
+  if (shareable(args, outputPath)) meta.readKey = JSON.stringify(args);
+  const result = await githubQuotaRequest(meta, async () => {
+    const pages = [];
+    try {
+      return cliResult(pages, await invoke(args, options, repository, outputPath, pages));
+    } catch (error) {
+      return cliResult(pages, null, error);
+    }
+  });
+  return cliOutput(result);
+}
+
+function cliOutput(result) {
+  if (result.error) throw result.error;
+  return result.stdout;
 }

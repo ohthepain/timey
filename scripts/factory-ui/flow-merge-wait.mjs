@@ -38,3 +38,14 @@ export function observeMergeWait(wait, progress) {
   wait.finalPoll = true;
   return { kind: 'refresh' };
 }
+
+export function readinessPoll(baseMs) {
+  let prior;
+  let interval;
+  return ({ message, ciProgress }) => {
+    const observation = JSON.stringify([message, ciProgress]);
+    interval = observation === prior ? Math.min(60_000, interval * 2) : baseMs;
+    prior = observation;
+    return interval;
+  };
+}

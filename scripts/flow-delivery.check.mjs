@@ -7,7 +7,17 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import {
+  readdirSync,
+  cpSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
@@ -2775,6 +2785,15 @@ const afterReplay = 'rerun the browser check after merge.';
 const mixedReplay = 'Verify the browser after merge and confirm historical replay requirements remain enforced';
 
 for (const [requested, actions] of [
+  ...[
+    "Add 'Verify the browser's state after merge' to the classification tests",
+    "Add 'Verify the browser isn't open after delivery' to the classification tests",
+    'Add ‘Verify the browser’s state after merge’ to the classification tests',
+    'Add ‘Verify the browser isn’t open after delivery’ to the classification tests',
+  ].flatMap((example) => [
+    [example, []],
+    [beforeReplay + ' and ' + example + ' and ' + afterReplay, [beforeReplay, afterReplay]],
+  ]),
   [classificationProof, []],
   [beforeReplay, [beforeReplay]],
   [classificationProof + ' ' + beforeReplay, [beforeReplay]],
@@ -2872,3 +2891,133 @@ test('browser evidence reporting keeps restart, explicit delivery and historical
   assert.deepEqual(gaps({ ...replay, candidate: { commit: 'old', tree: 'stale' } }), [historical, restart, rerun]);
   assert.deepEqual(gaps(replay), [historical, restart]);
 });
+
+const restartCommand = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
+const restartScreen = {
+  command: restartCommand,
+  surface: 'Factory',
+  steps: [
+    {
+      before: '/9j/AA==',
+      after: '/9j/BB==',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      instruction: 'Open Restart server.',
+      expected: 'Pull latest changes starts checked.',
+    },
+  ],
+};
+
+function tutorialDelivery(t, children) {
+  const f = fixture(t);
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  if (children) f.ctx.issue.issue_group = { children };
+  f.ctx.flow.request.requestedProof = 'Check the delivered behavior.';
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({
+    ...(await inspect(number)),
+    files: ['scripts/factory-ui/flow.html'],
+    mergeCommit: head,
+  });
+  const result = { head, tree, focusedTests: [restartCommand] };
+  const proof = { path: join(f.folder, 'work.json') };
+  const attempt = { id: 'tutorial', status: 'completed', result, artifacts: { files: { proof } } };
+  f.ctx.flow.blocks.push({ kind: 'work', id: 'work', attempts: [attempt] });
+  function save(walkthroughs) {
+    writeFileSync(proof.path, JSON.stringify({ walkthroughs }));
+    proof.sha256 = digest(readFileSync(proof.path));
+  }
+  save([]);
+  const close = () => flowClosureArtifact(f.service, f.ctx, f.workspace, f.folder, f.options);
+  return { f, result, save, close, id: f.ctx.issue.id };
+}
+
+async function tutorialRetro(f, issue = f.ctx.issue) {
+  let delivery;
+  await runRetro(f.service, { ...f.ctx, issue, definition: { prompt: 'Review delivery.' } }, () => ({
+    async begin() {},
+    async ask(input) {
+      delivery = JSON.parse(readFileSync(JSON.parse(input).sections.closeDelivery.path));
+      return JSON.stringify({ summary: 'Reviewed.', recommendations: [] });
+    },
+    close() {},
+  }));
+  return delivery;
+}
+
+test('Daily Close and Retro retain a justified exemption with browser checks and interface files', async (t) => {
+  const { f, id, result } = tutorialDelivery(t);
+  result.focusedTests = [['node', '--test', 'scripts/restart-pull-browser.check.mjs']];
+  result.tutorialRequirements = [{ id, command: null, reason: 'The startup writer migrates settings automatically.' }];
+  await f.close();
+  const issue = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
+  assert.equal(issue.state, 'closed');
+  const delivery = await tutorialRetro(f, issue);
+  assert.deepEqual(delivery.tutorialRequirements, result.tutorialRequirements);
+  const record = JSON.parse(readFileSync(delivery.manifest.path));
+  assert.equal(record.featureProof.current.status, 'outstanding');
+  assert.deepEqual(record.featureProof.current.checks[0].command, result.focusedTests[0]);
+});
+
+test('Daily Close and Retro recover old work from a delivery review without rerunning Work', async (t) => {
+  const { f, id, result, close, save } = tutorialDelivery(t);
+  await assert.rejects(close(), /Reassess Daily tutorials/);
+  const directory = join(f.root, '.issues/tutorial-reviews');
+  const request = join(directory, readdirSync(directory)[0]);
+  const scope = JSON.parse(readFileSync(request));
+  assert.equal(scope.candidate.commit, result.head);
+  assert.deepEqual(scope.attempts[0].focusedTests, [restartCommand]);
+  assert.ok(scope.changedFiles.includes('scripts/factory-ui/flow.html'));
+  const answer = request.replace('.review.json', '.json');
+  writeFileSync(answer, JSON.stringify({ tutorialRequirements: [{ id, command: null }] }));
+  await assert.rejects(close(), /short reason/);
+  const otherCommand = ['node', '--test', 'scripts/other.check.mjs'];
+  writeFileSync(answer, JSON.stringify({ tutorialRequirements: [{ id, command: otherCommand }] }));
+  save([restartScreen]);
+  await assert.rejects(close(), /Missing verified Daily tutorial/);
+  save([]);
+  const tutorialRequirements = [
+    { id, command: null, reason: 'Git queue compatibility is checked before admitting writers.' },
+  ];
+  writeFileSync(answer, JSON.stringify({ tutorialRequirements }));
+  const artifact = await close();
+  assert.deepEqual(artifact.tutorialRequirements, tutorialRequirements);
+  unlinkSync(answer);
+  f.ctx.flow.blocks.push({ kind: 'close', attempts: [{ evidence: [artifact.deliveryRecord] }] });
+  assert.deepEqual((await tutorialRetro(f)).tutorialRequirements, tutorialRequirements);
+  assert.equal(result.tutorialRequirements, undefined);
+});
+
+for (const grouped of [false, true]) {
+  test(
+    'Daily Close and Retro reject missing or invalid interactive proof then accept verified capture for ' +
+      (grouped ? 'mixed children' : 'one issue'),
+    async (t) => {
+      const children = grouped
+        ? [
+            { id: 'restart', title: 'Restart server' },
+            { id: 'storage', title: 'Storage check' },
+          ]
+        : undefined;
+      const { f, id, result, close, save } = tutorialDelivery(t, children);
+      const interactive = { id: grouped ? 'restart' : id, command: restartCommand };
+      result.tutorialRequirements = [interactive];
+      if (grouped)
+        result.tutorialRequirements.push({ id: 'storage', command: null, reason: 'Only checks Git storage.' });
+      const capture = grouped ? { ...restartScreen, issueId: 'restart' } : restartScreen;
+      await assert.rejects(close(), /Missing verified Daily tutorial/);
+      save([{ ...capture, steps: [] }]);
+      await assert.rejects(close(), /Missing verified Daily tutorial/);
+      save([capture]);
+      const artifact = await close();
+      f.ctx.flow.blocks.push({ kind: 'close', attempts: [{ evidence: [artifact.deliveryRecord] }] });
+      assert.deepEqual((await tutorialRetro(f)).tutorialRequirements, result.tutorialRequirements);
+      save([]);
+      await assert.rejects(tutorialRetro(f), /Missing verified Daily tutorial/);
+      save([{ ...capture, steps: [] }]);
+      await assert.rejects(tutorialRetro(f), /Missing verified Daily tutorial/);
+    }
+  );
+}

@@ -1502,16 +1502,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return closing.retro && !closing.filedRetro && !closing.skipRetro;
   }
 
-  function playbackNeedsApproval(issue) {
-    return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
+  function rewindingIssue(issue) {
+    return issue?.ownership?.attemptId?.startsWith('discard-work:');
   }
 
   function playbackStartBlocker({ issue, autoplay, flow, storeStatus } = {}) {
     if (!autoplay) return 'Restart the Timey server to start or resume this issue';
-    if (playbackNeedsApproval(issue))
-      return issue.state === 'needs-approval'
-        ? 'Approve this issue before starting or resuming it.'
-        : 'Wait for rewind to finish.';
+    if (rewindingIssue(issue)) return 'Wait for rewind to finish.';
     if (flow?.discarding) return 'Finish rewind before starting or resuming this issue.';
     if (storeUnavailable() || storeStatus?.unavailable) return 'Shared storage is unavailable.';
     if (issue?.github?.state === 'closed') return 'Reopen this issue on GitHub to start or resume it';
@@ -1526,7 +1523,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const starting = ['start', 'resume'].includes(mode);
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
     const showArchive = mode === 'archive';
-    const pending = playbackNeedsApproval(issue);
+    const pending = rewindingIssue(issue);
     const startBlocker = starting && playbackStartBlocker(state.view);
     button.hidden = mode === 'hidden' || Boolean(issue?.batchTermination?.at);
     const issueState = playbackIssueState();
@@ -1712,7 +1709,25 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
   }
 
-  function queueIssueTile(issue, position) {
+  const queueToggle = $('factory-queue-toggle');
+  let queueCompact = view.read('flow-queue-compact', false);
+  queueToggle.addEventListener('click', () => {
+    queueCompact = !queueCompact;
+    view.write('flow-queue-compact', queueCompact);
+    renderQueueHeader();
+  });
+
+  function queueDescription(issue) {
+    const batch = issue.queueBatch?.name;
+    if (!queueCompact) return batch;
+    const wait = issue.runWait;
+    const dependencies = wait?.dependencies?.map(({ title, id }) => title || id).join(', ');
+    return [issue.nickname, wait && [wait.reason, dependencies].filter(Boolean).join(' '), batch]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  function queueIssueTile(issue, position, slotLabel) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status = issue.bossBatchKilled
       ? 'Killed'
@@ -1721,19 +1736,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
-    const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
-    const attributes = batch ? ` aria-describedby="${description}"` : '';
+    const details = queueDescription(issue);
+    const description = 'factory-queue-details-' + escape(issue.id);
+    const attributes = details ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
     return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
-      <span data-queue-status${indicator}>${position || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-status${indicator}>${position || slotLabel || escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
-      </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
+      </a>${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${details ? `<span id="${description}" hidden>${escape(details)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
     const queued = state.index.queueEntries ?? [];
     const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
-    const groups = { merging: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    const groups = { merging: [], holding: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
     for (const [id, group] of queued) {
       const issue = visible.get(id);
       if (issue) groups[group].push(issue);
@@ -1742,12 +1758,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
     const tiles = [
       ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
+      ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Slot held')),
       ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
       ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
         rows.sort(newestFirst).map((issue) => queueIssueTile(issue))
       ),
     ];
     $('factory-queue-row').hidden = !tiles.length;
+    $('factory-queue-row').toggleAttribute('data-queue-compact', queueCompact);
+    queueToggle.title = queueCompact ? 'Expand queue' : 'Compact queue';
+    queueToggle.setAttribute('aria-label', queueToggle.title);
+    queueToggle.setAttribute('aria-expanded', String(!queueCompact));
+    queueToggle.textContent = queueCompact ? '⤢' : '⤡';
     view.render($('factory-queue-strip'), tiles.join(''));
     updateQueueTooltip();
   }
@@ -3370,6 +3392,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     isBusy: () => state.pending,
   });
 
+  function renderObservationWarning(environment, chips) {
+    const error = environment.error || environment.remoteError;
+    if (!error) return;
+    const message = environment.remoteRetryAt
+      ? 'GitHub rate limit · Retrying ' + date(environment.remoteRetryAt)
+      : 'Check failed · Refresh to retry';
+    chips.push(`<span class="environment-chip warning" title="${escape(error)}">${escape(message)}</span>`);
+  }
+
   function renderEnvironment() {
     branchRepairUI.update(state.view);
     window.timeyActivity.sync($('issue-activity'), Boolean(state.view?.issue) && issueWorking());
@@ -3392,10 +3423,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       chips.push(
         `<span class="environment-chip" title="Saved GitHub observation. Use Refresh to check again.">GitHub checked ${escape(date(environment.remoteObservedAt))}</span>`
       );
-    if (environment.error || environment.remoteError)
-      chips.push(
-        `<span class="environment-chip warning" title="${escape(environment.error || environment.remoteError)}">Check failed · Refresh to retry</span>`
-      );
+    renderObservationWarning(environment, chips);
     $('environment-status').innerHTML = chips.join('');
     $('environment').title = environment.observedAt ? `Git observed ${date(environment.observedAt)}` : '';
   }
@@ -4713,7 +4741,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       Boolean(state.view.issue.readOnly && !running) ||
       Boolean(state.view.grouping?.master) ||
       Boolean(state.view.flow.request) ||
-      state.view.issue.state === 'needs-approval' ||
+      (state.view.issue.state === 'needs-approval' && block.kind === 'close') ||
       (!running && ['retro', 'cleanup'].includes(block.kind)) ||
       (block.kind === 'close' && state.view.issue.status === 'closed');
     runButton.dataset.action = running ? 'stop' : continuing ? 'continue' : 'start';
@@ -7422,6 +7450,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.connectionError = '';
     renderErrors();
   });
+  const devMode = $('factory-dev-mode');
+  const tools = $('factory-tools');
+  devMode.checked = document.cookie.split('; ').includes('factory.devMode=1');
+  tools.hidden = !devMode.checked;
+  devMode.addEventListener('change', () => {
+    tools.hidden = !devMode.checked;
+    document.cookie = `factory.devMode=1; Path=/; SameSite=Strict; Max-Age=${devMode.checked ? 31536000 : 0}`;
+  });
   $('factory-revision')?.addEventListener('click', async ({ currentTarget }) => {
     try {
       await navigator.clipboard.writeText(currentTarget.dataset.revision);
@@ -7896,9 +7932,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       () => {
         $('connection-status').className = 'connection offline';
         $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
+        window.dispatchEvent(new Event('factory-connection-changed'));
         renderErrors();
       },
       () => {
+        window.dispatchEvent(new Event('factory-connection-changed'));
         renderErrors();
         void updateProjectActions();
         queueUpdate();

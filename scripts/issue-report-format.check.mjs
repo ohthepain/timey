@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { formatIssueReport, originalRequestSection } from './factory-ui/issue-report-format.mjs';
+import { formatCapturedReport, formatIssueReport, originalRequestSection } from './factory-ui/issue-report-format.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const input = [
@@ -54,7 +54,7 @@ test('issue formatting retains metadata, Markdown tables and embedded code style
   assert.equal(formatIssueReport(expected), expected);
 });
 
-test('issue formatting preserves original request wording and matches repository formatting', () => {
+test('issue formatting preserves original request wording and matches repository formatting', async () => {
   const wording = 'Keep   these spaces.\n\n|raw|text|\n|-|-|\n|a|b|';
   const request = originalRequestSection(wording) + '\n';
   assert.equal(formatIssueReport(request), request);
@@ -64,6 +64,7 @@ test('issue formatting preserves original request wording and matches repository
     encoding: 'utf8',
   });
   assert.equal(normal, formatIssueReport(input + '\n' + request));
+  assert.equal(await formatCapturedReport(input + '\n' + request), normal);
 });
 
 test('issue formatting does not evaluate the application Vite configuration', (t) => {

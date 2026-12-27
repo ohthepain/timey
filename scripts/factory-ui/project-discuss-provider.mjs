@@ -364,7 +364,7 @@ class ProjectDiscussProvider {
   issueAllowsAction(flows, issue, action) {
     if (issue.closed) return false;
     if (action === 'approve-issue') return issue.state === 'needs-approval';
-    flows.requireAvailableAction(issue, flows.read(issue), action);
+    flows.requireAvailableAction(issue, flows.read(issue), action, true);
     return true;
   }
   checkIssueActionPause(issueId, action) {

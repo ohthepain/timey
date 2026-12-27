@@ -81,39 +81,69 @@ export async function fetchFactoryUpdate({ checkout, revision: running }) {
   if (revision === running) return null;
   if (upstreamBehind(checkout, revision, head)) return null;
   requireThat(
-    [head, running].every((base) => containsFactoryRevision(checkout, base, revision)),
-    'The Factory checkout and its upstream have diverged. Reconcile them before updating.'
+    [head, revision].some((tip) => containsFactoryRevision(checkout, running, tip)),
+    'The running Factory revision is missing from both branches. Reconcile them before updating.'
   );
   requireClean(checkout);
-  return candidate;
+  if (containsFactoryRevision(checkout, head, revision)) return candidate;
+  return { ...candidate, mergeTree: updateTree(checkout, head, revision) };
+}
+
+function updateTree(checkout, head, revision) {
+  try {
+    return git(checkout, 'merge-tree', '--write-tree', head, revision);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    throw Error('Resolve merge conflicts between the Factory checkout and its upstream before updating.');
+  }
 }
 
 function upstreamBehind(checkout, revision, head) {
   return revision !== head && containsFactoryRevision(checkout, revision, head);
 }
 
+function installedUpdate(checkout, { mergeTree, head, revision }, current) {
+  if (!mergeTree) return current === revision;
+  return git(checkout, 'show', '-s', '--format=%T %P', current) === `${mergeTree} ${head} ${revision}`;
+}
+
+function updateCommit(checkout, { mergeTree, head, revision, branch }) {
+  if (!mergeTree) return revision;
+  return git(
+    checkout,
+    'commit-tree',
+    mergeTree,
+    '-p',
+    head,
+    '-p',
+    revision,
+    '-m',
+    `Merge upstream into ${branch} for Factory Update`
+  );
+}
+
 export function applyFactoryUpdate(checkout, candidate) {
   const source = upstream(checkout);
   const head = git(checkout, 'rev-parse', 'HEAD');
+  const installed = installedUpdate(checkout, candidate, head);
   requireThat(
-    Object.keys(source).every((key) => source[key] === candidate[key]) &&
-      [candidate.head, candidate.revision].includes(head),
+    Object.keys(source).every((key) => source[key] === candidate[key]) && (candidate.head === head || installed),
     'The Factory checkout or upstream changed during the update check. Retry Update.'
   );
   requireClean(checkout);
-  if (candidate.revision !== head) {
-    git(
-      checkout,
-      '-c',
-      'submodule.recurse=false',
-      'merge',
-      '--ff-only',
-      '--no-overwrite-ignore',
-      '--no-edit',
-      '--no-autostash',
-      '--',
-      candidate.revision
-    );
-  }
-  return candidate.revision;
+  if (installed) return head;
+  const revision = updateCommit(checkout, candidate);
+  git(
+    checkout,
+    '-c',
+    'submodule.recurse=false',
+    'merge',
+    '--ff-only',
+    '--no-overwrite-ignore',
+    '--no-edit',
+    '--no-autostash',
+    '--',
+    revision
+  );
+  return revision;
 }

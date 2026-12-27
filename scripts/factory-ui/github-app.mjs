@@ -1,4 +1,5 @@
-import { githubFetch } from './github-http.mjs';
+import { githubQuotaRequest } from './github-quota.mjs';
+import { githubFetch, githubCallMetadata } from './github-http.mjs';
 import { githubAppEnvironment } from './project-env.mjs';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -8,7 +9,7 @@ import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs'
 
 // Installation tokens stay in memory.
 export class GitHubAppCredentials {
-  constructor(config, repository, { request = githubFetch.bind(null, repository), now = Date.now } = {}) {
+  constructor(config, repository, { request = githubFetch.bind(null, repository), now = Date.now, root } = {}) {
     requireThat(Number.isSafeInteger(config.appId) && config.appId > 0, 'Invalid GitHub App ID.');
     requireThat(
       typeof config.privateKey === 'string' || isAbsolute(config.privateKeyPath || ''),
@@ -17,10 +18,24 @@ export class GitHubAppCredentials {
     requireThat(config.repository === repository, 'GitHub App configuration belongs to a different repository.');
     this.config = config;
     this.repository = repository;
-    this.request = request;
+    this.root = root;
+    this.request = (url, options) => this.send(request, url, options);
     this.now = now;
     this.cached = null;
     this.pending = null;
+  }
+  async send(request, url, options) {
+    const installationId = this.config.installationId;
+    if (!installationId) return request(url, options);
+    const { repository, root } = this;
+    const { method = 'GET' } = options;
+    const endpoint = githubCallMetadata(url, method, repository).operation;
+    const resource = url.endsWith('/graphql') ? 'graphql' : 'core';
+    const readKey = method === 'GET' ? url : undefined;
+    return githubQuotaRequest(
+      { root, installationId, repository, endpoint, resource, readKey, operation: endpoint },
+      () => request(url, options)
+    );
   }
   async api(path, authorization, body) {
     let response;
@@ -110,7 +125,8 @@ function installationSession(token, installation, app, expires) {
 }
 
 function authenticationTransportFailure(error, path) {
-  const cause = error.cause || error;
+  if (error.code === 'GITHUB_QUOTA') return error;
+  const { cause = error } = error;
   const reason = authenticationFailureReason(error);
   const context = authenticationContext(path, reason);
   const failure = Error(`GitHub App authentication request failed${context}.`);
@@ -212,6 +228,6 @@ function sharedCredentials(root, config, repository) {
   const key = JSON.stringify([root, repository]);
   const fingerprint = createHash('sha256').update(JSON.stringify(config)).digest('hex');
   if (credentials.get(key)?.fingerprint !== fingerprint)
-    credentials.set(key, { fingerprint, value: new GitHubAppCredentials(config, repository) });
+    credentials.set(key, { fingerprint, value: new GitHubAppCredentials(config, repository, { root }) });
   return credentials.get(key).value;
 }
