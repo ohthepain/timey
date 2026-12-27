@@ -551,62 +551,64 @@
           </label>
           <!-- factory-revision -->
         </div>
-        <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
+        <div class="factory-preferences">
+          <div class="factory-theme" role="radiogroup" aria-label="Factory appearance">
+            <label class="factory-theme-choice" title="Dark"
+              ><input type="radio" name="factory-theme" value="dark" aria-label="Dark" /><svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" /></svg></label
+            ><label class="factory-theme-choice" title="Light"
+              ><input type="radio" name="factory-theme" value="light" aria-label="Light" /><svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"
+                /></svg></label
+            ><label class="factory-theme-choice" title="System"
+              ><input type="radio" name="factory-theme" value="system" aria-label="System" /><svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M3 4h18v13H3zM12 17v3m-5 1h10" /></svg
+            ></label>
+          </div>
+          <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
+            >
+              <use href="#settings-gear" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            id="factory-developer"
+            aria-label="Factory developer account"
+            title="Factory developer account"
           >
-            <use href="#settings-gear" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          id="factory-developer"
-          aria-label="Factory developer account"
-          title="Factory developer account"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="8" r="3.5" />
-            <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
-          </svg>
-        </button>
-        <div id="developer-dropdown" popover><button type="button" id="developer-logout">Log out</button></div>
-        <div class="factory-theme" role="radiogroup" aria-label="Factory appearance">
-          <label class="factory-theme-choice" title="Dark"
-            ><input type="radio" name="factory-theme" value="dark" aria-label="Dark" /><svg
-              aria-hidden="true"
+            <svg
+              width="18"
+              height="18"
               viewBox="0 0 24 24"
-            >
-              <path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" /></svg></label
-          ><label class="factory-theme-choice" title="Light"
-            ><input type="radio" name="factory-theme" value="light" aria-label="Light" /><svg
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
               aria-hidden="true"
-              viewBox="0 0 24 24"
             >
-              <path
-                d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"
-              /></svg></label
-          ><label class="factory-theme-choice" title="System"
-            ><input type="radio" name="factory-theme" value="system" aria-label="System" /><svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-            >
-              <path d="M3 4h18v13H3zM12 17v3m-5 1h10" /></svg
-          ></label>
+              <circle cx="12" cy="8" r="3.5" />
+              <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+            </svg>
+          </button>
+          <div id="developer-dropdown" popover><button type="button" id="developer-logout">Log out</button></div>
         </div>
       </div>
       <div class="factory-header-tools" id="factory-tools" hidden>
@@ -1784,16 +1786,34 @@
                 <p>Explore your project, ask questions, and turn evidence into actionable issues.</p>
                 <div class="home-controls">
                   <button class="primary-button" data-project-home="investigate">Start an investigation</button>
-                  <button type="button" class="small-button" id="home-review-retros">Review retros</button>
                 </div>
-                <div id="home-review-retros-error" class="home-error" role="alert"></div>
               </article>
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">✓</span>
                 <h2>Review</h2>
-                <p>Review yesterday’s closed issues, choose an earlier day, or see today’s closures so far.</p>
+                <p>Review closed issues by date or start a discussion about retros.</p>
                 <div class="home-controls">
-                  <a class="primary-button" href="/?projectTab=review">Daily closure review</a>
+                  <button
+                    type="button"
+                    class="primary-button"
+                    id="home-review-menu"
+                    popovertarget="home-review-options"
+                  >
+                    Review <span aria-hidden="true">▾</span>
+                  </button>
+                  <div id="home-review-options" class="home-review-options" popover>
+                    <a class="small-button" href="/?projectTab=review">Daily closure review</a>
+                    <button
+                      type="button"
+                      class="small-button"
+                      id="home-review-retros"
+                      popovertarget="home-review-options"
+                      popovertargetaction="hide"
+                    >
+                      Review retros
+                    </button>
+                  </div>
+                  <div id="home-review-retros-error" class="home-error" role="alert"></div>
                 </div>
               </article>
               <article class="home-operation">
@@ -2609,8 +2629,19 @@
         </div>
       </aside>
       <section id="chat-composer-dock" class="chat-composer-dock" aria-label="Chat composer" hidden>
+        <div id="chat-composer-target" class="chat-composer-target" hidden></div>
         <div id="chat-composer-controls" class="chat-composer-controls">
-          <span id="chat-composer-target" class="chat-composer-target"></span>
+          <button
+            id="chat-composer-more"
+            type="button"
+            class="small-button"
+            aria-label="More chat controls"
+            popovertarget="chat-composer-options"
+            hidden
+          >
+            •••
+          </button>
+          <div id="chat-composer-options" class="discuss-toolbar chat-composer-options" popover></div>
           <button id="chat-composer-switch" type="button" class="small-button" hidden>Pin this chat</button>
           <div class="chat-pin-controls">
             <button id="chat-composer-back" type="button" class="small-button">Back to chat</button>

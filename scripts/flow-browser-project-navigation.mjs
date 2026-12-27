@@ -91,10 +91,13 @@ async function checkHeaderPositions(page, header) {
   );
   assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
   assert.ok(adjacent(revision, layout.chat), 'Chat follows the Git hash.');
-  assert.ok(adjacent(layout.chat, gear), 'The gear follows Chat.');
+  assert.ok(adjacent(layout.chat, appearance), 'The theme choices follow Chat.');
   assert.ok(adjacent(gear, developer), 'The developer account follows the gear.');
-  assert.ok(adjacent(developer, appearance), 'The theme choices follow the developer account.');
-  assert.ok(Math.abs(appearance.right + rightPadding - bounds.right) <= 1, 'The theme choices are at the right edge.');
+  assert.ok(adjacent(appearance, gear), 'The gear follows the theme choices.');
+  assert.ok(
+    Math.abs(developer.right + rightPadding - bounds.right) <= 1,
+    'The developer account is at the right edge.'
+  );
   assert.ok(
     github.top >= Math.max(gear.bottom, ...tabs.map((tab) => tab.bottom)),
     'The monitors are below the top row.'
@@ -861,6 +864,12 @@ export async function projectNavigationBrowserChecks({
   }
   try {
     const positions = await checkHeaderPositions(page, header);
+    const themes = header.getByRole('radiogroup', { name: 'Factory appearance' });
+    assert.deepEqual(await themes.getByRole('radio').evaluateAll((nodes) => nodes.map((node) => node.value)), [
+      'dark',
+      'light',
+      'system',
+    ]);
     await header.screenshot({ path: join(output, 'project-header.png') });
     const observations = [
       ...(await checkTabsAtViewport(navigation, desktop)),

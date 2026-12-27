@@ -13,6 +13,7 @@
 }
 .factory-version,
 .dev-mode,
+.factory-preferences,
 .project-header-settings,
 .project-monitors {
   display: flex;

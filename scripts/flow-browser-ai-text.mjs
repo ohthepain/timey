@@ -105,7 +105,7 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   await page.getByRole('link', { name: 'Open Automate me', exact: true }).click();
   await page.locator('[data-session-id="ai-text-home"]').click();
   const homeMessage = page.locator('#home-automate-messages [data-ai-text]');
-  await homeMessage.locator('[data-ai-content]:visible').hover();
+  await hoverWithoutDictate(homeMessage.locator('[data-ai-content]:visible'));
   const homeControls = await homeMessage.evaluate((node) => {
     const block = node.getBoundingClientRect();
     const toolbar = node.querySelector('[data-ai-controls]').getBoundingClientRect();
@@ -124,7 +124,7 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   await page.locator('#home-automate-name').hover();
   const draftCollapsed = await textControlLayout(draftControls, '#home-automate-content');
   assertCollapsed(draftCollapsed);
-  await draftField.hover();
+  await hoverWithoutDictate(draftField);
   const draftHovered = await textControlLayout(draftControls, '#home-automate-content');
   assertExpanded(draftHovered, draftCollapsed);
   proof.draftLayout = { collapsed: draftCollapsed, hovered: draftHovered };
@@ -143,7 +143,7 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   await reply.evaluate((node) => {
     node.setSelectionRange(0, 0);
   });
-  await reply.hover();
+  await hoverWithoutDictate(reply);
   await page.keyboard.down('Alt');
   await page.keyboard.down('d');
   await finishDictation(page, 'Hovered ');
@@ -152,6 +152,12 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   proof.homeHoveredField = await reply.inputValue();
   await screenshot('ai-text-home');
   writeFileSync(join(dirname(project), 'ai-text-controls.json'), JSON.stringify(proof, null, 2) + '\n');
+}
+
+async function hoverWithoutDictate(field) {
+  await field.hover();
+  const controls = field.page().locator('[data-ai-controls]');
+  assert.equal(await controls.getByRole('button', { name: 'Dictate', exact: true }).count(), 0);
 }
 
 async function sendDiscussPrompt(page, prompt) {
@@ -183,7 +189,7 @@ async function discussMessageRefresh({ page, service, poll, source, nextSource, 
 async function dictateDuringRefresh(page, service, body, conversation, messageId, source) {
   const draft = page.locator('#discuss-draft');
   await draft.fill('Project draft stays here');
-  await body.hover();
+  await hoverWithoutDictate(body);
   await page.keyboard.down('Alt');
   await page.keyboard.down('d');
   const editor = body.locator('[data-ai-editor]');

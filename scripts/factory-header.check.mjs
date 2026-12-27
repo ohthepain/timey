@@ -50,9 +50,9 @@ async function readHeader(page, url, revision) {
       '#factory-dev-mode',
       '#factory-revision',
       '[aria-label="Floating Factory chat"]',
+      '.factory-theme',
       '#project-settings',
       '#factory-developer',
-      '.factory-theme',
     ].map((selector) => {
       const { left, right, top, bottom } = element.querySelector(selector).getBoundingClientRect();
       return { selector, left, right, center: (top + bottom) / 2 };
@@ -65,7 +65,7 @@ async function readHeader(page, url, revision) {
     assert.ok(gap >= 0 && gap < 10, `${control.selector} follows ${previous.selector}`);
     assert.ok(Math.abs(control.center - controls[0].center) <= 1, `${control.selector} shares the revision row`);
   }
-  assert.ok(Math.abs(controls.at(-1).right - rightEdge) <= 1, 'The theme choices are at the right edge');
+  assert.ok(Math.abs(controls.at(-1).right - rightEdge) <= 1, 'The developer account is at the right edge');
   assert.equal(await header.getByText(/^flow$/i).count(), 0);
   assert.equal(await page.locator('#issue-flow-menu').count(), 1);
   const displayed = await button.innerText();
