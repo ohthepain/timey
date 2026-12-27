@@ -56,3 +56,18 @@ lands on the managed destination.
 
 See the [implementation plan](../plans/merged-issue-freeze.md) and
 [verification commands](../agents/verification.md).
+
+## A later repair of a failed required check
+
+Open **Close** on a delivered issue to review the failed Verify run, the later
+passing run and how many failed tests passed. Confirm **Fixed** separately.
+Factory checks GitHub again at acceptance. It keeps the original candidate,
+failure and delivery in the closure record alongside the repair and the
+suite and test names matched across both attempts.
+
+For a failed Factory shard, Close looks through up to 32 first-parent commits
+on the same target. It checks the PRs, workflow, jobs, checkout parents,
+Git trees and individual executions. The repair checkout must have the
+delivered repair tree. Its commit ID can differ. Unavailable history,
+unresolved checks and changes that prevent proving coverage keep Fixed
+blocked. This review cannot start Work or repeat delivery.

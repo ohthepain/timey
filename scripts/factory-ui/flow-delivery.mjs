@@ -1,3 +1,4 @@
+import { verifySubsequentRepair, retainRequiredRepair } from './required-repair.mjs';
 import { withPullRequestFiles } from './close-delivery-record.mjs';
 import {
   deliveryProofRevisions,
@@ -831,9 +832,29 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
     const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, workspace, merged);
     return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
-  const delivered = await provider.inspectExternalDelivery(pr.number, { requiredChecksOnly: true });
+  const delivered = await inspectClosurePR(service, provider, workspace, ctx.flow, merged, pr.number);
   assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
   return recordClosureDelivery(ctx, workspace, folder, provider, delivered);
+}
+
+async function inspectClosurePR(service, provider, workspace, flow, merged, number) {
+  const delivered = await provider.inspectExternalDelivery(number, {
+    requiredChecksOnly: true,
+    ...(merged?.head && {
+      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, workspace, flow, merged, pr, state),
+    }),
+  });
+  retainRequiredRepair(service, provider, merged, delivered);
+  return delivered;
+}
+
+export async function previewRequiredRepair(service, issue, flow, workspace, options) {
+  const merged = mergedDelivery(flow);
+  if (!merged?.head || merged.batch || !workspace) return;
+  const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
+  const delivered = await inspectClosurePR(service, provider, workspace, flow, merged, merged.pr);
+  assertMatchingDelivery(flow, workspace, merged.pr, delivered, merged);
+  return delivered.requiredRepair;
 }
 
 export function requireBossFocusedProof(flow, artifact) {
