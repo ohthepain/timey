@@ -18,6 +18,13 @@ function outstanding(requested) {
 
 test('#503 Daily review retention creates no browser requirement', () => {
   assert.deepEqual(outstanding(requested503), []);
+  assert.deepEqual(outstanding('Daily review must retain scripts/example-browser.check.mjs as tutorial evidence.'), []);
+});
+
+test('an explicit browser run requires evidence from the delivered candidate', () => {
+  assert.deepEqual(outstanding('Run scripts/merge-warning-browser.check.mjs on the delivered candidate.'), [
+    ['requested-browser', 'unresolved'],
+  ]);
 });
 
 test('running the retained suite on the delivered candidate still needs evidence', () => {
