@@ -5,6 +5,13 @@ to choose **Dark**, **Light**, or **System**. Factory starts in System and
 follows device appearance changes while it is open. Dark and Light keep the
 chosen appearance. Factory remembers the selection in this browser on this device.
 
+Use the Listly setup walkthrough as the light mode reference for new Factory
+views. [The shared palette](../../scripts/factory-ui/factory-theme.css) supplies
+the light side of `light-dark()` for the workspace and issue list. Use white
+panels on grey, teal for primary actions and selections, pale teal for guidance,
+amber for warnings and red for errors. Keep queue rows and Flow cards compact.
+Check both manual choices against the opposite device appearance.
+
 The Factory settings gear opens **General** in a full-page view. The workspace
 header is hidden until you close settings. **Project name** is the first setting.
 It changes the header, Project Home and Boss greetings for this Factory installation.
