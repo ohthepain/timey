@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { sharedChatTools } from './shared-chat-tools.mjs';
 import {
   classicOperation,
@@ -657,7 +658,7 @@ export class FactoryUI {
       return;
     }
     mkdirSync(lock);
-    writeJson(join(lock, 'owner.json'), { pid: process.pid });
+    writeJson(join(lock, 'owner.json'), { pid: process.pid, host: hostname() });
     this.serverLock = lock;
     this.store.reload();
   }

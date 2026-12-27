@@ -2361,7 +2361,9 @@ class IssueFlows {
     const flow = this.read(issue, catalog);
     const absorbed = reviewProof?.absorbed === true && resolution === 'duplicate';
     requireThat(
-      !issue.closed && (issue.state !== 'needs-approval' || absorbed),
+      absorbed
+        ? issue.location === 'archive' && issue.state === 'needs-approval'
+        : !issue.closed && issue.state !== 'needs-approval',
       'Choose an open issue that is ready for closure.'
     );
     await this.requireSealedBatch(flow);
@@ -2398,6 +2400,10 @@ class IssueFlows {
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
     const proofReason = closureProofReason(input, groupProof, outstanding, proofConfirmation);
     if (proofConfirmation) return { closureReview: proofConfirmation };
+    if (absorbed) {
+      requireThat(reviewProof.current(), 'The archived proposal changed. Refresh before deciding.');
+      return this.recordClosureDecision(issue, { id: randomUUID() }, input, artifact, true);
+    }
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
       ['local-branch', 'remote-branch'].includes(item.kind)
     );
@@ -6278,6 +6284,7 @@ class IssueFlows {
       return pending.task;
     }
     const startedAt = Date.now();
+    if (!grouping) this.service.serverControl?.allow('/api/flow-action', { action: 'capture' });
     const task = this.captureIssue(input, identity, folder, grouping, storage);
     this.captures.set(input.requestId, { identity, task, folder, startedAt });
     try {

@@ -41,10 +41,7 @@ function reviewCandidate(service, workflow, issue, folders, focus) {
       created,
       folderId,
       folder,
-      eligible:
-        ['retro items', 'retro'].includes(folder?.toLowerCase()) &&
-        state === 'needs-approval' &&
-        !issueHasActiveWork(service, id),
+      eligible: state === 'needs-approval' && idleRetro(service, issue, folder),
       wording: requestData(flow).wording,
     },
   ];
@@ -66,4 +63,8 @@ function rankedGroup(ids, byId) {
 
 function compareGroups(first, second) {
   return second.overlaps.length - first.overlaps.length || compareRecency(first.selected, second.selected);
+}
+
+export function idleRetro(service, { id }, folder) {
+  return ['retro items', 'retro'].includes(folder?.toLowerCase()) && !issueHasActiveWork(service, id);
 }

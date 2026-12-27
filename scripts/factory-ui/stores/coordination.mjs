@@ -1,3 +1,4 @@
+import { deletionContext } from './deletion-context.mjs';
 import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -274,6 +275,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
         const commit = async () => {
           const gate = await this.get('project/migration');
           this.requireGate(gate, sealToken, expected, writes);
+          expected = await guardTombstone(operationId, expected);
           const conditions = new Map(expected.map((entry) => [entry.key, entry]));
           if (!conditions.has('project/migration'))
             conditions.set('project/migration', { key: 'project/migration', revision: gate?.revision ?? null });
@@ -287,7 +289,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
       requireGate(gate, token, expected = [], writes = []) {
         if (gate && blocksWrite(gate.value, token, expected, writes)) throw sealedStoreError(gate);
       },
-      async operation(id, kind, input, { claimAdmission = false } = {}) {
+      async operation(id, kind, input, { claimAdmission = false, initialStatus = 'pending' } = {}) {
         assertStoreState(
           typeof id === 'string' && id.length > 0 && id.length < 500,
           'STORE_INVALID_OPERATION',
@@ -302,7 +304,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
           kind,
           input: cloneRecord(input),
           inputHash: hash,
-          status: 'pending',
+          status: initialStatus,
           createdAt: this.now(),
           runnerId: this.runnerId,
           token: randomUUID(),
@@ -545,4 +547,13 @@ export async function withExclusiveDeletionGate(coordination, gate, run) {
       token
     );
   }
+}
+
+async function guardTombstone(operationId, expected) {
+  const context = deletionContext.getStore();
+  if (!context || !operationId.endsWith('/tombstone')) return expected;
+  const guard = await context.checkpoint();
+  const guards = [...expected, guard];
+  if (context.archiveFlow) guards.push(context.archiveFlow);
+  return guards;
 }

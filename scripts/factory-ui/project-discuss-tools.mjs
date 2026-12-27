@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { digest, requireThat } from './common.mjs';
 import { GitHubIssueFolders } from './github-issues.mjs';
 import { requireIssueFolder } from './issue-folder-settings.mjs';
-import { readQueue } from './data.mjs';
+import { issueDecisionSettings, readQueue } from './data.mjs';
 import { listIssueStorage, moveIssueStorage, readIssueStorageReport } from './issue-storage-actions.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { requestData } from './flow-block-data.mjs';
@@ -56,6 +56,8 @@ function issueCreationTool(service, options, flows) {
       })
       .strict(),
     path: '/api/flow-action',
+    admission: (input) =>
+      githubDestination(service.root, input.folder, options.localOnly) ? input : { action: 'capture' },
     run: async (input) => {
       const prepared = prepare(input);
       const destination = githubDestination(service.root, prepared.folder, options.localOnly);
@@ -247,7 +249,9 @@ export function createProjectDiscussTools(service, options = {}) {
         .object({ location: z.enum(['open', 'closed', 'archive']).default('open'), issueId: id.optional() })
         .strict(),
       run: ({ location, issueId }) =>
-        location === 'open' ? openIssueList(service, issueId, flows) : storedIssueList(service, location, issueId),
+        location === 'open'
+          ? openIssueList(service, issueId, flows)
+          : storedIssueList(service, location, issueId, flows),
     },
     retro_review: {
       description:
@@ -381,11 +385,26 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issue_archive: {
       description:
-        'Archive a requested list of issue numbers together, or archive/restore selected issue IDs, through existing storage controls. Pass the full requested issueNumbers array in one call; number resolution reads the registry once, without per-issue queries. For all closed issues, query issues_list once and pass its IDs. No issue is closed or accepted by this operation.',
+        'Archive a requested list of issue numbers together, or archive/restore selected issue IDs, through existing storage controls. Pass the full requested issueNumbers array in one call; number resolution reads the registry once, without per-issue queries. For all closed issues, query issues_list once and pass its IDs. For explicitly authorized full Retro absorption only, include absorptions with each source issueId, revision, reportBasis, absorbed true and absorbing Retro targetId. Confirm Archive before Duplicate closure. No issue is closed or accepted by this operation.',
       schema: z
         .object({
           action: z.enum(['archive', 'restore']),
           issueIds: z.array(id).min(1).max(500).optional(),
+          absorptions: z
+            .array(
+              z
+                .object({
+                  issueId: id,
+                  targetId: id,
+                  absorbed: z.literal(true),
+                  revision: issueDecisionTarget.revision,
+                  reportBasis: issueDecisionTarget.reportBasis,
+                })
+                .strict()
+            )
+            .min(1)
+            .max(500)
+            .optional(),
           issueNumbers: z.array(z.number().int().positive().safe()).min(1).max(500).optional(),
         })
         .strict()
@@ -394,7 +413,7 @@ export function createProjectDiscussTools(service, options = {}) {
           'Choose issue numbers or IDs.'
         ),
       path: '/api/issue-storage-move',
-      run: (input) => moveIssueStorage(service, input),
+      run: (input) => moveIssueStorage(service, input, undefined, input.absorptions),
     },
   };
   for (const [name, descriptor] of Object.entries(homeActions))
@@ -429,20 +448,30 @@ async function admitProjectToolMutation(service, options, descriptor, input) {
   requireThat(!options.readOnly && service.reviewMode !== 'preview', 'Project preview cannot change the project.');
   service.ownServer();
   await options.admitMutation?.(descriptor.path, input);
-  if (checksServerPause(descriptor, input)) service.serverControl?.allow(descriptor.path, input);
+  if (checksServerPause(descriptor, input))
+    service.serverControl?.allow(descriptor.path, admissionInput(descriptor, input));
+}
+
+function admissionInput(descriptor, input) {
+  return descriptor.admission?.(input) ?? input;
 }
 
 function checksServerPause(descriptor, input) {
   return !descriptor.pauseSafe && !['stop', 'pause', 'investigation-stop', 'automate-stop'].includes(input.action);
 }
 
-function storedIssueList(service, location, issueId) {
+function storedIssueList(service, location, issueId, flows) {
   const result = listIssueStorage(service, location);
   if (!issueId) return result;
   const issues = result.issues
     .filter((issue) => issue.id === issueId)
     .map((issue) => ({
       ...issue,
+      ...(location === 'archive' &&
+        service.flows && {
+          revision: flows().read(flows().selected(issueId)).revision,
+          closureReasons: issueDecisionSettings(service.root).closureReasons,
+        }),
       reportBasis: digest(readIssueStorageReport(service.root, issueId, location).content),
     }));
   return { issues };

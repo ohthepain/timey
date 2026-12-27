@@ -5,11 +5,10 @@ import { openSiblingIssueIds } from './linked-issues.mjs';
 
 const cancellable = new Set(['blocked', 'failed', 'recommended']);
 
-export function cancelIssueActionsOnClose(service, issueId) {
+export function cancelIssueActionsOnClose(service, issueId, location = 'closed') {
   const queue = readQueue(service.root);
   const issue =
-    queue.issues.find((entry) => entry.id === issueId) ||
-    readQueue(service.root, { location: 'closed', issueId }).issues[0];
+    queue.issues.find((entry) => entry.id === issueId) || readQueue(service.root, { location, issueId }).issues[0];
   requireThat(issue, 'The closed issue no longer exists.');
   const actions = queue.actions
     .filter((entry) => entry.issues.includes(issueId) && cancellable.has(entry.status))

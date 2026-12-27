@@ -34,6 +34,14 @@ project, then uses the same guarded capture operation as the UI. It creates an
 idle issue in the folder's inherited Issue and Artifact stores. Continue the issue
 from its returned server link; creation starts no clarification or implementation.
 
+During a restart drain, use New issue, Save draft as issue in Discuss, or
+Create issue in a note discussion. Review and edit the wording before saving.
+Note conversion starts from the original text and keeps the note linked.
+These controls save idle issues without starting a chat turn or worker. When
+foreground work finishes, Factory stops admitting captures and lets the last
+saves settle. If the listener changes, retry the restored draft in the same
+tab. It keeps the original request ID.
+
 Save the request before sending it, for example under
 `.issues/creation-requests/`. Keep that file and reuse its UUID for retries,
 including after a timeout or server restart. Changed wording under the same UUID
