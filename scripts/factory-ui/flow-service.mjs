@@ -414,6 +414,7 @@ const cachedFlowActions = new Set([
 ]);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
+const wordingEdit = Symbol('wordingEdit');
 const manualStart = Symbol('manualStart');
 const manualStarts = new Set(['play', 'start', 'continue', 'run-request', 'preview-publish', 'confirm-publish']);
 
@@ -3896,7 +3897,7 @@ class IssueFlows {
       return this.saveBossBatchRequest(issue, flow, input.wording ?? requestData(flow).wording, catalog);
     if (editsWording && input.wording !== requestBlock(flow).data.wording) {
       issue = await this.saveGitHubRequestBody(issue, input.wording);
-      await this.refreshRequest(issue, flow, input.wording, catalog);
+      await this.refreshRequest({ ...issue, [wordingEdit]: true }, flow, input.wording, catalog);
       flow = this.read(this.selected(issue.id), catalog);
     }
     if (editsType) {
@@ -5266,7 +5267,12 @@ class IssueFlows {
       );
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
-    requireThat(issue.state !== 'needs-approval' || issue[manualStart], 'Approve this issue before starting work.');
+    requireThat(
+      issue.state !== 'needs-approval' ||
+        issue[manualStart] ||
+        (issue[wordingEdit] && block.kind === 'request' && !route),
+      'Approve this issue before starting work.'
+    );
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
