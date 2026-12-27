@@ -1387,6 +1387,7 @@ async function read(service, request, response, owner) {
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
+      if (kind === 'repair') return flows(service).reviewRequiredRepair(id);
       return kind === 'boss-close'
         ? flows(service).reviewBossClosure(id)
         : issueClosureContext(service, id, kind === 'reopen');
@@ -1710,6 +1711,7 @@ function readResource(service, request, response, owner) {
     '/view-inspection.js': 'view-inspection.js',
     '/flow.css': 'flow.css',
     '/issue-links.js': 'issue-links.js',
+    '/factory-theme.css': 'factory-theme.css',
     '/factory-theme.js': 'factory-theme.js',
     '/factory-header.css': 'factory-header.css',
     '/issue-group-ui.js': 'issue-group-ui.js',

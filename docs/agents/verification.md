@@ -1457,11 +1457,25 @@ comparison revision and the missing flags. Work retains the candidate replay wit
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
-For Factory changes spanning scenarios that share browser state, run those
-scenarios together from the clean committed Work candidate. In the Work
-manifest, set `orderedBrowserReplay.results` to the browser runner's
-`results.json` path and optionally set `orderedBrowserReplay.comparison` to the
-results from the same command on a comparison commit. The runner records the
+
+Running one Flow browser scenario on two revisions still counts as one
+scenario. List the passing command in `focusedTests`. Put before and after
+evidence in ordinary proof, including whether each checkout was clean.
+Omit `orderedBrowserReplay`.
+
+`{"focusedTests":[["node","scripts/flow-browser.mjs","--queue-header"]],"files":{"proof":"queue-proof.json"}}`
+
+For Factory changes spanning scenarios that share state, run at least two
+distinct registered scenarios together on the clean committed candidate.
+For example, run `node scripts/flow-browser.mjs --local-notes --pinned-chat-composer`.
+Preserve the runner's execution order and submit its checkout-local
+`results.json` even if the run failed. Include `comparison` only if you ran
+the same command on a clean comparison commit that registers every scenario
+and CI-part flag in the command. Keep passing focused checks in `focusedTests`.
+
+`{"orderedBrowserReplay":{"results":"candidate/results.json","comparison":"baseline/results.json"}}`
+
+The runner records the
 actual execution order and identifies the request's scenario when a later
 console check detects an unexpected HTTP response. Work retains this evidence
 alongside passing focused checks. A failed ordered replay blocks Work. The failure appears in Results and
@@ -1469,11 +1483,11 @@ carries through Update Branch and Publish. Merge reruns the same command on
 the candidate and records that run in the delivery receipt. Only a passing
 matching replay on the current revision clears the warning.
 
-For one Flow browser scenario, list the passing command in `focusedTests` and
-declare its `results.json` as a proof file. If you also submit the file through
-`orderedBrowserReplay.results`, Work checks the candidate commit, tree, and
-passing scenario, retains the file as focused proof, and reports the field
-mismatch in the Work summary.
+If you submit one scenario through `orderedBrowserReplay.results`, Work checks
+the candidate commit, tree, passing scenario and matching focused command.
+It retains the result and its attachments alongside any declared proof.
+The Work summary explains why Factory excluded any attached comparison
+from ordered evidence.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
@@ -1920,6 +1934,16 @@ declared workspaces. If dependencies are missing or stale, it runs
 `pnpm install --frozen-lockfile`, then checks the installation again before
 running verification. The block records the install output and stops if setup
 fails.
+
+If the merge hook reports that installed dependencies differ from the staged
+lockfile, Update Branch can recover even when the merge leaves the lockfile
+unchanged. It confirms the mismatch in that checkout, runs
+`pnpm install --frozen-lockfile`, and retries the commit once through the hooks.
+The merge parents, branch, and staged tree must stay unchanged, with all
+conflicts resolved. If installation or verification fails, inspect the command
+log and the pending merge before retrying. Run
+`node --test scripts/flow-update-dependencies.check.mjs` to reproduce the
+conflict and recovery in a disposable checkout.
 
 Before a final Boss batch merges a fetched target, Merge runs the worktree’s
 `node_modules/.bin/vp fmt --help` to check the staged formatter. A failed probe
@@ -2743,6 +2767,30 @@ Receipt or attachment gaps retain
 the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.
+
+### Registered investigation tests and evidence
+
+Use `factory_test_runtime` from a read-only Investigate turn. For example,
+`{"runner":"work","id":"retro-merge-retry","repetitions":2,"concurrency":2}`
+runs the registered Node manifest through the inspected PR repair runner.
+Use `merge` for direct compatibility reporting. The checked-in manifest must
+match the installed Factory registration. For `project`, choose `flow-save-git`,
+`branch-repair` or `pr-repair-tests`. The tool accepts one request at a time,
+1–10 repetitions and 1–2 workers. Both counts default to one.
+
+Factory verifies the clean snapshot against its commit, tree and Factory history.
+On macOS it prepares a disposable copy with frozen offline dependencies and
+scripts disabled. A disposable Git comparison selects only the requested Work manifest. Each run gets its
+own workspace, home and temporary files. Setup failure stops scheduling.
+The investigation receives redacted output and timings. The runtime limits
+each outer command to 15 minutes and preserves shorter manifest deadlines.
+
+Use `factory_investigation_artifacts` with a linked `issueId` and optional
+`attemptId`. Select an `artifactId` from the list to read text. To follow
+a JSON reference, append its ID to `parents` (up to three levels). Pass
+`nextOffset` as `offset` for the next 20 entries or 16,384 characters.
+Missing, expired and corrupt results return no content. Truncated results
+without a next offset exceed the 4 MiB read limit.
 
 ### Read-only auth investigations
 

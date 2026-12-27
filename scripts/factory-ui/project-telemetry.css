@@ -92,6 +92,6 @@
 }
 .project-telemetry dialog {
   color: inherit;
-  background: light-dark(#f3f3f3, #222);
+  background: light-dark(var(--light-panel), #222);
   max-width: min(44rem, 90vw);
 }

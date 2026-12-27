@@ -259,6 +259,7 @@ import {
   assertFlowRemote,
   batchCloseEvidence,
   flowDeliveryProvider,
+  previewRequiredRepair,
   flowPRLink,
   flowRemoteBranches,
   flowVerificationHead,
@@ -414,6 +415,7 @@ const cachedFlowActions = new Set([
 ]);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
+const wordingEdit = Symbol('wordingEdit');
 const manualStart = Symbol('manualStart');
 const manualStarts = new Set(['play', 'start', 'continue', 'run-request', 'preview-publish', 'confirm-publish']);
 
@@ -2048,13 +2050,14 @@ class IssueFlows {
     const merged = flow.bossBatch ? await confirmedBossBatchMerge(this, flow, receipt) : receipt;
     if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
-    if (flow.bossBatch && current.revision !== flow.revision) return false;
+    if (current.revision !== flow.revision) return false;
     const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
     if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
+    await this.runCapacity.queue()?.retireDelivered(issue.id);
     return true;
   }
   async retryObservation(id) {
@@ -2089,7 +2092,9 @@ class IssueFlows {
       if (active) active.mergedReceipt = receipt;
       return { ...flow, merged: receipt };
     }
-    return (await this.retainMerge(issue, flow, observed.pr)) ? this.read(issue) : flow;
+    return (await this.retainMerge(issue, flow, observed.pr))
+      ? this.read(issue)
+      : { ...flow, merged: observedMergeReceipt(observed.pr) };
   }
   async requireEditableIssue(id, deliveryBlockId) {
     const issue = this.selected(id);
@@ -2190,6 +2195,19 @@ class IssueFlows {
     const root = this.service.root;
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
+  }
+  async reviewRequiredRepair(id) {
+    await this.requireResolved(id);
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    const workspace = flowWorkspace(this.service, flow);
+    if (!workspace?.checkout) return {};
+    const proof = await previewRequiredRepair(this.service, issue, flow, workspace, this.deliveryOptions);
+    if (!proof) return {};
+    const run = ({ url, pr, run }) => ({ url, pr, run });
+    return {
+      repairReview: { original: run(proof.original), repair: run(proof.repair), matched: proof.matches.length },
+    };
   }
   async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
     await this.requireResolved(id);
@@ -3902,7 +3920,7 @@ class IssueFlows {
       return this.saveBossBatchRequest(issue, flow, input.wording ?? requestData(flow).wording, catalog);
     if (editsWording && input.wording !== requestBlock(flow).data.wording) {
       issue = await this.saveGitHubRequestBody(issue, input.wording);
-      await this.refreshRequest(issue, flow, input.wording, catalog);
+      await this.refreshRequest({ ...issue, [wordingEdit]: true }, flow, input.wording, catalog);
       flow = this.read(this.selected(issue.id), catalog);
     }
     if (editsType) {
@@ -5272,7 +5290,12 @@ class IssueFlows {
       );
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
-    requireThat(issue.state !== 'needs-approval' || issue[manualStart], 'Approve this issue before starting work.');
+    requireThat(
+      issue.state !== 'needs-approval' ||
+        issue[manualStart] ||
+        (issue[wordingEdit] && block.kind === 'request' && !route),
+      'Approve this issue before starting work.'
+    );
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();

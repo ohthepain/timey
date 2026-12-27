@@ -45,7 +45,9 @@ export function savedIssueNumbers(root, ids) {
 export function retainedBranchNumberFloor(root) {
   if (!existsSync(join(root, '.git'))) return 1;
   const refs = git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/');
-  const branches = refs.matchAll(/^refs\/(?:heads|remotes\/.+)\/(?:codex|factory)\/issue-([1-9]\d*)(?:-|$)/gm);
+  const branches = refs.matchAll(
+    /^refs\/(?:heads|remotes\/.+)\/(?:codex\/(?:issue-)?|factory\/issue-)([1-9]\d*)(?:-|$)/gm
+  );
   const nextNumbers = Array.from(branches, ([, number]) => Number(number) + 1);
   return nextNumbers.filter(Number.isSafeInteger).reduce((highest, next) => Math.max(highest, next), 1);
 }

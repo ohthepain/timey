@@ -1,3 +1,4 @@
+import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises';
@@ -141,7 +142,10 @@ function retainLocalConversation(root, issueId, workspace) {
 
 function localWorktreeIdentity(service, issue) {
   const work = service.lifecycleRuns[issue.id]?.work;
-  requireThat(work?.checkout && ownsIssueBranch(issue, work.branch), 'This issue has no managed worktree and branch.');
+  requireThat(
+    work?.checkout && ownsIssueBranch(service.root, issue, work.branch),
+    'This issue has no managed worktree and branch.'
+  );
   const path = canonicalSavedCheckout(service.root, resolve(work.checkout));
   requireThat(
     ownedWorkspacePath(service.root, issue.id, path),
@@ -156,7 +160,8 @@ function canonicalSavedCheckout(root, path) {
   return existsSync(path) ? realpathSync(path) : resolve(realpathSync(root), relative(root, path));
 }
 
-function ownsIssueBranch(issue, branch) {
+function ownsIssueBranch(root, issue, branch) {
+  if (ownsReservedBranch(root, issue.id, branch)) return true;
   return [issue.id, issue.issueNumber].some((key) => {
     const base = `codex/issue-${key}`;
     return branch === base || new RegExp(`^${base}-(repair-[a-f0-9]{8}-[0-9]+|restart-[a-f0-9]{8})$`).test(branch);
@@ -320,7 +325,7 @@ async function previewRemoteBranch(service, issueId, work) {
   const resource = remoteBranchResource(issueId, work, remote, {
     shared,
     remoteEligible: remoteBranchEligible(
-      work.branch !== work.config.target && ownsIssueBranch(cleanupIssue(service, issueId), work.branch),
+      work.branch !== work.config.target && ownsIssueBranch(service.root, cleanupIssue(service, issueId), work.branch),
       remote.revision,
       shared
     ),
@@ -880,7 +885,7 @@ function cleanupProvider(service, config) {
 function branchFacts(service, issueId, branch, workspace, remote, localRevision) {
   const shared = sharedBranch(service, issueId, branch);
   const target = service.lifecycleRuns[issueId]?.work?.config?.target;
-  const managed = branch !== target && ownsIssueBranch(cleanupIssue(service, issueId), branch);
+  const managed = branch !== target && ownsIssueBranch(service.root, cleanupIssue(service, issueId), branch);
   const attachedPath = branchWorktreePath(service.root, branch);
   const workspaceWillBeRemoved = workspaceAttachedForRemoval(attachedPath, workspace);
   return {

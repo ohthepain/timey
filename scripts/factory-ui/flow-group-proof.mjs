@@ -35,7 +35,7 @@ function attachedProofChildren({ issue, attempt }) {
 const tutorialTask =
   ' For each attached child, read its original requirements and acceptance checks even when requested proof is generic. Include a top-level tutorialRequirements array in flow-result, including children awaiting live proof. Each entry has id and command. For an interactive Factory or Timey change, set command to the exact focusedTests argument array that records this child with captureTutorial. Include that command in the child’s focusedTests when reporting a verdict. When there is no meaningful user-facing interaction, set command to null and use the reason field to explain why.';
 
-function tutorialSubjects(ctx) {
+export function tutorialSubjects(ctx) {
   return ctx.issue.issue_group ? attachedProofChildren(ctx) : [ctx.issue];
 }
 

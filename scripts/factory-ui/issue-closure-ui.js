@@ -39,7 +39,7 @@
       approve.disabled = true;
       dialog.showModal();
       try {
-        const { closureReasons, sharedQueue, subIssues, groupProof, ...decision } = await getContext();
+        const { closureReasons, sharedQueue, subIssues, groupProof, repairReview, ...decision } = await getContext();
         if (!showing(session)) return;
         session.decision = decision;
         session.requiresProofReason = addProofDecision(groupProof, decision.cleanupOnly);
@@ -48,7 +48,10 @@
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
-        session.heading.insertAdjacentHTML('afterend', closureReviewSummary(subIssues, groupProof, decision.issueId));
+        session.heading.insertAdjacentHTML(
+          'afterend',
+          closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
+        );
       } catch (failure) {
         showError(session, failure);
       } finally {
@@ -245,11 +248,27 @@
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
   }
 
-  function closureReviewSummary(subIssues, groupProof, issueId) {
+  function requiredRepairSummary({ original, repair, matched, unavailable }) {
+    if (unavailable) return `<p>Could not verify required checks for Fixed. ${esc(unavailable)}</p>`;
+    const link = ({ pr, run, url }) => {
+      const label = `PR #${esc(pr)} run ${esc(run)}`;
+      return /^https:\/\/github\.com\//.test(url)
+        ? `<a href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
+        : label;
+    };
+    return `<p>Required check failed on ${link(original)}. Repair passed on ${link(repair)}.
+      <strong>${esc(matched)}/${esc(matched)} previously failing tests passed.</strong></p>`;
+  }
+
+  function closureReviewSummary(subIssues, groupProof, issueId, repairReview) {
     const warning = subIssues?.some(({ removed }) => !removed)
       ? '<p>Closing as Fixed also closes the attached sub-issues.</p>'
       : '';
-    return warning + closureProofSummary(subIssues, groupProof, issueId);
+    return (
+      warning +
+      (repairReview ? requiredRepairSummary(repairReview) : '') +
+      closureProofSummary(subIssues, groupProof, issueId)
+    );
   }
 
   function closureProofSummary(subIssues, groupProof, issueId, headingPrefix = 'closure') {

@@ -1,0 +1,23 @@
+:root {
+  color-scheme: light dark;
+  --light-workspace: #eeeff1;
+  --light-panel: #fff;
+  --light-sidebar: #fafafa;
+  --light-line: #d8dbe0;
+  --light-control: #cbd0d6;
+  --light-ink: #20242d;
+  --light-muted: #596172;
+  --light-primary: #17636c;
+  --light-primary-hover: #104750;
+  --light-hover: #e8eff1;
+  --light-selected: #dbe8eb;
+  --light-selected-ink: #174c54;
+  --light-guide: #e2eff1;
+  --light-guide-line: #c0d9dc;
+  --light-warning: #fff3de;
+  --light-warning-ink: #77480a;
+  --light-error: #fceae6;
+  --light-error-ink: #9f371b;
+  color: light-dark(var(--light-ink), #dfdfdf);
+  background: light-dark(var(--light-workspace), #161616);
+}

@@ -58,16 +58,22 @@ function stop(pid, signal) {
   }
 }
 
-export async function runtimeCommand(cwd, signal, command, args, options = {}) {
-  const { stderr = 'ignore', output = 'ignore', timeoutMs, tmpdir = cwd, accept = [0] } = options;
-  signal.throwIfAborted();
-  const child = spawn(command, args, {
+function launchOptions(cwd, { output = 'ignore', stderr = 'ignore', tmpdir = cwd, env, trace }) {
+  return {
     cwd,
-    env: { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: options.trace },
     detached: true,
+    env: env ?? { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: trace },
     stdio: ['ignore', output, stderr],
-  });
-  return waitForExit(child, signal, timeoutMs, accept);
+  };
+}
+
+export async function runtimeCommand(cwd, signal, command, args, options = {}) {
+  signal.throwIfAborted();
+  const child = spawn(command, args, launchOptions(cwd, options));
+  if (options.onData) {
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', options.onData);
+  }
+  return waitForExit(child, signal, options.timeoutMs, options.accept);
 }
 
 function monitorChild(child, signal, timeoutMs) {
@@ -194,14 +200,10 @@ export async function installFrozen(cwd, signal, tmpdir = cwd) {
   await installWorkspace(cwd, signal, tmpdir, storeDir);
 }
 
+export const frozenInstall = ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy'];
+
 async function installWorkspace(cwd, signal, tmpdir, storeDir) {
-  await runtimeCommand(
-    cwd,
-    signal,
-    'pnpm',
-    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', storeDir],
-    { tmpdir }
-  );
+  await runtimeCommand(cwd, signal, 'pnpm', [...frozenInstall, '--store-dir', storeDir], { tmpdir });
 }
 
 async function prepare(cwd, signal, result, timeoutMs) {
