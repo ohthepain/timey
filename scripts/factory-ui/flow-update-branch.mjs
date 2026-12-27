@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { dependencyPreflight } from '../verify-preflight.mjs';
 import { formatArgs, formattingFiles } from '../format-files.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
 import {
   recordLocalMergeConflict,
-  stagedTargetMergeTree,
+  hasStagedLockChange,
+  stagedMergeTree,
   unresolvedMergePaths as conflicts,
 } from './flow-merge-state.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
@@ -201,6 +203,18 @@ function conflictRetryMessage(error, attempt) {
   return error.message;
 }
 
+const lockMismatch =
+  /^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m;
+
+function staleInstallation(checkout) {
+  try {
+    dependencyPreflight(checkout, checkout, []);
+    return false;
+  } catch (error) {
+    return lockMismatch.test(error.message);
+  }
+}
+
 async function finishMerge(workspace, target, { invoke, signal }, merge) {
   const { checkout, branch } = workspace;
   const identity = { branch, head: head(checkout), target };
@@ -208,25 +222,33 @@ async function finishMerge(workspace, target, { invoke, signal }, merge) {
   try {
     return await merge();
   } catch (error) {
-    if (
-      !/^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
-        error.commandOutput ?? ''
-      )
-    )
-      throw error;
+    if (!lockMismatch.test(error.commandOutput ?? '')) throw error;
     signal.throwIfAborted();
-    const tree = stagedTargetMergeTree(checkout, identity);
-    if (!tree) throw error;
+    const tree = stagedMergeTree(checkout, identity);
+    if (!tree || !(hasStagedLockChange(checkout) || staleInstallation(checkout))) throw error;
     requireFullyStaged(checkout);
+    await retryMergeCommit(checkout, identity, tree, invoke, signal, error);
+    return error.evidence ?? [];
+  }
+}
+
+async function retryMergeCommit(checkout, identity, tree, invoke, signal, error) {
+  try {
     await invoke('pnpm', ['install', '--frozen-lockfile']);
     signal.throwIfAborted();
     requireFullyStaged(checkout);
     requireThat(
-      stagedTargetMergeTree(checkout, identity) === tree,
+      stagedMergeTree(checkout, identity) === tree,
       'The staged merge changed during dependency installation. Review it before retrying.'
     );
     await invoke('git', ['commit', '--no-edit']);
-    return error.evidence ?? [];
+  } catch (failure) {
+    failure.evidence = (error.evidence ?? []).concat(failure.evidence ?? []);
+    const context = lockMismatch.test(failure.commandOutput ?? '')
+      ? 'After pnpm install --frozen-lockfile, installed dependencies do not match the snapshot lockfile.'
+      : 'Dependency recovery with pnpm install --frozen-lockfile failed.';
+    failure.message = context + ' ' + failure.message;
+    throw failure;
   }
 }
 
