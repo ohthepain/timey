@@ -141,7 +141,7 @@ export class StrategyProvider {
   targetFreshnessProtection() {
     return assertTargetFreshnessProtection(this);
   }
-  async merge(number, head, { beforeMerge, requireFreshTarget = false } = {}) {
+  async merge(number, head, { beforeMerge, onConfirming = () => {}, requireFreshTarget = false } = {}) {
     const repository = JSON.parse(await this.gh(['api', 'repos/' + this.config.repository]));
     requireThat(
       repository.allow_merge_commit === true,
@@ -164,6 +164,7 @@ export class StrategyProvider {
       ])
     );
     requireThat(merged.merged === true, 'The merge was not confirmed. Inspect the existing PR before retrying.');
+    onConfirming();
     const pr = await this.inspect(number);
     requireConfirmedMerge(pr, head, merged.sha);
     return { url: pr.html_url, revision: pr.merge_commit_sha, branch: pr.base?.ref, mergedAt: pr.merged_at };

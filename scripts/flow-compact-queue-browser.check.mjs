@@ -14,8 +14,9 @@ async function busyQueue(t, service) {
     [
       merging,
       'merging',
-      'M',
+      'Verifying',
       {
+        activity: { code: 'verification', label: 'Verifying' },
         github: { number: 42, url: 'https://github.com/fixture/timey/issues/42' },
         queueBatch: { name: 'Blue batch', color: 'rgb(66, 149, 189)' },
       },

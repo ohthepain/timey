@@ -34,17 +34,18 @@ async function checkPlayback(page, service, id, work, poll, screenshot) {
     await page.locator('#issue-playback[data-playback-mode="start"]').click();
     await poll(() => service.flows.active.has(id), Boolean, 'Fixture Request started');
     const status = page.locator('#playback-status');
-    await status.locator('.active-spinner').waitFor();
-    assert.equal(await status.textContent(), '');
+    await status.locator('[data-activity="review"]').waitFor();
+    const runningText = await status.textContent();
+    assert.match(runningText, /^Reviewing request/);
     await screenshot('inbox-issue-running');
     await page.locator('#issue-playback[data-playback-mode="pause"]').click();
-    await status.getByText('Paused', { exact: true }).waitFor();
+    await status.getByText('Pausing', { exact: true }).waitFor();
     assert.equal(await status.locator('.active-spinner').count(), 0);
     const title = await page.locator('#issue-title').boundingBox();
     const paused = await status.boundingBox();
     assert.ok(paused.y >= title.y + title.height, 'Paused status must appear below the issue title.');
     await screenshot('inbox-issue-paused');
-    return { runningSpinner: true, runningText: '', pausedText: await status.textContent(), title, paused };
+    return { runningText, pausedText: await status.textContent(), title, paused };
   } finally {
     running.resolve({ summary: 'Finished fixture Request.', artifacts: { values: {} } });
     await poll(() => !service.flows.active.has(id), Boolean, 'Fixture Request ended');

@@ -1082,7 +1082,7 @@ async function checkContinue(page, flows, issueId, gate, poll) {
     'Select Continue after answering the request.',
     'Work'
   );
-  assert.match(await page.locator('#issue-subtitle-summary').innerText(), /1 completed · Work running/);
+  assert.match(await page.locator('#issue-subtitle-summary').innerText(), /1 completed/);
   gate.resolve();
   await assertBlocker(page, 'Fixture Work failure 5');
   await poll(() => !flows.active.has(issueId), Boolean, 'Continue still owns the issue.');
@@ -1140,7 +1140,7 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
   await page.locator('#tab-conversation').click();
   const live = page.locator('#playback-status');
   await page.locator('#issue-playback[data-playback-mode="start"]').click();
-  const generic = live.filter({ hasText: /^Retrying blocker$/ });
+  const generic = live.locator('[data-activity="retrying"]');
   await generic.waitFor();
   const chatLive = page.locator('#inspector-body .chat-live [role="status"]');
   const unnamed = await chatLive.filter({ hasText: /^Retrying blocker$/ }).innerText();
@@ -1160,13 +1160,13 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
     await resume.waitFor();
     await start();
     const recentError = page.getByRole('region', { name: 'Most recent error' });
-    const named = live.filter({ hasText: /^Retrying blocker · Work$/ });
+    const named = live.locator('[data-activity="retrying"]');
     await named.waitFor();
     const liveStatus = await named.innerText();
     await screenshot('issue-blocker-retrying-' + entry.toLowerCase());
     await recentError.waitFor({ state: 'hidden' });
-    const during = await page.locator('#issue-subtitle-summary').innerText();
-    assert.match(during, /Work running/);
+    const during = await page.locator('#issue-subtitle').innerText();
+    assert.match(during, /Retrying/);
     assert.doesNotMatch(during, /\d+ blocks/);
     gates[index + 1].resolve();
     await assertBlocker(page, 'Fixture Work failure ' + (index + 2));

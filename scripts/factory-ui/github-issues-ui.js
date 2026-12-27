@@ -123,6 +123,7 @@ window.createGitHubIssuesUI = ({
   post,
   escape,
   localFolders,
+  workflowActivity,
   reload,
   notify,
   updated,
@@ -226,7 +227,7 @@ window.createGitHubIssuesUI = ({
       ${githubMark}
       <a class="small-button" href="${escape(workflowHref(current.folder, number))}">${escape(label(issue))}</a>
       <button class="small-button" type="button" data-github-number="${escape(number)}" aria-label="Manage ${escape(label(issue))}">Manage</button>
-      <span class="muted">${state === 'closed' ? 'Closed' : 'Open'}${parent ? ` · Sub-issue of #${escape(parent)}` : ''}</span>
+      <span class="muted">${state === 'closed' ? 'Closed' : 'Open'}${parent ? ` · Sub-issue of #${escape(parent)}` : ''}${workflowActivity(current.folder, number)}</span>
     </li>`;
   }
 

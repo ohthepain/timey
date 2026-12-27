@@ -519,11 +519,19 @@ async function openIssueList(service, issueId, flows) {
     name,
     ...(githubRepository !== undefined && { githubRepository }),
   }));
-  if (!issueId || !issues.length) return { folders, issues: issues.map(listedIssue) };
+  const workflow = flows();
+  if (!issueId) {
+    const rows = issues.map(listedIssue);
+    await workflow.activityRows?.(rows, issues, (issue) => workflow.store.readForIssueList(issue));
+    return { folders, issues: rows };
+  }
   const annotations = await issueAnnotations(service).view(issues.map(({ id }) => id));
+  const saved = new Map(issues.map((issue) => [issue.id, workflow.read(issue)]));
+  const rows = issues.map((issue) => issueControlSnapshot(issue, saved.get(issue.id), annotations, closureReasons));
+  await workflow.activityRows?.(rows, issues, (issue) => saved.get(issue.id));
   return {
     folders,
-    issues: issues.map((issue) => issueControlSnapshot(issue, flows().read(issue), annotations, closureReasons)),
+    issues: rows,
   };
 }
 

@@ -52,6 +52,7 @@ function selectedStatus({ issue, flow, autoplay, humanInput, runRequest, lastBlo
       location: issue.location,
       status: issue.status,
       executionStatus: issue.executionStatus,
+      activity: issue.activity,
       closure: issue.closure,
     },
     revision: flow.revision,

@@ -184,7 +184,7 @@ function fixture(t, options = {}) {
   const attempts = [];
   let n = 0;
   let activeKind;
-  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, onPhase, ...changes } = {}) {
     activeKind = kind;
     if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
@@ -208,6 +208,7 @@ function fixture(t, options = {}) {
       signal: changes.signal,
       continuing: changes.continuing,
       input: changes.input ?? { confirmed: true },
+      onPhase,
       onProgress: (text) => progress.push(text),
       onWorkspace: (workspace) => {
         calls.push({ method: 'workspace', workspace });
@@ -7545,14 +7546,24 @@ void test('Merge refreshes the target while waiting for CI and incorporates an a
 
 test('Merge waits for pending GitHub tests before merging', async (t) => {
   let pending = true;
+  const phases = [];
+  const onPhase = (code, details) => phases.push({ code, ...details });
   const f = mergeFixture(t, {
-    onReady() {
+    onReady(_pr, _branch, head) {
       if (pending)
         throw Object.assign(Error('GitHub tests pending'), {
           code: 'STRATEGY_PENDING',
+          ciProgress: { head, completedSuites: [] },
+          pendingNames: ['Browser'],
         });
     },
+    onMerge() {
+      assert.equal(phases.at(-1).code, 'merging');
+    },
     onWait() {
+      assert.equal(phases.at(-1).code, 'ci');
+      assert.deepEqual(phases.at(-1).pendingChecks, ['Browser']);
+      assert.ok(!phases.some(({ code }) => code === 'merging'));
       assert.equal(
         f.observations.some(({ operation }) => operation === 'verify'),
         false
@@ -7561,7 +7572,9 @@ test('Merge waits for pending GitHub tests before merging', async (t) => {
     },
   });
   await f.run('understand');
-  assert.equal((await f.run('merge')).result.revision, 'actual-merge');
+  assert.equal((await f.run('merge', { onPhase })).result.revision, 'actual-merge');
+  assert.ok(phases.some(({ code }) => code === 'verification'));
+  assert.equal(phases.at(-1).code, 'confirmation');
 });
 
 void test('Merge extends for fresh suite progress once and accepts passing checks on the final poll', async (t) => {

@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "opening the Flow sidebar checks each cached issue fragment once",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^opening the (saved graph|Flow sidebar)",
+    "scripts/project-stores-flow.check.mjs"
+  ],
+  "source": {
+    "runId": "52171860719",
+    "jobId": "161330605301",
+    "checkout": "7dd13237ff35332a72758a4c987f62c7c4e08f2e",
+    "tree": "f85103508bfe8f778e16dd24a8db2b5153c51e11"
+  },
+  "expectedTests": [
+    "opening the saved graph reads the selected issue without waiting for shared storage or Git observation",
+    "opening the Flow sidebar checks each cached issue fragment once"
+  ],
+  "environment": { "CI": "true" }
+}

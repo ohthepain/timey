@@ -1,5 +1,11 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  BatchGetCommand,
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+} from '@aws-sdk/lib-dynamodb';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStore, hash, storeError, verifyReceipt, retireReceipt } from './records.mjs';
 import { readProjectEnv } from '../../project-env.mjs';
@@ -20,6 +26,33 @@ function transactionChange(expected, writes, key, table) {
   return value ? { Put: { ...common, Item: { ...itemKey, ...value } } } : { Delete: { ...common, Key: itemKey } };
 }
 
+const row = (item) => (item ? { key: item.key, revision: item.revision, value: item.value } : null);
+function unavailable() {
+  return storeError('STORE_UNAVAILABLE', 'The configured DynamoDB store is unavailable.');
+}
+async function batchPage(document, table, Keys, records, retry = 0) {
+  const RequestItems = { [table]: { Keys, ConsistentRead: true } };
+  const { Responses = {}, UnprocessedKeys = {} } = await document
+    .send(new BatchGetCommand({ RequestItems }))
+    .catch(() => {
+      throw unavailable();
+    });
+  const { [table]: items = [] } = Responses;
+  for (const item of items) records.set(item.key, row(item));
+  const { [table]: { Keys: remaining = [] } = {} } = UnprocessedKeys;
+  if (!remaining.length) return;
+  if (retry === 4) throw unavailable();
+  await delay(20 * (retry + 1));
+  await batchPage(document, table, remaining, records, retry + 1);
+}
+async function activityBatch(document, table, keys, itemKey) {
+  const records = new Map();
+  const unique = [...new Set(keys)].map(itemKey);
+  for (let start = 0; start < unique.length; start += 100)
+    await batchPage(document, table, unique.slice(start, start + 100), records);
+  return keys.map((value) => records.get(value) ?? null);
+}
+
 export async function openDynamoRecords(config, { projectId, root }) {
   assertStore(typeof config.table === 'string' && /^[\w.-]{3,255}$/.test(config.table), 'Configure a DynamoDB table.');
   const env = { ...readProjectEnv(root), ...process.env };
@@ -34,10 +67,6 @@ export async function openDynamoRecords(config, { projectId, root }) {
   const operationKey = (value) => 'O#' + hash(value);
   const getItem = async (sk) =>
     (await document.send(new GetCommand({ TableName: config.table, Key: key(sk), ConsistentRead: true }))).Item;
-  const row = (item) => (item ? { key: item.key, revision: item.revision, value: item.value } : null);
-  function unavailable() {
-    return storeError('STORE_UNAVAILABLE', 'The configured DynamoDB store is unavailable.');
-  }
   const receiptFor = async (request) => {
     const prior = await getItem(operationKey(request.operationId));
     return prior ? verifyReceipt(prior.receipt, request.inputDigest) : null;
@@ -142,6 +171,7 @@ export async function openDynamoRecords(config, { projectId, root }) {
         )
       );
     },
+    activityBatch: (keys) => activityBatch(document, config.table, keys, (value) => key(recordKey(value))),
     async get(value) {
       try {
         return row(await getItem(recordKey(value)));

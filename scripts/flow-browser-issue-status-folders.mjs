@@ -204,7 +204,7 @@ async function checkFolderStatusIndicators(page, service, folders, fixtures, scr
       await icon.hover();
       const tooltip = row.getByRole('tooltip');
       await tooltip.waitFor({ timeout: 5000 });
-      assert.equal(await tooltip.textContent(), description);
+      assert.ok((await tooltip.textContent()).startsWith(description));
       assert.equal(await link.getAttribute('aria-describedby'), await tooltip.getAttribute('id'));
       await page.locator('#folder-workspace-title').hover();
     }

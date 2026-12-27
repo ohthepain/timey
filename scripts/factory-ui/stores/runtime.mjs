@@ -67,6 +67,7 @@ const methods = {
   records: [
     'get',
     'list',
+    'activityRecords',
     'listPendingOperations',
     'commit',
     'retainedPayloads',
