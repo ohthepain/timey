@@ -1457,11 +1457,25 @@ comparison revision and the missing flags. Work retains the candidate replay wit
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
-For Factory changes spanning scenarios that share browser state, run those
-scenarios together from the clean committed Work candidate. In the Work
-manifest, set `orderedBrowserReplay.results` to the browser runner's
-`results.json` path and optionally set `orderedBrowserReplay.comparison` to the
-results from the same command on a comparison commit. The runner records the
+
+Running one Flow browser scenario on two revisions still counts as one
+scenario. List the passing command in `focusedTests`. Put before and after
+evidence in ordinary proof, including whether each checkout was clean.
+Omit `orderedBrowserReplay`.
+
+`{"focusedTests":[["node","scripts/flow-browser.mjs","--queue-header"]],"files":{"proof":"queue-proof.json"}}`
+
+For Factory changes spanning scenarios that share state, run at least two
+distinct registered scenarios together on the clean committed candidate.
+For example, run `node scripts/flow-browser.mjs --local-notes --pinned-chat-composer`.
+Preserve the runner's execution order and submit its checkout-local
+`results.json` even if the run failed. Include `comparison` only if you ran
+the same command on a clean comparison commit that registers every scenario
+and CI-part flag in the command. Keep passing focused checks in `focusedTests`.
+
+`{"orderedBrowserReplay":{"results":"candidate/results.json","comparison":"baseline/results.json"}}`
+
+The runner records the
 actual execution order and identifies the request's scenario when a later
 console check detects an unexpected HTTP response. Work retains this evidence
 alongside passing focused checks. A failed ordered replay blocks Work. The failure appears in Results and
@@ -1469,11 +1483,11 @@ carries through Update Branch and Publish. Merge reruns the same command on
 the candidate and records that run in the delivery receipt. Only a passing
 matching replay on the current revision clears the warning.
 
-For one Flow browser scenario, list the passing command in `focusedTests` and
-declare its `results.json` as a proof file. If you also submit the file through
-`orderedBrowserReplay.results`, Work checks the candidate commit, tree, and
-passing scenario, retains the file as focused proof, and reports the field
-mismatch in the Work summary.
+If you submit one scenario through `orderedBrowserReplay.results`, Work checks
+the candidate commit, tree, passing scenario and matching focused command.
+It retains the result and its attachments alongside any declared proof.
+The Work summary explains why Factory excluded any attached comparison
+from ordered evidence.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or

@@ -2211,6 +2211,11 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   writeFileSync(registry, `const flowBrowserScenarioNames = { '--queue-header': '${name}' };`);
   f.git('-C', checkout, 'add', 'scripts');
   f.git('-C', checkout, 'commit', '-qm', 'Register browser scenario');
+  const baseline = {
+    revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
+    tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
+  };
+  f.git('-C', checkout, 'commit', '--allow-empty', '-qm', 'Record focused candidate');
   const candidate = {
     revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
     tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
@@ -2227,6 +2232,16 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   };
 
   const work = await submit();
+  const instructions = f.calls.findLast((call) => call.method === 'start' || call.method === 'resume').instructions;
+  const guide = readFileSync(new URL('../docs/agents/verification.md', import.meta.url), 'utf8');
+  for (const example of [
+    { focusedTests: [command], files: { proof: 'queue-proof.json' } },
+    { orderedBrowserReplay: { results: 'candidate/results.json', comparison: 'baseline/results.json' } },
+  ]) {
+    assert.ok(instructions.includes(JSON.stringify(example)));
+    assert.ok(guide.includes(JSON.stringify(example)));
+  }
+
   assert.equal(work.status, undefined);
   assert.equal(work.failure, undefined);
   assert.deepEqual(work.result.focusedTests, [command]);
@@ -2245,7 +2260,7 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
   for (const clean of [false, true]) {
     await t.test(`single-scenario comparison with clean=${clean}`, async () => {
       const before = {
-        candidate: { revision: f.git('rev-parse', 'dev'), tree: f.git('rev-parse', 'dev^{tree}'), clean },
+        candidate: { ...baseline, clean },
         command,
         results: [{ name, passed: false }],
         passed: false,
@@ -2255,6 +2270,10 @@ test('Work saves valid single-scenario evidence submitted in orderedBrowserRepla
       const original = attachmentFixtureFile(join(checkout, manifest.files.proof), { before, after: data });
       const saved = await submit();
       assert.equal(saved.failure, undefined);
+      assert.equal(
+        saved.evidence.some((file) => file.label === 'Ordered replay comparison'),
+        false
+      );
       assert.equal(saved.status, undefined);
       assert.match(saved.summary, /comparison.*excluded.*single scenario/i);
       assert.match(saved.summary, /focusedTests.*before.*after.*files\.proof/i);
@@ -2355,6 +2374,8 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   );
   gitAt(checkout, 'add', 'scripts');
   gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
+  const registered = identity(checkout);
+  gitAt(checkout, 'commit', '--allow-empty', '-qm', 'Run candidate on a separate revision');
   const failed = identity(checkout);
   function workReport(passed, comparison, replayCommand = command) {
     const { head, tree } = identity(checkout);
@@ -2394,6 +2415,21 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   writeFileSync(join(checkout, mismatch), JSON.stringify({ ...baseRun, command: command.slice(0, -1) }));
   f.connection.turn = async () => workReport(true, mismatch);
   await assert.rejects(f.run('work'), /same ordered replay command/);
+
+  const comparison = '.issues/registered-comparison.json';
+  f.connection.turn = async () => workReport(true, comparison);
+  for (const clean of [false, true]) {
+    attachmentFixtureFile(join(checkout, comparison), {
+      ...baseRun,
+      candidate: { revision: registered.head, tree: registered.tree, clean },
+    });
+    if (!clean) await assert.rejects(f.run('work'), /clean commit/);
+    else {
+      const compared = await f.run('work');
+      assert.equal(compared.status, undefined);
+      assert.deepEqual(compared.result.orderedBrowserReplay.comparison.candidate, registered);
+    }
+  }
 
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
