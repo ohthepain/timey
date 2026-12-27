@@ -472,6 +472,8 @@ local and remote branches and closes its draft PRs.
 **Issue archive**:
 A retained collection of issues outside the active views. Archiving preserves
 identity and history. Investigations can be archived without being closed.
+An explicitly authorized, fully absorbed Retro proposal enters Archive before
+Factory records its Duplicate closure there.
 
 **Retro**:
 A review of what happened on an issue and what could improve future work.

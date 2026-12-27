@@ -79,7 +79,7 @@ export function decideIssue(
   checkIdle(service, queue, issue, { kind, dismissed });
   const target = decisionTarget(queue, role, kind, dismissed);
   const action = { issues: [id] };
-  const shared = acquireDecisionClaim(service.sharedIssues, issue, groupClosure);
+  const shared = acquireDecisionClaim(service.sharedIssues, issue, groupClosure, absorbed);
   const prepared = prepareDecision(service, queue, issue, action, { kind, dismissed, target, automatic }, artifact);
   return afterReportWrite(
     prepared,
@@ -93,7 +93,7 @@ export function decideIssue(
       result.accepted_result = accept(result.closure);
       const run = decisionRun(service, id, result.closure, artifact, queue.head);
       const evidence = [{ path: storedIssuePath(service.root, id, location), sha256: digest(issue.content) }];
-      const destination = kind === 'close' ? 'closed' : 'open';
+      const destination = decisionDestination(kind, absorbed);
       const moveTo = !shared && location !== destination ? destination : null;
       if (moveTo)
         requireThat(
@@ -116,7 +116,7 @@ export function decideIssue(
         }
         if (kind !== 'close') return decision;
         if (deferCleanup) {
-          cancelIssueActionsOnClose(service, id);
+          cancelIssueActionsOnClose(service, id, destination);
           return decision;
         }
         return finishIssueClosure(service, id, decision, cleanup, resolution);
@@ -157,7 +157,11 @@ function validateGroupDecision(root, issue, kind, flowGroupClosure, flowReopen) 
   return grouped;
 }
 
-function acquireDecisionClaim(shared, issue, groupClosure) {
+function acquireDecisionClaim(shared, issue, groupClosure, absorbed) {
+  if (absorbed) {
+    requireThat(issue.reportLocation === 'archive', 'Confirm Archive before Duplicate closure.');
+    return null;
+  }
   if (groupClosure) return shared?.acquireGroupClosure(issue, 'Issue closed');
   return shared?.acquire(issue, true);
 }
@@ -441,4 +445,9 @@ function decisionResult(target, kind, summary, reason, automatic) {
       },
     ],
   };
+}
+
+function decisionDestination(kind, absorbed) {
+  if (absorbed) return 'archive';
+  return kind === 'close' ? 'closed' : 'open';
 }
