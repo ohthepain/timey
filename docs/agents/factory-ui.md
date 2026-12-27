@@ -5,6 +5,8 @@ to choose **Dark**, **Light**, or **System**. Factory starts in System and
 follows device appearance changes while it is open. Dark and Light keep the
 chosen appearance. Factory remembers the selection in this browser on this device.
 
+At the right of the header, choose Dark, Light or System. Settings and the profile button follow the theme choices.
+
 Use the Listly setup walkthrough as the light mode reference for new Factory
 views. [The shared palette](../../scripts/factory-ui/factory-theme.css) supplies
 the light side of `light-dark()` for the workspace and issue list. Use white
@@ -101,7 +103,7 @@ field restores its inheritance. These values do not change Work, branch conflict
 repair, or other Merge operations. Each Merge attempt shows the settings used by
 its test-repair workers in **Merge repair worker settings**.
 
-The GitHub icon immediately left of the gear shows API requests made by Timey.
+The GitHub icon in the developer tools shows API requests made by Timey.
 Failed requests appear in red parentheses when the count is nonzero. Open the
 counter to see the latest 30 requests, newest first, with their repository, start
 time, result, and duration. Expand a failed result to read its explanation.
@@ -1112,7 +1114,12 @@ Discuss saves the draft text, attachments, and selected skills together.
 If the saved model is unavailable, the draft still saves. Choose an available
 model to send it.
 
-The context button next to dictation shows the latest provider-reported token
+In Discuss and issue chats, **Pin** keeps the composer open and shows its
+destination above the draft. When space is tight, open **More chat controls**
+for model, effort, skills, context and navigation. The microphone stays in
+the bottom row. Hovering over text no longer adds a Dictate button.
+
+The context button shows the latest provider-reported token
 count and percentage when the context limit is known. Open it for expandable
 messages, instructions, files, tool results, and summaries. Unsent drafts and
 queued messages are excluded. Codex uses the current provider history, including
@@ -1784,7 +1791,8 @@ numbers and titles when opened. A PR with an empty association shows
 
 ## Daily closure review
 
-On Project home, choose **Daily closure review** beside **Investigate**, or
+On Project home, open **Review** and choose **Review retros** to prepare a Discuss draft.
+Choose **Daily closure review** in the same menu or
 open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
 past date or choose **Today** for a partial review. Only closures from the
 selected UTC day appear, newest first. Empty days stay empty.

@@ -3916,3 +3916,75 @@ test('manual branch update recovers a retained oversized rejection without inven
   assert.equal(attempt.summary, oversizedTextInputMessage);
   assert.ok(attempt.reconciledAt);
 });
+
+test('manual merge discovery rejects unverified GitHub results without opening the issue', async (t) => {
+  const f = fixture(t);
+  const repository = 'test/fixture';
+  const config = { provider: 'github', repository, remote: 'origin', target: 'dev' };
+  writeFileSync(join(f.root, '.issues/git-settings.json'), JSON.stringify(config));
+  const url = 'https://github.com/test/fixture/pull/91';
+  const repo = { full_name: repository };
+  const merged = {
+    number: 91,
+    html_url: url,
+    state: 'closed',
+    merged: true,
+    merged_at: '2026-11-20T20:51:58Z',
+    merge_commit_sha: 'c'.repeat(40),
+    head: { sha: 'b'.repeat(40), ref: 'topic', repo },
+    base: { ref: 'dev', repo },
+  };
+  let response;
+  let rejectedPath;
+  let reads = 0;
+  const provider = {
+    config,
+    inspect: async () => {
+      reads++;
+      if (!response) throw Error('GitHub unavailable');
+      return response;
+    },
+    gh: async ([, path]) =>
+      JSON.stringify(
+        path.includes(rejectedPath) ? { status: 'diverged', behind_by: 1 } : { status: 'ahead', behind_by: 0 }
+      ),
+  };
+  const flows = createIssueFlows(f.service, { deliveryOptions: { provider } });
+  t.after(() => flows.close());
+  const issue = flows.selected(f.id);
+  const flow = flows.read(issue);
+  flow.destination = { branch: 'dev', pr: 91, url };
+  flow.workspace = { branch: 'topic' };
+  flow.blocks
+    .find((b) => b.kind === 'publish')
+    .attempts.push({
+      id: 'publish',
+      status: 'completed',
+      result: { pr: 91, head: 'a'.repeat(40), target: 'dev', url },
+    });
+  const saved = flows.store.save(flow, flow.revision);
+  for (const [pr, reason, path] of [
+    [undefined, /unavailable/],
+    [{ ...merged, number: 92 }, /source or repository/],
+    [{ ...merged, base: { ...merged.base, ref: 'main' } }, /target changed/],
+    [{ ...merged, head: { ...merged.head, ref: 'replacement' } }, /source or repository/],
+    [{ ...merged, head: { ...merged.head, repo: { full_name: 'other/repo' } } }, /source or repository/],
+    [{ ...merged, merged: false, merged_at: null }, /did not confirm a merge/],
+    [merged, /published candidate/, '...' + merged.head.sha],
+    [merged, /intended target/, '...dev'],
+  ]) {
+    response = pr;
+    rejectedPath = path;
+    const result = await flows.observer.discover(saved);
+    assert.match(result.remoteError, reason);
+    assert.equal(result.pr, null);
+    await assert.rejects(flows.requireEditableIssue(f.id), /Cannot confirm/);
+    assert.equal(flows.read(issue).merged, undefined);
+  }
+  rejectedPath = undefined;
+  reads = 0;
+  const results = await Promise.all([flows.observer.discover(saved), flows.observer.discover(saved)]);
+  assert.equal(reads, 1);
+  await flows.observedDelivery(issue, saved, results[0]);
+  assert.equal(flows.read(issue).merged.revision, merged.merge_commit_sha);
+});

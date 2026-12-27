@@ -42,3 +42,22 @@ table in `$XDG_STATE_HOME/timey/github-calls.sqlite` (default state directory
 `~/.local/state`) on each runner. The `details` JSON distinguishes sent calls
 from suppressed requests. A nonzero retry marks recovery attempts. Resetting
 call history clears this evidence and leaves the cooldown intact.
+
+## Discover manual merges
+
+The Boss checkpoint checks for delivery independently of display refreshes.
+Every 15 seconds, runners share a cursor in the project coordination store.
+One checkpoint examines up to 32 open issue flows and reserves at most one
+linked PR with a completed Publish. A PR waits at least a minute between
+ordinary checks. GitHub quota responses defer discovery until the retry time.
+The cursor survives restart and wraps to revisit open work.
+
+Factory checks the repository, source branch, PR and destination against Publish.
+When the head advanced, GitHub must confirm it contains the published commit.
+The target must contain the reported merge commit. A failed lookup or save
+leaves the issue eligible for a later pass. Active claims defer the save.
+Boss batches and contributions keep their own delivery checks.
+
+A saved receipt makes the issue read-only and removes obsolete Run requests.
+The Merge card shows **Merged externally** without adding an attempt.
+[Fixed closure](0020-freeze-merged-issues.md) still checks acceptance separately.

@@ -2050,13 +2050,14 @@ class IssueFlows {
     const merged = flow.bossBatch ? await confirmedBossBatchMerge(this, flow, receipt) : receipt;
     if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
-    if (flow.bossBatch && current.revision !== flow.revision) return false;
+    if (current.revision !== flow.revision) return false;
     const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
     if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
+    await this.runCapacity.queue()?.retireDelivered(issue.id);
     return true;
   }
   async retryObservation(id) {
@@ -2091,7 +2092,9 @@ class IssueFlows {
       if (active) active.mergedReceipt = receipt;
       return { ...flow, merged: receipt };
     }
-    return (await this.retainMerge(issue, flow, observed.pr)) ? this.read(issue) : flow;
+    return (await this.retainMerge(issue, flow, observed.pr))
+      ? this.read(issue)
+      : { ...flow, merged: observedMergeReceipt(observed.pr) };
   }
   async requireEditableIssue(id, deliveryBlockId) {
     const issue = this.selected(id);

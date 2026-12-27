@@ -124,6 +124,7 @@
     const projectChat = rootId === 'project-discuss';
     const mode = byId('discuss-mode');
     mode.hidden = !projectChat;
+    mode.closest('label').hidden = !projectChat;
     mode.addEventListener('change', () => void action('mode', { mode: mode.value }));
     const draft = byId('discuss-draft');
     const form = byId('discuss-form');
@@ -143,7 +144,7 @@
         form.before(byId('discuss-error'));
         return;
       }
-      if (workspaceChat) form.prepend(byId('discuss-error'), byId('discuss-status'));
+      if (workspaceChat) form.prepend(byId('discuss-error'), byId('discuss-status'), byId('discuss-voice-status'));
       if (!dock) return;
       reopen.addEventListener('click', () => {
         dock.changed(composer);

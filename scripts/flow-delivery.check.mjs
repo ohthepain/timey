@@ -1522,22 +1522,23 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   );
 });
 
-function githubClosureFixture(f, checks) {
+function githubClosureFixture(f, checks, receipt) {
   const provider = new StrategyProvider(f.workspace.checkout, f.provider.config);
-  const { head } = f.ctx.flow.blocks[0].attempts[0].result;
+  const head = receipt?.head ?? f.ctx.flow.blocks[0].attempts[0].result.head;
+  const revision = receipt?.revision ?? 'merge-revision';
   const repo = { full_name: provider.config.repository };
   provider.findByBranch = f.provider.findByBranch;
   provider.inspect = async () => ({
     state: 'closed',
-    merged_at: '2026-11-13T10:00:00Z',
-    merge_commit_sha: 'merge-revision',
+    merged_at: receipt?.mergedAt ?? '2026-11-13T10:00:00Z',
+    merge_commit_sha: revision,
     head: { sha: head, ref: f.workspace.branch, repo },
     base: { ref: 'dev', repo },
   });
   provider.gh = async ([command, resource]) => {
     if (command === 'pr') return JSON.stringify({ files: [{ path: 'src/feature.ts' }], statusCheckRollup: checks });
     if (resource.includes('/compare/')) {
-      assert.equal(resource, 'repos/test/fixture/compare/merge-revision...target-sha');
+      assert.equal(resource, `repos/test/fixture/compare/${revision}...target-sha`);
       return JSON.stringify({ status: 'ahead', behind_by: 0 });
     }
     assert.equal(resource, 'graphql');
@@ -1554,6 +1555,48 @@ function githubClosureFixture(f, checks) {
 }
 
 const failedCheck = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' };
+
+function externalClosure(f, pr, revision, conclusion) {
+  const receipt = {
+    pr,
+    url: `https://github.com/test/fixture/pull/${pr}`,
+    branch: 'dev',
+    head: f.source.git('rev-parse', 'HEAD'),
+    mergedAt: '2026-12-27T01:51:57Z',
+    revision,
+  };
+  f.ctx.flow.merged = receipt;
+  f.ctx.flow.blocks.push({
+    kind: 'publish',
+    attempts: [{ status: 'completed', result: { pr, head: f.input.revision } }],
+  });
+  githubClosureFixture(f, [{ ...failedCheck, conclusion, isRequired: true }], structuredClone(receipt));
+  return receipt;
+}
+
+test('external delivery #473 allows manual Fixed on the checked advanced head without a Merge attempt', async (t) => {
+  const f = fixture(t);
+  f.source.git('fetch', '-q', f.root, 'HEAD');
+  f.source.git('merge', '--no-edit', 'FETCH_HEAD');
+  const receipt = externalClosure(f, 533, 'e100cef448bd514e13d3cb97f26186ae97008b19', 'SUCCESS');
+  assert.notEqual(receipt.head, f.input.revision);
+  await f.close();
+  const [closed] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  assert.equal(closed.closure.source, 'manual');
+  assert.equal(closed.accepted_result.revision, receipt.head);
+});
+
+test('external delivery #497 retains its blocked Merge and failed required check prevents Fixed', async (t) => {
+  const f = fixture(t);
+  externalClosure(f, 551, '807263a3c3fa2bb76664a19a4385b0087d5096cb', 'FAILURE');
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ id: 'blocked', status: 'blocked', summary: 'Failed checks' }] });
+  const before = structuredClone(f.ctx.flow);
+  await assert.rejects(f.close(), /Failed checks/);
+  assert.deepEqual(f.ctx.flow, before);
+  const [issue] = readQueue(f.root).issues;
+  assert.equal(issue.state, 'verify');
+  assert.equal(issue.accepted_result, undefined);
+});
 
 const bossWorkCommands = [
   ['node', '--test', 'scripts/boss-batch.check.mjs'],

@@ -188,10 +188,11 @@ async function respond(data, evidence, invoke, prompt) {
   return archiveAndDelete(invoke, data.archive);
 }
 
-async function openDraft(page) {
+export async function openRetroDraft(page) {
   await page.goto('/?projectTab=home');
   const button = page.getByRole('button', { name: 'Review retros' });
-  await button.locator('..').getByRole('button', { name: 'Start an investigation' }).waitFor();
+  assert.equal(await button.count(), 0);
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
   await button.click();
   await page.waitForURL(
     (url) => url.searchParams.get('projectTab') === 'discuss' && url.searchParams.has('conversation')
@@ -248,7 +249,7 @@ async function confirmDeletion(page, service, issue, screenshot, name, accepted)
 
 async function reviewOrdinary({ page, service, data, evidence, screenshot, poll }) {
   const before = allReports(service, data);
-  const { id, text } = await openDraft(page);
+  const { id, text } = await openRetroDraft(page);
   assert.equal(service.projectDiscuss.read(id).messages.length, 0);
   assert.equal(service.projectDiscuss.read(id).draft.text, text);
   await screenshot('review-retros-unsent');
@@ -304,7 +305,7 @@ async function reviewOrdinary({ page, service, data, evidence, screenshot, poll 
 
 async function reviewInvestigation({ page, service, data, evidence, screenshot }, ordinaryId) {
   const before = [data.investigation, data.archive].map(({ id }) => readSavedReport(service.root, id, 'open').content);
-  const { draft, id, text } = await openDraft(page);
+  const { draft, id, text } = await openRetroDraft(page);
   assert.notEqual(id, ordinaryId);
   const edited = text.replace('Focus on non-Investigation issues.', 'Focus on Investigation issues.');
   await draft.fill(edited);
