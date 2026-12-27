@@ -7,8 +7,7 @@ import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 
 export function workBrowserReplay(workspace, head, file, { comparison, focusedTests }) {
   const replay = readReplay(workspace, file, { head, focusedTests });
-  if (!comparison) return replay;
-  requireThat(!replay.singleScenario, 'An ordered replay comparison requires multiple Flow browser scenarios.');
+  if (!comparison || replay.singleScenario) return replay;
   const baseline = readReplay(workspace, comparison, { expectedCommand: replay.command });
   return baseline.comparisonUnavailable ? { ...replay, ...baseline } : { ...replay, comparison: baseline };
 }

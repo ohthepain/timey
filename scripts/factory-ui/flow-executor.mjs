@@ -1,3 +1,4 @@
+import { reserveIssueBranch } from './issue-branch.mjs';
 import { withDeliverySlot } from './flow-delivery-slot.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
@@ -67,6 +68,7 @@ import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBra
 import { runRetro } from './flow-retro.mjs';
 import {
   groupProofRequest,
+  tutorialSubjects,
   workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
@@ -391,8 +393,8 @@ async function workspaceFor(service, ctx, prepare = true) {
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
         checkout: join(service.root, '.issues/issue-work', ctx.issue.id + suffix),
-        branch: `codex/issue-${ctx.issue.id}${suffix}`,
         base: await newWorkspaceBase(service, ctx),
+        branch: reserveIssueBranch(service.root, ctx.issue, deliveryTarget(ctx.flow).branch, suffix),
       };
   const managed = realpathSync(join(service.root, '.issues'));
   const path = resolve(workspace.checkout);
@@ -698,17 +700,19 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
   const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
   const original = realpathSync(resolve(workspace.checkout, report.results));
   retainBrowserResultAttachments(file, original);
-  if (comparison)
-    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
   if (replay.singleScenario) {
     file.label = 'Focused Work browser proof';
     file.originalPath = original;
     retained.artifacts.files.proof ??= file;
     retained.evidence.push(file);
     return {
-      diagnostic: 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
+      diagnostic: comparison
+        ? 'Work retained the focused result. The comparison was excluded from orderedBrowserReplay because a single scenario on two revisions still counts as one. List the passing command in focusedTests and put before and after evidence in files.proof.'
+        : 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
     };
   }
+  if (comparison)
+    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
   retained.evidence.push(...[file, comparison].filter(Boolean));
   return { orderedBrowserReplay: replay, diagnostic: replay.comparisonUnavailable };
 }
@@ -970,8 +974,10 @@ function modelPrompt(ctx, options) {
     return blockInput(ctx, {
       workExecution: {
         issueId: ctx.issue.id,
+        tutorialSubjectIds: tutorialSubjects(ctx).map(({ id }) => id),
         tutorialRequirements:
-          'In the successful flow-result include one tutorialRequirements entry per attached child or for this issue. Give its id and the exact focused command array capturing a meaningful interaction. Otherwise give command null and a short reason.',
+          'In the successful flow-result include exactly one tutorialRequirements entry for each full id in tutorialSubjectIds and no others. A standalone issue owns all absorbed requirements. Groups list only attached children in this attempt. Source references and tracking instructions preserve scope and attribution without adding tutorial subjects. ' +
+          'Assess every acceptance check for each subject. If any change has a meaningful user interaction, set command to one exact focusedTests argument array recording it. Keep all focused commands and all recordings under the listed owner, including interactions from other checks. Set command to null and give a short reason only if the entire subject has no meaningful user interaction.',
         existingChanges:
           'Review the existing issue changes against the current request. Remove changes that only served an earlier version of the request and preserve unrelated edits.',
         task:

@@ -36,9 +36,17 @@ export function pendingIssueMerge(checkout) {
   };
 }
 
-export function stagedTargetMergeTree(checkout, { branch, head, target }) {
+export function stagedTargetMergeTree(checkout, identity) {
+  if (hasStagedLockChange(checkout)) return stagedMergeTree(checkout, identity);
+}
+
+export function hasStagedLockChange(checkout) {
+  return Boolean(git(checkout, 'diff', '--cached', '--name-only', '--', 'pnpm-lock.yaml'));
+}
+
+export function stagedMergeTree(checkout, { branch, head, target }) {
   if (!matchesPendingTarget(checkout, branch, head, target)) return;
-  if (!fullyStagedTargetLock(checkout)) return;
+  if (unresolvedMergePaths(checkout).length || git(checkout, 'ls-files', '-m', '-z')) return;
   return git(checkout, 'write-tree');
 }
 
@@ -49,13 +57,5 @@ function matchesPendingTarget(checkout, branch, head, target) {
     readFileSync(path, 'utf8').trim() === target &&
     git(checkout, 'branch', '--show-current') === branch &&
     git(checkout, 'rev-parse', 'HEAD') === head
-  );
-}
-
-function fullyStagedTargetLock(checkout) {
-  return (
-    !unresolvedMergePaths(checkout).length &&
-    !git(checkout, 'ls-files', '-m', '-z') &&
-    git(checkout, 'diff', '--cached', '--name-only', '--', 'pnpm-lock.yaml')
   );
 }
