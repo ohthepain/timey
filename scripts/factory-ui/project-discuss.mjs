@@ -1413,7 +1413,7 @@ export class ProjectDiscuss {
   prepareNoteIssue(message, input) {
     if (!isNoteCreation(message)) return input;
     this.requireUnconvertedNote(message);
-    return { ...input, requestId: message.id };
+    return { ...input, requestId: message.recommendation.noteId };
   }
   requireUnconvertedNote(message) {
     const { source } = currentNoteRecommendation(this.service.root, message);
