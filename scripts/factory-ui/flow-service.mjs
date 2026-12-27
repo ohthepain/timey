@@ -1,3 +1,10 @@
+import {
+  issueActivity,
+  executionStatus,
+  activityContext,
+  trackChildren,
+  readActivityQueue,
+} from './issue-activity.mjs';
 import { authorizeBossRepairBase } from './boss-repair-issue.mjs';
 import { recordDecisionReply, confirmedDecisions, flowDecisions, recordedDecision } from './flow-decisions.mjs';
 import {
@@ -146,6 +153,7 @@ import { createBlockFeedback, flowChatProgress, hasChatProgress, recordChatProgr
 import { masterRunCommentary } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
+import { checkpointPhase, phaseReporter } from './attempt-phase.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { closedIssueState, readQueue } from './data.mjs';
@@ -1308,18 +1316,25 @@ class IssueFlows {
     if (!merge && !flow.bossContribution && legacy) return Boolean(resolvedStrategyDelivery(legacy));
     return Boolean(resolvedDelivery(flow, bossBatch));
   }
-  async executionQueues() {
+  async executionQueues(claims) {
     const queue = this.runCapacity.queue();
     if (!queue || this.service.storeStatus?.unavailable)
-      return { runCapacity: null, runRequests: new Map(), mergeTargets: new Map() };
+      return {
+        unavailable: Boolean(this.service.storeStatus?.unavailable),
+        runCapacity: null,
+        runRequests: new Map(),
+        mergeTargets: new Map(),
+      };
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
-    const [run, targets] = await Promise.all([
-      queue.read().catch(() => undefined),
+    let unavailable = false;
+    const [{ run, remote, remoteClaims }, targets] = await Promise.all([
+      readActivityQueue(this.service, queue, claims).catch(() => ({ run: undefined })),
       repository &&
         queue.store
           .list('boss/targets/', ({ value }) => (value.repository === repository ? value : undefined))
           .catch((error) => {
             if (!storeUnavailable(error)) throw error;
+            unavailable = true;
             return [];
           }),
     ]);
@@ -1327,6 +1342,9 @@ class IssueFlows {
       target.queue.some((entry) => entry.batchFinal && entry.state === 'waiting')
     );
     return {
+      unavailable: unavailable || !run,
+      remote,
+      remoteClaims,
       runCapacity: runCapacityUsage(run),
       batchRuns:
         waitingFinal && run
@@ -1341,7 +1359,7 @@ class IssueFlows {
   viewBossContribution(flow, { mergeTargets }) {
     if (flow.bossBatch) return;
     const savedBatch = mergedDelivery(flow)?.batch;
-    if (flow.bossContribution || savedBatch || deliveryTarget(flow).branch === bossBatchTarget)
+    if (flow.bossContribution || savedBatch || deliveryTarget(flow)?.branch === bossBatchTarget)
       return bossContributionForIssue(mergeTargets.get(bossBatchTarget), flow.issueId) ?? savedBatch;
   }
   async bossBatchView(flow, queues, issues, claims) {
@@ -1372,25 +1390,59 @@ class IssueFlows {
       return bossBatchMembershipView(target, batch, flow, issues, { ...queues, bossBatches: this.bossBatches });
   }
   projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
-    if (issue.closed || issue.state === 'needs-approval') return;
-    const delivered = this.issueDelivered(issue, flow, contribution);
-    if (delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
-    if (row.disconnected && !delivered) {
-      row.status = 'need-input';
-      row.executionStatus = 'disconnected';
-      return;
+    const remote = queues.remote?.get(issue.id);
+    if (remote && remote.revision >= (flow.revision ?? 0)) {
+      flow = remote;
+      contribution = this.viewBossContribution(flow, queues);
+      Object.assign(row, this.activityFields(issue, flow, queues.claims.get(issue.id)));
     }
+    const delivered = this.issueDelivered(issue, flow, contribution);
+    if (!issue.closed && delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
+    if (row.disconnected && !delivered) row.status = 'need-input';
     const run = queues.runRequests.get(issue.id);
     if (run?.state === 'queued') row.runWait = { reason: run.reason, dependencies: run.dependencies };
-    row.executionStatus = issueExecutionStatus({
+    const integrated = contribution?.status === 'Integrated' || Boolean(mergedDelivery(flow)?.batch);
+    const implemented = integrated || completedWork(issue, flow);
+    row.activity = issueActivity({
       issue,
       row,
       flow,
+      queues,
       delivered,
-      contribution,
-      run,
-      merge: queues.mergeTargets.get(deliveryTarget(flow).branch),
+      integrated,
+      implemented,
+      active: this.active.get(issue.id),
+      retrying: retryPending(this.autoplay.get(issue.id)),
+      merge: queues.mergeTargets.get(deliveryTarget(flow)?.branch),
     });
+    row.executionStatus = executionStatus(row.activity, implemented);
+  }
+  activityFields(issue, flow, claim) {
+    const block = flow.blocks.find((b) =>
+      ['running', 'stopping', 'in-progress'].includes(latestCurrentAttempt(b)?.status)
+    );
+    const playback = this.autoplay.get(issue.id);
+    return {
+      disconnected: this.disconnectedAttempt(issue.id, block, claim),
+      activeBlock: block ? this.indexActiveBlock(block) : null,
+      humanInput: availableHumanInput(issue, flow, this.agentApprovals(issue.id)[0]),
+      paused: Boolean(playback?.userPaused),
+      waitingForApproval: playback?.mode === 'waiting',
+    };
+  }
+  async activityRows(rows, issues, readFlow) {
+    const snapshot = readSnapshot(this.service.root);
+    const queues = activityContext(await this.executionQueues(snapshot?.claims), issues, snapshot);
+    const byId = new Map(issues.map((issue) => [issue.id, issue]));
+    for (const row of rows) {
+      const issue = byId.get(row.id);
+      if (!issue) continue;
+      const flow = readFlow(issue) ?? { issueId: issue.id, target: {}, blocks: [] };
+      const display = { ...row, ...this.activityFields(issue, flow, queues.claims.get(issue.id)) };
+      this.projectExecution(display, issue, flow, queues);
+      row.activity = display.activity;
+    }
+    trackChildren(rows, issues);
   }
   async requireResolved(id) {
     requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
@@ -1403,13 +1455,17 @@ class IssueFlows {
     const assignableFolders = folders.folders.filter((folder) => folder.id && !folder.duplicate);
     const catalog = this.catalog.read().entries;
     const target = flowTarget(this.service.root, folders);
+    const listed = new Map(
+      result.issues.map((row) => [row.id, this.store.readForIssueList(issueById.get(row.id) ?? row, target)])
+    );
+    await this.activityRows(result.issues, rows, (issue) => listed.get(issue.id));
     return {
       ...result,
       issues: await Promise.all(
         result.issues.map(async (row) => {
           const issue = issueById.get(row.id) ?? row;
           const open = issue.location === 'open' && !issue.closed;
-          const flow = this.store.readForIssueList(issue, target);
+          const flow = listed.get(row.id);
           const resolved =
             open &&
             this.service.reviewMode !== 'preview' &&
@@ -1422,6 +1478,7 @@ class IssueFlows {
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
+            githubUrl: githubWorkflowLink(issue)?.url,
             ...(resolved && { status: 'resolved' }),
             badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
             incomingReferenceCount: incoming.get(row.id)?.length,
@@ -1611,7 +1668,7 @@ class IssueFlows {
     }
     const [annotations, queues] = await Promise.all([
       this.visibleAnnotations(visibleIssues, issue),
-      this.executionQueues(),
+      this.executionQueues(snapshot?.claims),
     ]);
     if (displayInputs && !issue && !annotations.warning) {
       displayInputs.index = { annotations, queues, snapshot, ids: new Set(visibleIssues.map((row) => row.id)) };
@@ -1652,6 +1709,7 @@ class IssueFlows {
       observation,
       this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
     ]);
+    activityContext(queues, issues, context.snapshot);
     const queued = bossQueuedIssues(queues);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
@@ -1669,6 +1727,7 @@ class IssueFlows {
       queues,
       claims,
     });
+    trackChildren(index, issues);
     const legacyFolders = this.legacyFolders();
     const sidebar = {
       folders: [
@@ -1742,6 +1801,7 @@ class IssueFlows {
       observedFlow,
       displayInputs,
     });
+    trackChildren(index, issues, masterRun);
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
@@ -1768,6 +1828,7 @@ class IssueFlows {
         ownership: delivery.ownership,
         status: selectedRow.status,
         executionStatus: selectedRow.executionStatus,
+        activity: selectedRow.activity,
         disconnected: selectedRow.disconnected,
         isMaster: selectedRow.isMaster,
         badges: selectedRow.badges,
@@ -1930,21 +1991,30 @@ class IssueFlows {
     if (singleRunMaster(issue)) {
       return {
         status: selectedRow.executionStatus ?? selectedRow.status,
+        activity: selectedRow.activity,
         commentary: masterRunCommentary(flow),
       };
     }
     const masterId = this.groups.masterId(issue.id, issues);
     const master = masterId && issues.find(({ id }) => id === masterId);
-    if (!master || !singleRunMaster(master)) return;
+    if (!master || !(singleRunMaster(master) || sequentialMaster(master))) return;
     const child = groupChildren(master).find(({ id }) => id === issue.id);
     if (!child) return;
     const masterFlow = this.visibleFlow(readFlow(master));
     const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
-    const row = flowIndexState(masterFlow, master, active);
+    const row = {
+      ...flowIndexState(masterFlow, master, active),
+      ...this.activityFields(master, masterFlow, queues.claims.get(masterId)),
+    };
     this.projectExecution(row, master, masterFlow, queues);
+    if (sequentialMaster(master)) {
+      if (row.activeBlock?.sequentialChildId !== issue.id) return;
+      return { masterId, activity: row.activity, status: row.executionStatus ?? row.status };
+    }
     return {
       masterId,
       status: row.executionStatus ?? row.status,
+      activity: row.activity,
       commentary: masterRunCommentary(masterFlow, issue.id),
       child: this.groups.attachedRequest(issue, flow, master, masterFlow, child),
     };
@@ -5431,6 +5501,7 @@ class IssueFlows {
     const attempt = block?.attempts.find((item) => item.id === attemptId);
     requireThat(attempt, 'The running block record is missing. Retain its original execution before reconciling.');
     change(attempt, flow);
+    checkpointPhase(this.active.get(issue.id), attempt);
     if (['running', 'stopping'].includes(attempt.status)) attempt.lastActiveAt = new Date().toISOString();
     this.store.stage(reconcileInvestigationFindings(flow, block), flow.revision);
   }
@@ -5514,8 +5585,8 @@ class IssueFlows {
     if (runSlot && !Object.hasOwn(runSlot, 'batchTarget'))
       runSlot.batchTarget = this.batchRunTarget(issue, flow, blockId);
     const attempt = block.attempts.at(-1);
-    const owner = this.active.get(issue.id)?.storeOwner;
-    const timing = this.active.get(issue.id)?.timing;
+    const { storeOwner: owner, timing } = this.active.get(issue.id) ?? {};
+    const onPhase = phaseReporter(this, issue.id, attemptId);
     const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
       observe: timing
@@ -5561,6 +5632,7 @@ class IssueFlows {
           }
       );
       await hydrateExecutionEvidence(this.service, issue, block);
+      onPhase(initialPhase(block, attempt));
       flow = await this.assignBatchBeforeWork(issue, flow, block, attempt, owner, controller.signal);
       if (block.kind === 'work') await this.runCapacity.noteWorkBatch(runSlot, flow.bossContribution?.branch);
       const readFeedback = createBlockFeedback(['request', 'retro'].includes(block.kind));
@@ -5604,6 +5676,7 @@ class IssueFlows {
               block,
               attempt,
               mergeTiming: timing,
+              onPhase,
               deliveryClaim: deliveryClaim(owner),
               onMergeWrite: () => {
                 controller.signal.throwIfAborted();
@@ -6779,39 +6852,16 @@ function runCapacityUsage(run) {
   return { limit: run.limit, granted: run.entries.filter(({ state }) => state === 'granted').length };
 }
 
-function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {
-  if (delivered) return 'delivered';
-  const integrated = contribution?.status === 'Integrated' || Boolean(mergedDelivery(flow)?.batch);
-  const implemented = integrated || completedWork(issue, flow);
-  if (waitingForMerge(flow, merge)) return implemented ? 'implemented-waiting-merge' : 'waiting-merge';
-  if (row.activeBlock?.kind === 'merge') return 'merging';
-  if (row.activeBlock?.kind === 'work') return 'working';
-  if (run?.state === 'queued') return run.dependencies ? 'waiting-dependency' : 'waiting-run';
-  if (contribution?.status === 'Deferred') return;
-  if (implemented && (integrated || idleAfterWork(row))) return 'implemented';
+function retryPending(playback) {
+  return playback?.mode === 'playing' && playback.retry;
+}
+function initialPhase(block, attempt) {
+  return attempt.retryingBlocker ? 'retrying' : { work: 'workspace', request: 'review' }[block.kind];
 }
 
 function completedWork(issue, flow) {
   const work = flow.blocks.filter(isWorkBlock);
   return work.length > 0 && work.every((block) => routeBlockComplete(issue, flow, block));
-}
-
-function waitingForMerge(flow, target) {
-  const waiting = [...(target?.deliveries ?? []), ...(target?.queue ?? [])].find(
-    ({ issue, state }) => issue === flow.issueId && state === 'waiting'
-  );
-  if (!waiting) return false;
-  return flow.blocks.some((block) => {
-    if (!['merge', 'publish'].includes(block.kind)) return false;
-    const attempt = latestCurrentAttempt(block);
-    return attempt?.id === waiting.attempt && attempt.status === 'running';
-  });
-}
-
-function idleAfterWork(row) {
-  return (
-    !row.activeBlock && !row.paused && !row.humanInput && !['blocked', 'need-input', 'running'].includes(row.status)
-  );
 }
 
 function flowIndexState(flow, issue, active) {

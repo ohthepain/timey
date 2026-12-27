@@ -407,6 +407,7 @@ async function refreshPublication(service, ctx, workspace, folder, options, prep
   ctx.signal.throwIfAborted();
   requireThat(git(checkout, 'branch', '--show-current') === branch, 'Open the managed issue branch and retry Publish.');
   requirePublicationHead(workspace, candidate.head);
+  ctx.onPhase?.('update');
   ctx.onProgress('Updating the issue branch from ' + preview.target + ' at ' + revision + '.\n', true);
   const invoke = (command, args) =>
     options.execute({
@@ -448,11 +449,13 @@ async function authorizePublication(service, ctx, options, prepared) {
 
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
+    ctx.onPhase?.('publication');
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
     const prepared = options.deliverySlot
       ? await refreshPublication(service, ctx, workspace, folder, options, initial)
       : initial;
     const authorize = () => authorizePublication(service, ctx, options, prepared);
+    ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;
@@ -632,6 +635,7 @@ async function currentPublicationPR(ctx, workspace, { provider, pr, preview, con
     poll < 15 && pr && preview.push && publicationMatches(pr, latest, preview, preview.previousHead);
     poll++
   ) {
+    ctx.onPhase?.('github');
     ctx.onProgress('Waiting for GitHub to observe the pushed PR commit.\n', true);
     await (options.publicationDelay ?? delay)(1000, undefined, { signal: ctx.signal });
     latest = await inspect();

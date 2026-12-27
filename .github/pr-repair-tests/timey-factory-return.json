@@ -3,9 +3,13 @@
   "name": "Timey opens the matching local Factory and hides the link when it is unavailable",
   "command": ["node", "--test", "scripts/timey-factory-return.check.mjs"],
   "source": {
-    "runId": "45896033627",
-    "jobId": "140170625229",
-    "checkout": "b1fa4c45e35e545149bfe8662557115d02421038",
-    "tree": "d1e3ff0499ef6090e034bd464c503912e67cacdb"
+    "runId": "52168943612",
+    "jobId": "161320880282",
+    "checkout": "9cc7e452209582fa9678410e46516449ec47db56",
+    "tree": "4d7726a3b3b55589b46bc9f4a5d2027c10bcff33"
+  },
+  "expectedTests": ["Timey opens the matching local Factory and hides the link when it is unavailable"],
+  "environment": {
+    "CI": "true"
   }
 }

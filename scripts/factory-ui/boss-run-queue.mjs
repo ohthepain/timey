@@ -30,8 +30,8 @@ function sameSubmission(entry, intent, runnerId) {
 }
 
 export function bossRunQueue(store) {
-  async function read() {
-    return (await store.get(key))?.value ?? initial();
+  async function read(source = store) {
+    return (await source.get(key))?.value ?? initial();
   }
 
   async function find(issueId) {

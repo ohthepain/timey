@@ -3788,7 +3788,7 @@ try {
     await closeDialog.locator('#cancel-issue-closure').click();
     assert.equal(await page.locator('#issue-results').isVisible(), true);
     assert.equal(await page.locator('#issue-heading ~ #issue-results').count(), 1);
-    assert.equal(await page.locator('#playback-status').textContent(), '');
+    assert.equal(await page.locator('#playback-status').textContent(), 'Implemented');
     assert.equal(await page.locator('[data-block="request"][aria-pressed="true"]').count(), 1);
     assert.equal(await page.locator('#waiting-block').isVisible(), false);
     await page.reload();
@@ -4120,7 +4120,7 @@ try {
         hasText: /Ordered browser replay failed.*Pinned chat composer.*HTTP 400/,
       })
       .waitFor();
-    assert.equal(await page.locator('#playback-status').textContent(), '');
+    assert.equal(await page.locator('#playback-status').textContent(), 'Implemented');
     await screenshot('issue-results-ordered-browser-replay');
     if (issueId) await page.goto('/?issue=' + issueId);
   });

@@ -179,13 +179,15 @@ export function createFlowExecutor(service, options = {}) {
           verifyWork,
           prepareWorkDependencies,
         };
-        if (ctx.attempt.verificationOrigin)
+        if (ctx.attempt.verificationOrigin) {
+          context.onPhase?.('verification');
           return await executeLiveVerification(
             scopedService,
             context,
             evidenceDirectory(service, context),
             options.liveVerificationProvider
           );
+        }
         if (command) context.onStep('Running ' + (ctx.block.label || ctx.block.kind) + '.');
         if (!command && isInvestigation(ctx.issue, ctx.flow)) {
           const ref =
@@ -372,6 +374,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
 }
 
 async function workspaceFor(service, ctx, prepare = true) {
+  if (prepare && !ctx.attempt?.branchConflictTarget) ctx.onPhase?.('workspace');
   const record = service.lifecycleRuns[ctx.issue.id] || {
     id: randomUUID(),
     issueId: ctx.issue.id,
@@ -876,6 +879,7 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
     (recovery.previousFailure
       ? 'The previous attempt failed: ' + recovery.previousFailure + '. Use a different approach.'
       : '');
+  ctx.onPhase?.('conflict');
   ctx.onProgress('Resolving branch conflicts (' + recovery.attempt + '/3).\n', true);
   const context = {
     ...ctx,
@@ -1080,6 +1084,7 @@ async function checkWorkResponse(ctx, options, workspace, folder, round, output,
   if (followup) return { repairPrompt: followup, failedChecks: [] };
   if (typeof manifest?.failure === 'string' && manifest.failure.trim()) return {};
   try {
+    ctx.onPhase?.('verification');
     const workCheck = await options.verifyWork(ctx, workspace, join(folder, `work-checks-${round}`));
     if (git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all')) {
       return {
@@ -1421,6 +1426,13 @@ function flowModelConnection(service, ctx, threadId, settings, tools, notificati
   });
 }
 
+function reportModelPhase(ctx, failedChecks = []) {
+  if (ctx.block.kind === 'work') ctx.onPhase?.(failedChecks.length ? 'repair' : 'implementation');
+  if (['refine', 'sharpen', 'understand', 'playbook', 'sol', 'plan'].includes(ctx.block.kind))
+    ctx.onPhase?.('planning');
+  if (ctx.block.kind === 'investigate') ctx.onPhase?.('investigation');
+}
+
 async function runModel(service, ctx, owned, options, preparedWorkspace) {
   ctx = liveProofContext(withGroupProof(ctx));
   const liveProof = modelLiveProof(ctx, options);
@@ -1445,6 +1457,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     (preparedWorkspace
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
+  reportModelPhase(ctx);
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
   const folder = modelEvidenceDirectory(service, ctx, options);
   const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
@@ -1611,6 +1624,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       );
       ({ workCheck, repairPrompt } = check);
       if (repairPrompt) {
+        reportModelPhase(ctx, check.failedChecks);
         failedChecks.push(...check.failedChecks);
         rounds++;
       }
@@ -1815,6 +1829,7 @@ async function runCommand(service, ctx, options) {
       ctx.flow.workspace?.checkout || record?.chatCheckout?.checkout,
       'No protected PR candidate or managed issue checkout is recorded. Run an explicit work block first.'
     );
+    ctx.onPhase?.('workspace');
     const workspace = await mergeWorkCheckout(service, ctx);
     const outcome = await withDeliverySlot(service, ctx, workspace, options, async (admitted) => {
       await reconcileMergeRepair(service, ctx, workspace, admitted);
@@ -1882,6 +1897,7 @@ async function runCommand(service, ctx, options) {
     });
   await reconcileMergeRepair(service, ctx, workspace, options);
   const upstream = await startingBranchUpstream(ctx.flow, (...args) => git(workspace.checkout, ...args));
+  ctx.onPhase?.('update');
   const update = await updateIssueBranch(
     workspace,
     upstream,

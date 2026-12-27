@@ -485,6 +485,16 @@
           const issues = selectedProjectIssues();
           if (issues.length) void ensureProjectIssueBulk(issues);
         }
+        function activitySummary(activity) {
+          if (!activity) return '';
+          const details = [
+            activity.label,
+            activity.detail,
+            activity.pendingChecks?.join(', '),
+            activity.resources?.join(', '),
+          ];
+          return `<span data-activity="${esc(activity.code)}">${esc(details.filter(Boolean).join(' · '))}</span>`;
+        }
         function issueSidebarStatus(issue) {
           if (projectIssueMode === 'archive') return 'Archived';
           if (closedIssueState(issue.state)) return 'Closed';
@@ -964,7 +974,7 @@
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>${window.issueGroupUI.sourceIcon('factory')} #${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
-        <small id="issue-sidebar-status-${id}">${esc(issueSidebarStatus(item))}</small>
+        <small id="issue-sidebar-status-${id}">${activitySummary(item.activity) || esc(issueSidebarStatus(item))}${item.status === 'resolved' && item.activity ? ' · Resolved' : ''}</small>
       </a>
     </div>`;
         }
@@ -973,6 +983,9 @@
           if (projectIssueMode !== 'open' || queueFilters.badge) return '';
           const query = queueFilters.search.trim().toLowerCase();
           const { sourceIcon, githubIssueUrl } = window.issueGroupUI;
+          const workflows = new Map(
+            data.issues.filter((item) => item.githubUrl).map((item) => [item.githubUrl.toLowerCase(), item.activity])
+          );
           return Object.values(githubFolders)
             .flatMap(({ repository, issues }) =>
               issues
@@ -982,7 +995,7 @@
                 )
                 .map(
                   ({ number, title }) =>
-                    `<div class="issue-sidebar-item" data-github-project-issue><a class="issue-sidebar-link" href="${esc(githubIssueUrl(repository, number))}" target="_blank" rel="noopener noreferrer"><span>${sourceIcon('github')} #${esc(number)} · ${esc(title)}</span><small>${esc(repository)}</small></a></div>`
+                    `<div class="issue-sidebar-item" data-github-project-issue><a class="issue-sidebar-link" href="${esc(githubIssueUrl(repository, number))}" target="_blank" rel="noopener noreferrer"><span>${sourceIcon('github')} #${esc(number)} · ${esc(title)}</span><small>${esc(repository)}</small>${activitySummary(workflows.get(githubIssueUrl(repository, number).toLowerCase()))}</a></div>`
                 )
             )
             .join('');
