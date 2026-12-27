@@ -60,6 +60,7 @@ ${title}
     git(project, 'update-ref', source, commit);
     git(project, 'push', 'origin', source + ':refs/heads/release-source', destination + ':refs/heads/release-stage');
     await page.goto('/');
+    await page.getByRole('switch', { name: 'Dev mode' }).check();
     const header = page.locator('.factory-header-tools');
     const entry = header.getByRole('tab', { name: 'Publish' });
     assert.ok(
