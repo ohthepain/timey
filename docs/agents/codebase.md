@@ -992,7 +992,7 @@ even while collapsed. Issue work has its own activity indicator.
 Factory chats share the message renderer in `issue-chat-ui.js` and compact bubble
 styles in `project-discuss.css`. Timey mounts `TimeyProjectChat` in the app shell and keeps
 window placement on the device. `screenCapture.ts` builds the sanitized viewport image and component metadata.
-`ScreenComposer.tsx` holds previews and numbered references locally until submission. See [Connect Project Chat to
+`ScreenComposer.tsx` keeps previews local and retains numbered references for follow-ups in the same conversation. See [Connect Project Chat to
 Timey](../plans/project-discuss.md#connect-project-chat-to-timey) for setup.
 Connected Design turns return a declarative preview through Project Discuss.
 `scripts/design-session.mjs` retains version history and queues builds.

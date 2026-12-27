@@ -421,11 +421,12 @@ test('Factory header opens persistent floating chat with screen selection and bo
   await history.getByText(/Describe this group/).waitFor();
   const waiting = panel.locator('.chat-response');
   await waiting.filter({ hasText: 'Thinking' }).waitFor();
-  const dots = waiting.locator('span');
+  const dots = waiting.locator('.chat-dots i');
+  assert.equal(await dots.count(), 3);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  assert.ok(await dots.evaluate((node) => node.getAnimations().length > 0));
+  assert.ok(await dots.evaluateAll((nodes) => nodes.every((node) => node.getAnimations().length > 0)));
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  assert.equal(await dots.evaluate((node) => getComputedStyle(node).animationName), 'none');
+  assert.ok(await dots.evaluateAll((nodes) => nodes.every((node) => getComputedStyle(node).animationName === 'none')));
   const prompts = await panel.getByLabel('Suggested prompts').boundingBox();
   const input = await panel.locator('.chat-input').boundingBox();
   assert.ok(Math.abs(input.y - prompts.y - prompts.height) <= 1);

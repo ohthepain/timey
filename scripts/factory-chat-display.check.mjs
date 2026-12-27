@@ -175,6 +175,7 @@ async function backgroundIssue(service, project, done) {
     action: 'capture',
     requestId: crypto.randomUUID(),
     description: 'Check the stage lighting',
+    startingRef: 'refs/heads/dev',
     storageProfile: resolveIssueStorage(project).profileId,
   });
   const saved = flows.read(flows.selected(issue.id));
@@ -301,6 +302,8 @@ test('Factory shows compact history and follows the floating reply through each 
   await result.input.fill('Fail');
   await result.send.click();
   await result.observe('Failed');
+  const history = page.getByLabel('Factory Project Chat', { exact: true }).getByRole('log');
+  await history.getByRole('alert').filter({ hasText: 'Fixture failure' }).waitFor();
   const command = ['node', '--test', 'scripts/factory-chat-display.check.mjs'];
   const walkthroughs = [layout.tutorial, result.tutorial].map((recording) => ({ ...recording, command }));
   writeFileSync(

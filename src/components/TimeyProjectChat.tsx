@@ -36,23 +36,46 @@ function Microphone({ mic }: { mic: ReturnType<typeof useProjectDictation> }) {
 function hasSubmission(current: ChatView, clientId: string) {
   return [...current.messages, ...current.queue].some(({ id }) => id === clientId);
 }
-function acknowledgeSubmission(next: ChatView, key: string) {
-  const saved = localStorage.getItem(key);
-  if (saved && hasSubmission(next, JSON.parse(saved).clientId)) localStorage.removeItem(key);
-}
-async function reconcileSubmission(request: Request, key: string) {
-  const saved = localStorage.getItem(key);
-  if (!saved) return;
-  const payload = JSON.parse(saved);
-  const current = await request('view');
-  const known = hasSubmission(current, payload.clientId);
-  const next = known ? current : await request('send', payload);
+type Submission = { clientId: string; text: string; suggestionId?: string };
+
+function storedSubmission(key: string): Submission | null {
+  const stored = localStorage.getItem(key);
+  if (!stored) return null;
+  try {
+    const { clientId, text, suggestionId } = JSON.parse(stored);
+    if ([clientId, text].every((field) => typeof field === 'string')) return { clientId, text, suggestionId };
+  } catch {
+    // Invalid JSON cannot identify a submitted message.
+  }
   localStorage.removeItem(key);
-  return next;
+  return null;
+}
+function nextSubmission(previous: Submission | null, text: string, suggestionId?: string) {
+  if (previous?.text === text) return previous;
+  return { text, suggestionId, clientId: crypto.randomUUID() };
+}
+function hasNewDraft(key: string, next: ChatView, submission: Submission) {
+  const draft = localStorage.getItem(key) ?? next.draft.text;
+  return draft && draft !== submission.text;
+}
+function expiredSuggestion(next: ChatView, submission: Submission) {
+  return submission.suggestionId && next.messages.at(-1)?.id !== submission.suggestionId;
+}
+function rejected(reason: unknown) {
+  return reason instanceof Error && 'status' in reason && reason.status === 400;
+}
+async function deliver(request: Request, submission: Submission, payload: Record<string, unknown>, retry: boolean) {
+  if (retry) {
+    const latest = await request('view');
+    if (hasSubmission(latest, submission.clientId)) return latest;
+  }
+  return request('send', { ...submission, ...payload });
 }
 
 function useChatDraft(request: Request, conversation: string, expand: () => void = () => {}) {
   const key = 'timey.projectChat.draft.' + conversation;
+  const pending = key + '.submission';
+  const [uncertain, setUncertain] = useState(() => storedSubmission(pending));
   const [view, setView] = useState<ChatView | null>(null);
   const [text, setText] = useState(() => localStorage.getItem(key) || '');
   const [error, setError] = useState('');
@@ -61,27 +84,56 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
   const dirty = useRef(localStorage.getItem(key) !== null);
   const sequence = useRef(Promise.resolve());
   const generation = useRef(0);
+  function forgetSubmission() {
+    localStorage.removeItem(pending);
+    setUncertain(null);
+  }
+  function accept(next: ChatView) {
+    forgetSubmission();
+    setView(next);
+    setText(next.draft.text);
+    dirty.current = false;
+    localStorage.removeItem(key);
+    setError('');
+  }
+  function reconcile(next: ChatView) {
+    setView(next);
+    if (!dirty.current) setText(next.draft.text);
+    if (uncertain) reconcileDelivery(next, uncertain);
+  }
+  function reconcileDelivery(next: ChatView, uncertain: Submission) {
+    if (hasNewDraft(key, next, uncertain)) return forgetSubmission();
+    if (hasSubmission(next, uncertain.clientId)) return accept(next);
+    if (expiredSuggestion(next, uncertain)) {
+      forgetSubmission();
+      save(uncertain.text);
+      setError('This inline suggestion is no longer available. Check the latest reply.');
+      return;
+    }
+    setText(uncertain.text);
+    setError((error) => error || 'Delivery unconfirmed. Check history or retry.');
+  }
   useEffect(() => {
+    let active = true;
     async function read() {
       const version = generation.current;
       try {
         const next = await request('view');
-        if (version !== generation.current) return;
-        acknowledgeSubmission(next, key + '.submission');
-        setView(next);
-        if (!dirty.current) setText(next.draft.text);
+        if (!active || version !== generation.current) return;
+        reconcile(next);
       } catch (reason) {
         setError(String(reason));
       }
     }
-    void read();
+    if (!view) void read();
     const timer = window.setInterval(read, 2000);
     return () => {
-      generation.current++;
+      active = false;
       clearInterval(timer);
     };
-  }, [request]);
+  }, [request, uncertain]);
   function save(value: string, attachments?: Attachment[]) {
+    if (uncertain && value !== uncertain.text) forgetSubmission();
     generation.current++;
     setText(value);
     dirty.current = true;
@@ -101,42 +153,41 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
       }
     });
   }
+  function deliveryError(reason: unknown, submission: Submission) {
+    setError(String(reason));
+    setText(submission.text);
+    if (rejected(reason)) {
+      forgetSubmission();
+      save(submission.text);
+    } else {
+      setUncertain(submission);
+    }
+  }
   async function send(value: string, screen: ScreenComposer, ids: string[], page: string, suggestionId?: string) {
     const draft = resolvedView(view).draft;
     if ([busy, !screen.canSend, !hasMessage(value, draft)].some(Boolean)) return;
     expand();
     setOperation('send');
     generation.current++;
+    const submission = nextSubmission(uncertain, value, suggestionId);
     try {
       const captures = screen.attachments();
       await sequence.current;
-      const pending = key + '.submission';
-      const previous = await reconcileSubmission(request, pending);
-      if (previous) {
-        setView(previous);
-        setError('Previous submission reconciled. Review the conversation before sending another request.');
-        return;
-      }
-      const payload = {
-        text: value,
-        suggestionId,
-        attachments: [...draft.attachments, ...captures],
-        ids,
-        source: { page, revision, environment },
-        clientId: crypto.randomUUID(),
-      };
-      localStorage.setItem(pending, JSON.stringify(payload));
-      const next = await request('send', payload);
+      localStorage.setItem(pending, JSON.stringify(submission));
+      const next = await deliver(
+        request,
+        submission,
+        {
+          attachments: [...draft.attachments, ...captures],
+          ids,
+          source: { page, revision, environment },
+        },
+        submission === uncertain
+      );
       generation.current++;
-      localStorage.removeItem(pending);
-      setView(next);
-      screen.clear();
-      setText(next.draft.text);
-      dirty.current = false;
-      localStorage.removeItem(key);
-      setError('');
+      accept(next);
     } catch (reason) {
-      setError(String(reason));
+      deliveryError(reason, submission);
     } finally {
       setOperation(null);
     }
@@ -154,7 +205,19 @@ function useChatDraft(request: Request, conversation: string, expand: () => void
       setOperation(null);
     }
   }
-  return { view, setView, text, setError, busy, sending: operation === 'send', error, save, send, switchConversation };
+  return {
+    view,
+    setView,
+    text,
+    setError,
+    busy,
+    retry: uncertain?.text === text,
+    sending: operation === 'send',
+    error,
+    save,
+    send,
+    switchConversation,
+  };
 }
 const paths = {
   mic: 'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
@@ -178,13 +241,17 @@ function Icon({ name }: { name: keyof typeof paths }) {
     </svg>
   );
 }
+function AttachmentNames({ files }: { files: Attachment[] }) {
+  return files.map((file) => <small key={file.id || file.name}>{file.name} </small>);
+}
+
 type ReadingPosition = { position: { current: number | null } };
 function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
   const list = useRef<HTMLDivElement>(null);
   const following = useRef(position.current === null);
   const [unread, setUnread] = useState(false);
   const entries = [...view.messages, ...view.queue];
-  const { id, text } = entries.at(-1) ?? { id: '', text: '' };
+  const { id, text, error } = entries.at(-1) ?? {};
   function latest() {
     const el = list.current!;
     el.scrollTop = el.scrollHeight;
@@ -198,7 +265,7 @@ function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
   useLayoutEffect(() => {
     if (following.current) latest();
     else setUnread(true);
-  }, [entries.length, id, text]);
+  }, [entries.length, id, text, error]);
   useLayoutEffect(() => {
     const resize = new ResizeObserver(() => {
       if (following.current && list.current) latest();
@@ -215,12 +282,12 @@ function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
         role="log"
         onScroll={(event) => {
           const el = event.currentTarget;
-          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 1;
           position.current = following.current ? null : el.scrollTop;
           if (following.current) setUnread(false);
         }}
       >
-        {entries.map(({ id, role, text, createdAt }) => (
+        {entries.map(({ id, role, text, createdAt, attachments, error }) => (
           <p key={id} data-role={role}>
             <strong data-role={role}>
               {role === 'user' ? 'You' : 'Factory'}
@@ -231,6 +298,8 @@ function Transcript({ view, position }: { view: ChatView } & ReadingPosition) {
               )}
             </strong>
             {text}
+            <AttachmentNames files={attachments} />
+            {error && <span role="alert">{error}</span>}
           </p>
         ))}
         {!entries.length && <small>Ask about this page or select something to change.</small>}
@@ -402,7 +471,12 @@ function ResponseStatus({ view, sending }: { view: ChatView; sending: boolean })
     <small className="chat-response" role="status" title={response}>
       {response === 'Thinking…' ? (
         <>
-          Thinking<span>…</span>
+          Thinking
+          <span className="chat-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
         </>
       ) : (
         response
@@ -436,6 +510,7 @@ function Composer({
     setError,
     busy,
     sending,
+    retry,
     error,
     save,
     send,
@@ -450,7 +525,7 @@ function Composer({
   }
   const submit = (value: string) => send(value, screen, ids, page);
   const sendDisabled = [!current, busy, !screen.canSend].some(Boolean);
-  const entry = usePromptEntry(text, view, [sendDisabled, screen.selected, ids.length], save, (value, suggestionId) =>
+  const entry = usePromptEntry(text, view, [sendDisabled, ids.length], save, (value, suggestionId) =>
     send(value, screen, ids, page, suggestionId)
   );
   const mic = useProjectDictation(shortcut, (words, go) => {
@@ -503,14 +578,15 @@ function Composer({
         <fieldset className="chat-screen-tools" disabled={busy}>
           {screen.controls}
         </fieldset>
-        {view.draft.attachments.map((file) => (
-          <small key={file.id || file.name}>{file.name} </small>
-        ))}
-        <p hidden={!error} role="alert">
-          {error}
-        </p>
+        <AttachmentNames files={view.draft.attachments} />
       </div>
       <SkillStatus view={current} />
+      <p hidden={!error} role="alert">
+        {error}
+      </p>
+      <button hidden={!retry} disabled={sendDisabled} onClick={() => void submit(text)}>
+        Retry
+      </button>
       <div className="chat-entry">
         <ChatSuggestions
           skills={view.designSkills}

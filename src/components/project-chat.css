@@ -301,7 +301,17 @@
 .chat-context select {
   max-width: 100%;
 }
-.chat-context [role='alert'] {
+.timey-chat-history small {
+  display: block;
+  color: #bdd4e6;
+}
+.chat-composer > [role='alert'] {
+  margin: 0;
+  flex: none;
+  max-height: 24%;
+  overflow: auto;
+}
+.chat-composer [role='alert'] {
   color: #ffc9b6;
   overflow-wrap: anywhere;
 }
@@ -360,18 +370,39 @@
 [data-layout='collapsed'] .chat-response {
   margin: 0 8px;
 }
+.chat-dots {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: middle;
+  align-items: center;
+  height: 12px;
+  gap: 5px;
+}
+.chat-dots i {
+  height: 5px;
+  width: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
 @media (prefers-reduced-motion: no-preference) {
-  .chat-response span {
-    display: inline-block;
-    animation: chat-dots 1.2s steps(3, end) infinite;
+  .chat-dots i {
+    animation: chat-bounce 1.2s ease-in-out infinite;
+  }
+  .chat-dots i:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .chat-dots i:nth-child(3) {
+    animation-delay: 0.3s;
   }
 }
-@keyframes chat-dots {
-  from {
-    clip-path: inset(0 68% 0 0);
+@keyframes chat-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
   }
-  to {
-    clip-path: inset(0 -34% 0 0);
+  30% {
+    transform: translateY(-5px);
   }
 }
 .chat-tools .chat-send {
