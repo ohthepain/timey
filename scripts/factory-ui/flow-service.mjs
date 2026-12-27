@@ -6284,6 +6284,7 @@ class IssueFlows {
       return pending.task;
     }
     const startedAt = Date.now();
+    if (!grouping) this.service.serverControl?.allow('/api/flow-action', { action: 'capture' });
     const task = this.captureIssue(input, identity, folder, grouping, storage);
     this.captures.set(input.requestId, { identity, task, folder, startedAt });
     try {

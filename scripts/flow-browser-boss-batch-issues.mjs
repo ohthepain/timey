@@ -10,6 +10,7 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { revealInboxRow } from './flow-browser-fixture.mjs';
+import { listBackgroundJobs } from './factory-ui/background-jobs.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
 const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture', number: 9099 };
@@ -326,7 +327,7 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   git(root, 'worktree', 'lock', finalCheckout);
   await cleanup.click();
   await confirmPermanentDelete(page, dialog);
-  const kept = await permanentDeleteAction(page, batch.title, 'failed');
+  const kept = await permanentDeleteAction(page, batch.title, 'completed');
   await kept.card.getByText(/shared, locked, or checked out at a different path/).waitFor();
   await kept.close();
   assert.ok(await stores.readIssue(batch.id));
@@ -338,13 +339,13 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   const { actionId, accepted, blocked } = await confirmPermanentDelete(page, dialog);
   assert.deepEqual(accepted, [batch.id], JSON.stringify(blocked));
   const result = await poll(
-    () => service.issueDeletionResults?.find((item) => item.id === actionId),
+    async () => (await listBackgroundJobs(service)).find((item) => item.id === actionId && item.status === 'completed'),
     Boolean,
     'Batch rewind and deletion did not finish for ' + actionId,
     60_000
   );
-  assert.equal(result.status, 'completed', result.summary);
-  const action = await permanentDeleteAction(page, batch.title, 'completed');
+  assert.equal(result.completed, 1, JSON.stringify(result.results));
+  const action = await permanentDeleteAction(page, batch.title, 'completed', actionId);
   await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
   await action.close();
   assert.equal((await stores.coordination.get('catalog/' + batch.id)).value.state, 'deleted');

@@ -56,6 +56,8 @@ function issueCreationTool(service, options, flows) {
       })
       .strict(),
     path: '/api/flow-action',
+    admission: (input) =>
+      githubDestination(service.root, input.folder, options.localOnly) ? input : { action: 'capture' },
     run: async (input) => {
       const prepared = prepare(input);
       const destination = githubDestination(service.root, prepared.folder, options.localOnly);
@@ -446,7 +448,12 @@ async function admitProjectToolMutation(service, options, descriptor, input) {
   requireThat(!options.readOnly && service.reviewMode !== 'preview', 'Project preview cannot change the project.');
   service.ownServer();
   await options.admitMutation?.(descriptor.path, input);
-  if (checksServerPause(descriptor, input)) service.serverControl?.allow(descriptor.path, input);
+  if (checksServerPause(descriptor, input))
+    service.serverControl?.allow(descriptor.path, admissionInput(descriptor, input));
+}
+
+function admissionInput(descriptor, input) {
+  return descriptor.admission?.(input) ?? input;
 }
 
 function checksServerPause(descriptor, input) {

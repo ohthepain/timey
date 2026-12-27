@@ -1,3 +1,4 @@
+import { deletionContext } from './deletion-context.mjs';
 import { randomUUID } from 'node:crypto';
 import { artifactLocationKey, inputDigest, storeFailure } from './coordination.mjs';
 
@@ -30,8 +31,9 @@ function activeWriters({ writers = [] }, owner) {
 export async function claimUploadDeletion(registry, entry, owner) {
   const { key, revision, value } = entry;
   if (activeWriters(value, owner).length) return null;
-  if (value.deletingBy) return value.deletingBy === owner.runnerId ? entry : null;
-  return takeDeletionClaim(registry, key, revision, { ...value, writers: [], deletingBy: owner.runnerId });
+  const deletingBy = cleanupOwner(owner);
+  if (value.deletingBy) return value.deletingBy === deletingBy ? entry : null;
+  return takeDeletionClaim(registry, key, revision, { ...value, writers: [], deletingBy });
 }
 
 async function takeDeletionClaim(registry, key, revision, value) {
@@ -166,4 +168,9 @@ export async function withProtectedReferences(project, registry, owner, refs, wo
     }
   }
   return withReservations(registry, owner, uploads.values(), work, { held });
+}
+
+function cleanupOwner(owner) {
+  const context = deletionContext.getStore();
+  return context ? 'background/' + context.id : owner.runnerId;
 }

@@ -397,9 +397,12 @@ its revision. Factory still reads the Flow to confirm the result and refresh the
 display. An already confirmed move does not require a second publication.
 
 When Factory accepts a confirmed Permanent Delete from an issue or issue list,
-it closes the dialog and hides the accepted issues while the background Action
-runs. A failed removal returns any surviving issue to the list. Actions shows
-the result of issue removal and of any S3 cleanup released by that deletion.
+it saves the reviewed selection, closes the dialog and hides the accepted
+issues while the job runs. A failed removal returns any surviving issue to
+the list. **Actions → Background Jobs** counts an issue as complete only
+after cleanup. If storage fails, check the error there and restore access.
+Factory retries automatically unless you paused the job. A restart preserves
+the selection, results and any manual pause or cancellation.
 The store guards the issue and its affected membership while removing records.
 Legacy shared local artifact removal retains its exclusive reference check.
 Unrelated issue navigation and local notes remain available.
@@ -418,7 +421,7 @@ migration. Upgrade all runners that share the store before they read newly
 escaped rows.
 
 Permanent Delete releases the selected issue's indexed S3 references. It queues
-objects with no remaining indexed references. The deletion Action waits for
+objects with no remaining indexed references. The job waits for
 the collector to check and remove its queued S3 objects after the issue seal
 is released. A failed object deletion remains queued for the idle collector
 to retry. The collector verifies surviving shared records and receipts. It

@@ -27,6 +27,7 @@ const finishing = new Set([
   '/api/answer',
   '/api/issue-strategy-stop',
   '/api/server-action',
+  '/api/background-job',
   '/api/discussion-summary',
   '/api/discussion-retro-file',
   '/api/discussion-prepare',
@@ -57,6 +58,8 @@ function isChatRequest(path, input) {
   return routeActions.get(path)?.has(input.action);
 }
 function allowedWhilePaused(phase, path, input) {
+  if (path === '/api/flow-action' && input.action === 'capture') return phase !== 'restarting';
+  if (path === '/api/project-discuss-action' && input.action === 'create') return phase !== 'restarting';
   if (finishing.has(path)) return true;
   if (path === '/api/flow-action' && input.action === 'destination-branches') return true;
   return phase === 'paused' && isChatRequest(path, input);
@@ -75,6 +78,7 @@ export function serverControl(service, restart) {
   let localPhase = 'idle',
     error = null;
   let tickFailure;
+  let finishingCaptures = false;
   const timer = setInterval(() => {
     void tick().then(
       () => (tickFailure = undefined),
@@ -211,6 +215,8 @@ export function serverControl(service, restart) {
     pollRestart();
     const current = currentPhase();
     if (current === 'idle') return;
+    if (path === '/api/flow-action' && input.action === 'capture' && finishingCaptures && restartPhase() === 'draining')
+      throw Error('The listener is changing. Retry the same draft after restart.');
     if (!allowsPausedRequest(current, path, input)) allowNewBlock();
     requireThat(!input.continue, 'Save these results without continuing while new actions are paused.');
   }
@@ -250,7 +256,12 @@ export function serverControl(service, restart) {
     );
   }
   function readyForRestart() {
-    return !service.bossBusy?.() && ready(activity());
+    finishingCaptures = false;
+    if (service.bossBusy?.()) return false;
+    const current = activity();
+    const captures = service.flows?.captures?.size ?? 0;
+    finishingCaptures = restartPhase() === 'draining' && ready({ ...current, actions: current.actions - captures });
+    return ready(current);
   }
   async function drain() {
     if (!readyForRestart()) return;
@@ -346,7 +357,6 @@ function actionItems(service, runEntries) {
   const assetCleanup = service.assetCleanupResult;
   if (assetCleanup && !current.some(({ id }) => id === assetCleanup.id))
     recent.unshift({ ...assetCleanup, active: false, issues: [] });
-  recent.unshift(...(service.issueDeletionResults || []).map((item) => ({ ...item, active: false, issues: [] })));
   return [...cleanup, ...current, ...recent.slice(0, 40)];
 }
 

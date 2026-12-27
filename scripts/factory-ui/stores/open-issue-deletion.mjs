@@ -1,3 +1,4 @@
+import { deletionContext } from './deletion-context.mjs';
 import { invalidateBlocks, requestBlock } from '../flow-block-data.mjs';
 import { detachedGroupMetadata, groupChildren, groupMaster, restoreGroupWording } from '../issue-group.mjs';
 import { changedMetadata } from '../issue-report-storage.mjs';
@@ -60,6 +61,8 @@ export async function tombstoneWithMaster(project, { operation, catalog, tombsto
     condition,
     { key: gate.key, revision: gate.revision },
   ];
+  const context = deletionContext.getStore();
+  if (context) expected.push(await context.checkpoint());
   const writes = [...master.writes.filter(({ key }) => key !== catalog.key), tombstone];
   const provider = project.issueStore(master.storeId);
   const operationId = operation.value.id;
