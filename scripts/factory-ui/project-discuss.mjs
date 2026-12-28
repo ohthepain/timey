@@ -438,7 +438,10 @@ async function loadNotification(discuss, chat) {
   const notificationKey = digest(JSON.stringify([kind, conversation, target, notificationId]));
   const saved = await readFile(notificationFile(discuss, notificationKey), 'utf8').catch(ignoreMissingConversation);
   chat.input = { ...target, notificationKey };
-  if (saved) chat.input.hiddenUntil = JSON.parse(saved).hiddenUntil;
+  if (!saved) return;
+  const { hiddenUntil } = JSON.parse(saved);
+  chat.input.hiddenUntil = hiddenUntil;
+  if (hiddenUntil !== null) chat.input.remainingMs = Math.max(0, hiddenUntil - Date.now());
 }
 
 export async function hideChatNotification(discuss, { notificationKey, action }) {

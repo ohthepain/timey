@@ -1,4 +1,5 @@
 import { openAiAction, openAiOperator } from './factory-ui/openai-operator.mjs';
+import { installCodexFixture } from './codex-schema-fixture.mjs';
 import { writeFileSync } from 'node:fs';
 import { localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
 import assert from 'node:assert/strict';
@@ -489,6 +490,7 @@ test('a queued OpenAI discussion keeps its operator, machine and billing after a
     return { text: 'Delivered' };
   });
   t.after(() => first.resolve());
+  installCodexFixture(t, root);
   writeFileSync(join(root, '.env'), 'FACTORY_OPENAI_API_KEY=fixture-remote');
   const device = {
     runnerId: 'desk',

@@ -185,7 +185,7 @@ Approval does not start work. Reports retains dated publications and evidence,
 with optional discussion below the reader. Recommended prompts sit above the
 report composer and send their full text with the selected report as context.
 Open the **Investigation settings** tab to edit the branch, prompt, instructions,
-or reusable setting. Use **Archive issue** beside the issue tabs to archive an investigation.
+or reusable setting. Use **Archive issue** above the issue tabs to archive an investigation.
 Archived investigations retain report access and discussion without starting another inquiry. See the
 [investigation reports design](../plans/investigation-reports.md).
 
@@ -307,6 +307,10 @@ Hover over a tile or tab to its link to read the title and any dependency
 details. Select **Expand queue** to restore the scrolling row with titles
 and prerequisite links. The Queue starts expanded and remembers your choice
 when you reload the tab.
+
+If Factory cannot check prerequisites, the issue stays queued. The Queue,
+sidebar and remote tools show **Activity unconfirmed** and omit the previous
+blocker link until a successful check identifies a blocker or clears the wait.
 
 When a Run slot opens, Boss gives eligible Retros from individual and bulk
 closures first priority. Retros can run together up to the Run limit. Running
@@ -847,6 +851,11 @@ It sends a title and Markdown description in one request and returns a link
 with the GitHub issue number. If publication fails, Discuss reports the error
 without creating a local copy. An ordinary Inbox request stays local.
 
+Issue actions stay above the tabs. **Pause** lets the current block finish.
+**Pause Work** or **Pause Merge** interrupts the current attempt and keeps its
+progress. A merge already sent to GitHub must finish confirming. Open **Flow**
+to choose a flow or use **Rebuild flow** above the diagram.
+
 Expand a GitHub folder to see its saved issues. Each row
 starts with a status indicator, like a Factory issue, and shows the GitHub
 logo after the title. Select an issue to open the full Factory issue
@@ -1152,7 +1161,8 @@ Right-click the flag and choose **Dismiss** to hide it permanently for that
 request or **Postpone for 24 hours** to see it again if it still needs input.
 Project Discussion and The Boss stay pinned without the flag. Other rows
 disappear while hidden. Factory remembers the choice across devices and
-restarts. A new request in the same chat gets its own flag. Neither choice
+restarts. Factory uses its own clock for the 24 hours, so changing devices
+doesn’t change when the flag returns. A new request in the same chat gets its own flag. Neither choice
 answers the request, grants approval or resumes work.
 
 Reading the chat keeps the flag. After the last answer, the sidebar removes
@@ -1661,9 +1671,9 @@ then choose **Refresh models and quota** to check the selected sign-in.
 
 In hosted Factory, **Remote** runs Codex on the server. **Local** runs Codex and its tools in a worktree on the paired computer. The hosted server keeps the queue, approvals and delivery. A new browser starts on Remote. Use **Local → Connect this machine** and confirm the same fingerprint on the computer and in Factory. See the [runner setup](../deployment.md#pair-a-codex-runner).
 
-**OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
+**OpenAI settings** names the machine you are configuring. Choose **Configure Local** or **Configure Remote** to view the other connection. Select **ChatGPT** or **API key**, then **Save settings**. Settings shows readiness for the method you select, even as credentials refresh. The header keeps showing the saved method until Save succeeds. Factory remembers the method for that machine, operator, project and browser. Only the **Local** and **Remote** buttons in the header change where new work runs. Existing threads and queued work keep their connection. If the computer goes offline, reconnect the same runner to continue. **Disconnect** revokes its access.
 
-If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
+Factory checks the current Codex installation before starting new Remote work, even before the first status refresh. If the header shows **Upgrade required**, open **OpenAI settings**. Install or update the Codex CLI on the named machine, then choose **Check again**. The header and settings show **Connected** once the runner and selected credential are ready.
 
 **Found** means the machine has a configured key. To verify the credential, use **Test API key** or **Test ChatGPT**. Each button sends a short, billable test through that method. Testing and signing in leave the saved selection intact. Use the paired computer's browser for local ChatGPT sign-in. Shared hosted tasks require an API key because operators share a filesystem and process identity. Project defaults for unattended work remain under **AI providers → OpenAI**.
 

@@ -1,3 +1,5 @@
+import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
+import { remoteIssueTools } from './factory-ui/remote-issue-tools.mjs';
 import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -34,7 +36,8 @@ const fixture = [
       github_issue: { workflow: true, id: 'I_queue_header', number, repository: 'fixture/timey', state: 'open' },
     }),
   });
-  return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' };
+  const dependency = number === 20 ? '\n## Blocked by\n\n20261208-queue-header-8\n' : '';
+  return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' + dependency };
 });
 
 function issueId(number) {
@@ -163,22 +166,28 @@ async function observeScroll(page, strip, screenshot) {
 async function observeBatchName(page, strip, screenshot) {
   const tile = strip.getByRole('link').filter({ hasText: 'Close receipt' });
   const tooltip = page.locator('#factory-queue-tooltip').filter({ hasText: 'Delivery issue report' });
+  const readTooltip = async () => {
+    await tooltip.waitFor();
+    const snapshot = await tile.evaluate((link) => ({
+      text: document.getElementById('factory-queue-tooltip').innerText,
+      description: document.getElementById(link.getAttribute('aria-describedby'))?.textContent,
+    }));
+    assert.equal(snapshot.description, snapshot.text);
+    assert.match(
+      snapshot.text,
+      /^Delivery issue report\nWaiting for Run capacity\nWaiting for Run capacity\. · Position 3 (?:\d+:)?[0-5]\d:[0-5]\d$/
+    );
+    return snapshot;
+  };
   await tile.hover();
-  await tooltip.waitFor();
-  const hover = await tooltip.innerText();
+  const { text: hover } = await readTooltip();
   await screenshot('queue-header-hover');
   await page.mouse.move(0, 0);
   await tooltip.waitFor({ state: 'hidden' });
   await strip.getByRole('link').nth(1).focus();
   await page.keyboard.press('Tab');
-  await tooltip.waitFor();
+  const { text: focus, description } = await readTooltip();
   assert.equal(await tile.evaluate((link) => document.activeElement === link), true);
-  const focus = await tooltip.innerText();
-  assert.equal(focus, hover);
-  const description = await tile.evaluate(
-    (link) => document.getElementById(link.getAttribute('aria-describedby'))?.textContent
-  );
-  assert.equal(description, focus);
   await screenshot('queue-header-keyboard');
   await page.keyboard.press('Escape');
   await tooltip.waitFor({ state: 'hidden' });
@@ -282,7 +291,9 @@ async function checkUnavailableRuns(service, coordination, strip, screenshot) {
       strip
         .locator('[data-queue-issue="' + issueId(number) + '"] [data-queue-position]')
         .evaluateAll((items) => items[0]?.getAttribute('aria-label') ?? null);
-    assert.equal(await position(126), null);
+    const final = strip.locator('[data-queue-issue="' + issueId(126) + '"]');
+    assert.ok(await final.isVisible());
+    assert.equal(await final.locator('[data-queue-position]').count(), 0);
     assert.equal(await position(116), 'Waiting for Merge slot 1');
     assert.equal(await position(105), 'Waiting for Merge slot 2');
   } finally {
@@ -358,6 +369,59 @@ async function checkBatchFinal({
     await observe('final-merging', ['M#126']);
   } finally {
     for (const attempt of ['child-143', 'slot-holder', 'child-112', 'workspace-final']) await boss.finish(attempt);
+  }
+}
+
+async function checkPrerequisiteRead({ flows }, run, page, strip, screenshot) {
+  const capacity = flows.runCapacity;
+  const id = issueId(20);
+  const source = issueId(8);
+  const ticket = await run.request({ issueId: id, kind: 'route', createdBy: capacity.session });
+  await capacity.grant(run, ticket);
+  const tile = strip.locator('[data-queue-issue="' + id + '"]');
+  const sidebar = await revealInboxRow(page, { id });
+  await tile.getByText('Waiting for #8', { exact: true }).waitFor();
+  await strip.locator('[data-prerequisite="' + source + '"]').waitFor({ state: 'attached' });
+  const read = flows.read.bind(flows);
+  const delivery = mock.method(flows, 'read', (issue, ...args) => {
+    const flow = read(issue, ...args);
+    return issue.id === source ? { ...flow, merged: { pr: 8, revision: 'delivered' } } : flow;
+  });
+  const stores = flows.service.projectStores;
+  const refresh = stores.refresh.bind(stores);
+  const failure = mock.method(stores, 'refresh', async (options) => {
+    if (options?.issueIds?.includes(source)) throw Error('Coordination unavailable');
+    return refresh(options);
+  });
+  try {
+    try {
+      await capacity.grant(run, await run.find(id));
+    } finally {
+      failure.mock.restore();
+    }
+    assert.equal((await run.find(id)).state, 'queued');
+    const tools = remoteIssueTools(flows.service, { flows: () => flows });
+    const status = await tools.issue_status.run({ issueId: id });
+    const list = await tools.issues_list.run({ location: 'open', issueId: id });
+    for (const { activity } of [status.issue, list.issues[0]]) {
+      assert.equal(activity.freshness, 'unconfirmed');
+      assert.equal(activity.blocker, undefined);
+      assert.match(activity.detail, /Cannot check prerequisites/);
+    }
+    await tile.getByText('Activity unconfirmed', { exact: true }).waitFor();
+    await sidebar
+      .locator('[role=tooltip][data-activity="unconfirmed"]')
+      .filter({ hasText: 'Activity unconfirmed' })
+      .first()
+      .waitFor({ state: 'attached' });
+    for (const area of [strip, page.locator('#open-issues')]) {
+      assert.equal(await area.locator('[data-prerequisite="' + source + '"], [data-activity-blocker]').count(), 0);
+      assert.doesNotMatch(await area.textContent(), /Waiting for #8\b/);
+    }
+    await screenshot('queue-unconfirmed');
+    assert.equal((await capacity.grant(run, await run.find(id))).state, 'granted');
+  } finally {
+    delivery.mock.restore();
   }
 }
 
@@ -451,6 +515,9 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     await updatedTile.waitFor({ state: 'detached' });
     await revealInboxRow(page, { id: themePicker });
     await checkMergePositions({ service, page, strip, coordination, run, session, output, screenshot });
+    await withQueueConfiguration({ page, project, root: process.cwd() }, () =>
+      checkPrerequisiteRead(service, run, page, strip, screenshot)
+    );
     writeFileSync(
       join(output, 'queue-header-proof.json'),
       JSON.stringify(

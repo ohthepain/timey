@@ -180,7 +180,8 @@ The frontmatter's `extension` field gives the full Markdown path from the projec
 root. Use the extension's `# Prompt` section or plain Markdown to append instructions.
 To replace the base block list before the builder runs, give the extension its
 own `blocks` list in frontmatter.
-Click the **Rebuild flow** wand to recreate the block list from the linked
+
+Open the **Flow** tab to choose a flow above the diagram. Click the **Rebuild flow** wand to recreate the block list from the linked
 definition, apply any Markdown edits, and discard one-off block
 edits. Rebuilding keeps the progress of blocks carried forward and retains
 removed blocks in history.
