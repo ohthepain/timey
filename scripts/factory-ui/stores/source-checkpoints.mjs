@@ -63,7 +63,7 @@ function createIncrementalBundle(checkout, directory, head, base) {
   if (bundlePrerequisites(body) === base) return body;
 }
 
-function verifyManifest(checkpoint, projectId) {
+export function verifyCheckpointManifest(checkpoint, projectId) {
   assertStoreState(
     checkpoint.version === 1 && checkpoint.projectId === projectId,
     'STORE_CHECKPOINT_PROJECT',
@@ -162,7 +162,7 @@ async function checkpointBytes(artifacts, checkpoint, incremental) {
 }
 
 export async function restoreSourceCheckpoint({ checkpoint, artifacts, projectId, checkout, repositoryRoot, branch }) {
-  verifyManifest(checkpoint, projectId);
+  verifyCheckpointManifest(checkpoint, projectId);
   assertStoreState(
     !existsSync(checkout),
     'STORE_CHECKPOINT_PATH',
