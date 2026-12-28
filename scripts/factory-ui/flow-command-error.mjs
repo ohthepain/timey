@@ -31,7 +31,9 @@ export function commandError(output) {
     .split(/\r?\n/)
     .filter((line) => line.trim() && !/^[\s{,]*"(?:kind|attribution|schema_version|gate_outcomes)"\s*:/.test(line));
   const errors = lines.filter((line) =>
-    /\b(?:fatal|error|exception|assertionerror|conflict|failed|failure|rejected|denied|ERR_[A-Z_]+)\b/i.test(line)
+    /\b(?:fatal|error|exception|assertionerror|timeout(?:error)?|timed out|conflict|failed|failure|rejected|denied|ERR_[A-Z_]+)\b/i.test(
+      line
+    )
   );
   const original = (errors.length ? errors : lines).slice(-12).join('\n').slice(-4000);
   const explanation = explanations.find(([pattern]) => pattern.test(original))?.[1];
