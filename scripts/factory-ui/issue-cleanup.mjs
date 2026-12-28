@@ -1,3 +1,4 @@
+import { groupingClaim } from './group-reservation.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -484,6 +485,7 @@ function applyCleanupDefaults(resources, resolution, delivered) {
 }
 
 export async function executeIssueCleanup(service, issueId, input, previous = null) {
+  requireThat(!(await groupingClaim(service, issueId)), 'Resolve the interrupted grouping before cleanup.');
   const issue = cleanupIssue(service, issueId);
   requireThat(closed(service, issueId), 'Close the issue before cleaning up its resources.');
   const { preview, selected } = await validateCleanupSelection(service, issueId, input, issue);

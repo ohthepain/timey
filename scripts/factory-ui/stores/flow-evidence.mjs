@@ -197,3 +197,28 @@ async function shareCommittedSource(flows, issue, owner, outcome, block) {
     delete flow.sourceUnavailableRunnerId;
   });
 }
+
+export async function transitionGroupEvidence(stores, owner, manifest, restoring) {
+  const { id, evidence } = manifest;
+  const key = 'evidence/' + id;
+  const previous = await stores.coordination.get(key);
+  const next = restoring ? mergeEvidenceManifests(previous?.value, evidence) : retireGroupFiles(previous, evidence);
+  if (!next) return;
+  await verifyTransfer(stores, owner, id, key, previous, next);
+}
+async function verifyTransfer(stores, owner, id, key, previous, next) {
+  if (sameEvidenceManifest(previous, next)) return;
+  await publishEvidenceManifest(stores, id, owner, owner.token + '-' + id, key, previous, next);
+  const saved = await stores.coordination.get(key);
+  if (!sameEvidenceManifest(saved, next))
+    throw Error('Verify ownership of the evidence for ' + id + ' before continuing.');
+}
+
+function retireGroupFiles(previous, evidence) {
+  if (!previous) return;
+  const protectedFiles = new Set(evidence.files.map((file) => inputDigest(file)));
+  return {
+    ...previous.value,
+    files: previous.value.files.filter((file) => !protectedFiles.has(inputDigest(file)) || file.unowned),
+  };
+}

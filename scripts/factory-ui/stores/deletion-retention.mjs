@@ -22,7 +22,15 @@ export function retainedIssueIds(record) {
   if (!id) return [];
   if (['flows', 'evidence', 'classic', 'catalog'].includes(prefix) && !suffix.length) return [id];
   if (
-    ['issues', 'progress', 'commands', 'issue-history', 'issue-annotations', 'artifact-releases'].includes(prefix) &&
+    [
+      'issues',
+      'progress',
+      'commands',
+      'issue-history',
+      'group-contributions',
+      'issue-annotations',
+      'artifact-releases',
+    ].includes(prefix) &&
     suffix.length
   )
     return [id];

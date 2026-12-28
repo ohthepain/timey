@@ -155,7 +155,7 @@ export function changedMetadata(issue, changes) {
     !metadata.errors.length && metadata.get('id') === issue.id,
     'The report does not belong to the selected issue.'
   );
-  for (const [key, value] of Object.entries(changes)) metadata.set(key, value);
+  applyMetadata(metadata, changes);
   const replacement = metadata.toString().trimEnd().replaceAll('\n', header[1].slice(3));
   return formatIssueReport(header[1] + replacement + header[3] + content.slice(header[0].length));
 }
@@ -283,4 +283,11 @@ export function migrateClosedIssues(root) {
     moved.push(id);
   }
   return moved;
+}
+
+function applyMetadata(metadata, changes) {
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === 'issue_group' && value === null) metadata.delete(key);
+    else metadata.set(key, value);
+  }
 }
