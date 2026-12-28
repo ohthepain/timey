@@ -2306,10 +2306,11 @@ class IssueFlows {
   }
   async reviewManualClosureArtifact(issue, flow, replayBossProof) {
     const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
-    if (!replayBossProof || !individualBossContribution(flow)) return review();
+    if (!replayBossProof || (!individualBossContribution(flow) && (flow.bossBatch || groupChildren(issue).length)))
+      return review();
     const service = this.service;
     const task = {
-      ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered Boss proof', issue.title),
+      ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered proof', issue.title),
       issueId: issue.id,
       outputHref: `/?issue=${encodeURIComponent(issue.id)}`,
     };
@@ -2734,7 +2735,9 @@ class IssueFlows {
     this.pause(id, 'Closing after Factory Merge.');
     try {
       this.service.serverControl?.allow('/api/issue-decision', { issueId: id, kind: 'close' });
-      const artifact = await this.manualClosureArtifact(id, flow.revision);
+      const artifact = await this.manualClosureArtifact(id, flow.revision, {
+        replayBossProof: !individualBossContribution(flow),
+      });
       const queue = readQueue(this.service.root, { issueId: id });
       const saved = queue.issues.find((entry) => entry.id === id);
       if (!saved || !this.read(this.selected(id)).autoClose) return;

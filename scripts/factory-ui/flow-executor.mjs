@@ -1880,7 +1880,7 @@ async function runCommand(service, ctx, options) {
       ctx,
       await workspaceFor(service, ctx),
       evidenceDirectory(service, ctx),
-      options
+      { ...options, replayBossProof: options.replayBossProof !== false && options.execute }
     );
     requireBossFocusedProof(ctx.flow, artifact);
     const result = await (options.closeIssue || decideIssue)(
