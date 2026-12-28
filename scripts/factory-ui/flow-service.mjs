@@ -980,6 +980,7 @@ class IssueFlows {
     this.deliveryObservations = new Map();
     this.branchRepairs = new BranchRepairs(this, options.branchRepairs);
     this.autoplay = new Map();
+    this.pendingRoutes = new Map();
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
     this.flowBuilds = new Map();
@@ -1424,6 +1425,7 @@ class IssueFlows {
       integrated,
       implemented,
       active: this.active.get(issue.id),
+      handoff: this.pendingRoutes.get(issue.id),
       retrying: retryPending(this.autoplay.get(issue.id)),
       merge: queues.mergeTargets.get(deliveryTarget(flow)?.branch),
     });
@@ -1712,7 +1714,7 @@ class IssueFlows {
       this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
     ]);
     activityContext(queues, issues, context.snapshot);
-    const queued = bossQueuedIssues(queues);
+    const queued = bossQueuedIssues(queues, this.pendingRoutes);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
       visibleIssues.filter(({ id }) => queued.has(id)),
@@ -2931,6 +2933,7 @@ class IssueFlows {
     return followups;
   }
   pause(issueId, reason) {
+    this.pendingRoutes.delete(issueId);
     const previous = this.autoplay.get(issueId);
     this.autoplay.set(issueId, { ...previous, mode: 'paused', reason });
     this.service.flowChanges?.notify('flow', issueId);
@@ -3058,6 +3061,7 @@ class IssueFlows {
     if (error.code === 'FACTORY_ADMISSION_PAUSED') {
       if (admitted) throw error;
       if (error.manualPause) this.pauseAutoplay(issueId, error.message);
+      else this.deferWorkHandoff(issueId, error.message);
       return;
     }
     await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
@@ -3575,6 +3579,7 @@ class IssueFlows {
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
+    if (action === 'pause') this.pendingRoutes.delete(issueId);
     if (action === 'pause' && !offline && !this.active.has(issueId)) await this.runCapacity.cancel(issueId);
     if (action === 'pause' || (waiting?.mode === 'waiting' && waiting.blockId === blockId)) {
       this.autoplay.set(issueId, { ...waiting, mode: 'paused', userPaused: action === 'pause' });
@@ -5892,8 +5897,10 @@ class IssueFlows {
     if (outcome?.pauseRequestedAt && this.autoplay.get(issue.id)?.userPaused)
       this.pause(issue.id, blockPauseResult(block, outcome));
     await this.finishGitHubAttempt(issue, block, outcome);
+    const handoff = this.prepareWorkHandoff(issue.id, block, outcome, attempt);
     this.releaseActiveBlock(issue.id, attemptId);
     await this.syncGitHubAttempt(issue, input);
+    if (handoff) return this.continueWork(issue.id, handoff);
     if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
       await this.closureTasks.get(issue.id);
       this.resumeClosure(issue.id);
@@ -5905,6 +5912,30 @@ class IssueFlows {
       const playing = this.autoplay.get(issue.id)?.mode === 'playing';
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
       if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
+    }
+  }
+  prepareWorkHandoff(issueId, block, outcome, attempt) {
+    const playback = this.autoplay.get(issueId);
+    if (block.kind !== 'work' || playback?.mode !== 'playing' || outcome?.status !== 'completed') return;
+    if (outcome.invalidatedAt || outcome.pauseRequestedAt || attempt.verificationOrigin) return;
+    const handoff = { playback, blockId: block.id, attemptId: outcome.id };
+    this.pendingRoutes.set(issueId, handoff);
+    return handoff;
+  }
+  deferWorkHandoff(issueId, reason) {
+    const handoff = this.pendingRoutes.get(issueId);
+    if (!handoff) return;
+    this.pendingRoutes.set(issueId, { ...handoff, starting: false, reason: redactValue(reason) });
+    this.service.flowChanges?.notify('flow', issueId);
+  }
+  async continueWork(issueId, handoff) {
+    if (this.pendingRoutes.get(issueId) !== handoff || handoff.starting) return;
+    handoff.starting = true;
+    try {
+      if (this.autoplay.get(issueId) !== handoff.playback) return;
+      await this.advanceAutoplay(issueId);
+    } finally {
+      if (this.pendingRoutes.get(issueId) === handoff) this.pendingRoutes.delete(issueId);
     }
   }
   releaseActiveBlock(issueId, attemptId) {
@@ -6789,6 +6820,7 @@ class IssueFlows {
     this.branchRepairs.close();
     this.overnight.close();
     this.autoplay.clear();
+    this.pendingRoutes.clear();
     for (const active of this.active.values()) active.controller.abort();
     this.executor.close();
   }
@@ -6862,7 +6894,7 @@ function deliveryClaim(owner) {
 
 const deliveryStatus = { held: 'holding', member: 'running', paused: 'paused' };
 
-function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
+function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
   const queued = new Map();
   for (const target of mergeTargets.values()) {
     for (const slot of target.deliveries ?? []) {
@@ -6883,6 +6915,7 @@ function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
       if (!queued.has(issue)) queued.set(issue, 'paused');
     }
   }
+  for (const id of pending.keys()) if (!queued.has(id)) queued.set(id, 'queued');
   return queued;
 }
 

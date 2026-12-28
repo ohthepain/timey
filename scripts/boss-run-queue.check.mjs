@@ -14,7 +14,6 @@ import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
-
 import { fixture, until } from './run-queue-fixture.mjs';
 
 test('a playing Boss issue holds its batch continuously from Work into Merge', { timeout: 15_000 }, async (t) => {

@@ -1,3 +1,7 @@
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
+import { inputDigest } from './factory-ui/stores/coordination.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, until } from './run-queue-fixture.mjs';
@@ -73,6 +77,12 @@ async function pump(flows) {
 for (const cases of [[first], [second], [first, second]]) {
   test('recover after wake ' + cases.map((x) => x.issueId).join(' + '), async (t) => {
     const { flows, queue, publish, seen } = await interrupted(t, cases);
+    for (const { issueId } of cases) {
+      const view = await flows.view(issueId);
+      assert.equal(view.issue.activity.code, 'waiting');
+      assert.deepEqual(view.issue.activity.resources, []);
+      assert.equal(new Map(view.queueEntries).get(issueId), 'queued');
+    }
     await pump(flows);
     for (const { issueId } of cases) assert.ok(await queue.find(issueId), 'Missing Publish ticket for ' + issueId);
     await until(
@@ -104,3 +114,226 @@ for (const cases of [[first], [second], [first, second]]) {
     }
   });
 }
+
+test('the idle runtime wakes with an empty Queue and preserves a granted Publish', async (t) => {
+  const { service, flows, seen, queue, publish } = await interrupted(t, [first]);
+  service.serverControl = { status: () => ({ phase: 'idle' }), allow() {} };
+  const stop = startBossRuntime(service, () => flows, true);
+  try {
+    service.wakeBossRunQueue();
+    service.wakeBossRunQueue();
+    await until(
+      () => seen.length,
+      (n) => n === 2
+    );
+    const ticket = await queue.find(first.issueId);
+    assert.equal(ticket.state, 'granted');
+    await pump(flows);
+    assert.deepEqual(await queue.find(first.issueId), ticket);
+  } finally {
+    stop();
+    publish.resolve();
+    await until(
+      () => flows.autoplay.get(first.issueId).mode,
+      (m) => m === 'waiting'
+    );
+  }
+});
+
+test('a queued Publish keeps its identity until a Run slot opens', async (t) => {
+  const { flows, seen, queue, publish } = await interrupted(t, [first]);
+  const { issueId } = first;
+  await queue.configure(1);
+  const busy = await queue.grant(await queue.request({ issueId: 'busy' }), flows.runCapacity.session);
+  await pump(flows);
+  const ticket = await queue.find(issueId);
+  assert.equal(ticket.state, 'queued');
+  await pump(flows);
+  const view = await flows.view(issueId);
+  assert.equal(view.issue.activity.code, 'run-capacity');
+  assert.equal(new Map(view.queueEntries).get(issueId), 'queued');
+  assert.equal((await queue.find(issueId)).id, ticket.id);
+  await queue.transition(busy);
+  await pump(flows);
+  await until(
+    () => seen.length,
+    (n) => n === 2
+  );
+  assert.equal((await queue.find(issueId)).id, ticket.id);
+  publish.resolve();
+  await until(
+    () => flows.autoplay.get(issueId).mode,
+    (m) => m === 'waiting'
+  );
+});
+
+test('a deliberate pause and a stale claim fence continuation', async (t) => {
+  const { flows, stores, queue, seen } = await interrupted(t, [first, second]);
+  await flows.action({ action: 'pause', issueId: first.issueId }, { storesReady: true });
+  const issueId = second.issueId;
+  const key = 'claims/' + issueId;
+  const owner = { issueId, runnerId: stores.runnerId, attemptId: 'interrupted', token: 'saved-token' };
+  await stores.coordination.commit('stale-owner', [{ key, revision: null }], [{ key, value: owner }]);
+  await pump(flows);
+  assert.equal((await flows.view(first.issueId)).issue.activity.code, 'paused');
+  const view = await flows.view(issueId);
+  assert.match(view.autoplay.reason, /existing issue claim/);
+  assert.equal(view.issue.activity.code, 'unconfirmed');
+  assert.deepEqual((await stores.coordination.get(key)).value, owner);
+  assert.deepEqual((await queue.read()).entries, []);
+  assert.equal(seen.length, 2);
+});
+
+function delivery({ issueId, tip }, owner) {
+  return {
+    issueId,
+    attempt: owner.attemptId,
+    claim: inputDigest(owner.token),
+    blockId: 'publish',
+    candidate: { commit: tip, tree: 'tree-' + tip, branch: 'branch-' + issueId },
+  };
+}
+
+test('two recovered Publish attempts wait for one busy Merge slot and share one PR', async (t) => {
+  const { flows, service, seen, queue, publish } = await interrupted(t, [first, second]);
+  await pump(flows);
+  await until(
+    () => seen.length,
+    (n) => n === 4
+  );
+  const repository = 'example/demo';
+  writeProjectGitSettings(service.root, { provider: 'github', repository, remote: 'origin' });
+  const boss = new BossDelivery(queue.store, repository, 'dev');
+  const busy = {
+    issueId: 'busy',
+    attempt: 'other',
+    blockId: 'publish',
+    candidate: { commit: 'old', tree: 'old', branch: 'old' },
+  };
+  assert.ok(await boss.requestDelivery(busy));
+  const requests = [];
+  for (const row of [first, second]) {
+    const request = delivery(row, (await queue.find(row.issueId)).owner);
+    requests.push(request);
+    assert.equal(await boss.requestDelivery(request), false);
+  }
+  await pump(flows);
+  for (const { issueId } of requests) {
+    const view = await flows.view(issueId);
+    assert.equal(new Map(view.queueEntries).get(issueId), 'waiting-merge');
+    assert.equal(view.issue.activity.code, 'merge-capacity');
+  }
+  await boss.updateDelivery(busy, { receipt: { revision: 'old' } });
+  const [leader, member] = requests;
+  assert.ok(await boss.requestDelivery(leader));
+  assert.ok(await boss.requestDelivery(member));
+  await pump(flows);
+  assert.deepEqual((await boss.deliveryGroup(leader)).members, [first.issueId, second.issueId]);
+  await assert.rejects(boss.assertDelivery(member), { code: 'BOSS_NOT_OWNER' });
+  await boss.updateDelivery(leader, { pr: { pr: 42 } });
+  await boss.updateDelivery(leader, { receipt: { revision: 'merged' } });
+  const group = await boss.deliveryGroup(member);
+  assert.equal(group.id, (await boss.deliveryGroup(leader)).id);
+  assert.deepEqual(group.pr, { pr: 42 });
+  assert.deepEqual(group.receipt, { revision: 'merged' });
+  publish.resolve();
+  await until(
+    () => flows.autoplay,
+    (states) => requests.every(({ issueId }) => states.get(issueId).mode === 'waiting')
+  );
+  assert.equal(seen.length, 6);
+});
+
+test('normal scheduling recovers before a delayed post-Work callback returns', async (t) => {
+  const { issueId } = second;
+  const finish = Promise.withResolvers();
+  const callback = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const seen = [];
+  const { open, seed, stores, queue } = await fixture(t, async ({ block }) => {
+    seen.push(block.kind);
+    if (block.kind === 'work') await finish.promise;
+    if (block.kind === 'publish') return { status: 'blocked', summary: 'Check delivery.' };
+    return { summary: 'Complete' };
+  });
+  await seed(issueId, 'backlog', null, { delivery: true });
+  await stores.refresh();
+  const flows = open();
+  await flows.action({ action: 'play', issueId }, { storesReady: true });
+  await until(
+    () => seen.length,
+    (n) => n === 1
+  );
+  const task = flows.active.get(issueId).task;
+  const sync = flows.syncGitHubAttempt.bind(flows);
+  t.mock.method(
+    flows,
+    'syncGitHubAttempt',
+    async (...args) => {
+      entered.resolve();
+      await callback.promise;
+      await sync(...args);
+    },
+    { times: 1 }
+  );
+  finish.resolve();
+  await entered.promise;
+  try {
+    await pump(flows);
+    await until(
+      () => seen.length,
+      (n) => n === 2
+    );
+  } finally {
+    callback.resolve();
+  }
+  await task;
+  await until(
+    () => flows.autoplay.get(issueId).mode,
+    (m) => m === 'paused'
+  );
+  await pump(flows);
+  assert.deepEqual(seen, ['work', 'publish']);
+  assert.equal((await bossMessages(queue.store)).length, 2);
+  assert.equal((await flows.view(issueId)).issue.activity.code, 'blocked');
+});
+
+test('one manual Work block never schedules Publish', async (t) => {
+  const { issueId } = first;
+  const seen = [];
+  const { open, seed, stores, queue } = await fixture(t, async ({ block }) => {
+    seen.push(block.kind);
+    return { summary: 'Complete' };
+  });
+  await seed(issueId, 'backlog', null, { delivery: true });
+  await stores.refresh();
+  const flows = open();
+  const { flow } = await stores.readIssue(issueId);
+  await flows.action(
+    { action: 'start', issueId, revision: flow.revision, blockId: flow.blocks[1].id },
+    { storesReady: true }
+  );
+  await until(
+    () => seen.length,
+    (n) => n === 1
+  );
+  await flows.active.get(issueId)?.task;
+  await pump(flows);
+  assert.deepEqual(seen, ['work']);
+  assert.equal(await queue.find(issueId), undefined);
+  assert.equal((await flows.view(issueId)).issue.activity.code, 'implemented');
+});
+
+test('a changed, uncertain Work result cannot be replayed', async (t) => {
+  const { issueId } = first;
+  const { flows, stores, seen, queue } = await interrupted(t, [first]);
+  const { flow } = await stores.readIssue(issueId);
+  flow.blocks[1].attempts.at(-1).status = 'uncertain';
+  await flows.store.save(flow, flow.revision);
+  await pump(flows);
+  assert.equal(await queue.find(issueId), undefined);
+  assert.equal(seen.length, 1);
+  const view = await flows.view(issueId);
+  assert.match(view.autoplay.reason, /Work changed/);
+  assert.equal(view.issue.activity.code, 'unconfirmed');
+});
