@@ -266,7 +266,7 @@ async function recoveryContext(flows, { issueId, blocker }) {
 
 function runGuard(flows, assignment) {
   if (held(flows, assignment)) return operatorPaused();
-  if (flows.active.has(assignment.issueId))
+  if (flows.closureBusy(assignment.issueId))
     return { state: state('running', 'The owning Factory attempt is still active.') };
 }
 
@@ -358,10 +358,24 @@ function confirmedClosureState(blocker, observed) {
   const { flow, basis, receipt } = observed;
   const { block, attempt } = flowAttempt(flow, blocker.attemptId);
   if ([receipt?.status === 'confirmed', closureConfirmation(flow, block, attempt)].every(Boolean)) {
-    if ([flow.closing.complete, attempt.status !== 'completed'].some(Boolean))
+    if ([flow.closing.complete, attempt.status !== 'completed', cleanupStartedAfterRetro(flow, block)].some(Boolean))
       return state('finished', 'The saved closure block was confirmed.', basis);
-    return state('retryable', 'The confirmed closure block can continue.', { ...basis, operation: receipt.id });
+    return closureContinuationState(flow, attempt, basis);
   }
+}
+
+function closureContinuationState(flow, attempt, basis) {
+  if (attempt.stopRequested) return operatorPaused(basis).state;
+  if (flow.closing.error) return state('blocked', flow.closing.error, basis);
+  return state('retryable', 'The confirmed closure block can continue.', { ...basis, operation: 'continue-closure' });
+}
+
+function cleanupStartedAfterRetro(flow, block) {
+  if (block.kind !== 'retro') return false;
+  const cleanup = flow.blocks.find(({ kind }) => kind === 'cleanup');
+  return cleanup?.attempts.some(
+    (attempt) => ownsClosure(flow, attempt) && attempt.cleanupGeneration === flow.closing.cleanupGeneration
+  );
 }
 
 function githubActionsRouteState(flows, issue, flow, blocker, basis) {
@@ -505,7 +519,9 @@ function ownsCheckout(flow, claim) {
 async function observeClaimedAttempt(flows, blocker, observed) {
   const { stores, claim, basis } = observed;
   if (!matchesClaim(observed, blocker)) {
-    const status = isBossMergeOutage(observed.issue, observed.flow, blocker) ? 'waiting' : 'owned';
+    const status = [observed.issue.closed, isBossMergeOutage(observed.issue, observed.flow, blocker)].some(Boolean)
+      ? 'waiting'
+      : 'owned';
     return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
   }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
@@ -573,12 +589,12 @@ async function resumeApprovedRoute(flows, assignment, observed) {
     const saved = await flows.store.save(observed.bossRoute, flow.revision);
     return { status: 'restored', attemptId: receipt.input.owner.attemptId, revision: saved.revision };
   }
-  return issue.closed ? resumeConfirmedClosure(flows, issue, receipt) : flows.fixerPlay(assignment, flow);
+  return issue.closed ? resumeConfirmedClosure(flows, issue) : flows.fixerPlay(assignment, flow);
 }
 
-function resumeConfirmedClosure(flows, issue, receipt) {
+function resumeConfirmedClosure(flows, issue) {
   flows.resumeClosure(issue.id);
-  return { status: 'confirmed', operationId: receipt.id, attemptId: receipt.input.owner.attemptId };
+  return { status: 'pending' };
 }
 
 async function confirmDetachedAttempt(

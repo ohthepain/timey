@@ -221,7 +221,7 @@ html[data-project-issue-request-embed='true'] .request-embed-error {
   gap: 8px;
   flex: none;
   text-align: left;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border: 1px solid light-dark(#d4d4d4, #3e3e3e);
   background: light-dark(var(--light-panel), #292929);
   border-radius: 6px;
@@ -274,18 +274,18 @@ kbd {
   font-size: 11px;
   margin-bottom: 10px;
 }
-.sidebar-issues-link {
-  border: 0;
-  padding: 0;
+.sidebar-heading .new-issue {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--muted);
-  background: transparent;
-  font: inherit;
+  white-space: nowrap;
+  font-weight: inherit;
   cursor: pointer;
 }
-.sidebar-issues-link:hover,
-.sidebar-issues-link:focus-visible {
+.sidebar-heading .new-issue:hover,
+.sidebar-heading .new-issue:focus-visible {
   color: light-dark(var(--light-ink), #ddd);
-  text-decoration: underline;
+  border-color: currentColor;
 }
 .icon-button {
   display: inline-flex;
@@ -1828,9 +1828,9 @@ kbd {
     --header-padding: 8px;
   }
   .new-issue {
-    padding: 8px 6px;
+    padding: 3px;
     font-size: 10px;
-    gap: 3px;
+    gap: 2px;
   }
   kbd {
     display: none;
@@ -2518,7 +2518,7 @@ kbd {
   flex-shrink: 0;
 }
 
-.sidebar-issues-link {
+.new-issue {
   font-size: 12px;
   line-height: 20px;
 }

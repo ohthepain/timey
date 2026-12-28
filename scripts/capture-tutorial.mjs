@@ -7,6 +7,39 @@ async function capture(screen) {
   return image.toString('base64');
 }
 
+function describeControl(node) {
+  const params = new URLSearchParams(location.search);
+  const page = pageName();
+  function pageName() {
+    return params.get('projectTab') ?? fallbackPage();
+  }
+  function fallbackPage() {
+    if (node.id.startsWith('closure-review-')) return 'review';
+    if (params.has('issue')) return 'issues';
+    if (document.querySelector('#project-tab-home')) return 'home';
+    return location.pathname.replace(/^blank$/, '');
+  }
+  const label = node.labels?.item(0)?.innerText;
+  const name = [node.getAttribute('aria-label'), node.title, label, node.innerText, node.placeholder, node.id].find(
+    Boolean
+  );
+  const live = {
+    name: String(name ?? '').trim(),
+    tag: node.localName,
+    id: node.id,
+    page,
+    closure: Boolean(node.closest('[data-closure-entry]')),
+    event: 'click',
+  };
+  function observe(event) {
+    if (event.type === 'keydown' && !['Enter', 'Tab', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    live.event = event.type;
+    if (event.type === 'keydown') live.key = event.key;
+  }
+  for (const type of ['input', 'change', 'contextmenu', 'dragstart', 'keydown']) node.addEventListener(type, observe);
+  return () => live;
+}
+
 async function captureStep({ control, screen, instruction, expected, act }) {
   const before = await capture(screen);
   const frame = await screen.boundingBox();
@@ -18,8 +51,12 @@ async function captureStep({ control, screen, instruction, expected, act }) {
   const height = box.height / frame.height;
   if (Math.min(x, y, 1 - (x + width), 1 - (y + height)) < 0)
     throw Error('Capture the entire highlighted control inside the tutorial screen.');
+  const description = await control.evaluateHandle(describeControl);
+  const original = await description.evaluate((read) => read());
   await act();
-  return { before, after: await capture(screen), x, y, width, height, instruction, expected };
+  const live = await description.evaluate((read) => read()).catch(() => original);
+  await description.dispose();
+  return { live, before, after: await capture(screen), x, y, width, height, instruction, expected };
 }
 
 export async function captureTutorial(surface, steps, issueId, output = process.env.TIMEY_FOCUSED_TEST_OUTPUT) {

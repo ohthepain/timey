@@ -61,6 +61,11 @@
     return number ? '#' + number + ' ' + title : title;
   }
 
+  function titleMarkup({ tutorials }, heading) {
+    if (!tutorials?.some(({ id }) => id === 'design-comment')) return heading;
+    return `<button class="small-button" data-design-target disabled>${heading}</button>`;
+  }
+
   function entryMarkup(entry, escape) {
     const { id, issueId, issueNumber, title, closedAt, reviewedAt, canReopen } = entry;
     const heading = numberedTitle(issueNumber, title);
@@ -73,7 +78,7 @@
       data-view-key="${escape(id)}" data-issue-id="${escape(issueId)}">
       <header data-closure-heading>
         <div>
-          <h3>${escape(heading)}</h3>
+          <h3>${titleMarkup(entry, escape(heading))}</h3>
           <p class="muted">Closed <time datetime="${escape(closedAt)}">${timeFormat.format(new Date(closedAt))}</time></p>
         </div>
         ${reviewStatus(reviewedAt)}
@@ -124,6 +129,7 @@
       const date = calendar.value;
       const entries = days.find((day) => day.date === date)?.entries ?? [];
       window.timeyView.render(list, dayMarkup(date, entries, date === calendar.max, escape), 'closure-review');
+      window.bindDesignComments(list, post, refresh);
     }
 
     async function load() {
@@ -191,7 +197,7 @@
       navigateIssue(link.closest('[data-closure-entry]').dataset.issueId);
     }
 
-    async function review(button) {
+    async function review(button, resume) {
       const entry = entries.get(button.closest('[data-closure-entry]').dataset.closureEntry);
       button.disabled = true;
       try {
@@ -201,6 +207,8 @@
             button,
             entry,
             screens,
+            resume,
+            post,
             refresh,
             escape,
             update: (action, comment) => update(button, action, comment),
@@ -212,18 +220,36 @@
       }
     }
 
+    function startGuide(button, resume) {
+      if (button.hasAttribute('data-review-guide')) return review(button, resume);
+      window.openDesignTutorial({
+        button,
+        resume,
+        entry: entries.get(button.closest('[data-closure-entry]').dataset.closureEntry),
+        post,
+        refresh,
+        escape,
+      });
+    }
+
+    async function restoreGuide() {
+      const saved = sessionStorage.getItem('live-review-guide');
+      if (!saved) return;
+      sessionStorage.removeItem('live-review-guide');
+      const resume = JSON.parse(saved);
+      selected = resume.day;
+      window.restoreDesignDraft(resume);
+      await refresh();
+      const selector =
+        resume.mode === 'review' ? '[data-review-guide]' : '[data-start="' + CSS.escape(resume.mode) + '"]';
+      const button = list.querySelector('[data-closure-entry="' + CSS.escape(resume.id) + '"] ' + selector);
+      if (button) await startGuide(button, resume);
+    }
+    window.addEventListener('pageshow', restoreGuide, { once: true });
+
     list.addEventListener('click', (event) => {
-      const guide = event.target.closest('[data-review-guide]');
-      if (guide) return void review(guide);
-      const start = event.target.closest('[data-start]');
-      if (start)
-        return window.openDesignTutorial({
-          button: start,
-          entry: entries.get(start.closest('[data-closure-entry]').dataset.closureEntry),
-          post,
-          refresh,
-          escape,
-        });
+      const guide = event.target.closest('[data-review-guide],[data-start]');
+      if (guide) return void startGuide(guide);
       const button = event.target.closest('[data-closure-review]');
       if (button) return void update(button, 'review');
       openOriginal(event, event.target.closest('[data-closure-original]'));
