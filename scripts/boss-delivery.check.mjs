@@ -802,23 +802,23 @@ function publishRequest(issueId) {
   return { issueId, attempt: 'publish-' + issueId, blockId: 'publish' };
 }
 
-test('merge slot reduction survives restart, drains in publication admission order and isolates branches', async (t) => {
+test('exclusive delivery survives restart, drains in publication admission order and isolates branches', async (t) => {
   const open = await fixture(t);
   const runner = async (branch = 'dev', repo = 'fixture/timey') => new BossDelivery(await open(), repo, branch);
   const a = await runner(),
     b = await runner(),
     c = await runner();
   const [alpha, beta, gamma, delta] = ['alpha', 'beta', 'gamma', 'delta'].map(publishRequest);
-  for (const limit of [0, -1, 0.5, '1', null]) assert.throws(() => a.setMergeSlots(limit), /positive whole/);
+  for (const limit of [0, -1, 0.5, '1', null]) assert.throws(() => a.setMaxIssuesPerPr(limit), /positive whole/);
   assert.equal(await a.requestDelivery(alpha), true);
-  assert.equal(await b.requestDelivery(beta), true);
+  assert.equal(await b.requestDelivery(beta), false);
   assert.equal(await c.requestDelivery(gamma), false);
   assert.equal(await (await runner('release')).requestDelivery(delta), true);
   assert.equal(await (await runner('dev', 'other/repo')).requestDelivery(delta), true);
-  await c.setMergeSlots(1);
+  await c.setMaxIssuesPerPr(1);
   const restarted = await runner();
   const read = async () => (await restarted.store.get(restarted.key)).value;
-  assert.equal((await read()).mergeSlots, 1);
+  assert.equal((await read()).maxIssuesPerPr, 1);
   assert.equal(await restarted.requestDelivery(alpha), true);
   assert.deepEqual(
     (await read()).deliveries.map((item) => item.issue),
@@ -829,11 +829,11 @@ test('merge slot reduction survives restart, drains in publication admission ord
     assert.ok(await boss.requestDelivery({ issueId, attempt, blockId: 'merge', merging: true }));
     return boss.admission(issueId, attempt);
   };
-  assert.equal(await handoff(b, 'beta'), false);
+  assert.equal(await b.requestDelivery(beta), false);
   assert.equal(await handoff(restarted, 'alpha'), true);
   await a.releaseDelivery(alpha.attempt);
   assert.equal((await read()).deliveries.length, 3);
-  assert.equal(await handoff(b, 'beta'), false);
+  assert.equal(await b.requestDelivery(beta), false);
   await restarted.finish('merge-alpha');
   await restarted.releaseDelivery('merge-alpha');
   assert.equal(await c.requestDelivery(gamma), false);
@@ -865,13 +865,13 @@ test('reconciliation keeps published holders once and releases abandoned slots',
     (await read()).deliveries.map((item) => item.issue),
     ['a']
   );
-  assert.ok(await restarted.requestDelivery(third));
+  assert.equal(await restarted.requestDelivery(third), false);
   flow.blocks[0].attempts[0].invalidatedAt = new Date().toISOString();
   await reconcileBossQueue(restarted, await read(), stores, null, assert.fail);
   assert.deepEqual((await read()).deliveries, []);
 });
 
-test('simultaneous runners respect holds and only two can publish on an unset target', async (t) => {
+test('simultaneous runners respect holds and only one can publish on an unset target', async (t) => {
   const open = await fixture(t);
   const runners = await Promise.all(
     ['one', 'two', 'three'].map(async (issue) => ({
@@ -890,7 +890,7 @@ test('simultaneous runners respect holds and only two can publish on an unset ta
   const results = await Promise.all(runners.map((actor) => actor.boss.requestDelivery(actor.request)));
   assert.ok(results[0]);
   const retry = await Promise.all(runners.map((actor) => actor.boss.requestDelivery(actor.request)));
-  assert.equal(retry.filter(Boolean).length, 2);
+  assert.equal(retry.filter(Boolean).length, 1);
   assert.equal((await boss.store.get(boss.key)).value.deliveries.length, 3);
 });
 
@@ -907,4 +907,164 @@ test('losing a delivery claim fences publication before a write or renewed admis
   await store.release(owner, 'release');
   await assert.rejects(boss.assertDelivery(request), { code: 'BOSS_NOT_OWNER' });
   await assert.rejects(boss.requestDelivery(request), { code: 'BOSS_NOT_OWNER' });
+});
+
+function readyDelivery(issueId) {
+  return {
+    ...publishRequest(issueId),
+    candidate: { commit: 'commit-' + issueId, tree: 'tree-' + issueId, branch: 'issue-' + issueId },
+  };
+}
+
+async function deliver(boss, request, expected) {
+  assert.ok(await boss.requestDelivery(request));
+  const group = await boss.deliveryGroup(request);
+  assert.deepEqual(group.members, expected);
+  const receipt = { revision: 'delivery-' + request.issueId };
+  await boss.updateDelivery(request, { receipt });
+  const archived = await boss.deliveryGroup(request);
+  assert.equal(archived.metrics.batchSize, expected.length);
+  assert.deepEqual(archived.receipt, receipt);
+  return archived;
+}
+
+test('a free destination publishes immediately, freezes the selected commits and drains in order', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const [a, b, c, d, e, f, g, h] = Array.from('ABCDEFGH', readyDelivery);
+  assert.ok(await boss.requestDelivery(a));
+  for (const item of [b, c, d]) assert.equal(await boss.requestDelivery(item), false);
+  await deliver(boss, a, ['A']);
+  assert.ok(await boss.requestDelivery(b));
+  for (const item of [e, f, g, h]) assert.equal(await boss.requestDelivery(item), false);
+  const group = await boss.deliveryGroup(c);
+  assert.equal(group.state, 'member');
+  assert.deepEqual(
+    group.selected.map((item) => item.candidate),
+    [b, c, d].map((item) => item.candidate)
+  );
+  await assert.rejects(boss.assertDelivery(d), { code: 'BOSS_NOT_OWNER' });
+  assert.equal(await boss.admission('legacy', 'other'), false);
+  await deliver(boss, b, ['B', 'C', 'D']);
+  assert.ok(await boss.requestDelivery(c));
+  assert.equal((await boss.deliveryGroup(c)).id, group.id);
+  await deliver(boss, e, ['E', 'F', 'G', 'H']);
+  assert.deepEqual((await boss.store.get(boss.key)).value.deliveries, []);
+});
+
+test('eight ready issues drain five then three and settings only affect future groups', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const requests = Array.from('ABCDEFGH', readyDelivery);
+  await boss.update((target) => {
+    target.hold = 'review';
+  });
+  for (const item of requests) assert.equal(await boss.requestDelivery(item), false);
+  await boss.update((target) => {
+    delete target.hold;
+  });
+  await deliver(boss, requests[0], Array.from('ABCDE'));
+  assert.ok(await boss.requestDelivery(requests[5]));
+  await boss.setMaxIssuesPerPr(1);
+  await deliver(boss, requests[5], Array.from('FGH'));
+  const [i, j, k, l, m, n] = Array.from('IJKLMN', readyDelivery);
+  k.solo = true;
+  for (const item of [i, j, k, l, m, n]) await boss.requestDelivery(item);
+  await deliver(boss, i, ['I']);
+  await deliver(boss, j, ['J']);
+  await boss.setMaxIssuesPerPr(2);
+  await deliver(boss, k, ['K']);
+  await deliver(boss, l, ['L', 'M']);
+  await deliver(boss, n, ['N']);
+});
+
+test('pause fences the owner, two intervening groups deliver, restart retains the original PR and members', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const [a, b, c, d, e] = Array.from('ABCDE', readyDelivery);
+  for (const request of [a, b, c]) await boss.requestDelivery(request);
+  await deliver(boss, a, ['A']);
+  assert.ok(await boss.requestDelivery(b));
+  const pr = { pr: 'shared' };
+  await boss.updateDelivery(b, { pr, repairs: 2 });
+  await assert.rejects(boss.updateDelivery(b, { members: ['B'] }), { code: 'BOSS_MEMBERSHIP' });
+  await boss.pauseDelivery(b);
+  await assert.rejects(boss.assertDelivery(b), { code: 'BOSS_NOT_OWNER' });
+  await assert.rejects(boss.requestDelivery(b), { code: 'BOSS_NOT_OWNER' });
+  await deliver(boss, d, ['D']);
+  await deliver(boss, e, ['E']);
+  const next = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const resumed = { ...b, attempt: 'retry' };
+  const group = await deliver(next, resumed, ['B', 'C']);
+  assert.deepEqual(group.pr, pr);
+  assert.equal(group.metrics.repairs, 2);
+  assert.equal(group.metrics.retries, 1);
+  assert.equal((await next.deliveryGroup(c)).id, group.id);
+});
+
+test('assembly conflicts return unassembled members in original order', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const [a, b, c, d, e] = Array.from('ABCDE', readyDelivery);
+  for (const item of [a, b, c, d, e]) await boss.requestDelivery(item);
+  await deliver(boss, a, ['A']);
+  await boss.requestDelivery(b);
+  await boss.updateDelivery(b, { members: [], conflicts: { B: 'Conflicting edit in index.js' } });
+  await boss.requestDelivery(c);
+  await boss.updateDelivery(c, { members: ['C', 'E'], conflicts: { D: 'Conflicting edit in index.js' } });
+  const saved = await deliver(boss, c, ['C', 'E']);
+  assert.match(saved.conflicts.D, /index.js/);
+  assert.equal((await boss.deliveryGroup(d)).state, 'conflict');
+});
+
+test('legacy slots drain one at a time and a duplicate group owner fences publication', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const [a, b] = Array.from('AB', readyDelivery);
+  await boss.update((target) => {
+    target.mergeSlots = 2;
+    target.deliveries = [a, b].map(({ issueId, attempt, blockId }) => ({
+      issue: issueId,
+      attempt,
+      blockId,
+      state: 'held',
+      queuedAt: boss.store.now(),
+    }));
+  });
+  assert.equal(await boss.requestDelivery(b), false);
+  assert.ok(await boss.requestDelivery(a));
+  await boss.update((target) => {
+    target.deliveries[1].state = 'held';
+  });
+  const read = async () => (await boss.store.get(boss.key)).value;
+  assert.match(mergeWarnings(await read()).join(' '), /Conflicting.*publish-A.*publish-B/);
+  await assert.rejects(boss.assertDelivery(a), { code: 'BOSS_NOT_OWNER' });
+  await assert.rejects(boss.assertDelivery(b), { code: 'BOSS_NOT_OWNER' });
+  await boss.update((target) => {
+    target.deliveries[1].state = 'waiting';
+  });
+  await deliver(boss, a, ['A']);
+  await deliver(boss, b, ['B']);
+});
+
+test('selection discards stale follower claims and fences unresolved draft writes', async (t) => {
+  const open = await fixture(t);
+  const store = await open();
+  const boss = new BossDelivery(store, 'fixture/timey', 'dev');
+  const [a, b, c, d] = Array.from('ABCD', readyDelivery);
+  const owner = { issueId: c.issueId, attemptId: c.attempt, runnerId: store.runnerId, token: 'claim' };
+  await store.acquire(owner, 'acquire');
+  c.claim = inputDigest(owner.token);
+  for (const request of [a, b, c, d]) await boss.requestDelivery(request);
+  await store.release(owner, 'release');
+  await deliver(boss, a, ['A']);
+  assert.equal(await boss.requestDelivery(b), false);
+  assert.ok(await boss.requestDelivery(b));
+  assert.deepEqual((await boss.deliveryGroup(b)).members, ['B', 'D']);
+  await boss.updateDelivery(b, { draft: 'pending' });
+  await boss.releaseDelivery(b.attempt);
+  await boss.assertDelivery(b);
+  await boss.updateDelivery(b, { draft: true });
+  await boss.releaseDelivery(b.attempt);
+  assert.equal((await boss.deliveryGroup(d)).state, 'paused');
 });

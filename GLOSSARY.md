@@ -330,16 +330,21 @@ Capacity for one issue Flow worker. A saved wait can release Run capacity while
 retaining ownership of the attempt and any Merge slot.
 
 **Merge slot**:
-Capacity for an ordinary issue to publish its PR and keep it in CI through
-Merge. The repository and destination branch share a limit across runners.
-Holders take turns using the exclusive Boss delivery slot in admission order.
+Exclusive permission for one delivery group to proceed from Publish through
+confirmed delivery. All runners share one slot per repository and destination
+branch. Work can continue while the slot is occupied.
+
+**Delivery group**:
+The eligible issues that Boss selects together when the Merge slot opens.
+The group delivers through one Factory GitHub App PR, even for a single issue.
+Each issue keeps its own Work evidence, Retro, acceptance and closure.
 
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update or merge its pull request on a
 repository and target branch. Every Factory delivery needs this exclusive slot, regardless of Run capacity or batching.
 
 **Boss batch**:
-A temporary integration branch and the issues that merged into it. A new
+A legacy integration branch and the issues that merged into it. Each
 contribution saves its Work starting commit from this branch. Boss seals
 the batch when its final Merge takes the delivery slot, freezing membership
 and proof. Each batch delivers against the current target independently. An issue

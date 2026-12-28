@@ -1853,7 +1853,13 @@ function bossTargetView(root, target, now) {
     wait: entry.state === 'waiting' ? bossQueueWait(target, entry, now) : undefined,
     removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
   }));
-  return { ...target, queue };
+  const { deliveryGroups, ...view } = target;
+  const deliveries = target.deliveries?.map(({ issue, title, state, groupId }) => {
+    const { pr, activity, failingChecks, conflicts } = deliveryGroups?.[groupId] ?? {};
+    if (conflicts?.[issue]) return { issue, title, state, activity: conflicts[issue] };
+    return { issue, title, state, pr: pr?.pr, activity, failingChecks };
+  });
+  return { ...view, deliveries, queue };
 }
 
 async function bossBranches(service) {
@@ -1867,7 +1873,7 @@ async function bossBranches(service) {
     .sort();
   const repository = config.repository.toLowerCase();
   const targets = await service.projectStores.coordination.list('boss/targets/', ({ value }) =>
-    value.repository === repository ? [value.branch, value.mergeSlots ?? 2] : undefined
+    value.repository === repository ? [value.branch, value.maxIssuesPerPr ?? 5] : undefined
   );
   return { branches, limits: Object.fromEntries(targets) };
 }
@@ -1883,7 +1889,7 @@ function bossTargetWorking({ active, handoff, batches, deliveries }) {
 }
 
 const bossControls = {
-  'merge-slots': (boss, { mergeSlots }) => boss.setMergeSlots(mergeSlots),
+  'max-issues-per-pr': (boss, { maxIssuesPerPr }) => boss.setMaxIssuesPerPr(maxIssuesPerPr),
   enable: (boss) => boss.enable({ batching: false }),
   'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>

@@ -369,7 +369,14 @@ function mergeContext(
   };
 }
 
-function runMerge(f, world, pr, id, runs, setup) {
+async function runMerge(f, world, pr, id, runs, setup) {
+  if (f.destination === target && pr.number && !setup?.batch && !setup?.group && !setup?.contribution) {
+    if (!pr.contribution) {
+      const batch = await f.boss.reserveWorkBatch(pr.issue, 'work-' + pr.issue);
+      pr.contribution = { batchId: batch.id, branch: batch.branch, base: pr.base };
+    }
+    setup = { ...setup, contribution: pr.contribution };
+  }
   const ctx = mergeContext(f, pr, id, setup);
   if (setup?.group) ctx.issue.issue_group = setup.group;
   if (setup?.githubIssue) ctx.issue.github_issue = setup.githubIssue;

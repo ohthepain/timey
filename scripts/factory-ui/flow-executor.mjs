@@ -334,20 +334,25 @@ function assertIdle(service, issueId) {
   );
 }
 
-async function checkpointWorkspace(service, issueId, checkpoint) {
+function checkpointBranch(ctx, saved, checkpoint) {
+  if (['publish', 'merge'].includes(ctx.block?.kind) && saved?.branch) return saved.branch;
+  return 'codex/checkpoint-' + ctx.issue.id + '-' + checkpoint.head.slice(0, 8);
+}
+
+async function checkpointWorkspace(service, ctx, saved, checkpoint) {
   const projectId = service.projectStores.projectId;
   verifyCheckpointManifest(checkpoint, projectId);
-  const branch = 'codex/checkpoint-' + issueId + '-' + checkpoint.head.slice(0, 8);
+  const issueId = ctx.issue.id;
   const checkout = join(service.root, '.issues/issue-work', issueId + '-' + checkpoint.head.slice(0, 12));
   const restored = existsSync(checkout)
-    ? { checkout, branch, base: checkpoint.base }
+    ? { checkout, branch: git(checkout, 'branch', '--show-current'), base: checkpoint.base }
     : await restoreSourceCheckpoint({
         checkpoint,
         artifacts: await service.projectStores.issueArtifacts(issueId),
         projectId,
         checkout,
         repositoryRoot: service.root,
-        branch,
+        branch: checkpointBranch(ctx, saved, checkpoint),
       });
   requireThat(
     git(checkout, 'rev-parse', 'HEAD') === checkpoint.head &&
@@ -382,7 +387,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
       !existsSync(saved.checkout) ||
       !resolve(saved.checkout).startsWith(join(service.root, '.issues') + sep))
   ) {
-    saved = await checkpointWorkspace(service, ctx.issue.id, checkpoint);
+    saved = await checkpointWorkspace(service, ctx, saved, checkpoint);
   } else if (ctx.block?.kind === 'work' && sourceRunner && !sourceIsLocal) {
     throw Error(
       'The saved issue checkout belongs to another runner. Retry Work there or synchronize its source first.'
@@ -1866,10 +1871,16 @@ async function runCommand(service, ctx, options) {
     );
     ctx.onPhase?.('workspace');
     const workspace = await mergeWorkCheckout(service, ctx);
-    const outcome = await withDeliverySlot(service, ctx, workspace, options, async (admitted) => {
-      await reconcileMergeRepair(service, ctx, workspace, admitted);
-      return mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), admitted);
-    });
+    const outcome = await withDeliverySlot(
+      service,
+      ctx,
+      workspace,
+      { ...options, memberFolder: () => evidenceDirectory(service, ctx) },
+      async (admitted) => {
+        await reconcileMergeRepair(service, ctx, workspace, admitted);
+        return mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), admitted);
+      }
+    );
     const recordResult = () => commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence);
     return {
       ...outcome,

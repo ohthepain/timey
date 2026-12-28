@@ -1,3 +1,4 @@
+import { publicationBranch } from './shared-delivery.mjs';
 import { savedGitConnection } from './git-connection.mjs';
 import { observePRReview } from './flow-human-input.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
@@ -181,12 +182,14 @@ function isOpenPR(pr) {
 async function verifyPublishedPR(provider, flow, candidate, branch) {
   const url = `https://github.com/${provider.config.repository}/pull/${candidate.pr}`;
   requirePublishedLink(flow, candidate, url);
+  branch = publicationBranch(candidate, branch);
   requireThat(branch, 'Missing the published source branch.');
   const pr = await lookupFlowPR(provider, branch, candidate.pr);
   requireThat(pr, 'GitHub did not return the linked PR.');
   requireThat(pr.html_url === url, 'GitHub did not confirm the linked PR URL.');
   requireThat(pr.base.ref === candidate.target, 'The linked PR target changed.');
   if (isOpenPR(pr)) return pr;
+  requireSharedReceipt(flow, candidate);
   requireThat(
     pr.state === 'closed' && pr.merged === true && Number.isFinite(Date.parse(pr.merged_at)),
     'GitHub did not confirm a merge of the linked PR.'
@@ -421,4 +424,9 @@ function observePendingMerge(checkout, result) {
   } catch (error) {
     result.error = error.message;
   }
+}
+
+function requireSharedReceipt(flow, candidate) {
+  if (candidate.sharedDelivery?.members.length > 1)
+    requireThat(mergedDelivery(flow), 'Resume Merge to confirm the shared PR and save this issue’s delivery receipt.');
 }

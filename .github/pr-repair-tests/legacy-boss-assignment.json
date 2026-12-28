@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "name": "Legacy Boss assignments during Work, Merge, recovery and publication",
+  "expectedTests": [
+    "Final Boss publication starts repair while an original candidate check is still running",
+    "Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR",
+    "An unresolved full suite failure leaves the final batch and repair branches unpublished",
+    "Boss batch recovery defers an isolated failure and its dependents, then rechecks a replacement PR",
+    "Boss batch recovery holds a failure shared by every isolation candidate",
+    "Boss batch recovery excludes inherited contributions after an earlier batch defers them",
+    "a later legacy batch delivers only its own contribution and preserves an earlier blocked batch for retry",
+    "a legacy batch conflict names its contribution and leaves other batches deliverable",
+    "Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate",
+    "Boss Merge local target checks gate direct delivery for two queued conflicting candidates",
+    "Boss Merge local target checks gate batch contribution for two queued conflicting candidates",
+    "Boss Merge local target records conflicts before a paused repair",
+    "Boss Merge local target records conflicts before a failed repair",
+    "cutoff finishes the active contribution and retargets the same paused PR into the next batch",
+    "managed first Work receives its durable Boss batch and fetched commit before checkout creation"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Final Boss publication|An unresolved full suite|Boss batch recovery (defers|holds|excludes)|a later legacy batch|a legacy batch conflict|Boss Merge (records a failed|local target)|cutoff finishes|managed first Work receives)",
+    "scripts/boss-batch-delivery.check.mjs",
+    "scripts/boss-batch-recovery.check.mjs",
+    "scripts/project-stores-flow.check.mjs"
+  ],
+  "source": {
+    "runId": "52313659641",
+    "jobId": "161790947415",
+    "checkout": "56774dc1a04fc6725180e4c0bfa9c60975df7e37",
+    "tree": "58fcf69f0cdc1c16abd732090664e0297b435ac2"
+  }
+}

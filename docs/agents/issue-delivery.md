@@ -11,6 +11,31 @@ no explicit take/skip decision exists. These skips end factory responsibility;
 they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
+## Shared PR delivery
+
+For automatic Publish and Merge, Boss admits one group per repository and
+destination branch across all runners. Work runs independently. When the
+slot opens, Boss selects the oldest eligible issues up to the
+[branch limit](factory-ui.md#issue-relationships-and-pull-requests).
+The default is five. A single ready issue can start immediately. Existing
+PRs and issues requiring individual publication approval deliver separately.
+
+Boss records each selected Work commit and tree. Factory assembles the group
+against the current destination and records conflicts before publication.
+Resolve a deferred issue's reported conflict before retrying Publish. Its
+dependents still need the prerequisite delivery. The Factory GitHub App
+publishes one PR from the leading issue's branch. Later arrivals and changes
+to the limit leave the published membership intact.
+
+Keep repairs on that PR. After a pause, reacquire ownership and check the
+current target before resuming. A changed candidate must meet the required
+checks and review rules again. Confirmed delivery requires the selected commits
+in the PR head and the expected parents and tree in the landed merge. If an
+already merged PR has a different tree, Merge retains the observed revision
+and outstanding proof but blocks shared confirmation until reconciliation. Each
+issue retains its own evidence and verdicts. A shared receipt alone cannot
+satisfy missing proof or authorize another member's closure.
+
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
 destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
@@ -26,9 +51,14 @@ The Factory header links to the saved incident history when ownership conflicts
 or coordination cannot be confirmed. Check the recorded attempts and GitHub
 outcome before resuming. A successful admission alone does not authorize writes.
 
-Boss coordination is always on. Batching defaults to off, including on
-`number_2`. Existing batch assignments continue to delivery.
-For a new Boss batch contribution, Factory saves the protected batch branch
+## Legacy Boss batch delivery
+
+Keep saved batch contributions, deferred work and batch issues on their
+original routes. Reconcile outstanding PRs against the saved membership and
+receipts before retiring a legacy branch. The previous Merge slot count
+does not set the number of issues per PR.
+
+For a legacy Boss batch contribution, Factory saves the protected batch branch
 and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip
 before its first push and PR. The contribution PR opens against the

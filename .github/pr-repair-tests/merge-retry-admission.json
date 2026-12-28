@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "name": "Merge admission preserves existing PR source commits and reconciles uncertain writes",
+  "expectedTests": [
+    "Merge recovers independent PR merges",
+    "Merge retries an uncertain successful merge by inspecting GitHub without another merge request",
+    "Boss Merge reconciles an older uncertain write after an intermediate retry also fails",
+    "Merge connection recovery over Git SSH: extended outage",
+    "Merge connection recovery over Git HTTPS: extended outage",
+    "Merge connection recovery over GitHub API: extended outage"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Merge recovers independent PR merges$|Boss Merge reconciles an older|Merge connection recovery over .*extended outage|Merge retries an uncertain successful)",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "source": {
+    "runId": "52320431770",
+    "jobId": "161821610552",
+    "checkout": "0a32840f97cb2b6d648ddb230e5a044eeeae3efd",
+    "tree": "d73ae39fbdf1a559ee530587e85b3e217dd9c508"
+  }
+}

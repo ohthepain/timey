@@ -157,6 +157,7 @@ test('managed first Work receives its durable Boss batch and fetched commit befo
   );
   const boss = new BossDelivery(f.project.coordination, repository, branch);
   await boss.enable({ batching: true });
+  const legacyBatch = await boss.reserveWorkBatch(f.id, f.id);
   const refs = new Map([[branch, head]]);
   f.flows.deliveryOptions = {
     provider: {
@@ -208,6 +209,7 @@ test('managed first Work receives its durable Boss batch and fetched commit befo
   ]);
   assert.equal(workFlow.workspace, null);
   assert.ok(workFlow.bossContribution);
+  assert.equal(workFlow.bossContribution.batchId, legacyBatch.id);
   assert.equal(workFlow.bossContribution.base, head);
   const branchRef = workFlow.bossContribution.branch;
   assert.equal(f.git('rev-parse', 'origin/' + branchRef), head);

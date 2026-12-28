@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "one shared App PR includes exact queued commits against the latest destination",
+  "expectedTests": ["one shared App PR includes exact queued commits against the latest destination"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^one shared App PR includes exact queued commits against the latest destination$",
+    "scripts/delivery-publication.check.mjs"
+  ],
+  "source": {
+    "attemptId": "9f25ffab-bede-430f-a5c0-0db40f458d13",
+    "checkout": "4e5063ec2fe4b6d0b9971680a9c2db1f3a2e8401",
+    "tree": "8ca6bf863efa7b7e25164dd743ad9028137c5f09"
+  }
+}

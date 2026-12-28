@@ -1860,35 +1860,31 @@ master to resume work.
 
 ## Issue relationships and pull requests
 
-Timey disables new Boss batches with `"bossBatches": false` in
-`factory.config.json`. Restart Factory after changing it. Existing contributions and
-deferred work keep their batch route. Manual additions are disabled.
+Open **Boss** and select **Merge coordination settings** below the **Merge queue**.
+In **Boss coordination**, choose a **Managed target**. Enter a positive whole
+number in **Maximum issues per PR** and select **Save PR limit**. The default
+is 5 for each destination branch. Choose 1 for individual delivery. The next
+group uses the saved limit. The current PR keeps its members.
 
-Ordinary issues wait for a merge slot before Publish PR. In **Boss coordination**,
-choose a managed target, enter a positive whole number in **Merge slots** and
-select **Save merge slots**. Each repository and destination branch starts
-with two slots shared across runners. Lowering the limit keeps current holders
-until they finish. Set it to one to publish and merge one issue at a time.
+The **Merge queue** shows each issue, its activity, the shared PR link and
+any failing checks. Waiting issues keep their order while Work continues.
+Only one group at a time can publish and merge for a repository and branch.
+Factory starts as soon as an eligible issue is ready. Single-run masters
+deliver alone. If a destination update changes a manually reviewed commit,
+review the new preview before publishing.
 
-The Boss queue lists holders and waiting issues in admission order. A waiting
-issue makes no delivery push. Once admitted, Publish updates the issue branch
-from its destination. If that changes a manually reviewed commit, review the
-new preview before publishing. PR checks can overlap. Only the first holder can
-merge, and a destination update can require another round of checks. A failed
-or stopped attempt releases its slot. Retrying can reuse the existing PR.
+### Existing Boss batches
+
+Existing contributions and deferred work keep their batch route. New issues
+use [shared PR delivery](issue-delivery.md#shared-pr-delivery).
 
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
-Masters publish and merge directly into their destination. Factory excludes
-them from new Boss batch assignments. When batching is enabled, drag an eligible issue from the sidebar
-onto an open Boss batch to assign it. Pending
-assignments appear under **Assigned issues**. Use the trash button next to a
-member and confirm to remove it from the batch. Factory keeps the issue,
-its progress, and its contribution evidence. A previously integrated issue
-can be dragged into an open batch to reuse its saved contribution.
+Pending assignments appear under **Assigned issues**. Removing a member
+keeps its issue, progress and contribution evidence.
 Once final Merge seals a batch, its membership is locked. On a killed batch,
 contributions still waiting to carry over appear under **Included issues**.
 Past members appear under **Previously included issues**. If a successor was

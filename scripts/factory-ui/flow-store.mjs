@@ -704,7 +704,7 @@ export function isWorkBlock(block) {
 }
 
 export function requiresIssueDependencies(block) {
-  return block.kind === 'merge' || isWorkBlock(block);
+  return ['publish', 'merge'].includes(block.kind) || isWorkBlock(block);
 }
 
 function defaultInsertionIndex(blocks, kind) {

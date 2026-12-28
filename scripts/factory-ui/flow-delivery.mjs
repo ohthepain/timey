@@ -1,3 +1,4 @@
+import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
 import { recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport } from './import-delivery.mjs';
@@ -48,6 +49,7 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { currentGroupAttempts, requireGroupProof, retainedGroupAttempt } from './flow-group-proof.mjs';
 import {
+  deliveryFeatureProof,
   deliveredBrowserReplay,
   deliveryReplayCandidate,
   localDeliveryIdentity,
@@ -343,7 +345,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
       return blocked('Shared issue report changes require a separate queue PR.');
   }
   const title = ctx.issue.title;
-  const body = pr ? undefined : publicationBody(ctx, target);
+  const body = pr ? undefined : publicationBody(ctx, target) + sharedMembers(options.shared?.group);
   const previousHead = pr?.head.sha ?? branches.get(workspace.branch);
   const changes = {
     ...(pending && { pendingMerge: true }),
@@ -374,6 +376,15 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     connection,
     destinationRevision: branches.get(target),
   };
+}
+
+function sharedMembers(group) {
+  if (!group || group.members.length < 2) return '';
+  const rows = group.selected.filter((item) => group.members.includes(item.issue));
+  return (
+    '\n\n## Included issues\n' +
+    rows.map(({ issue, title, candidate }) => '- ' + issue + ' ' + title + ' (' + candidate.commit + ')').join('\n')
+  );
 }
 
 async function preparePublicationAttempt(service, ctx, workspace, options, updating = false) {
@@ -443,6 +454,7 @@ async function refreshPublication(service, ctx, workspace, folder, options, prep
 }
 
 async function authorizePublication(service, ctx, options, prepared) {
+  await options.authorizeMembers?.();
   await requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
   if (!options.deliverySlot) return;
   const { connection, provider, preview, destinationRevision } = prepared;
@@ -455,14 +467,28 @@ async function authorizePublication(service, ctx, options, prepared) {
   ctx.signal.throwIfAborted();
 }
 
+async function prepareSharedPublication(service, ctx, workspace, folder, options, initial) {
+  if (!options.deliverySlot) return initial;
+  const { shared } = options;
+  const refreshed = await refreshPublication(service, ctx, workspace, folder, options, initial).catch(async (error) => {
+    if (shared && !shared.group.pr && error.message.startsWith('Resolve the destination conflicts')) {
+      git(workspace.checkout, 'merge', '--abort');
+      await shared.update({ members: [], conflicts: { [ctx.issue.id]: error.message } });
+    }
+    throw error;
+  });
+  if (!shared || shared.group.selected.length === 1) return refreshed;
+  await assembleDelivery(service, ctx, workspace, options);
+  const assembled = await preparePublicationAttempt(service, ctx, workspace, options);
+  return { ...assembled, evidence: refreshed.evidence };
+}
+
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     ctx.onPhase?.('publication');
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
     requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
-    const prepared = options.deliverySlot
-      ? await refreshPublication(service, ctx, workspace, folder, options, initial)
-      : initial;
+    const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     const authorize = () => authorizePublication(service, ctx, options, prepared);
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
@@ -900,7 +926,17 @@ export async function previewRequiredRepair(service, issue, flow, workspace, opt
   return delivered.requiredRepair;
 }
 
+function requireSharedAcceptance(flow, artifact) {
+  const delivery = mergedDelivery(flow);
+  if (!(delivery?.sharedDelivery?.members.length > 1)) return;
+  requireThat(
+    artifact?.revision === delivery.head && artifact.delivered?.commit === delivery.revision,
+    'Verify this issue’s individual proof for the shared PR before closing as Fixed.'
+  );
+}
+
 export function requireBossFocusedProof(flow, artifact) {
+  requireSharedAcceptance(flow, artifact);
   if (!individualBossContribution(flow)) return;
   const proof = artifact?.bossFocusedProof?.current;
   requireThat(
@@ -1063,7 +1099,7 @@ function ownedBatchBrowser(root, replay, issueId) {
 function assertMatchingDelivery(flow, sourceBranch, number, delivered, merged) {
   const expected = [
     delivered.number === number,
-    delivered.branch === sourceBranch,
+    delivered.branch === publicationBranch(merged, sourceBranch),
     delivered.target === deliveryTarget(flow).branch,
     delivered.mergedAt,
     delivered.mergeCommit,
@@ -1207,6 +1243,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     replayBossProof,
     provider.config.repository
   );
+  if (mergedDelivery(ctx.flow)?.sharedDelivery?.members.length > 1)
+    requireSharedEvidence(workProof, featureProof, deliveryReceipt);
   const browser = closureBrowser(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity, boss);
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
@@ -1391,7 +1429,7 @@ async function requireDeliveredTree(ctx, workspace, folder, { head, tree }, exec
     await deliveryConnection(ctx).read('Fetch delivered commit', () =>
       executeDeliveryGit(execute, {
         command: 'git',
-        args: ['fetch', '--no-tags', remote, head],
+        args: ['fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', remote, head],
         cwd: checkout,
         log: join(folder, 'delivered-proof-fetch.log'),
         signal: ctx.signal,
@@ -1601,5 +1639,70 @@ function investigationClosureArtifact(ctx, workspace) {
     revision: head,
     checkout: workspace.checkout,
     evidence: [...evidence, ...groupEvidence],
+  };
+}
+
+function requireSharedEvidence(workProof, proof, receipt) {
+  requireThat(receipt, 'Restore the matching shared delivery receipt before acceptance.');
+  requireThat(
+    workProof.attempts.length &&
+      workProof.attempts.every(
+        (attempt) => ['retained', 'different-tree'].includes(attempt.status) && Array.isArray(attempt.focusedTests)
+      ),
+    'Restore this issue’s original Work proof and focused checks before acceptance.'
+  );
+  requireThat(
+    !proof?.outstandingHosted?.length &&
+      !proof?.outstandingBrowser?.length &&
+      !proof?.current?.checks?.some((check) => check.status !== 'passed'),
+    'This issue still needs passing proof on the delivered tree.'
+  );
+}
+
+export async function recordSharedMember(service, ctx, workspace, result, options) {
+  const { head, tree, sharedDelivery, delivered } = result;
+  const folder = options.memberFolder();
+  const candidate = { commit: head, tree };
+  const identity = { head, tree };
+  const execute = options.execute;
+  await requireDeliveredTree(ctx, workspace, folder, identity, execute, sharedDelivery.repository);
+  requireSelectedCommits(workspace, sharedDelivery, head);
+  const workProof = deliveryWorkProof({ ...ctx, evidenceRoot: service.root }, identity, delivered.tree);
+  const requirements = workProof.attempts.flatMap((attempt) =>
+    (attempt.focusedTests ?? []).map((command) => ({ command }))
+  );
+  const records = requirements.length
+    ? await replayDeliveredChecks(ctx, workspace, folder, candidate, requirements, execute, sharedDelivery.repository)
+    : [];
+  const focusedReplays = records.flatMap((record) => record.check ?? []);
+  const browserReplays = records.flatMap((record) => record.browser ?? []);
+  const receipt = {
+    candidate,
+    delivered,
+    workProof,
+    focusedReplays,
+    browserReplays,
+    sharedDelivery,
+    checks: result.checks,
+    comparisonTarget: result.target,
+  };
+  receipt.featureProof = deliveryFeatureProof(service.root, receipt);
+  const path = join(folder, 'delivery-receipt.json');
+  writeJson(path, receipt);
+  const deliveryReceipt = {
+    key: 'deliveryReceipt',
+    label: 'Shared PR delivery receipt',
+    path,
+    sha256: digest(readFileSync(path)),
+  };
+  const evidence = [
+    deliveryReceipt,
+    ...[...focusedReplays, ...browserReplays].flatMap((row) => [row.log, row.results, ...row.files]).filter(Boolean),
+  ];
+  return {
+    summary: 'Shared PR #' + result.pr + ' merged. Review this issue independently.',
+    result: { ...result, deliveryReceipt },
+    workspace: { ...workspace, pr: result.pr },
+    evidence,
   };
 }
