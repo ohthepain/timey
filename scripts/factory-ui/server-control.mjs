@@ -226,7 +226,7 @@ export function serverControl(service, restart) {
   }
   function cancel() {
     requireThat(currentPhase() !== 'restarting', 'Restart has already started.');
-    requireThat(localPhase !== 'deployment', 'The deployment command owns this restart.');
+    requireThat(restartPhase() !== 'deployment', 'The deployment command owns this restart.');
     const playbacks = service.autoRestart?.cancel?.();
     localPhase = 'idle';
     error = null;
