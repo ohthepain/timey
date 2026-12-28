@@ -1458,6 +1458,12 @@ copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
 
+For standalone deliveries, Close runs only missing focused checks in a clean,
+detached worktree at the delivered commit. It verifies the saved result, log
+and tutorial files against their digests before reusing them on retry. Failed
+checks, unavailable revisions and missing required tutorials block acceptance.
+`node --test scripts/standalone-close.check.mjs` covers recovery and retry.
+
 Work runs `verify -- --work-checks --write-format --base REF` to format
 issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
