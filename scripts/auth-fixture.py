@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEVELOPER_SESSION = "--developer-session" in sys.argv
 SAVED_AUTH = "--saved-auth" in sys.argv
 FACTORY_ACCOUNT = SAVED_AUTH or "--factory-account" in sys.argv or DEVELOPER_SESSION
-LOCAL_EVIDENCE = FACTORY_ACCOUNT or "--browser" in sys.argv
+SESSIONS = "--sessions" in sys.argv
+LOCAL_EVIDENCE = SESSIONS or FACTORY_ACCOUNT or "--browser" in sys.argv
 EVIDENCE = ROOT / ".issues" / "evidence" if LOCAL_EVIDENCE else Path("/private/tmp")
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 OUT = Path(tempfile.mkdtemp(prefix="timey-auth-foundation-", dir=EVIDENCE))
@@ -286,7 +287,7 @@ try:
                      "-o", f"-h 127.0.0.1 -p {PG_PORT} -k {socket_directory}", "-w", "start"])
     started = True
     sql("fixture-roles", "CREATE ROLE auth_owner LOGIN; CREATE ROLE domain_owner LOGIN;", "postgres")
-    if FACTORY_ACCOUNT or any(flag in sys.argv for flag in ['--practice', '--content', '--beats', '--edit-beats', '--delete-content']):
+    if SESSIONS or FACTORY_ACCOUNT or any(flag in sys.argv for flag in ['--practice', '--content', '--beats', '--edit-beats', '--delete-content']):
         sql('create-practice', 'CREATE DATABASE foundation', 'postgres')
         sql('practice-schemas', 'CREATE SCHEMA auth AUTHORIZATION auth_owner; CREATE SCHEMA auth_migrations AUTHORIZATION auth_owner; CREATE SCHEMA domain AUTHORIZATION domain_owner; CREATE SCHEMA domain_migrations AUTHORIZATION domain_owner; GRANT CREATE ON DATABASE foundation TO auth_owner, domain_owner;')
         run('practice-auth-migrate', ['npm', 'run', 'auth:migrate'], owner_env('foundation'))
@@ -314,7 +315,9 @@ try:
         stop_application(app)
         app = start_application({**env, "TIMEY_FACTORY_ADMIN_IDS": admin_id}, app_log)
         await_application(app)
-    if SAVED_AUTH:
+    if SESSIONS:
+        run("sessions", ["node", "scripts/investigation-sessions.mjs", str(OUT)], env)
+    elif SAVED_AUTH:
         subprocess.run(["node", "scripts/saved-auth-browser.mjs", str(OUT)], cwd=ROOT, check=True)
     elif FACTORY_ACCOUNT:
         subprocess.run(["node", "scripts/factory-project-account-browser.mjs", "--fixture", str(OUT)]
