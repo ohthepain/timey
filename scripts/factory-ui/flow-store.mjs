@@ -382,7 +382,7 @@ export class FlowStore {
   }
   save(flow, expectedRevision, options = {}) {
     const stores = registeredProjectStores(this.root);
-    if (stores) return this.saveAuthoritative(stores, flow, expectedRevision, undefined, options);
+    if (stores) return this.saveAuthoritative(stores, flow, expectedRevision, options.owner, options);
     return this.saveLocal(flow, expectedRevision);
   }
   async saveAuthoritative(stores, flow, expectedRevision, owner = this.ownerForIssue?.(flow.issueId), options = {}) {
@@ -532,14 +532,13 @@ function updateBranchIndex(blocks) {
   return work >= 0 ? work : blocks.findIndex((block) => block.suggested);
 }
 
-export function insertSuggestedTargetUpdate(flow, update) {
-  const at = updateBranchIndex(flow.blocks);
+export function insertSuggestedTargetUpdate(flow, update, consumer) {
+  const at = consumer ? flow.blocks.indexOf(consumer) : flow.blocks.findIndex((block) => block.suggested);
   const index = at < 0 ? flow.blocks.length : at;
-  const next = flow.blocks[index];
-  if (next && isWorkBlock(next)) {
-    update.lane = next.lane;
-    update.after = [...next.after];
-    next.after = [update.id];
+  if (consumer) {
+    update.lane = consumer.lane;
+    update.after = [...consumer.after];
+    consumer.after = [update.id];
   } else {
     update.after = flow.blocks
       .slice(0, index)

@@ -288,6 +288,13 @@ function publicationBody({ issue, flow }, target) {
   return body;
 }
 
+function publicationCandidate(service, ctx, workspace) {
+  const pending = publicationMerge(ctx, workspace);
+  const candidate = committedCandidate(workspace, pending);
+  if (ctx.flow.preservedContributions?.length) requireGroupProof(ctx.issue, ctx.flow, candidate.tree, {}, service.root);
+  return { candidate, pending };
+}
+
 export async function prepareFlowPublication(service, ctx, workspace, options = {}) {
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const connection = publicationConnection(ctx, options);
@@ -312,8 +319,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocked = (message) => ({ preview: { status: 'blocked', message, pr: link } });
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
-  const pending = publicationMerge(ctx, workspace);
-  const candidate = committedCandidate(workspace, pending);
+  const { candidate, pending } = publicationCandidate(service, ctx, workspace);
   requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))

@@ -1,3 +1,4 @@
+import { integrateGroupWork } from './group-integration.mjs';
 import { reserveIssueBranch } from './issue-branch.mjs';
 import { importedOperations, prepareImportedWorkspace, runImported } from './import-operations.mjs';
 import { withDeliverySlot } from './flow-delivery-slot.mjs';
@@ -73,6 +74,7 @@ import {
   workTutorialRequirements,
   retainInquiryGroupProof,
   sequentialProofBlocker,
+  preservedProofBlocker,
   withGroupProof,
 } from './flow-group-proof.mjs';
 import { sourceObservation } from './flow-group-scope.mjs';
@@ -208,6 +210,10 @@ export function createFlowExecutor(service, options = {}) {
         }
         if (!command && context.block.kind === 'work') {
           sourceWorkspace ??= await workspaceFor(service, context);
+          context.integration = await integrateGroupWork(service, context, sourceWorkspace, () => {
+            assertSharedBlockClaim(service, context);
+            guardBlock(service, context, 'implement', sourceWorkspace.base);
+          });
           prepareImportedWorkspace(sourceWorkspace, deliveryTarget(ctx.flow));
           await prepareWorkDependencies(context, sourceWorkspace, evidenceDirectory(service, context));
         }
@@ -694,7 +700,7 @@ function workFocusedResult(ctx, output, checkout, head) {
   if (ctx.block.kind !== 'work') return {};
   const manifest = modelManifest(output) ?? {};
   const { focusedTests, hostedProof } = manifest;
-  const result = {};
+  const result = ctx.integration ? { integration: ctx.integration } : {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
   result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
@@ -1696,6 +1702,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       ...retained,
       ...actionsRecovery.attempt,
       ...sequentialProofBlocker(ctx.attempt, retained, service.root),
+      ...preservedProofBlocker(ctx, retained, candidate.tree),
       evidence: [
         ...retained.evidence,
         ...(source ? [source.evidence] : []),

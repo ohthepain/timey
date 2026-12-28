@@ -98,6 +98,7 @@ export function groupProofRequest(ctx) {
   if (inquiry && !fullInquiry(attempt)) return null;
   return {
     task: proofTask(ctx.block.kind, inquiry),
+    ...integrationPrompt(ctx),
     attached: attachedProofChildren(ctx).map(({ id, title, requestedProof }) => {
       const decisions = confirmedDecisions(ctx.flow, id);
       return { id, title, requestedProof, ...(decisions.length && { decisions }) };
@@ -187,6 +188,30 @@ function legacyInquiryProof(root, file, ids) {
   }
 }
 
+export function preservedProofBlocker(ctx, retained, tree) {
+  if (!ctx.integration) return {};
+  const children = attachedProofChildren(ctx);
+  const proofs = readProof(retained.artifacts.files.subIssueProof, ctx.evidenceRoot);
+  const fresh = new Set(
+    proofs
+      .filter(
+        (row) =>
+          row.status === 'passed' &&
+          consistentProofRow(row) &&
+          row.candidateTree === tree &&
+          row.attemptId === ctx.attempt.id
+      )
+      .map((row) => row.id)
+  );
+  if (retained.status === 'blocked') return {};
+  if (children.every(({ id }) => fresh.has(id))) return {};
+  return {
+    status: 'blocked',
+    summary:
+      'Run fresh checks for each attached issue on the combined candidate. Include candidateTree and attemptId in every subIssueProof row.',
+  };
+}
+
 export function sequentialProofBlocker(attempt, retained, root) {
   const ids = attempt.sequentialVerification;
   if (!ids || retained.status === 'blocked') return {};
@@ -208,6 +233,7 @@ function groupProofAttempts(flow, tree, block) {
       return currentGroupAttempts(active).map((attempt) => ({ attempt, inquiry }));
     })
     .filter(({ attempt }) => ['completed', 'failed', 'blocked'].includes(attempt?.status))
+    .filter(({ attempt }) => !flow.preservedContributions?.length || attempt.result?.integration)
     .filter(({ attempt }) => !tree || attempt.result?.tree === tree)
     .sort((left, right) => (left.attempt.endedAt ?? '').localeCompare(right.attempt.endedAt ?? ''));
 }
@@ -288,4 +314,14 @@ function missingProofLabel(issue, number) {
   const issueNumber = number ?? issue.issueNumber;
   if (!Number.isSafeInteger(issueNumber)) return title;
   return issueNumberLabel({ ...issue, issueNumber }) + ' ' + title;
+}
+
+function integrationPrompt(ctx) {
+  if (!ctx.integration) return;
+  return {
+    integration: ctx.integration,
+    freshProof:
+      'Run fresh checks on the combined candidate. Historical proof is for context only. Include candidateTree (git rev-parse HEAD^{tree}) and attemptId in every subIssueProof row.',
+    attemptId: ctx.attempt.id,
+  };
 }
