@@ -1876,8 +1876,31 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     queueToggle.setAttribute('aria-label', queueToggle.title);
     queueToggle.setAttribute('aria-expanded', String(!queueCompact));
     queueToggle.textContent = queueCompact ? '⤢' : '⤡';
-    view.render($('factory-queue-strip'), tiles.join(''));
+    view.render(queueStrip, tiles.join(''));
+    layoutQueue();
+  }
+
+  function layoutQueue() {
+    for (const item of queueStrip.children) item.style.translate = '';
+    if (queueCompact && queueStrip.childElementCount) wrapQueueRows(queueStrip);
     updateQueueTooltip();
+  }
+
+  function wrapQueueRows(strip) {
+    const bounds = strip.getBoundingClientRect();
+    const items = Array.from(strip.children, (item) => ({ item, rect: item.getBoundingClientRect() }));
+    const rows = Map.groupBy(items, ({ rect }) => rect.top);
+    const right = bounds.right - (items[0].rect.left - bounds.left);
+    let reverse = false;
+    for (const row of rows.values()) {
+      const last = row.at(-1);
+      const extra = last === items.at(-1) ? 0 : (right - last.rect.right) / Math.max(1, row.length - 1);
+      row.forEach(({ item, rect }, index) => {
+        const shift = reverse ? bounds.left + bounds.right - rect.right - rect.left - index * extra : index * extra;
+        item.style.translate = shift + 'px';
+      });
+      if (row.length > 1) reverse = !reverse;
+    }
   }
 
   function bindQueueHeader(strip, tooltip) {
@@ -1940,7 +1963,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return update;
   }
 
-  const updateQueueTooltip = bindQueueHeader($('factory-queue-strip'), $('factory-queue-tooltip'));
+  const queueStrip = $('factory-queue-strip');
+  const updateQueueTooltip = bindQueueHeader(queueStrip, $('factory-queue-tooltip'));
+  new ResizeObserver(layoutQueue).observe(queueStrip);
 
   function progressMaster(issue) {
     return state.index.issues?.find(({ id }) => id === issue.masterId);
