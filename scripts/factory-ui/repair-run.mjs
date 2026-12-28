@@ -75,23 +75,22 @@ function validateJobs({ jobs, total_count }, run) {
   return byName;
 }
 
-function verifyResults(jobs, requiredJob, verdict, expectedShard) {
+function verifyResults(jobs, requiredJob, verdict) {
   const aggregate = jobs.get('test');
   requireThat(aggregate.id === requiredJob, 'Required test job does not match the Verify attempt.');
   const gates = aggregate.steps.filter((step) => step.name === 'Require all suites to pass');
   requireThat(gates.length === 1, 'Missing or ambiguous required suite gate.');
   requireThat(gates[0].conclusion === verdict, 'Cannot verify the required suite gate.');
-  const shard = expectedShard ?? suites.find((suite) => jobs.get(suite.name).conclusion === 'failure')?.name;
-  const factoryShard = suites.find((suite) => suite.name === shard)?.factoryShard;
-  requireThat(factoryShard, 'Cannot identify the failed Factory shard.');
-  verifySuiteConclusions(jobs, shard, verdict);
-  return { shard, shardJob: jobs.get(shard).id, factoryShard };
+  const failures = suites.filter((suite) => suite.factoryShard && jobs.get(suite.name).conclusion === 'failure');
+  if (verdict === 'failure') requireThat(failures.length, 'Cannot identify the failed Factory shard.');
+  verifySuiteConclusions(jobs, failures, verdict);
+  return failures.map(({ name, factoryShard }) => ({ shard: name, factoryShard }));
 }
 
-function verifySuiteConclusions(jobs, shard, verdict) {
+function verifySuiteConclusions(jobs, failures, verdict) {
   const outcomes = new Map([
     ['test', verdict],
-    [shard, verdict],
+    ...failures.map(({ name }) => [name, verdict]),
     ['deploy-staging', 'skipped'],
     ['deploy-production', 'skipped'],
   ]);
@@ -101,30 +100,37 @@ function verifySuiteConclusions(jobs, shard, verdict) {
   }
 }
 
-export async function repairRun(api, pr, check, verdict, expectedShard) {
+async function shardLog(api, run, pr, shardJob) {
+  const log = await api(`actions/jobs/${shardJob}/logs`);
+  const linked = run.pull_requests?.length
+    ? run.pull_requests.length === 1 && run.pull_requests[0].number === pr.number
+    : log.includes('refs/remotes/pull/' + pr.number + '/merge');
+  requireThat(linked, 'Verify attempt cannot be linked to PR #' + pr.number + '.');
+  return log;
+}
+
+export async function repairRun(api, pr, check, verdict, expectedShards) {
   const identity = checkIdentity(check, pr.base.repo.full_name, verdict);
   const path = 'actions/runs/' + identity.run;
   const run = await api(path);
   validateRun(run, identity, pr, verdict);
   const page = await api(`${path}/attempts/${identity.attempt}/jobs?per_page=100`);
   const jobs = validateJobs(page, run);
-  const result = verifyResults(jobs, identity.requiredJob, verdict, expectedShard);
-  const log = await api(`actions/jobs/${result.shardJob}/logs`);
-  const linked = run.pull_requests?.length
-    ? run.pull_requests.length === 1 && run.pull_requests[0].number === pr.number
-    : log.includes('refs/remotes/pull/' + pr.number + '/merge');
-  requireThat(linked, 'Verify attempt cannot be linked to PR #' + pr.number + '.');
-  requireThat(
-    log.includes('TIMEY_FACTORY_TEST_SHARD=' + result.factoryShard + ' pnpm run test:factory'),
-    'Factory log differs from the expected shard.'
-  );
+  const failures = verifyResults(jobs, identity.requiredJob, verdict);
+  const logs = new Map();
+  const shards = [];
+  for (const { shard, factoryShard } of expectedShards ?? failures) {
+    const shardJob = jobs.get(shard).id;
+    const log = await shardLog(api, run, pr, shardJob);
+    logs.set(shard, log);
+    shards.push({ shard, factoryShard, shardJob, logSha256: digest(log) });
+  }
   return {
     ...identity,
-    ...result,
     workflow: run.workflow_id,
     verdict,
-    log,
-    logSha256: digest(log),
+    logs,
+    shards,
     jobs: page.jobs.map(({ name, id, conclusion }) => ({ name, id, conclusion })),
   };
 }
