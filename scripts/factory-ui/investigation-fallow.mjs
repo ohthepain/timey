@@ -1,13 +1,26 @@
+import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  lstatSync,
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { assessAudit } from '../audit-result.mjs';
 import { fallowAuditScope } from '../verify-scope.mjs';
 import { git, digest } from './common.mjs';
-import { installFrozen, runtimeCommand } from './investigation-runtime.mjs';
-import { investigationSnapshot } from './investigation-snapshot.mjs';
+import { runPrePush } from './investigation-pre-push.mjs';
+import { frozenInstall, installFrozen, runtimeCommand } from './investigation-runtime.mjs';
+import { investigationSnapshot, removeInvestigationSnapshot } from './investigation-snapshot.mjs';
 
 const revision = z.string().regex(/^[a-f0-9]{8,40}$/);
 const tree = z
@@ -15,6 +28,7 @@ const tree = z
   .regex(/^[a-f0-9]{40}$/)
   .optional();
 export const fallowInput = z.strictObject({
+  operation: z.enum(['isolated', 'paired', 'unused-selector']).default('isolated'),
   candidate: revision,
   base: revision,
   candidateTree: tree,
@@ -79,14 +93,57 @@ export async function runFallowAudit(cwd, signal, dir, binary, base, files, all 
 
 async function compare(ctx, dir, result, input) {
   const { signal, snapshot } = ctx;
-  const { candidate, base } = result;
+  const { candidate } = result;
   result.stage = 'verify candidate checkout and configuration';
-  const { checkout } = investigationSnapshot(snapshot.checkout, candidate.commit, dir);
+  const runtime = investigationSnapshot(snapshot.checkout, candidate.commit, dir);
+  try {
+    await auditCheckout(runtime.checkout, signal, dir, result, input);
+  } finally {
+    removeInvestigationSnapshot(runtime);
+  }
+}
+
+function selectorVariant(checkout, result) {
+  const file = 'scripts/factory-ui/flow.css';
+  const selector = '.unused-replay-' + randomUUID();
+  const path = join(checkout, file);
+  assert.ok(result.files.includes(file));
+  assert.equal(realpathSync(path), path);
+  assert.ok(lstatSync(path).isFile());
+  appendFileSync(path, '\n' + selector + ' { color: red; }\n');
+  git(checkout, 'add', '--', file);
+  const tree = git(checkout, 'write-tree');
+  const commit = git(
+    checkout,
+    '-c',
+    'user.name=Factory',
+    '-c',
+    'user.email=replay@example.invalid',
+    'commit-tree',
+    tree,
+    '-p',
+    result.candidate.commit,
+    '-m',
+    'Probe unused selector'
+  );
+  git(checkout, 'checkout', '--detach', commit);
+  verify(checkout, { commit, tree });
+  if (git(checkout, 'diff', '--name-only', result.candidate.commit, commit) !== file) throw Error();
+  return { commit, tree, selector, file };
+}
+
+async function auditCheckout(checkout, signal, dir, result, input) {
+  const { candidate, base } = result;
   result.config = verify(checkout, candidate);
   result.stage = 'verify nonempty source scope and recorded file count';
   const files = git(checkout, 'diff', '--name-only', '-z', base.commit, 'HEAD').split('\0').filter(Boolean);
   result.files = files;
-  if (!files.length || (input.fileCount !== undefined && input.fileCount !== files.length)) return;
+  assert.ok(files.length);
+  assert.equal(input.fileCount ?? files.length, files.length);
+  if (input.operation === 'unused-selector') {
+    result.stage = 'verify disposable selector commit';
+    result.variant = selectorVariant(checkout, result);
+  }
   result.stage = 'create and verify baseline worktree';
   const baseline = join(dir, 'baseline');
   git(checkout, 'worktree', 'add', '--detach', baseline, base.commit);
@@ -95,22 +152,42 @@ async function compare(ctx, dir, result, input) {
 }
 
 async function auditTrees({ checkout, baseline, signal, dir }, result) {
-  const { candidate, base, files } = result;
+  const { base, files } = result;
+  const candidate = result.variant ?? result.candidate;
+  result.install = [...frozenInstall, '--store-dir', '<store>'];
+  result.environment = {
+    CI: 'true',
+    LANG: 'en_US.UTF-8',
+    HOME: '<temporary>',
+    TMPDIR: '<temporary>',
+    warningsAsErrors: true,
+  };
+  result.configDigest = digest(readFileSync(join(checkout, '.fallowrc.json')));
   result.stage = 'pnpm install --frozen-lockfile';
   result.lockfile = digest(readFileSync(join(checkout, 'pnpm-lock.yaml')));
   await installFrozen(checkout, signal, dir);
   result.pnpm = (await capture(checkout, signal, dir, 'pnpm', ['--version'])).stdout.trim();
   result.stage = 'check installation left the source scope intact';
-  if (git(checkout, 'status', '--porcelain')) return;
+  verify(checkout, candidate);
+  assert.equal(git(checkout, 'remote'), '');
+  assert.equal(git(checkout, 'diff', '--name-only', '-z', base.commit, 'HEAD'), files.join('\0') + '\0');
   result.stage = 'baseline audit';
+  symlinkSync(join(checkout, 'node_modules'), join(baseline, 'node_modules'), 'dir');
   git(baseline, 'reset', '--soft', candidate.commit);
   if (git(baseline, 'write-tree') !== base.tree) return;
   const binary = join(checkout, 'node_modules/.bin/fallow');
   result.baseline = await runFallowAudit(baseline, signal, dir, binary, candidate.commit, files, true);
   result.stage = 'candidate audit';
   result.comparison = await runFallowAudit(checkout, signal, dir, binary, base.commit, files);
+
+  if (result.input.operation !== 'isolated') {
+    result.stage = 'pre-push audit';
+    verify(checkout, candidate);
+    result.prePush = await runPrePush(checkout, signal, dir, candidate, base, files);
+    verify(checkout, candidate);
+  }
   result.worktrees = worktreeEvents(dir);
-  finish(result);
+  finish(result, candidate);
 }
 
 function worktreeEvents(dir) {
@@ -118,6 +195,7 @@ function worktreeEvents(dir) {
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
+  assert.ok(!events.some((event) => event.event === 'cmd_name' && event.name === 'push'));
   const starts = events.filter((event) => event.event === 'start' && event.argv.includes('worktree'));
   return starts.map(({ sid, argv }) => ({
     operation: argv[argv.indexOf('worktree') + 1],
@@ -125,12 +203,26 @@ function worktreeEvents(dir) {
   }));
 }
 
-function finish(result) {
+function finish(result, candidate) {
   const { audit, passed, reasons, exit } = result.comparison;
-  Object.assign(result, { passed, reasons, exit });
+  Object.assign(result, { reasons, exit });
   result.stage = 'verify both audit scopes and identities';
-  if (!validAudit(result.comparison, result.base, result) || !validAudit(result.baseline, result.candidate, result))
-    return;
+  const scope = { candidate, files: result.files };
+  assert.ok(validAudit(result.comparison, result.base, scope));
+  assert.ok(validAudit(result.baseline, candidate, scope));
+  if (result.prePush) {
+    const push = result.prePush;
+    assert.ok(push.verified);
+    assert.ok(validAudit(push, result.base, scope));
+    result.pushDecision = {
+      passed: push.passed,
+      exit: push.exit,
+      reasons: push.reasons,
+      attribution: push.audit.attribution,
+    };
+  }
+  result.isolatedPassed = passed;
+  result.passed = passed && result.prePush?.passed !== false;
   result.attribution = audit.attribution;
   result.fallow = audit.version;
   result.status = 'completed';
@@ -138,7 +230,8 @@ function finish(result) {
 }
 
 function validAudit({ audit, exit }, reference, { candidate, files }) {
-  if (exit === 2 || !audit?.attribution) return false;
+  assert.equal(audit.version, '3.35.0');
+  if (exit === 2 || !audit.attribution) return false;
   return sameScope(audit, reference, candidate, files);
 }
 function sameScope(audit, reference, candidate, files) {
@@ -180,4 +273,22 @@ export async function replayFallow(ctx, input, evidence) {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
   return result;
+}
+
+export function compactFallowEvidence(result) {
+  [result.baseline, result.comparison, result.prePush].filter((attempt) => attempt?.audit).forEach(compactAudit);
+}
+
+function compactAudit(attempt) {
+  const { version, head_sha, base_ref, changed_files_count, verdict, attribution, complexity } = attempt.audit;
+  attempt.auditGzipBase64 = gzipSync(JSON.stringify(attempt.audit)).toString('base64');
+  attempt.audit = {
+    version,
+    head_sha,
+    base_ref,
+    changed_files_count,
+    verdict,
+    attribution,
+    introducedStyling: complexity?.styling_findings?.filter((finding) => finding.introduced),
+  };
 }

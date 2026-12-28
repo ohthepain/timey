@@ -6,7 +6,7 @@ import { digest, requireThat } from './common.mjs';
 import { readProjectS3Activity } from './diagnostic-activity.mjs';
 import { artifactInput, readInvestigationArtifact } from './investigation-artifacts.mjs';
 import { registeredTests } from './investigation-tests.mjs';
-import { fallowInput, replayFallow } from './investigation-fallow.mjs';
+import { compactFallowEvidence, fallowInput, replayFallow } from './investigation-fallow.mjs';
 import { authRuntimeEvidence } from './investigation-runtime.mjs';
 import { investigationText } from './flow-investigation-evidence.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
@@ -166,7 +166,7 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
     );
     registry.factory_test_runtime = registeredTests(ctx);
     registry.factory_fallow_runtime = tool(
-      'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Each call runs afresh and retains both audits. No commands or paths.',
+      'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Choose operation isolated (default), paired (also run the pre-push hook without pushing), or unused-selector (paired on a disposable commit adding one selector to changed flow.css). Each call retains fresh raw audits. No commands or paths.',
       fallowInput,
       (input) => {
         const evidence = input.reportId
@@ -195,10 +195,11 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       requireThat(Object.hasOwn(registry, name), 'Choose a registered investigation evidence tool.');
       const { schema, run } = registry[name];
       const result = redactValue(await run(schema.parse(input)));
+      if (name === 'factory_fallow_runtime') compactFallowEvidence(result);
       reads.set(digest(JSON.stringify([name, result])), { name, result });
       ctx.signal.throwIfAborted();
       if (name === 'factory_fallow_runtime') {
-        const { baseline, comparison, config, baseConfig, ...summary } = result;
+        const { baseline, comparison, prePush, config, baseConfig, ...summary } = result;
         return summary;
       }
       return result;
