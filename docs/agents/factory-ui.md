@@ -296,14 +296,17 @@ inspect each prerequisite. Start it separately if needed. Factory skips the
 waiting request without taking a slot, then checks again during queue dispatch
 and before Work. Delivery can release the wait before human acceptance. A
 required Factory version must also be available on the serving runner. Once
-only capacity is missing, the tile reads **Waiting for Run slot**. Pause or
+only capacity is missing, the tile reads **Waiting for Run capacity**. Pause or
 Stop the issue to withdraw its request.
 
 Select **Compact queue** beside **Queue** to show just the status or merge
-position, issue number and GitHub icon where applicable. Hover over a tile
-or tab to its link to read the title and any dependency details. Select
-**Expand queue** to restore inline titles and prerequisite links. The Queue
-starts expanded and remembers your choice when you reload the tab.
+position, issue number and GitHub icon where applicable. Read the first row
+from left to right. Each following row starts below the last tile of the
+previous row and runs in the opposite direction. Tab follows queue order.
+Hover over a tile or tab to its link to read the title and any dependency
+details. Select **Expand queue** to restore the scrolling row with titles
+and prerequisite links. The Queue starts expanded and remembers your choice
+when you reload the tab.
 
 When a Run slot opens, Boss gives eligible Retros from individual and bulk
 closures first priority. Retros can run together up to the Run limit. Running

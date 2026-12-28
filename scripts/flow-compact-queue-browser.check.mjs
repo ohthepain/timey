@@ -116,11 +116,78 @@ async function revealDetails(page, strip, entries) {
   }
 }
 
+async function recordLayout(screen, strip) {
+  const { tiles, overflow, left, right } = await strip.evaluate((list) => {
+    const bounds = list.getBoundingClientRect();
+    const tiles = Array.from(list.querySelectorAll('[data-queue-issue]'), (link) => {
+      const { left, right, top, bottom } = link.getBoundingClientRect();
+      return { number: link.querySelector('[data-queue-number]').innerText, left, right, top, bottom };
+    });
+    return {
+      tiles,
+      overflow: list.scrollWidth - list.clientWidth,
+      left: bounds.left,
+      right: Math.min(innerWidth, bounds.right),
+    };
+  });
+  assert.equal(overflow, 0);
+  const rows = [...Map.groupBy(tiles, (tile) => tile.top).values()];
+  for (const [index, row] of rows.entries()) {
+    const reverse = index % 2 === 1;
+    if (index) {
+      const last = rows[index - 1].at(-1);
+      const edge = reverse ? 'right' : 'left';
+      assert.ok(row[0].top >= last.bottom);
+      assert.ok(Math.abs(row[0][edge] - last[edge]) < 1, JSON.stringify(rows));
+    }
+    for (const [i, tile] of row.entries()) {
+      assert.ok(tile.left >= left && tile.right <= right, JSON.stringify(tile));
+      if (i) assert.ok(reverse ? tile.right < row[i - 1].left : tile.left > row[i - 1].right);
+    }
+  }
+  return { rows, png: (await screen.screenshot()).toString('base64') };
+}
+
+async function exerciseWrapping(page, screen, strip, service, entries) {
+  const resize = async (width) => {
+    await page.setViewportSize({ width, height: 960 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return recordLayout(screen, strip);
+  };
+  const single = await resize(1920);
+  assert.equal(single.rows.length, 1);
+  assert.ok(new Set(single.rows[0].map((tile) => tile.right - tile.left)).size > 1);
+  const partial = await resize(1040);
+  assert.equal(partial.rows.length, 2);
+  assert.ok(partial.rows[1].length < partial.rows[0].length);
+  const narrow = await resize(610);
+  assert.ok(narrow.rows.length >= 3);
+  await revealDetails(page, strip, entries);
+  await page.keyboard.press('Escape');
+  const before = await resize(1220);
+  const queued = entries.find(([, , status, fields]) => status === 'Queued' && !fields.runWait);
+  const status = strip.locator('[data-queue-issue="' + queued[0].id + '"] [data-queue-status]');
+  const original = queued[3];
+  const label = 'Waiting for Run capacity';
+  queued[3] = { executionStatus: 'waiting-run', activity: { code: 'run-capacity', label } };
+  service.flowChanges.notify('inbox');
+  await status.filter({ hasText: label }).waitFor();
+  assert.equal(await status.innerText(), label);
+  const live = await recordLayout(screen, strip);
+  assert.ok(live.rows[0].length < before.rows[0].length);
+  queued[3] = original;
+  service.flowChanges.notify('inbox');
+  await status.filter({ hasText: 'Queued' }).waitFor();
+  await page.setViewportSize({ width: 1040, height: 960 });
+  return { single, partial, narrow, before, live };
+}
+
 test('Queue remembers both layouts and reveals compact details by pointer and keyboard', async (t) => {
   const app = await flowChromeFixture(t);
   const queue = await busyQueue(t, app.service);
   const { entries } = queue;
   const { page, errors } = await issuePage(app, entries[0][0]);
+  await page.setViewportSize({ width: 1040, height: 960 });
   const screen = page.locator('#factory-queue-row');
   const strip = page.locator('#factory-queue-strip');
   const output = process.env.TIMEY_FOCUSED_TEST_OUTPUT || '.issues/evidence/compact-queue';
@@ -136,6 +203,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
   );
   assert.equal(await button.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
   const expanded = await inspectQueue(strip, queue, false);
+  let layouts;
   const steps = [true, false].map((compact) => {
     const control = screen.getByRole('button', { name: compact ? 'Compact queue' : 'Expand queue' });
     return {
@@ -143,17 +211,21 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
       control,
       instruction: compact ? 'Select Compact queue beside Queue.' : 'Select Expand queue beside Queue.',
       expected: compact
-        ? 'Tiles shrink and keep their issue numbers and status.'
+        ? 'Read left to right, then follow the next row back from the right.'
         : 'Titles and prerequisite links return.',
       async act() {
         await control.click();
         await inspectQueue(strip, queue, compact);
         await page.reload();
         const sizes = await inspectQueue(strip, queue, compact);
-        if (!compact) return assert.deepEqual(sizes, expanded);
+        if (!compact) {
+          assert.deepEqual(sizes, expanded);
+          assert.ok(await strip.evaluate((list) => list.scrollWidth > list.clientWidth));
+          return;
+        }
         t.diagnostic(JSON.stringify({ expanded, compact: sizes }));
         sizes.forEach(({ width }, i) => assert.ok(width < expanded[i].width));
-        await revealDetails(page, strip, entries);
+        layouts = await exerciseWrapping(page, screen, strip, app.service, entries);
         for (const [issue] of entries.slice(1)) {
           await strip.locator('[data-queue-issue="' + issue.id + '"] [data-queue-number]').click();
           await page.locator('#graph:not([inert])[data-issue="' + issue.id + '"]').waitFor();
@@ -167,6 +239,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
   writeFileSync(
     join(output, 'proof.json'),
     JSON.stringify({
+      layouts,
       order: queue.numbers,
       positions: ['M', 'M1', 'M2', 'M3'],
       statuses: entries.map((entry) => entry[2]),
