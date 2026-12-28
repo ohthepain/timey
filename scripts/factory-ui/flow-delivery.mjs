@@ -1637,22 +1637,14 @@ export async function recordSharedMember(service, ctx, workspace, result, option
   const candidate = { commit: head, tree };
   const identity = { head, tree };
   const execute = options.execute;
-  await requireDeliveredBossTree(ctx, workspace, folder, identity, execute, sharedDelivery.repository);
+  await requireDeliveredTree(ctx, workspace, folder, identity, execute, sharedDelivery.repository);
   requireSelectedCommits(workspace, sharedDelivery, head);
   const workProof = deliveryWorkProof({ ...ctx, evidenceRoot: service.root }, identity, delivered.tree);
   const requirements = workProof.attempts.flatMap((attempt) =>
     (attempt.focusedTests ?? []).map((command) => ({ command }))
   );
   const records = requirements.length
-    ? await replayDeliveredBossChecks(
-        ctx,
-        workspace,
-        folder,
-        candidate,
-        requirements,
-        execute,
-        sharedDelivery.repository
-      )
+    ? await replayDeliveredChecks(ctx, workspace, folder, candidate, requirements, execute, sharedDelivery.repository)
     : [];
   const focusedReplays = records.flatMap((record) => record.check ?? []);
   const browserReplays = records.flatMap((record) => record.browser ?? []);
