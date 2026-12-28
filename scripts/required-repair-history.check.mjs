@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { previewRequiredRepair, flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
@@ -43,18 +43,24 @@ function operation(resource) {
   return path.split('/')[0];
 }
 
-async function complete(f, label, act = f.preview) {
-  for (let pass = 1; pass < 40; pass++) {
-    const calls = f.state.requests;
-    const start = calls.length;
+async function reviewPass(f, label, pass, act) {
+  const calls = f.state.requests;
+  const start = calls.length;
+  try {
+    return await act();
+  } finally {
+    const pages = calls.slice(start).map(operation);
+    assert.ok(pages.length <= 26);
+    console.log(JSON.stringify({ label, pass, requests: pages.length, pages }));
+  }
+}
+
+async function complete(f, label, act = f.preview, start = 1) {
+  for (let pass = start; pass < 40; pass++) {
     try {
-      return await act();
+      return await reviewPass(f, label, pass, act);
     } catch (error) {
       if (!error.message.includes('Retry Close to continue')) throw error;
-    } finally {
-      const pages = calls.slice(start).map(operation);
-      assert.ok(pages.length <= 26);
-      console.log(JSON.stringify({ label, pass, pages }));
     }
   }
   assert.fail('Review did not make progress');
@@ -156,6 +162,48 @@ test('Resume checks previous pages for invalidations after quota', async (t) => 
   f.state.cooldown = false;
   f.state.later[15].check.conclusion = 'FAILURE';
   await assert.rejects(f.accept(), /Failed checks/);
+});
+
+test('Resumed Fixed acceptance blocks an earlier failed check until it recovers', async (t) => {
+  const f = fixture(t);
+  extend(f, 40);
+  const { later, target } = f.state;
+  const label = 'resumed-acceptance';
+  const pages = [];
+  const { provider } = f.options;
+  const gh = provider.gh;
+  provider.gh = async (args) => {
+    const raw = await gh(args);
+    if (args[1] === 'graphql') {
+      const repository = JSON.parse(raw).data.repository;
+      if (!repository.pullRequest) pages.push(Object.values(repository).map((pr) => pr.number));
+    }
+    return raw;
+  };
+
+  await assert.rejects(reviewPass(f, label, 1, f.accept), /Reviewed 36 of 44/);
+  const numbers = later.map(({ pr }) => pr.number);
+  assert.deepEqual(pages, [numbers.slice(0, 16), numbers.slice(16, 32)]);
+  pages.length = 0;
+
+  later[0].check.conclusion = 'FAILURE';
+  await assert.rejects(reviewPass(f, label, 2, f.accept), /Failed checks: test/);
+  assert.ok(pages.flat().includes(numbers[0]));
+  assert.equal(f.state.target, target);
+  const records = readdirSync(join(f.source.root, '.issues'), { recursive: true });
+  assert.deepEqual(
+    records.filter((file) => /(acceptance|merged-delivery|required-repair-[^/]+)\.json$/.test(file)),
+    []
+  );
+
+  later[0].check.conclusion = 'SUCCESS';
+  const artifact = await complete(f, label, f.accept, 3);
+  const { requiredRepair } = JSON.parse(readFileSync(artifact.deliveryRecord.path));
+  assert.equal(requiredRepair.targetRevision, target);
+  assert.deepEqual(
+    requiredRepair.subsequent,
+    later.map(({ pr, check }) => ({ sha: pr.merge_commit_sha, pr: pr.number, checks: [check] }))
+  );
 });
 
 test('Reject a different recorded candidate before discovering repairs', async (t) => {
