@@ -1816,7 +1816,7 @@ function mergeFixture(
           return JSON.stringify({
             sha: 'actual-merge',
             tree: { sha: mergeTree ? mergeTree() : f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}') },
-            parents: [f.git('rev-parse', target), publishedHead].map((sha) => ({ sha })),
+            parents: [f.git('rev-parse', target), pullRequest().head.sha].map((sha) => ({ sha })),
           });
         }
         if (github) {
@@ -2778,7 +2778,9 @@ test('Merge reports the outstanding Folder Chat proof after external delivery on
     ],
   });
   f.advanceTarget();
-  const { result } = await f.run('merge');
+  const { result, status, summary } = await f.run('merge');
+  assert.equal(status, 'blocked');
+  assert.match(summary, /Reconcile delivery/);
   const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path));
   assert.equal(receipt.candidate.tree, tree);
   assert.notEqual(receipt.delivered.tree, tree);

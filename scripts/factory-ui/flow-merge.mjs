@@ -2869,6 +2869,7 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
       }),
     ]);
   recordCompletedProof(outcome, receipt);
+  reconcileObservedTree(outcome, receipt, state.shared);
   return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr.number } };
 }
 
@@ -2876,6 +2877,13 @@ function recordCompletedProof(outcome, receipt) {
   const { batch, revision } = outcome.result;
   if (batch) batch.proof = { ...bossContributionProof(receipt), deliveryReceipt: outcome.result.deliveryReceipt };
   else if (revision) recordPendingDelivery(outcome, receipt.featureProof);
+}
+
+function reconcileObservedTree(outcome, receipt, shared) {
+  if ([shared, outcome.result.alreadyMerged, receipt.delivered?.tree !== receipt.candidate.tree].every(Boolean)) {
+    outcome.status = 'blocked';
+    outcome.summary += ' The landed tree does not match the shared candidate. Reconcile delivery.';
+  }
 }
 
 function recordPendingDelivery(outcome, { current, outstandingBrowser = [] } = {}) {

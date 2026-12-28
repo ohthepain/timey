@@ -30,7 +30,9 @@ to the limit leave the published membership intact.
 Keep repairs on that PR. After a pause, reacquire ownership and check the
 current target before resuming. A changed candidate must meet the required
 checks and review rules again. Confirmed delivery requires the selected commits
-in the PR head and the expected parents and tree in the landed merge. Each
+in the PR head and the expected parents and tree in the landed merge. If an
+already merged PR has a different tree, Merge retains the observed revision
+and outstanding proof but blocks shared confirmation until reconciliation. Each
 issue retains its own evidence and verdicts. A shared receipt alone cannot
 satisfy missing proof or authorize another member's closure.
 
