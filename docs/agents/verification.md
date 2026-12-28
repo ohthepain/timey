@@ -2803,7 +2803,11 @@ Factory verifies the clean snapshot against its commit, tree and Factory history
 On macOS it prepares a disposable copy with frozen offline dependencies and
 scripts disabled. A disposable Git comparison selects only the requested Work manifest. Each run gets its
 own workspace, home and temporary files. Setup failure stops scheduling.
-The investigation receives redacted output and timings. The runtime limits
+The investigation receives a redacted preview of up to 49,152 characters and timings.
+Merge checks expected passes across the full stream, including output beyond
+the preview. On macOS, `node --test scripts/investigation-output.check.mjs`
+checks passing, missing and failing final cases after more than 2 MiB of output.
+The runtime limits
 each outer command to 15 minutes and preserves shorter manifest deadlines.
 
 Use `factory_investigation_artifacts` with a linked `issueId` and optional
