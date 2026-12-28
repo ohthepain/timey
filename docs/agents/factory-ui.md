@@ -1511,7 +1511,9 @@ Work saves each ordered browser result with its attachment index and verified
 files before its checkout can be removed. Close and Retro can read that archive
 alongside the separately declared Work proof. The archive keeps the Work
 revision and tree, checks recorded SHA-256 digests, and reports missing or
-changed files as proof gaps. Close also resolves nested relative Work proof paths
+changed files as proof gaps. When Close or Retro combines archives, it lists
+each identical gap once. Differences in source, digest, revision, parent or
+failure reason keep gaps separate. Close also resolves nested relative Work proof paths
 under the checkout's `.issues/evidence/` folder and hashes files that have no
 recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to

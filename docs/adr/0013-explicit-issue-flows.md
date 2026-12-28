@@ -27,7 +27,10 @@ fails, Work reports the error before creating the checkout. Factory names new
 numbered issue branches `codex/<number>-<title-slug>`. Each store reserves
 the name with an exclusive file in the common Git directory under
 `factory-issue-branches`. The file records the internal issue ID and workspace
-suffix. Factory skips existing local and remote-tracking branches and adds
+suffix. If initial checkout stops before Git creates the branch, Factory looks
+up the reservation by those two fields on retry, even after a restart or title
+change. It reuses the name only if it remains available and differs from the
+delivery target. Factory skips existing local and remote-tracking branches and adds
 `-2`, `-3` and so on for collisions. Later runs reuse the saved checkout and
 branch even after title changes, including branches with older names.
 Destination follows the
