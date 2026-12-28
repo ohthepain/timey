@@ -4108,7 +4108,10 @@ function approvalAttempt(result) {
 }
 
 const humanFirstMerge = {
-  definition: { mergeWorkflow: { policy: 'human-first', pollSeconds: 5, checkTimeoutSeconds: 900, repairAttempts: 3 } },
+  definition: {
+    artifacts: [],
+    mergeWorkflow: { policy: 'human-first', pollSeconds: 5, checkTimeoutSeconds: 900, repairAttempts: 3 },
+  },
 };
 
 function approveMerge(f, result) {
@@ -4335,7 +4338,7 @@ test('Merge requires approval of its exact commit and target', async (t) => {
   assert.equal(f.calls.filter((item) => item.method === 'guard').at(-1).args[2], 'merge');
 });
 
-for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
+for (const outcome of ['contained', 'advanced', 'fetch failure']) {
   test('Paused Merge refresh before remaining steps: ' + outcome, async (t) => {
     const events = [];
     const f = mergeFixture(t, {
@@ -4366,29 +4369,20 @@ for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
     assert.equal(paused.status, 'blocked');
     const previousHead = f.git('-C', checkout, 'rev-parse', 'HEAD');
     if (outcome === 'advanced') f.advanceTarget();
-    if (outcome === 'conflict') {
-      writeFileSync(join(f.root, 'source.txt'), 'Concurrent change.\n');
-      f.git('commit', '-am', 'Conflicting target');
-    }
     f.git('push', remote, 'dev');
     targetAtResume = f.git('rev-parse', 'dev');
-    if (outcome === 'advanced' || outcome === 'conflict') {
+    if (outcome === 'advanced') {
       assert.notEqual(initial, targetAtResume);
     }
     if (outcome === 'fetch failure') renameSync(remote, remote + '.offline');
     events.length = 0;
     f.observations.length = 0;
     const resume = approveMerge(f, paused);
-    if (outcome === 'fetch failure' || outcome === 'conflict') {
+    if (outcome === 'fetch failure') {
       await assert.rejects(resume, (error) => {
-        if (outcome === 'conflict') {
-          assert.match(error.message, /conflict/i);
-          const journal = error.evidence.find(({ key }) => key === 'mergeConflicts');
-          assert.deepEqual(JSON.parse(readFileSync(journal.path, 'utf8')).events[0].paths, ['source.txt']);
-        } else {
-          assert.match(error.message, /Could not fetch origin\/dev before resuming Merge/);
-          assert.match(error.commandOutput, /does not appear to be a git repository/i);
-        }
+        assert.match(error.message, /Could not fetch origin\/dev before resuming Merge/);
+        assert.match(error.commandOutput, /does not appear to be a git repository/i);
+        assert.ok(!error.evidence.some(({ key }) => key === 'mergeConflicts'));
         return true;
       });
       assert.deepEqual(events, ['fetch']);
@@ -4407,6 +4401,85 @@ for (const outcome of ['contained', 'advanced', 'fetch failure', 'conflict']) {
     }
     assert.equal(f.git('rev-parse', tracking), initial);
   });
+}
+
+function conflictRecord(outcome) {
+  const journal = outcome.evidence.find(({ key }) => key === 'mergeConflicts');
+  return JSON.parse(readFileSync(journal.path, 'utf8')).events[0];
+}
+
+for (const interrupted of [false, true]) {
+  test(
+    'Resumed Merge repairs ' + (interrupted ? 'a retained conflict after worker failure' : 'a fresh #539 conflict'),
+    async (t) => {
+      const f = mergeFixture(t, { fetchFrom: () => remote });
+      const remote = join(f.root, '.issues', 'target.git');
+      f.git('init', '--bare', remote);
+      f.git('push', remote, 'dev');
+      await f.run('understand');
+      const { checkout } = f.flow.workspace;
+      const work = (...args) => f.git('-C', checkout, ...args);
+      const path = 'scripts/factory-ui/flow-delivery.mjs';
+      const issue = "import { assembleDelivery } from './shared-delivery.mjs';";
+      const destination = "import { saveCloseReplay } from './close-replays.mjs';";
+      for (const [root, line] of [
+        [checkout, issue],
+        [f.root, destination],
+      ]) {
+        mkdirSync(join(root, dirname(path)), { recursive: true });
+        writeFileSync(join(root, path), line + '\n');
+        f.git('-C', root, 'add', path);
+      }
+      work('commit', '-m', 'Issue delivery');
+      const paused = await f.run('merge', humanFirstMerge);
+      const before = work('rev-parse', 'HEAD');
+      f.advanceTarget();
+      f.git('push', remote, 'dev');
+      const target = f.git('rev-parse', 'dev');
+      f.observations.length = 0;
+      const turn = f.connection.turn.bind(f.connection);
+      let calls = 0;
+      f.connection.turn = async (...args) => {
+        calls++;
+        assert.equal(work('diff', '--name-only', '--diff-filter=U'), path);
+        assert.equal(work('show', ':target-1.txt'), 'Change on target.');
+        if (interrupted && calls === 1) throw Error('Worker stopped while resolving ' + path);
+        writeFileSync(join(checkout, path), issue + '\n' + destination + '\n');
+        work('add', path);
+        work('commit', '--no-edit');
+        return turn(...args);
+      };
+      const attempts = [approvalAttempt(paused)];
+      let saved;
+      if (interrupted) {
+        await assert.rejects(approveMerge(f, paused), (error) => {
+          assert.match(error.message, /Worker stopped while resolving scripts\/factory-ui\/flow-delivery/);
+          saved = conflictRecord(error);
+          assert.deepEqual(saved.paths, [path]);
+          attempts.push({ id: 'failed-repair', status: 'failed', evidence: error.evidence });
+          return true;
+        });
+        assert.deepEqual(f.observations, []);
+        assert.equal(work('rev-parse', 'MERGE_HEAD'), target);
+        assert.equal(work('rev-parse', 'HEAD'), before);
+      }
+      const resumed = interrupted
+        ? await f.run('merge', { ...humanFirstMerge, attempts, continuing: true })
+        : await approveMerge(f, paused);
+      assert.equal(calls, interrupted ? 2 : 1);
+      const event = conflictRecord(resumed);
+      assert.deepEqual(event, { id: saved?.id ?? event.id, candidate: before, target, paths: [path] });
+      assert.equal(work('show', 'HEAD:' + path), issue + '\n' + destination);
+      assert.equal(work('show', 'HEAD:target-1.txt'), 'Change on target.');
+      assert.equal(work('rev-parse', 'HEAD^2'), target);
+      const head = work('rev-parse', 'HEAD');
+      assert.equal(resumed.status, 'blocked');
+      assert.equal(resumed.result.mergeConfirmation.head, head);
+      assert.equal(resumed.result.mergeConfirmation.target, target);
+      assert.ok(f.observations.some((item) => item.operation === 'ready' && item.head === head));
+      assert.ok(!f.observations.some((item) => item.operation === 'merge'));
+    }
+  );
 }
 
 test('Automatic Merge can continue from a previously saved approval handoff', async (t) => {
