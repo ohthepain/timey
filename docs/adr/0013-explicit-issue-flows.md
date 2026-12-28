@@ -216,10 +216,13 @@ saved flows and omits them from older flow definitions. A change to Goal or
 Requested proof invalidates related flow results. Publish PR prepares and
 rechecks an exact preview before writing to GitHub. New PR descriptions include
 Requested proof when present. Repeat publication updates the title and commit as
-needed and preserves the original PR description. Publish only pushes the existing
-committed candidate and creates or updates its PR. It runs no tests, installs no
-dependencies, and makes no source edits or commits. Failed or missing verification
-evidence does not block publication.
+needed and preserves the original PR description. After acquiring a delivery slot, ordinary Publish PR merges the current
+destination into the clean issue branch. It uses Update Branch’s guarded resolver
+for conflicts and pauses for ambiguous decisions. Retry can finish a matching
+Publish merge, preserving staged resolutions. It leaves unrelated merges and
+edits alone. Publish rechecks the destination after each merge and before GitHub
+writes. A changed commit requires fresh manual confirmation. Publication checks
+run against the resulting candidate. Merge still owns full verification.
 When Merge repair stops after a verification failure, the block summary retains
 the failed test or check names and the repair's reason for stopping.
 

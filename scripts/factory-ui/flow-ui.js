@@ -6142,8 +6142,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       void reviewPublication();
   }
 
-  function openPublication(block, continuing) {
-    publishReview = { issueId: state.issueId, blockId: block.id, continuing };
+  function openPublication(block, continuing, branchConflictAnswer) {
+    publishReview = { issueId: state.issueId, blockId: block.id, continuing, branchConflictAnswer };
     $('publish-dialog').showModal();
     return reviewPublication();
   }
@@ -6159,7 +6159,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('publish-preview').textContent = 'Checking the issue commit and GitHub destination…';
     const result = await action(
       confirming ? 'confirm-publish' : 'preview-publish',
-      { blockId: review.blockId, previewToken: token, continue: review.continuing },
+      {
+        blockId: review.blockId,
+        previewToken: token,
+        continue: review.continuing,
+        branchConflictAnswer: confirming ? review.branchConflictAnswer : undefined,
+      },
       { errorId: 'publish-error' }
     );
     if (publishReview !== review || !$('publish-dialog').open) {
@@ -6187,10 +6192,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       confirming && preview.token !== token && preview.status === 'confirm'
         ? '<p>The publication changed. Review the updated preview.</p>'
         : '';
+    renderPublicationPreview(preview, changed);
+  }
+
+  function renderPublicationPreview(preview, changed) {
     let contents;
     if (preview.status === 'blocked') {
       contents = `<p>${escape(preview.message)}</p>`;
       contents += noChangesCloseOffer(preview);
+    } else if (preview.pendingMerge) {
+      contents = `<p>Resolve the pending merge from ${escape(preview.target)} into ${escape(preview.branch)}. Review the updated commit before publishing.</p>`;
     } else if (preview.status === 'current') {
       contents = '<p>PR is up to date.</p>';
     } else {
@@ -6209,8 +6220,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (description) description.textContent = preview.body;
     const canConfirm = preview.status === 'confirm' || preview.status === 'current';
     $('confirm-publish').hidden = !canConfirm;
-    $('confirm-publish').textContent =
-      preview.status === 'current' ? 'Confirm current PR' : preview.pr ? 'Update PR' : 'Publish PR';
+    $('confirm-publish').textContent = preview.pendingMerge
+      ? 'Resolve conflicts'
+      : preview.status === 'current'
+        ? 'Confirm current PR'
+        : preview.pr
+          ? 'Update PR'
+          : 'Publish PR';
     $('close-publish').textContent = canConfirm ? 'Cancel' : 'Close';
   }
 
@@ -6277,7 +6293,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       close: `Close "${state.view.issue.title}"? This records your decision to end this issue.`,
       'delete-worktree': worktreeDeletionPrompt(state.view.flow.workspace?.checkout),
     };
-    if (block.kind === 'publish') return openPublication(block, name === 'continue');
+    if (block.kind === 'publish') return openPublication(block, name === 'continue', branchConflictAnswer);
     const confirmed = Boolean(confirmations[block.kind]);
     if (confirmed && !confirm(confirmations[block.kind])) {
       if (state.view.autoplay?.blockId === block.id) await action('cancel-confirmation', { blockId: block.id });
