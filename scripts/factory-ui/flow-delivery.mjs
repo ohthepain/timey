@@ -832,6 +832,24 @@ function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candi
   return { ...record, status: 'unavailable', file };
 }
 
+function closureSource(flow, workspace, merged) {
+  const { checkout } = workspace;
+  if (flow.sourceCheckpoint && flow.workspace?.checkout !== checkout)
+    requireThat(
+      merged?.head && merged.revision,
+      'The restored checkout needs the recorded PR head and merge revision.'
+    );
+  if (!merged) return { checkout, sourceBranch: workspace.branch };
+  const recorded = flow.workspace ?? (flow.sourceCheckpoint ? null : workspace);
+  const linkedPRs = [flow.destination?.pr, recorded?.pr];
+  requireThat(recorded?.branch, 'The merged PR needs its recorded source branch before accepting.');
+  requireThat(
+    linkedPRs.every((pr) => pr == null || pr === merged.pr),
+    'The merged PR differs from the linked issue PR.'
+  );
+  return { checkout, sourceBranch: recorded.branch };
+}
+
 export async function flowClosureArtifact(service, ctx, workspace, folder, options = {}) {
   ctx = { ...ctx, evidenceRoot: service.root };
   requireThat(ctx.input?.confirmed === true, 'Accept the recorded result explicitly before closing this issue.');
@@ -840,24 +858,31 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   if (type === 'investigation') return investigationClosureArtifact(ctx, workspace);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const merged = mergedDelivery(ctx.flow);
-  const pr = merged ? { number: merged.pr } : await provider.findByBranch(workspace.branch, provider.config.target);
+  const source = closureSource(ctx.flow, workspace, merged);
+  const pr = merged ? { number: merged.pr } : await provider.findByBranch(source.sourceBranch, provider.config.target);
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
   if (merged?.batch) {
-    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, workspace, merged);
+    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, source, merged);
     return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
-  const delivered = await inspectClosurePR(service, provider, workspace, ctx.flow, merged, pr.number);
-  assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
+  const delivered = await inspectClosurePR(service, provider, source, ctx.flow, merged, pr.number);
   return recordClosureDelivery(ctx, workspace, folder, provider, delivered);
 }
 
-async function inspectClosurePR(service, provider, workspace, flow, merged, number) {
+async function inspectClosurePR(service, provider, source, flow, merged, number) {
   const delivered = await provider.inspectExternalDelivery(number, {
     requiredChecksOnly: true,
     ...(merged?.head && {
-      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, workspace, flow, merged, pr, state),
+      checkScope: source.preview ? service : (service.projectStores ?? service),
+      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, source, flow, merged, pr, state),
     }),
   });
+  assertMatchingDelivery(flow, source.sourceBranch, number, delivered, merged);
+  if (merged?.tree)
+    requireThat(
+      git(source.checkout, 'rev-parse', delivered.head + '^{tree}') === merged.tree,
+      'The merged PR head differs from the recorded candidate tree.'
+    );
   retainRequiredRepair(service, provider, merged, delivered);
   return delivered;
 }
@@ -866,8 +891,8 @@ export async function previewRequiredRepair(service, issue, flow, workspace, opt
   const merged = mergedDelivery(flow);
   if (!merged?.head || merged.batch || !workspace) return;
   const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
-  const delivered = await inspectClosurePR(service, provider, workspace, flow, merged, merged.pr);
-  assertMatchingDelivery(flow, workspace, merged.pr, delivered, merged);
+  const source = { ...closureSource(flow, workspace, merged), preview: true };
+  const delivered = await inspectClosurePR(service, provider, source, flow, merged, merged.pr);
   return delivered.requiredRepair;
 }
 
@@ -891,7 +916,7 @@ export function requireBossFocusedProof(flow, artifact) {
   );
 }
 
-async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
+async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBranch }, merged) {
   const boss = new BossDelivery(
     service.projectStores.coordination,
     provider.config.repository,
@@ -909,7 +934,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     finalPR.mergeCommit === batch.delivery.revision,
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
-  const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
+  const pr = await lookupFlowPR(provider, sourceBranch, merged.pr);
   const { branch: contributionBranch } = contributionOrigin(batch, contribution);
   requireThat(
     pr?.merged_at &&
@@ -923,7 +948,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     number: pr.number,
     url: pr.html_url,
     head: contribution.head,
-    branch: workspace.branch,
+    branch: sourceBranch,
     mergedAt: pr.merged_at,
     mergeCommit: contribution.revision,
     batchDelivery: batch.delivery,
@@ -937,7 +962,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     ),
   };
   const commands = (contribution.proof?.requirements ?? []).flatMap(({ command }) => (command ? [command] : []));
-  const tree = localDeliveryIdentity(workspace.checkout, contribution.head)?.tree;
+  const tree = localDeliveryIdentity(checkout, contribution.head)?.tree;
   const history = await bossContributionDelivery(
     service,
     ctx.flow,
@@ -951,12 +976,12 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
   );
   const finalEvidence = await batchCloseEvidence(service, batch.issue, batch.delivery, {
     commit: finalPR.head,
-    tree: localDeliveryIdentity(workspace.checkout, finalPR.head)?.tree,
+    tree: localDeliveryIdentity(checkout, finalPR.head)?.tree,
   });
   return {
     delivered,
     boss: {
-      checkout: workspace.checkout,
+      checkout,
       commands,
       ...finalEvidence,
       history,
@@ -1020,10 +1045,10 @@ function ownedBatchBrowser(root, replay, issueId) {
   return { ...ownedCloseReplay(replay, issueId), scenarios, environment, scope: 'boss-batch' };
 }
 
-function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
+function assertMatchingDelivery(flow, sourceBranch, number, delivered, merged) {
   const expected = [
     delivered.number === number,
-    delivered.branch === workspace.branch,
+    delivered.branch === sourceBranch,
     delivered.target === deliveryTarget(flow).branch,
     delivered.mergedAt,
     delivered.mergeCommit,

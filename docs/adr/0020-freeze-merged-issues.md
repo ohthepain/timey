@@ -65,8 +65,15 @@ Factory checks GitHub again at acceptance. It keeps the original candidate,
 failure and delivery in the closure record alongside the repair and the
 suite and test names matched across both attempts.
 
-When Factory shards fail, Close looks through up to 32 first-parent commits
-on the same target. It checks the PRs, workflow, jobs, checkout parents and
+Close uses the saved PR source and merge receipt even when the issue checkout
+has been restored. It verifies the local checkpoint separately.
+
+When Factory shards fail, Close reads the target’s first-parent history in
+pages of 64 commits. A review can inspect up to eight candidate commits and
+two groups of 16 subsequent PRs per pass. If Close reports partial progress,
+retry Close to continue on the same Factory server. A restart or changed
+target starts a fresh review. Acceptance checks the repair and later PRs
+independently of preview. Factory checks the workflow, jobs, checkout parents and
 Git trees. Each failed test must pass in the corresponding shard of the same
 repair run. Close retains each job ID and log digest and rejects ambiguous
 matches across shards. The repair checkout must have the

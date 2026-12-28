@@ -55,18 +55,20 @@ export class StrategyProvider {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Return the actual issue PR number.');
     return JSON.parse(await this.gh(['api', `repos/${this.config.repository}/pulls/${number}`]));
   }
-  async inspectExternalDelivery(number, { requiredChecksOnly = false, verifyRepair } = {}) {
+  async inspectExternalDelivery(number, { requiredChecksOnly = false, verifyRepair, checkScope } = {}) {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Enter the pull request number to verify.');
     const pr = await this.inspect(number);
     assertExternalPRState(pr);
     assertExternalPRRepository(pr, this.config.repository);
+    if (requiredChecksOnly) assertIssuePRSource(pr, number, this.config.repository);
     assertExternalPRTarget(pr, this.config.target, this.config.repository);
     const { targetRevision, checks, files, requiredRepair } = await externalDeliveryEvidence(
       this,
       number,
       pr,
       requiredChecksOnly,
-      verifyRepair
+      verifyRepair,
+      checkScope
     );
     assertExternalFiles(files);
     return {
@@ -333,13 +335,14 @@ function classicBatchCheck(classic, expected) {
   return hasExpectedCheck(expected, [...checks, ...contexts.map((context) => ({ context }))]);
 }
 
-async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly, verifyRepair) {
+async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly, verifyRepair, checkScope) {
   if (requiredChecksOnly) {
     const ready = await inspectRequiredPRChecks(
       provider,
       number,
       pr.head.sha,
-      verifyRepair && ((state) => verifyRepair(pr, state))
+      verifyRepair && ((state) => verifyRepair(pr, state)),
+      checkScope
     );
     await compareExternalTarget(provider, pr.merge_commit_sha, ready.targetRevision);
     const { files } = await externalPRFields(provider, number, 'files');
@@ -386,6 +389,14 @@ function assertExternalRevisions(pr) {
 
 function assertExternalPRRepository(pr, repository) {
   requireThat(pr.base?.repo?.full_name === repository, 'The other pull request belongs to a different repository.');
+}
+
+function assertIssuePRSource(pr, number, repository) {
+  requireThat(pr.number === undefined || pr.number === number, 'The inspected PR differs from the requested PR.');
+  requireThat(
+    !pr.head.repo || pr.head.repo.full_name === repository,
+    'The PR source belongs to a different repository.'
+  );
 }
 
 function assertExternalPRTarget(pr, target, repository) {
