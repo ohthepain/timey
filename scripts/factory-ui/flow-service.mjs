@@ -2295,7 +2295,12 @@ class IssueFlows {
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {
-      repairReview: { original: run(proof.original), repair: run(proof.repair), matched: proof.matches.length },
+      repairReview: {
+        original: run(proof.original),
+        repair: run(proof.repair),
+        ...(proof.current && { current: run(proof.current) }),
+        matched: proof.matches.length,
+      },
     };
   }
   async manualClosureArtifact(id, revision, { replayBossProof } = {}) {

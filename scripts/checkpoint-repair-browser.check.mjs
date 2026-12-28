@@ -7,7 +7,7 @@ import { digest, git } from './factory-ui/common.mjs';
 import { flowChromeFixture } from './flow-chrome-fixture.mjs';
 import { prepareClosureProject } from './flow-browser-manual-close.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
-import { extend, repairFixture } from './required-repair-fixture.mjs';
+import { advanceRepair, extend, repairFixture } from './required-repair-fixture.mjs';
 
 async function checkpoint(service, id, checkout) {
   const head = git(checkout, 'rev-parse', 'HEAD');
@@ -46,6 +46,7 @@ async function restoredDelivery(service) {
   });
   const { original } = state;
   extend({ state, source: { git: git.bind(null, root) } }, 29);
+  advanceRepair(state, git.bind(null, root), '104e0d4e2');
   flows.deliveryOptions = options;
   writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(options.provider.config));
   const id = delivery.issueId;
@@ -106,7 +107,10 @@ test('Close verifies the failed delivery on the original, fresh and reused check
   assert.equal(requiredRepair.original.verdict, 'failure');
   assert.equal(requiredRepair.repair.verdict, 'success');
   assert.equal(requiredRepair.matches.length, 17);
-  assert.equal(requiredRepair.subsequent.length, 29);
+  assert.equal(requiredRepair.subsequent.length, 30);
+  assert.deepEqual(requiredRepair.current.matches, requiredRepair.matches);
+  assert.equal(requiredRepair.current.merge, requiredRepair.targetRevision);
+  assert.equal(requiredRepair.current.testedTree, git(service.root, 'rev-parse', '104e0d4e2^{tree}'));
   assert.equal(flow.blocks.find((b) => b.kind === 'merge').attempts.at(-1).status, 'blocked');
   const command = ['node', '--test', 'scripts/checkpoint-repair-browser.check.mjs'];
   mkdirSync('.issues/evidence', { recursive: true });
@@ -132,11 +136,13 @@ async function closeInBrowser({ browser, server, service }, id) {
         screen,
         control,
         instruction: 'Open Close on the restored issue.',
-        expected: 'The review shows both runs and all 17 previously failing tests passing.',
+        expected:
+          'The review shows the original failure, repair, current run and all 17 previously failing tests passing.',
         async act() {
           await control.click();
           await dialog.getByText('17/17 previously failing tests passed.').waitFor();
           assert.match(await dialog.innerText(), /PR #551 run 52029559071.*PR #493 run 52056311646/s);
+          assert.match(await dialog.innerText(), /Current target verified on PR #/);
           assert.equal(await dialog.locator('#closure-reason').inputValue(), 'fixed');
           assert.equal(service.flows.selected(id).closed, false);
         },
@@ -159,6 +165,6 @@ async function closeInBrowser({ browser, server, service }, id) {
         },
       },
     ],
-    '20261228T022317079-9c27a2df3d7a5094'
+    '20261228T041244257-639427968954edfa'
   );
 }

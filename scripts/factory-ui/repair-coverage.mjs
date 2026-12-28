@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { standaloneTest } from './repair-equivalence.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { requireThat } from './common.mjs';
 
@@ -123,11 +124,25 @@ function suiteEvidence(source, suite) {
 
 function suiteStatements(file, stubs) {
   const normalized = normalizedSuite(file, stubs);
-  return normalized.statements.flatMap((statement) => {
-    if (ts.isImportDeclaration(statement) && bindings(statement, normalized).length)
-      return bindings(statement, normalized).map((name) => statement.moduleSpecifier.text + '#' + name);
-    return [statement.getText(normalized)];
+  const imports = new Set();
+  const body = [];
+  for (const statement of normalized.statements) {
+    const names = ts.isImportDeclaration(statement) ? bindings(statement, normalized) : [];
+    if (names.length) names.forEach((name) => imports.add(statement.moduleSpecifier.text + '#' + name));
+    else body.push(statement);
+  }
+  return { imports, body, normalized };
+}
+
+function preserveStatements(before, after, stubs) {
+  const original = suiteStatements(before, stubs);
+  const repaired = suiteStatements(after, stubs);
+  const reason = 'Changed or weakened coverage in ' + before.fileName;
+  for (const name of original.imports) requireThat(repaired.imports.has(name), reason);
+  original.body.forEach((statement, index) => {
+    requireThat(statement.getText(original.normalized) === repaired.body[index]?.getText(repaired.normalized), reason);
   });
+  requireThat(repaired.body.slice(original.body.length).every(standaloneTest), reason);
 }
 
 function verifySuite(readSource, suite) {
@@ -137,12 +152,11 @@ function verifySuite(readSource, suite) {
   const stubs = fixtureMethods(before.file).flatMap((method, index) =>
     /^\{\s*return \{\};\s*\}$/.test(method.body.getText(before.file)) ? [index] : []
   );
-  const repaired = new Set(suiteStatements(after.file, stubs));
+
   const beforeSkips = before.file.text.match(/\.\s*(?:skip|only|todo)\b/g) ?? [];
   const afterSkips = after.file.text.match(/\.\s*(?:skip|only|todo)\b/g) ?? [];
   requireThat(afterSkips.length <= beforeSkips.length, 'New skip or test filter in ' + suite);
-  for (const statement of suiteStatements(before.file, stubs))
-    requireThat(repaired.has(statement), 'Changed or weakened coverage in ' + suite);
+  preserveStatements(before.file, after.file, stubs);
   return { before, after };
 }
 
@@ -183,5 +197,11 @@ function matchFailures(original, repair, mapping, readSource, shard) {
       'Missing or ambiguous test declaration for ' + suite + ' ' + test
     );
   }
-  return mapping.map(({ suite, test }) => ({ suite, test, shard }));
+  return mapping.map(({ suite, test, line }) => ({
+    suite,
+    test,
+    shard,
+    originalLine: line,
+    passingLine: suites.get(suite).after.tests.get(test),
+  }));
 }
