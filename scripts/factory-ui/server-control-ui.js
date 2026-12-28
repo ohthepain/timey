@@ -130,20 +130,16 @@ const serverControlUI = (() => {
     const text = requestedPlayback?.pending ?? status;
     return `<svg width="12" height="12" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${actionIcons[action]}</svg> ${text}`;
   }
-  function restartLocked(restart = {}) {
-    if (!restart) return false;
-    return [restart.stage, restart.push, restart.requiredRevisions].some(Boolean);
+  function restartButtonLabel(phase, cancel) {
+    if (phase === 'restarting') return 'Restarting…';
+    return cancel ? 'Cancel restart' : 'Restart server';
   }
   function configureRestart(button, request) {
-    const cancel = ['draining', 'blocked'].includes(state.restartPhase);
+    const phase = state.restartPhase ?? state.autoRestart?.phase;
+    const cancel = ['pending', 'draining', 'blocked'].includes(phase);
     button.hidden = !state.supported;
-    button.disabled = [
-      busy,
-      !state.supported,
-      restartLocked(state.autoRestart),
-      ['restarting', 'deployment'].includes(state.restartPhase),
-    ].some(Boolean);
-    button.textContent = cancel ? 'Cancel restart' : 'Restart server';
+    button.disabled = [busy, !state.supported, ['restarting', 'deployment'].includes(phase)].some(Boolean);
+    button.textContent = restartButtonLabel(phase, cancel);
     button.onclick = () => (cancel ? change('server-cancel-restart', request) : openRestart(request));
   }
   function openRestart(request) {
@@ -457,10 +453,16 @@ const serverControlUI = (() => {
     clock.dateTime = `PT${seconds}S`;
     clock.textContent = text;
   }
+  function actionActivity(issue, waitDetail) {
+    return window.issueActivityNode?.(issue.id, waitDetail) ?? '';
+  }
   function flowSummary(item, issue) {
     const summary = document.createElement('p');
     const number = issue.issueNumber ? `#${issue.issueNumber}` : issue.id;
-    summary.append(issueLink(issue, `${number}: ${issue.title}: ${item.title}`));
+    summary.append(
+      issueLink(issue, `${number}: ${issue.title}: ${item.title}`),
+      actionActivity(issue, item.status === 'waiting' ? item.details : undefined)
+    );
     return summary;
   }
   function appendActionDetails(card, item) {
@@ -495,7 +497,7 @@ const serverControlUI = (() => {
     links.dataset.serverActionLinks = '';
     for (const issue of issues) {
       const link = issueLink(issue, `Issue: ${issue.title}${issue.issueNumber ? ` (#${issue.issueNumber})` : ''}`);
-      links.append(link, document.createTextNode(' '));
+      links.append(link, actionActivity(issue), document.createTextNode(' '));
     }
     if (item.outputHref) links.append(actionOutputLink(item.outputHref));
     return links;
@@ -590,9 +592,9 @@ const serverControlUI = (() => {
     return waitMessage(value);
   }
   function waitMessage(value) {
-    return value.actions || value.locks.length
-      ? 'Restart is waiting for current actions to finish.'
-      : 'Restarting the installed UI…';
+    return value.restartPhase === 'restarting'
+      ? 'Restarting the installed UI…'
+      : 'Restart is waiting for current actions to finish.';
   }
   async function change(path, request, showFailure = showProblem, data = {}) {
     if (busy) return;

@@ -185,7 +185,7 @@ function fixture(t, options = {}) {
   const attempts = [];
   let n = 0;
   let activeKind;
-  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, onPhase, ...changes } = {}) {
     activeKind = kind;
     if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
@@ -209,6 +209,7 @@ function fixture(t, options = {}) {
       signal: changes.signal,
       continuing: changes.continuing,
       input: changes.input ?? { confirmed: true },
+      onPhase,
       onProgress: (text) => progress.push(text),
       onWorkspace: (workspace) => {
         calls.push({ method: 'workspace', workspace });
@@ -7546,14 +7547,24 @@ void test('Merge refreshes the target while waiting for CI and incorporates an a
 
 test('Merge waits for pending GitHub tests before merging', async (t) => {
   let pending = true;
+  const phases = [];
+  const onPhase = (code, details) => phases.push({ code, ...details });
   const f = mergeFixture(t, {
-    onReady() {
+    onReady(_pr, _branch, head) {
       if (pending)
         throw Object.assign(Error('GitHub tests pending'), {
           code: 'STRATEGY_PENDING',
+          ciProgress: { head, completedSuites: [] },
+          pendingNames: ['Browser'],
         });
     },
+    onMerge() {
+      assert.equal(phases.at(-1).code, 'merging');
+    },
     onWait() {
+      assert.equal(phases.at(-1).code, 'ci');
+      assert.deepEqual(phases.at(-1).pendingChecks, ['Browser']);
+      assert.ok(!phases.some(({ code }) => code === 'merging'));
       assert.equal(
         f.observations.some(({ operation }) => operation === 'verify'),
         false
@@ -7562,7 +7573,9 @@ test('Merge waits for pending GitHub tests before merging', async (t) => {
     },
   });
   await f.run('understand');
-  assert.equal((await f.run('merge')).result.revision, 'actual-merge');
+  assert.equal((await f.run('merge', { onPhase })).result.revision, 'actual-merge');
+  assert.ok(phases.some(({ code }) => code === 'verification'));
+  assert.equal(phases.at(-1).code, 'confirmation');
 });
 
 void test('Merge extends for fresh suite progress once and accepts passing checks on the final poll', async (t) => {
@@ -8045,5 +8058,56 @@ test('Preserved master verifies the combined tree before one publication', async
       tree: work.result.tree,
       integration: work.result.integration,
     })
+  );
+});
+
+test('Publish resolves a conflict in the owning conversation and Merge checks the updated head', async (t) => {
+  const publications = [];
+  const f = mergeFixture(t, {
+    onLookup: (pr) => (publications.length ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        : 'dev\t' + f.git('rev-parse', 'dev'),
+    respond(prompt, cwd) {
+      if (prompt.includes('Resolve only these conflicted paths')) {
+        assert.match(prompt, /\["source.txt"\]/);
+        writeFileSync(join(cwd, 'source.txt'), 'Issue and destination.\n');
+        f.git('-C', cwd, 'add', 'source.txt');
+        f.advanceTarget();
+        return;
+      }
+      writeFileSync(join(cwd, 'source.txt'), 'Issue.\n');
+      f.git('-C', cwd, 'commit', '-am', 'Issue');
+    },
+  });
+  const work = await f.run('work');
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async (_workspace, head) => {
+    publications.push(head);
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  writeFileSync(join(f.root, 'source.txt'), 'Destination.\n');
+  f.git('commit', '-am', 'Destination');
+  const original = f.git('rev-parse', 'dev');
+  const publication = await f.run('publish', { input: { automaticPublication: true } });
+  f.flow.workspace = publication.workspace;
+  const { head } = publication.result;
+  const target = f.git('rev-parse', 'dev');
+  assert.notEqual(original, target);
+  assert.notEqual(head, work.result.head);
+  assert.equal(f.git('rev-parse', head + '^2'), target);
+  assert.deepEqual(publications, [head]);
+  assert.equal(f.calls.filter((c) => c.method === 'turn').length, 2);
+  const review = await f.run('merge', humanFirstMerge);
+  assert.equal(review.status, 'blocked');
+  assert.equal(review.result.mergeConfirmation.head, head);
+  assert.equal(review.result.mergeConfirmation.target, target);
+  assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+  assert.ok(f.observations.some((event) => event.operation === 'ready'));
+  for (const event of f.observations) assert.equal(event.head, head);
+  t.diagnostic(
+    JSON.stringify({ work: work.result.head, original, target, head, publications, observations: f.observations })
   );
 });

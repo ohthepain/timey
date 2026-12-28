@@ -142,13 +142,22 @@ function badgeAttempt(attempt) {
   const { status, invalidatedAt, cancelledByEdit, endedAt, summary, result } = attempt;
   const { humanInput, mergeConfirmation } = result ?? {};
   return {
+    id: attempt.id,
+    startedAt: attempt.startedAt,
+    phase: attempt.phase,
+    terminalStatus: attempt.terminalStatus,
+    sequentialChild: attempt.sequentialChild && { id: attempt.sequentialChild.id },
+    factoryBlocker: attempt.factoryBlocker && { reason: attempt.factoryBlocker.reason },
+    inputRequestedAt: attempt.inputRequestedAt,
+    retryingBlocker: attempt.retryingBlocker,
+    pauseRequestedAt: attempt.pauseRequestedAt,
     status,
     ...(attempt.executionConnection && { executionConnection: attempt.executionConnection }),
     invalidatedAt,
     cancelledByEdit,
     endedAt,
     summary,
-    result: { humanInput, mergeConfirmation: Boolean(mergeConfirmation) },
+    result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },
   };
 }
 

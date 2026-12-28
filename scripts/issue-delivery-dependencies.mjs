@@ -4,6 +4,7 @@ import { requireThat } from './factory-ui/common.mjs';
 
 // Match the verifier's dependency reuse boundary; never silently install a new lock.
 export function linkDeliveryDependencies(root, checkout) {
+  if (process.env.FACTORY_IMPORT_ROOT) return;
   if (!existsSync(join(root, 'node_modules')) || existsSync(join(checkout, 'node_modules'))) return;
   for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     requireThat(
@@ -12,6 +13,10 @@ export function linkDeliveryDependencies(root, checkout) {
     );
   }
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir');
+  linkWorkspaceDependencies(root, checkout);
+}
+
+function linkWorkspaceDependencies(root, checkout) {
   const workspaces = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')
     .split('\n')
     .map((line) => line.match(/^\s+-\s+['"]?([^'"#\s]+)['"]?\s*$/)?.[1])

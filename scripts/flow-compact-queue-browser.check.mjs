@@ -7,42 +7,68 @@ import { flowChromeFixture, issuePage, savedIssue } from './flow-chrome-fixture.
 
 async function busyQueue(t, service) {
   const merging = await savedIssue(service, 'delivery');
+  const holding = await savedIssue(service, 'review');
+  const waiting = [];
+  for (const name of ['publish', 'docs', 'tests']) waiting.push(await savedIssue(service, name));
   const working = await savedIssue(service, 'search');
+  const nextWorker = await savedIssue(service, 'design');
+  const nextQueued = await savedIssue(service, 'login');
   const blocked = await savedIssue(service, 'filters');
   const paused = await savedIssue(service, 'settings');
   const entries = [
     [
       merging,
       'merging',
-      'M',
+      'Verifying',
       {
+        activity: { code: 'verification', label: 'Verifying' },
         github: { number: 42, url: 'https://github.com/fixture/timey/issues/42' },
         queueBatch: { name: 'Blue batch', color: 'rgb(66, 149, 189)' },
       },
     ],
+    [holding, 'holding', 'Waiting to merge', {}],
+    ...waiting.map((issue) => [
+      issue,
+      'waiting-merge',
+      'Waiting for Merge capacity',
+      { activity: { code: 'merge-capacity', label: 'Waiting for Merge capacity' } },
+    ]),
     [working, 'running', 'Working', { executionStatus: 'working' }],
+    [nextWorker, 'running', 'Working', { executionStatus: 'working' }],
     [
       blocked,
       'queued',
       'Queued',
       { executionStatus: 'waiting-dependency', runWait: { reason: 'Waiting for delivery', dependencies: [working] } },
     ],
+    [nextQueued, 'queued', 'Queued', { executionStatus: 'waiting-dependency' }],
     [paused, 'paused', 'Paused', { paused: true, executionStatus: null }],
   ];
+  const numbers = [91, 12, 23, 84, 32, 7, 88, 14, 52, 44];
   const view = service.flows.view.bind(service.flows);
   t.mock.method(service.flows, 'view', async (...args) => {
     const result = await view(...args);
-    result.queueEntries = entries.map(([issue, group]) => [issue.id, group]);
+    result.queueEntries = [...entries.slice(5), ...entries.slice(0, 5)].map(([issue, group]) => [issue.id, group]);
     for (const row of result.issues) {
-      const entry = entries.find(([issue]) => issue.id === row.id);
-      if (entry) Object.assign(row, entry[3]);
+      const i = entries.findIndex(([issue]) => issue.id === row.id);
+      if (i !== -1) Object.assign(row, entries[i][3], { issueNumber: numbers[i] });
     }
     return result;
   });
-  return entries;
+  return { entries, numbers };
 }
 
-async function inspectQueue(strip, entries, compact) {
+async function inspectQueue(strip, { entries, numbers }, compact) {
+  await strip
+    .locator('[data-queue-number]')
+    .nth(numbers.length - 1)
+    .waitFor();
+  assert.deepEqual(
+    await strip.locator('[data-queue-number]').allTextContents(),
+    numbers.map((n) => '#' + n)
+  );
+  assert.deepEqual(await strip.locator('[data-queue-position]').allTextContents(), ['M', 'M1', 'M2', 'M3']);
+  assert.equal(await strip.locator('[data-queue-position]').first().getAttribute('aria-label'), 'Currently merging');
   const sizes = [];
   for (const [issue, , status, fields] of entries) {
     const tile = strip.locator('[data-queue-issue="' + issue.id + '"]');
@@ -92,7 +118,8 @@ async function revealDetails(page, strip, entries) {
 
 test('Queue remembers both layouts and reveals compact details by pointer and keyboard', async (t) => {
   const app = await flowChromeFixture(t);
-  const entries = await busyQueue(t, app.service);
+  const queue = await busyQueue(t, app.service);
+  const { entries } = queue;
   const { page, errors } = await issuePage(app, entries[0][0]);
   const screen = page.locator('#factory-queue-row');
   const strip = page.locator('#factory-queue-strip');
@@ -108,7 +135,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
       Math.abs(box.y + box.height / 2 - label.y - label.height / 2) < 5
   );
   assert.equal(await button.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
-  const expanded = await inspectQueue(strip, entries, false);
+  const expanded = await inspectQueue(strip, queue, false);
   const steps = [true, false].map((compact) => {
     const control = screen.getByRole('button', { name: compact ? 'Compact queue' : 'Expand queue' });
     return {
@@ -120,9 +147,9 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
         : 'Titles and prerequisite links return.',
       async act() {
         await control.click();
-        await inspectQueue(strip, entries, compact);
+        await inspectQueue(strip, queue, compact);
         await page.reload();
-        const sizes = await inspectQueue(strip, entries, compact);
+        const sizes = await inspectQueue(strip, queue, compact);
         if (!compact) return assert.deepEqual(sizes, expanded);
         t.diagnostic(JSON.stringify({ expanded, compact: sizes }));
         sizes.forEach(({ width }, i) => assert.ok(width < expanded[i].width));
@@ -140,6 +167,9 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
   writeFileSync(
     join(output, 'proof.json'),
     JSON.stringify({
+      order: queue.numbers,
+      positions: ['M', 'M1', 'M2', 'M3'],
+      statuses: entries.map((entry) => entry[2]),
       walkthroughs: [{ ...recording, command: ['node', '--test', 'scripts/flow-compact-queue-browser.check.mjs'] }],
     })
   );

@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Factory · Projects</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #eeeff1;
+        color: #20242d;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+      }
+      header,
+      footer,
+      .row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      header {
+        background: white;
+        border-bottom: 1px solid #dbe2e9;
+        padding: 12px 3vw;
+      }
+      header strong {
+        font-size: 20px;
+        margin-right: 14px;
+      }
+      main {
+        max-width: 1040px;
+        margin: 4vh auto;
+        padding: 0 18px;
+      }
+      article {
+        padding: clamp(18px, 3vw, 38px);
+        background: white;
+        border: 1px solid #dbe2e9;
+        border-radius: 16px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      #add {
+        max-width: 570px;
+        margin: 9vh auto;
+      }
+      h1,
+      h2 {
+        letter-spacing: -0.035em;
+        margin: 0 0 10px;
+        line-height: 1.2;
+      }
+      h2 {
+        font-size: 19px;
+        margin-top: 24px;
+      }
+      p,
+      small {
+        color: #52647a;
+      }
+      small {
+        display: block;
+        margin: 12px 0;
+      }
+      label {
+        display: block;
+        font-weight: 550;
+      }
+      input,
+      select,
+      button,
+      a {
+        font: inherit;
+        color: inherit;
+        background: white;
+        border: 1px solid #cbd5df;
+        padding: 8px 13px;
+        border-radius: 8px;
+        max-width: 100%;
+      }
+      input {
+        display: block;
+        width: 100%;
+        font-weight: 400;
+        margin: 5px 0 16px;
+      }
+      select {
+        max-width: min(100%, 300px);
+      }
+      button,
+      a {
+        cursor: pointer;
+        font-weight: 550;
+        text-decoration: none;
+      }
+      button:hover,
+      a:hover,
+      [aria-current] {
+        color: #104750;
+        background: #dbe8eb;
+      }
+      .primary {
+        color: white;
+        background: #17636c;
+        border-color: #17636c;
+      }
+      .primary:hover {
+        color: white;
+        background: #104750;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 3px solid #267882;
+      }
+      #guide {
+        display: grid;
+        grid-template-columns: 195px minmax(0, 1fr);
+        gap: 24px;
+      }
+      nav button {
+        width: 100%;
+        text-align: left;
+        background: none;
+        border-color: transparent;
+        margin-bottom: 4px;
+      }
+      footer {
+        border-top: 1px solid #dbe2e9;
+        padding-top: 18px;
+        margin-top: 28px;
+        justify-content: space-between;
+      }
+      details {
+        background: #eeeff1;
+        padding: 14px;
+        margin: 16px 0;
+        border-radius: 10px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      pre {
+        font-size: 13px;
+        white-space: pre-wrap;
+        max-height: 320px;
+        overflow: auto;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        border: none;
+        height: calc(100dvh - 72px);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #notice:not(:empty) {
+        padding: 12px 3vw;
+        background: #fff2d6;
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 680px) {
+        #guide {
+          grid-template-columns: 1fr;
+          gap: 8px;
+        }
+        nav button {
+          width: auto;
+        }
+        header strong {
+          width: 100%;
+        }
+        main {
+          margin: 12px auto;
+        }
+      }
+      header strong::before {
+        content: 'F';
+        display: inline-grid;
+        place-items: center;
+        font-size: 16px;
+        background: #1d393f;
+        color: white;
+        border-radius: 9px;
+        width: 33px;
+        height: 33px;
+        margin-right: 12px;
+      }
+      nav {
+        counter-reset: step;
+      }
+      nav button::before {
+        counter-increment: step;
+        content: counter(step);
+        display: inline-grid;
+        place-items: center;
+        border: 1px solid #cbd0d6;
+        border-radius: 50%;
+        font-size: 12px;
+        margin-right: 10px;
+        width: 22px;
+        height: 22px;
+      }
+      nav button[aria-current]::before {
+        background: #17636c;
+        color: white;
+      }
+      #hint,
+      aside {
+        padding: 16px;
+        background: #e2eff1;
+        border: 1px solid #c1dce0;
+        border-radius: 10px;
+        color: #104750;
+      }
+      progress {
+        display: block;
+        width: 100%;
+        height: 8px;
+        accent-color: #267882;
+        margin-top: 10px;
+      }
+      section label {
+        padding: 10px 0;
+        border-bottom: 1px solid #eeeff1;
+        font-size: 14px;
+      }
+      section input {
+        margin: 0;
+        font:
+          14px ui-monospace,
+          monospace;
+      }
+      .passed,
+      .failed {
+        padding: 10px;
+        border-bottom: 1px solid #eeeff1;
+        color: #006936;
+      }
+      .failed {
+        background: #fff2dc;
+        color: #7b4100;
+        border-radius: 8px;
+      }
+      @media (min-width: 800px) {
+        section label {
+          display: grid;
+          grid-template-columns: 35% 65%;
+          align-items: center;
+        }
+        nav {
+          align-self: start;
+          position: sticky;
+          top: 15px;
+        }
+        footer {
+          position: sticky;
+          bottom: 0;
+          background: white;
+          padding: 14px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Factory</strong
+      ><select aria-label="Project" id="projects"></select
+      ><select aria-label="Branch" id="branches"></select>
+      <div id="tools" class="row"></div>
+    </header>
+    <div role="status" id="notice"></div>
+    <main>
+      <article id="add" hidden>
+        <h1>Add an existing project</h1>
+        <p>
+          Choose a local Git checkout or enter a clone URL and a new destination folder. Factory audits the files before
+          setup.
+        </p>
+        <form>
+          <label>Local folder<input name="root" required placeholder="/path/to/project" /></label>
+          <label>Clone URL (optional)<input name="remote" placeholder="HTTPS or SSH Git URL" /></label>
+          <small>Use a trusted repository. Keep credentials out of URLs.</small>
+          <button class="primary">Add project</button>
+        </form>
+      </article>
+      <div id="guide" hidden>
+        <nav aria-label="Setup steps"></nav>
+        <article>
+          <div class="row">
+            <h1></h1>
+            <button id="discuss">Discuss</button><button id="exit">Exit</button>
+          </div>
+          <aside hidden></aside>
+          <p id="hint"></p>
+          <section></section>
+          <footer><button id="back">Back</button><span></span><button class="primary" id="next">Next</button></footer>
+          <small>Navigation saves a private draft. Keep secrets and machine paths out of shared settings.</small>
+        </article>
+      </div>
+      <article id="paused" hidden>
+        <h1>Setup paused</h1>
+        <p>Your progress is saved. Resume setup to review this project.</p>
+      </article>
+    </main>
+    <iframe title="Project workspace" hidden></iframe>
+    <script>
+      'use strict';
+      const sections = [
+        [
+          'Project',
+          'Review the audit and decide where to keep issues.',
+          { name: 'Project name', purpose: 'Purpose', issuesFolder: 'Issues folder' },
+          'Use .issues for a new project or keep the existing issue directory.',
+        ],
+        [
+          'Repository',
+          'Changing a branch switches the primary checkout. Stop its workspace first. The delivery target stays independent.',
+          { remote: 'Git repository URL', remoteName: 'Remote name (defaults to origin)' },
+          'Keep origin or choose a separate remote. Review the change before applying it.',
+        ],
+        [
+          'Development',
+          'Use environment variable names from the ignored .env file, separated by spaces. Leave inapplicable commands blank.',
+          {
+            install: 'Install cmd',
+            generate: 'Generate cmd',
+            services: 'Services cmd',
+            environment: 'Environment names',
+            database: 'Application database',
+            migrations: 'Migrations cmd',
+          },
+          'Use a disposable database or isolated local services. Avoid production data.',
+        ],
+        [
+          'Verification',
+          'Use command keys in order, for example formatCheck lint typecheck test build. Missing tests leave a coverage gap.',
+          {
+            formatWrite: 'Format write cmd',
+            formatCheck: 'Format check cmd',
+            lint: 'Static analysis cmd',
+            typecheck: 'Type check cmd',
+            test: 'Focused test cmd',
+            build: 'Build cmd',
+            sequence: 'Verification sequence',
+          },
+          'Compare CI with the manifest. Keep formatting writes separate from read-only checks.',
+        ],
+        [
+          'Application',
+          'Skip launch settings for a library. Choose a distinct port and verify service identity before using the application.',
+          {
+            launch: 'Launch cmd',
+            url: 'Application URL',
+            directory: 'Working directory',
+            readinessUrl: 'Readiness URL',
+            readinessText: 'Readiness text',
+            shutdown: 'Shutdown cmd',
+            worker: 'Worker cmd (optional)',
+            browser: 'Browser',
+            auth: 'Authentication',
+            testData: 'Test data',
+          },
+          'Prefer mock data and leave scheduled workers off until you have checked their effects.',
+        ],
+        [
+          'Issues',
+          'Keep Factory storage separate from the application database. Configure live settings in the project workspace.',
+          {
+            defaults: 'Local defaults',
+            lifecycle: 'Issue lifecycle',
+            folders: 'Folders',
+            preferences: 'Preferences',
+            helpers: 'Human input helpers',
+            storage: 'Issue storage',
+            artifacts: 'Artifacts',
+            coordination: 'Coordination',
+          },
+          'Start with local storage or review existing shared connections before migration.',
+        ],
+        [
+          'Agents',
+          'Record preferences here. Use workspace settings for provider sign-in and active model and skill choices.',
+          { provider: 'Provider', model: 'Model', effort: 'Effort', instructions: 'Instructions', skills: 'Skills' },
+          'Inherit available preferences or choose a project-specific provider. Never paste keys here.',
+        ],
+        [
+          'Delivery',
+          'Confirm deployment consequences before choosing a target. GitHub App access, checks and approvals require independent verification.',
+          {
+            target: 'Default PR target',
+            strategy: 'Strategy',
+            checks: 'Required checks',
+            approvals: 'Approvals',
+            deployment: 'Deployment consequences',
+          },
+          'Prefer a reviewed staging target when available. Check the workflow triggers before publication.',
+        ],
+        [
+          'Review',
+          'Compare the proposed changes with the audit. Only validate a trusted project.',
+          { notes: 'Review notes' },
+          'Resolve missing prerequisites first or review diagnostics and retry after a repair.',
+        ],
+      ];
+      const $ = (selector) => document.querySelector(selector);
+      let project,
+        edited = {},
+        busy = false;
+      function append(parent, tag, text) {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        parent.append(element);
+        return element;
+      }
+      function button(parent, label, click) {
+        const control = append(parent, 'button', label);
+        control.onclick = click;
+        return control;
+      }
+      function report(parent, label, value, open = false) {
+        const details = append(parent, 'details', '');
+        details.open = open;
+        append(details, 'summary', label);
+        append(details, 'pre', JSON.stringify(value ?? 'Unavailable', null, 2));
+      }
+      async function request(action, data = {}) {
+        const response = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, id: project?.id, ...data }),
+        });
+        const state = await response.json();
+        if (!response.ok || state.error) throw Error(state.error || 'Request failed');
+        return state;
+      }
+      async function run(action, data = {}, mode = 'guide') {
+        if (busy) return;
+        busy = true;
+        document.querySelectorAll('header,main').forEach((el) => (el.inert = true));
+        $('#notice').textContent = 'Working…';
+        try {
+          if (action !== 'save' && Object.keys(edited).length)
+            await request('save', { settings: edited, step: project.step });
+          const state = await request(action, data);
+          edited = {};
+          project = state.projects.find((item) => item.id === state.selected);
+          if (action === 'import') $('form').reset();
+          if (action === 'select' && project?.url) mode = 'workspace';
+          render(state, mode);
+          $('#notice').textContent = '';
+        } catch (error) {
+          $('#notice').textContent = error.message;
+          if (project) {
+            $('#branches').value = project.branch;
+            $('#projects').value = project.id;
+          }
+        } finally {
+          busy = false;
+          document.querySelectorAll('header,main').forEach((el) => (el.inert = false));
+        }
+      }
+      function save(step, mode) {
+        return run('save', { step, settings: edited }, mode);
+      }
+      function render(state, mode) {
+        const projects = $('#projects'),
+          branches = $('#branches'),
+          tools = $('#tools');
+        projects.replaceChildren(new Option('Choose project', ''));
+        for (const item of state.projects) projects.add(new Option(item.name || item.root, item.id));
+        projects.value = project?.id ?? '';
+        branches.replaceChildren();
+        branches.hidden = !project;
+        tools.replaceChildren();
+        const add = !project || mode === 'add';
+        const workspace = mode === 'workspace' && project?.url;
+        $('iframe').hidden = !workspace;
+        $('main').hidden = Boolean(workspace);
+        if (workspace) $('iframe').src = project.url;
+        else $('iframe').removeAttribute('src');
+        $('#add').hidden = !add;
+        $('#paused').hidden = add || workspace || mode !== 'workspace';
+        $('#guide').hidden = add || mode === 'workspace';
+        if (!project) return;
+        for (const branch of project.branches) branches.add(new Option(branch, branch));
+        branches.value = project.branch;
+        branches.disabled = Boolean(project.url);
+        if (!add) button(tools, 'Add project', () => save(project.step, 'add'));
+        if (add || mode === 'workspace') button(tools, 'Resume setup', () => save(project.step, 'guide'));
+        if (project.url) button(tools, 'Stop workspace', () => run('stop'));
+        else if (project.preview?.initialized) button(tools, 'Open workspace', () => run('open', {}, 'workspace'));
+        if (!$('#guide').hidden) guide();
+        window.scrollTo(0, 0);
+      }
+      function guide() {
+        const step = project.step ?? 0;
+        const [title, hint, fields, suggestion] = sections[step];
+        const nav = $('nav'),
+          panel = $('section'),
+          aside = $('aside');
+        nav.replaceChildren();
+        append(nav, 'small', 'SETUP GUIDE');
+        sections.forEach(([label], i) => {
+          const tab = button(nav, label, () => save(i));
+          tab.setAttribute('aria-label', label);
+          if (i === step) tab.setAttribute('aria-current', 'step');
+        });
+        $('#guide h1').textContent = title;
+        $('#hint').textContent = hint;
+        const progress = append($('#hint'), 'progress', '');
+        progress.max = sections.length;
+        progress.value = step + 1;
+        progress.setAttribute('aria-label', 'Setup progress');
+        aside.hidden = true;
+        aside.replaceChildren();
+        append(aside, 'p', suggestion);
+        if (project.url) link(aside, 'Open project discussion', 'projectTab=discuss');
+        panel.replaceChildren();
+        const location = append(panel, 'details', '');
+        append(location, 'summary', 'Project location');
+        append(location, 'small', project.root);
+        for (const [key, label] of Object.entries(fields)) {
+          const input = append(append(panel, 'label', label), 'input', '');
+          input.name = key;
+          input.value = project.settings[key] ?? '';
+          if (label.endsWith(' cmd') && key !== 'shutdown') {
+            const row = append(panel, 'div', '');
+            row.className = 'row';
+            const trial = button(row, 'Test ' + label, () => {
+              if (
+                confirm(
+                  'Run installation, generation as applicable, and ' +
+                    input.value +
+                    ' in a fresh checkout? Only use trusted commands with disposable services and data.'
+                )
+              )
+                run('testCommand', { command: key });
+            });
+            trial.disabled = !input.value;
+            input.addEventListener('input', () => (trial.disabled = !input.value));
+          }
+          input.oninput = () => {
+            edited[key] = input.value;
+          };
+        }
+        if (project.trial) report(panel, 'Command test · ' + project.trial.status, project.trial, true);
+        extras(title, panel);
+        if (title === 'Verification') report(panel, 'CI', project.audit?.ci);
+        report(panel, 'Audit sources and findings', project.audit, title === 'Project');
+        $('#back').disabled = !step;
+        $('#next').textContent = step === sections.length - 1 ? 'Save draft' : 'Next';
+        $('footer span').textContent = 'Step ' + (step + 1) + ' of ' + sections.length;
+      }
+      function link(parent, title, query) {
+        const anchor = append(parent, 'a', title);
+        anchor.href = new URL('?' + query, project.url).href;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener';
+      }
+      function extras(title, panel) {
+        const links = {
+          Agents: ['providers', 'skills', 'setup'],
+          Issues: ['issues', 'storage', 'lifecycle'],
+          Delivery: ['git', 'github'],
+        };
+        if (project.url && links[title]) {
+          const row = append(panel, 'div', '');
+          row.className = 'row';
+          for (const key of links[title]) link(row, 'Open ' + key, 'settings=' + key);
+        }
+        if (title === 'Repository') {
+          append(panel, 'p', 'Current checkout · ' + project.branch);
+          button(panel, 'Preview remote change', () => {
+            const remote = $('[name="remote"]').value;
+            const remoteName = $('[name="remoteName"]').value || 'origin';
+            if (confirm('Set ' + remoteName + ' to ' + remote + ' in ' + project.root + '?'))
+              run('remote', { remote, remoteName });
+          });
+        }
+        if (title === 'Verification' && !project.settings.test)
+          append(panel, 'p', 'No focused test cmd detected. Test coverage is unknown.').className = 'failed';
+        if (title === 'Project') historyPanel(panel);
+        if (title === 'Review') review(panel);
+      }
+      function historyPanel(panel) {
+        const preview = project.preview;
+        button(panel, 'Re-audit', () => run('audit'));
+        button(panel, 'Preview Remove Factory', () => run('preview'));
+        if (!preview) return;
+        report(panel, 'Removal plan', preview.removal);
+        if (!project.url)
+          button(panel, 'Remove Factory', () => {
+            if (
+              confirm(
+                'Archive Factory history outside ' +
+                  project.root +
+                  ' and remove Factory?\n' +
+                  preview.removal.join('\n')
+              )
+            )
+              run('remove');
+          });
+        if (!preview.initialized && preview.archive) {
+          append(panel, 'p', 'History available. Choose Restore history or Start fresh in Review.');
+          button(panel, 'Delete archived history', () => {
+            const confirmation = prompt('Permanently delete archived history? Type DELETE FACTORY HISTORY');
+            if (confirmation) run('deleteHistory', { confirmation });
+          });
+        }
+      }
+      function review(panel) {
+        const { preview, settings, validation } = project;
+        append(panel, 'p', preview?.initialized ? 'Initialized' : 'Awaiting initialization');
+        if (!settings.target) append(panel, 'p', 'Choose a PR target before delivery.');
+        if (!settings.test) append(panel, 'p', 'Test coverage unknown.');
+        button(panel, 'Preview changes', () => run('preview'));
+        report(panel, 'Planned writes', preview?.plannedWrites, true);
+        append(
+          panel,
+          'p',
+          'Initialize leaves your checkout settings untouched. If the file is missing, Factory keeps it private until Work adds it to the first application PR. Review existing files and reconcile local changes before validation.'
+        );
+        if (project.contents) {
+          const file = append(panel, 'details', '');
+          append(file, 'summary', 'Preview factory.operations.json');
+          append(file, 'pre', project.contents);
+        } else append(panel, 'p', project.previewError);
+        report(panel, 'Current draft', settings);
+        const archived = preview?.archive && !preview.initialized;
+        if (archived) button(panel, 'Restore history', () => run('restore'));
+        button(panel, archived ? 'Start fresh' : preview?.initialized ? 'Repair setup' : 'Initialize', () =>
+          run('initialize')
+        );
+        append(panel, 'h2', validation?.status === 'failed' ? 'Validation paused' : 'Validation');
+        for (const check of validation?.checks ?? [])
+          append(panel, 'div', [check.name, check.status, check.reason].filter(Boolean).join(' · ')).className =
+            check.passed ? 'passed' : 'failed';
+        append(
+          panel,
+          'p',
+          'Validate runs project commands and authorizes them for later workflows. Check the draft before continuing.'
+        );
+        button(panel, validation ? 'Retry validation' : 'Validate', () => {
+          if (confirm('Run these trusted project commands and authorize them for later workflows?'))
+            run('validate', { previewDigest: project.previewDigest });
+        }).disabled = !project.contents;
+        report(panel, 'Results and diagnostics', validation ?? 'Not verified');
+      }
+      $('form').onsubmit = (event) => {
+        event.preventDefault();
+        run('import', Object.fromEntries(new FormData(event.target)));
+      };
+      $('#projects').onchange = (event) =>
+        event.target.value ? run('select', { id: event.target.value }) : run('list', {}, 'add');
+      $('#branches').onchange = (event) => run('switch', { branch: event.target.value });
+      $('#discuss').onclick = () => {
+        $('aside').hidden = !$('aside').hidden;
+      };
+      $('#exit').onclick = () => save(project.step, 'workspace');
+      $('#back').onclick = () => save(project.step - 1);
+      $('#next').onclick = () => save(Math.min(project.step + 1, sections.length - 1));
+      run('list');
+    </script>
+  </body>
+</html>

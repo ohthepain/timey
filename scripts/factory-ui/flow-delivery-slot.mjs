@@ -16,13 +16,14 @@ function ordinaryDelivery({ flow, issue, input }) {
 }
 
 async function acquire(boss, ctx, request, notify) {
-  const { signal, waitAtCheckpoint } = ctx;
+  const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
   const ready = () => {
     signal.throwIfAborted();
     return boss.requestDelivery(request);
   };
   if (await ready()) return;
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
+  onPhase('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
   const wait = async () => {

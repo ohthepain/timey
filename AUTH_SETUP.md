@@ -81,6 +81,26 @@ review the SQL, and check it in with `pnpm run domain:migrate`. History is store
 in `domain_migrations.__drizzle_migrations`. Keep auth history continuous. Do not
 copy the old disposable experiment's history or dependency-probe table into this foundation.
 
+## Password reset links during rollout and rollback
+
+Timey uses Better Auth's [`verification.storeIdentifier: "hashed"`](https://better-auth.com/docs/reference/options)
+for new verification rows, including password resets and Google sign-in state.
+The emailed link still carries the token. Keep mail and fixture logs private.
+Better Auth 1.7.31 can look up older plaintext identifiers after rollout.
+Enabling hashing does not invalidate those links or rewrite existing rows.
+
+1. Before either switch, pause new reset requests and Google sign-in starts
+   across all instances. Drain in-flight requests. Let users finish pending
+   flows on the current version until the last verification expires.
+   Allow at least one hour after the last reset was issued with the current
+   defaults. Check for unexpired rows using expiry times only.
+2. Switch all instances together. On rollback, the old version cannot look up
+   hashed links and writes plaintext identifiers again. Keep reset issuance
+   paused if that exposure is unacceptable.
+3. Verify a fresh reset and Google sign-in with disposable accounts before
+   reopening each flow. Ask anyone with an expired link to request a new one
+   and restart interrupted Google sign-ins. Never resend an old link.
+
 ## Google token protection and recovery
 
 With Google configured, Timey enables Better Auth's
@@ -300,7 +320,8 @@ It uses two isolated browser sessions and the actual forms, not mocked auth or
 API-only login/reset. Evidence includes field validation, private account display,
 username/email login, persistent/session cookie attributes and reload,
 renewal of a near-expiry session in both Chrome and PostgreSQL, logout,
-captured SMTP reset links, expired/reused link and submitted-token rejection,
+captured SMTP reset links, absence of their tokens from stored identifiers,
+isolated expiry of one row, expired/reused link and submitted-token rejection,
 old-password rejection, new-password login and all prior session revocation.
 Database assertions and same-cookie profile failure/recovery supplement those
 screen interactions. Console/network logs and desktop/mobile screenshots are

@@ -1,3 +1,4 @@
+import { checkImportedCandidate, verifyOperationEvidence } from './import-operations.mjs';
 import { observeActivity, diagnosticContext, beginActivity, recordActivity } from './diagnostic-activity.mjs';
 import {
   candidateInput,
@@ -31,6 +32,7 @@ function verificationInput(root, base, options) {
 }
 
 const activeChecks = new Map();
+const importedProject = () => Boolean(process.env.FACTORY_IMPORT_ROOT && process.env.FACTORY_IMPORT_HOME);
 export async function checkCandidate(root, base, folder, options = {}) {
   root = realpathSync(root);
   const key = [git(root, 'rev-parse', base), git(root, 'rev-parse', 'HEAD'), candidateRunner(options)].join(':');
@@ -42,7 +44,7 @@ export async function checkCandidate(root, base, folder, options = {}) {
     );
     return active.task;
   }
-  const task = checkCandidateOnce(root, base, folder, options);
+  const task = startCandidateCheck(root, base, folder, options);
   activeChecks.set(root, { key, task, workingTree: options.allowUncommitted });
   try {
     return await task;
@@ -297,7 +299,8 @@ export function validateSummary(summary, base, tree, options = {}) {
     matchesSummary(summary, base, tree),
     'Evidence does not match the exact candidate tree and recorded base.'
   );
-  if (summary.checkpoint === 'verification') validateRequiredChecks(summary);
+  if (importedProject()) verifyOperationEvidence(summary);
+  else if (summary.checkpoint === 'verification') validateRequiredChecks(summary);
   for (const check of summary.checks) validateCommand(check, summary.changed_files, options);
 }
 function validateRequiredChecks(summary) {
@@ -373,4 +376,10 @@ function failureEvidence(summaries, logs) {
 
 function matchesSummary(summary, base, tree) {
   return summary.base === base && summary.snapshot_tree === tree && summary.passed;
+}
+
+function startCandidateCheck(root, base, folder, options) {
+  return importedProject()
+    ? checkImportedCandidate(root, git(root, 'rev-parse', base), folder, options.signal)
+    : checkCandidateOnce(root, base, folder, options);
 }

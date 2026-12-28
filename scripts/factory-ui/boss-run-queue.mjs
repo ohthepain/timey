@@ -30,8 +30,8 @@ function sameSubmission(entry, intent, runnerId) {
 }
 
 export function bossRunQueue(store) {
-  async function read() {
-    return (await store.get(key))?.value ?? initial();
+  async function read(source = store) {
+    return (await source.get(key))?.value ?? initial();
   }
 
   async function find(issueId) {
@@ -91,6 +91,7 @@ export function bossRunQueue(store) {
       const requestedAt = store.now();
       const ticket = {
         ...intent,
+        requestedAt,
         ...(freeSlots(state) > 0 ? {} : { waitStartedAt: requestedAt }),
         id: randomUUID(),
         runnerId: store.runnerId,

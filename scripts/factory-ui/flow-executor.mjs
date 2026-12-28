@@ -1,5 +1,6 @@
 import { integrateGroupWork } from './group-integration.mjs';
 import { reserveIssueBranch } from './issue-branch.mjs';
+import { importedOperations, prepareImportedWorkspace, runImported } from './import-operations.mjs';
 import { withDeliverySlot } from './flow-delivery-slot.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
@@ -181,13 +182,15 @@ export function createFlowExecutor(service, options = {}) {
           verifyWork,
           prepareWorkDependencies,
         };
-        if (ctx.attempt.verificationOrigin)
+        if (ctx.attempt.verificationOrigin) {
+          context.onPhase?.('verification');
           return await executeLiveVerification(
             scopedService,
             context,
             evidenceDirectory(service, context),
             options.liveVerificationProvider
           );
+        }
         if (command) context.onStep('Running ' + (ctx.block.label || ctx.block.kind) + '.');
         if (!command && isInvestigation(ctx.issue, ctx.flow)) {
           const ref =
@@ -198,6 +201,8 @@ export function createFlowExecutor(service, options = {}) {
             : startingRevision(service.root, ctx.flow);
           owned.snapshot = investigationSnapshot(service.root, revision);
           context.snapshot = owned.snapshot;
+          prepareImportedWorkspace(context.snapshot, deliveryTarget(ctx.flow));
+          await runImported(context.snapshot.checkout, evidenceDirectory(service, context), context.signal, 'prepare');
         }
         if (ctx.attempt.workIssueIds) {
           sourceWorkspace = await workspaceFor(service, context);
@@ -209,6 +214,7 @@ export function createFlowExecutor(service, options = {}) {
             assertSharedBlockClaim(service, context);
             guardBlock(service, context, 'implement', sourceWorkspace.base);
           });
+          prepareImportedWorkspace(sourceWorkspace, deliveryTarget(ctx.flow));
           await prepareWorkDependencies(context, sourceWorkspace, evidenceDirectory(service, context));
         }
         const result = !command
@@ -378,6 +384,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
 }
 
 async function workspaceFor(service, ctx, prepare = true) {
+  if (prepare && !ctx.attempt?.branchConflictTarget) ctx.onPhase?.('workspace');
   const record = service.lifecycleRuns[ctx.issue.id] || {
     id: randomUUID(),
     issueId: ctx.issue.id,
@@ -478,6 +485,10 @@ function mergeCheckoutIdentity({ checkout }) {
   return { revision: git(checkout, 'rev-parse', 'HEAD'), tree: git(checkout, 'rev-parse', 'HEAD^{tree}') };
 }
 
+export function manualClosureWorkspace(service, issue, flow) {
+  return workspaceFor(service, { issue, flow }, false);
+}
+
 export async function manualFlowClosureArtifact(service, issue, flow, options, replayBossProof = false) {
   const ctx = {
     issue,
@@ -490,7 +501,7 @@ export async function manualFlowClosureArtifact(service, issue, flow, options, r
     onProgress() {},
   };
   if (!flow.workspace?.checkout) return null;
-  const workspace = await workspaceFor(service, ctx, false);
+  const workspace = await manualClosureWorkspace(service, issue, flow);
   return flowClosureArtifact(service, ctx, workspace, evidenceDirectory(service, ctx), {
     ...options,
     replayBossProof: replayBossProof && options?.replayBossProof !== false && (options?.execute ?? executeCommand),
@@ -882,6 +893,7 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
     (recovery.previousFailure
       ? 'The previous attempt failed: ' + recovery.previousFailure + '. Use a different approach.'
       : '');
+  ctx.onPhase?.('conflict');
   ctx.onProgress('Resolving branch conflicts (' + recovery.attempt + '/3).\n', true);
   const context = {
     ...ctx,
@@ -995,14 +1007,17 @@ function modelPrompt(ctx, options) {
       ...(ctx.attempt.nightRetry && { retainedRetry: ctx.block.attempts.at(-2)?.summary }),
       workComparisonBase: options.workBase,
       destinationRevision: options.destinationRevision,
-      formatAndAuditCommand: [
-        'node',
-        ctx.attempt.executionConnection?.machine === 'local' ? 'scripts/verify.mjs' : workVerificationScript,
-        '--work-checks',
-        '--write-format',
-        '--base',
-        options.workBase,
-      ],
+      projectOperations: options.operations,
+      formatAndAuditCommand: options.operations
+        ? undefined
+        : [
+            'node',
+            ctx.attempt.executionConnection?.machine === 'local' ? 'scripts/verify.mjs' : workVerificationScript,
+            '--work-checks',
+            '--write-format',
+            '--base',
+            options.workBase,
+          ],
     });
   if (!options.repair) return blockInput(ctx, factoryBugHandoff ? { factoryBugHandoff } : {});
   return JSON.stringify({
@@ -1086,6 +1101,7 @@ async function checkWorkResponse(ctx, options, workspace, folder, round, output,
   if (followup) return { repairPrompt: followup, failedChecks: [] };
   if (typeof manifest?.failure === 'string' && manifest.failure.trim()) return {};
   try {
+    ctx.onPhase?.('verification');
     const workCheck = await options.verifyWork(ctx, workspace, join(folder, `work-checks-${round}`));
     if (git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all')) {
       return {
@@ -1191,6 +1207,9 @@ function modelReply(attempt, output) {
 function modelInstructions(ctx, workspace, outputExecution, inquiry) {
   return [
     ctx.definition.prompt,
+    process.env.FACTORY_IMPORT_HOME &&
+      process.env.FACTORY_IMPORT_ROOT &&
+      'Include the supplied factory.operations.json unchanged in the same commit as the first application change. Never run changed commands without renewed Setup validation. Use the reviewed commands in factory.operations.json and the project working directory. These replace Timey-specific pnpm, Fallow and scripts/verify.mjs requirements. Keep verification, approval and evidence requirements. Run formatting writes separately from checks. Report missing tests as gaps. Factory replays the project verification sequence. Do not run workers or migrations without explicit authorization.',
     ctx.details?.stackedRepair
       ? 'Diagnose the retained stack failure in this checkout and commit the smallest repair that preserves the requested child behavior. Run focused checks for your repair. Factory reruns the full suite after a changed stack.'
       : '',
@@ -1427,6 +1446,13 @@ function flowModelConnection(service, ctx, threadId, settings, tools, notificati
   });
 }
 
+function reportModelPhase(ctx, failedChecks = []) {
+  if (ctx.block.kind === 'work') ctx.onPhase?.(failedChecks.length ? 'repair' : 'implementation');
+  if (['refine', 'sharpen', 'understand', 'playbook', 'sol', 'plan'].includes(ctx.block.kind))
+    ctx.onPhase?.('planning');
+  if (ctx.block.kind === 'investigate') ctx.onPhase?.('investigation');
+}
+
 async function runModel(service, ctx, owned, options, preparedWorkspace) {
   ctx = liveProofContext(withGroupProof(ctx));
   const liveProof = modelLiveProof(ctx, options);
@@ -1451,6 +1477,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     (preparedWorkspace
       ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
       : await workspaceFor(service, ctx));
+  reportModelPhase(ctx);
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
   const folder = modelEvidenceDirectory(service, ctx, options);
   const source = retainSourceIssueEvidence(service.root, ctx.issue.source_issue, folder, ctx.issue.source_attempt);
@@ -1511,8 +1538,14 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     saveConversationState(service.root, ctx.issue.id, state);
   };
   const attach = connection.device ? (_connection, ...args) => connection.attach(...args) : options.attach;
-  const scope = ctx.block.kind === 'work' ? workScope(ctx, workspace) : {};
-  const prompt = modelPrompt(ctx, { ...options, ...scope });
+  const scope =
+    ctx.block.kind === 'work'
+      ? { ...workScope(ctx, workspace), operations: importedOperations(workspace.checkout) }
+      : {};
+  const prompt = modelPrompt(ctx, {
+    ...options,
+    ...scope,
+  });
   const instructions = modelInstructions(ctx, workspace, outputExecution, inquiry);
   const outputs = [];
   let suggestion;
@@ -1617,6 +1650,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
       );
       ({ workCheck, repairPrompt } = check);
       if (repairPrompt) {
+        reportModelPhase(ctx, check.failedChecks);
         failedChecks.push(...check.failedChecks);
         rounds++;
       }
@@ -1822,6 +1856,7 @@ async function runCommand(service, ctx, options) {
       ctx.flow.workspace?.checkout || record?.chatCheckout?.checkout,
       'No protected PR candidate or managed issue checkout is recorded. Run an explicit work block first.'
     );
+    ctx.onPhase?.('workspace');
     const workspace = await mergeWorkCheckout(service, ctx);
     const outcome = await withDeliverySlot(service, ctx, workspace, options, async (admitted) => {
       await reconcileMergeRepair(service, ctx, workspace, admitted);
@@ -1889,6 +1924,7 @@ async function runCommand(service, ctx, options) {
     });
   await reconcileMergeRepair(service, ctx, workspace, options);
   const upstream = await startingBranchUpstream(ctx.flow, (...args) => git(workspace.checkout, ...args));
+  ctx.onPhase?.('update');
   const update = await updateIssueBranch(
     workspace,
     upstream,

@@ -144,6 +144,10 @@ export async function openFilesRecords(config, { root, projectId, readOnly }) {
     async readSnapshot(read) {
       const state = await readState(path);
       return read({
+        activityBatch: async (keys) => {
+          const records = new Map(state.records.map((row) => [row.key, row]));
+          return keys.map((key) => records.get(key) ?? null);
+        },
         get: async (key) => state.records.find((item) => item.key === key) ?? null,
         list: async (prefix) => state.records.filter((item) => item.key.startsWith(prefix)),
       });

@@ -29,6 +29,7 @@ function createAuth() {
     ...(google
       ? { socialProviders: { google }, account: { accountLinking: googleAccountLinking, encryptOAuthTokens: true } }
       : {}),
+    verification: { storeIdentifier: 'hashed' },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,

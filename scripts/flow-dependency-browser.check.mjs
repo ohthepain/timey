@@ -12,7 +12,7 @@ async function checkLinks(page, dependent, prerequisite, capture) {
     const link = wait.locator('a[data-prerequisite="' + prerequisite.id + '"]');
     await link.waitFor();
     const status = surface === '#factory-queue-strip' ? page.locator(surface + ' [data-queue-status]') : wait;
-    assert.match(await status.innerText(), /Queued/i);
+    assert.match(await status.innerText(), surface === '#factory-queue-strip' ? /^Waiting for / : /Queued/i);
     assert.ok((await link.innerText()).includes(prerequisite.title));
     await capture(surface.slice(1));
     await link.click();
@@ -32,7 +32,10 @@ async function deliverWhileBusy(flows, prerequisite, page, capture) {
   const flow = flows.read(flows.selected(prerequisite.id));
   flow.merged = { pr: 42, revision: 'confirmed-merge', branch: 'dev', mergedAt: new Date().toISOString() };
   await flows.store.save(flow, flow.revision);
-  await page.locator('#factory-queue-strip [data-queue-status]').filter({ hasText: 'Waiting for Run slot' }).waitFor();
+  await page
+    .locator('#factory-queue-strip [data-queue-status]')
+    .filter({ hasText: 'Waiting for Run capacity' })
+    .waitFor();
   await capture('slot-wait');
   await queue.transition(holder);
 }

@@ -4,7 +4,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 // Own the spawned process group; cancellation never discovers PIDs by ordering or name.
 export function runVerificationProcess(command, args, options, log) {
   writeFileSync(log, '');
-  const { signal, timeoutMs, streamOutput = false, ...spawnOptions } = options;
+  const { signal, timeoutMs, hardTimeout = false, streamOutput = false, ...spawnOptions } = options;
   if (signal?.aborted)
     return Promise.resolve({ status: null, stdout: '', stderr: '', error: 'Verification cancelled.' });
   return new Promise((resolve) => {
@@ -33,6 +33,7 @@ export function runVerificationProcess(command, args, options, log) {
     const stop = (message) => {
       if (escalation) return;
       result.error = message;
+      if (hardTimeout && result.timedOut) return terminate('SIGKILL');
       terminate('SIGTERM');
       escalation = setTimeout(() => terminate('SIGKILL'), 2000);
     };
@@ -63,7 +64,10 @@ export function runVerificationProcess(command, args, options, log) {
       clearTimeout(deadline);
       if (escalation) terminate('SIGKILL');
       clearTimeout(escalation);
-      if (cleanupFailed) appendFileSync(log, result.error);
+      if (cleanupFailed) {
+        result.cleanupFailed = true;
+        appendFileSync(log, result.error);
+      }
       signal?.removeEventListener('abort', abort);
       resolve({ ...result, status, finishedAt: new Date().toISOString() });
     });

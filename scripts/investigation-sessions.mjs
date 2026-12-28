@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { checkRenewal, requestPair, pastExpiry } from './session-renewal.mjs';
 import pg from 'pg';
 
 const out = process.argv[2];
@@ -24,9 +25,9 @@ async function login(context, credentials) {
   await context.clearCookies();
   await post(context, 'sign-in/email', credentials);
   const response = await context.request.get(directPath);
-  const { session } = await response.json();
+  const { session, user } = await response.json();
   assert.ok(session.id);
-  return { context, id: session.id };
+  return { context, id: session.id, userId: user.id };
 }
 
 function sessionCookie(cookies) {
@@ -62,16 +63,28 @@ async function observe(session, before, status) {
   };
 }
 
-async function renewal(session, path) {
+async function ageSession(session, remembered) {
   const { context, id } = session;
-  await db.query("UPDATE auth.session SET expires_at=created_at+interval '1 hour' WHERE id=$1", [id]);
+  const expiry = Math.floor(Date.now() / 1000) + (remembered ? 5 : 3600);
+  await db.query("UPDATE auth.session SET expires_at=to_timestamp($2) AT TIME ZONE 'UTC' WHERE id=$1", [id, expiry]);
   const cookie = sessionCookie(await context.cookies(base));
-  if (cookie.expires > 0) await context.addCookies([{ ...cookie, expires: Math.floor(Date.now() / 1000) + 3600 }]);
+  if (remembered) {
+    assert.ok(cookie.expires > expiry);
+    await context.addCookies([{ ...cookie, expires: expiry }]);
+  }
   const before = await snapshot(session);
-  const response = await context.request.get(path);
-  assert.equal(response.status(), 200);
-  assert.ok(await response.json());
-  return observe(session, before, response.status());
+  assert.equal(before.cookieExpiry, remembered ? expiry : -1);
+  assert.equal(before.databaseExpiry, expiry);
+  return before;
+}
+
+async function renewal(session, order, remembered) {
+  const before = await ageSession(session, remembered);
+  const headers = await requestPair(session, order);
+  const result = { ...(await observe(session, before, 200)), headers };
+  checkRenewal(result, order, remembered);
+  if (remembered) result.pastExpiryStatus = await pastExpiry(session, before.cookieExpiry, base);
+  return result;
 }
 
 async function both(first, second, action) {
@@ -116,8 +129,14 @@ async function exercise(browser, rememberMe) {
   await post(first, 'sign-out');
   const a = await login(first, credentials);
   const b = await login(second, credentials);
-  const application = await renewal(a, sessionPath);
-  const direct = await renewal(b, directPath);
+  const third = await browser.newContext(options);
+  const c = await login(third, credentials);
+  const [application, direct, concurrent] = await Promise.all([
+    renewal(a, 'application', rememberMe),
+    renewal(b, 'direct', rememberMe),
+    renewal(c, 'concurrent', rememberMe),
+  ]);
+  await third.close();
   const [logout, independent] = await both(a, b, () => post(first, 'sign-out'));
   const replacement = await login(first, credentials);
   const newPassword = crypto.randomUUID();
@@ -125,7 +144,7 @@ async function exercise(browser, rememberMe) {
   const deletionFailure = await failedDeletion(await login(first, { ...credentials, password: newPassword }));
   await first.close();
   await second.close();
-  return { application, direct, logout, independent, resetFirst, resetSecond, deletionFailure };
+  return { application, direct, concurrent, logout, independent, resetFirst, resetSecond, deletionFailure };
 }
 
 await db.connect();
