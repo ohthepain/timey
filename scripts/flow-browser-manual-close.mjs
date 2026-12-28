@@ -319,7 +319,7 @@ async function checkLostCloseResponse({ page, dialog, close, flows, id }) {
   }
 }
 
-function prepareClosureProject(service, project, root) {
+export function prepareClosureProject(service, project, root) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
   const preferences = join(project, '.issues/preferences.json');
   if (!existsSync(preferences)) writeFileSync(preferences, '{"commit":true}');
