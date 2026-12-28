@@ -381,40 +381,38 @@ async function checkPrerequisiteRead({ flows }, run, page, strip, screenshot) {
     const flow = read(issue, ...args);
     return issue.id === source ? { ...flow, merged: { pr: 8, revision: 'delivered' } } : flow;
   });
+  const stores = flows.service.projectStores;
+  const refresh = stores.refresh.bind(stores);
+  const failure = mock.method(stores, 'refresh', async (options) => {
+    if (options?.issueIds?.includes(source)) throw Error('Coordination unavailable');
+    return refresh(options);
+  });
   try {
-    const failure = mock.method(
-      flows.service.projectStores,
-      'refresh',
-      async () => {
-        throw Error('Coordination unavailable');
-      },
-      { times: 1 }
-    );
     try {
       await capacity.grant(run, await run.find(id));
-      assert.equal((await run.find(id)).state, 'queued');
-      const tools = remoteIssueTools(flows.service, { flows: () => flows });
-      const status = await tools.issue_status.run({ issueId: id });
-      const list = await tools.issues_list.run({ location: 'open', issueId: id });
-      for (const { activity } of [status.issue, list.issues[0]]) {
-        assert.equal(activity.freshness, 'unconfirmed');
-        assert.equal(activity.blocker, undefined);
-        assert.match(activity.detail, /Cannot check prerequisites/);
-      }
-      await tile.getByText('Activity unconfirmed', { exact: true }).waitFor();
-      await sidebar
-        .locator('[role=tooltip][data-activity="unconfirmed"]')
-        .filter({ hasText: 'Activity unconfirmed' })
-        .first()
-        .waitFor({ state: 'attached' });
-      for (const area of [strip, page.locator('#open-issues')]) {
-        assert.equal(await area.locator('[data-prerequisite="' + source + '"], [data-activity-blocker]').count(), 0);
-        assert.doesNotMatch(await area.textContent(), /Waiting for #8\b/);
-      }
-      await screenshot('queue-unconfirmed');
     } finally {
       failure.mock.restore();
     }
+    assert.equal((await run.find(id)).state, 'queued');
+    const tools = remoteIssueTools(flows.service, { flows: () => flows });
+    const status = await tools.issue_status.run({ issueId: id });
+    const list = await tools.issues_list.run({ location: 'open', issueId: id });
+    for (const { activity } of [status.issue, list.issues[0]]) {
+      assert.equal(activity.freshness, 'unconfirmed');
+      assert.equal(activity.blocker, undefined);
+      assert.match(activity.detail, /Cannot check prerequisites/);
+    }
+    await tile.getByText('Activity unconfirmed', { exact: true }).waitFor();
+    await sidebar
+      .locator('[role=tooltip][data-activity="unconfirmed"]')
+      .filter({ hasText: 'Activity unconfirmed' })
+      .first()
+      .waitFor({ state: 'attached' });
+    for (const area of [strip, page.locator('#open-issues')]) {
+      assert.equal(await area.locator('[data-prerequisite="' + source + '"], [data-activity-blocker]').count(), 0);
+      assert.doesNotMatch(await area.textContent(), /Waiting for #8\b/);
+    }
+    await screenshot('queue-unconfirmed');
     assert.equal((await capacity.grant(run, await run.find(id))).state, 'granted');
   } finally {
     delivery.mock.restore();
