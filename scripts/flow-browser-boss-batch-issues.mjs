@@ -1,3 +1,4 @@
+import { checkDeletionGate, verifyDeleted } from './flow-browser-deletion-gate.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { revealInboxRow } from './flow-browser-fixture.mjs';
+import { listBackgroundJobs } from './factory-ui/background-jobs.mjs';
 import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
 const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture', number: 9099 };
@@ -326,29 +328,36 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   git(root, 'worktree', 'lock', finalCheckout);
   await cleanup.click();
   await confirmPermanentDelete(page, dialog);
-  const kept = await permanentDeleteAction(page, batch.title, 'failed');
+  const kept = await permanentDeleteAction(page, batch.title, 'completed');
   await kept.card.getByText(/shared, locked, or checked out at a different path/).waitFor();
   await kept.close();
   assert.ok(await stores.readIssue(batch.id));
   assert.equal(existsSync(finalCheckout), true);
   git(root, 'worktree', 'unlock', finalCheckout);
 
-  await page.goto('/?issue=' + batch.id);
+  await checkDeletionGate(page, stores, batch);
+  assert.ok((await stores.readIssue(batch.id)).flow.discarded);
+  assert.equal(existsSync(checkout), false);
   await cleanup.click();
   const { actionId, accepted, blocked } = await confirmPermanentDelete(page, dialog);
   assert.deepEqual(accepted, [batch.id], JSON.stringify(blocked));
   const result = await poll(
-    () => service.issueDeletionResults?.find((item) => item.id === actionId),
+    async () => (await listBackgroundJobs(service)).find((item) => item.id === actionId && item.status === 'completed'),
     Boolean,
     'Batch rewind and deletion did not finish for ' + actionId,
     60_000
   );
-  assert.equal(result.status, 'completed', result.summary);
-  const action = await permanentDeleteAction(page, batch.title, 'completed');
+  assert.equal(result.completed, 1, JSON.stringify(result.results));
+  const action = await permanentDeleteAction(page, batch.title, 'completed', actionId);
   await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
   await action.close();
   assert.equal((await stores.coordination.get('catalog/' + batch.id)).value.state, 'deleted');
   assert.equal(existsSync(join(root, '.issues', batch.id + '.md')), false);
+  await verifyDeleted(page, stores, batch, poll);
+  await checkDeletionGate(page, stores, unassigned);
+  await page.locator('#delete-issue').click();
+  await confirmPermanentDelete(page, dialog);
+  await verifyDeleted(page, stores, unassigned, poll);
   const after = await stores.readIssue(regularIssue.id);
   assert.deepEqual({ report: after.report, flow: after.flow }, { report: before.report, flow: before.flow });
   assert.deepEqual((await boss.batch(batch.id)).included, included);

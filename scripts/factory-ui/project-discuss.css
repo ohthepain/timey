@@ -66,8 +66,8 @@
 }
 .project-workspace-tabs a:focus-visible,
 .project-workspace-tabs [aria-selected='true'] {
-  background: light-dark(#dfdfdf, #343434);
-  color: light-dark(#0f0f0f, #eee);
+  background: light-dark(var(--light-selected), #343434);
+  color: light-dark(var(--light-selected-ink), #eee);
 }
 .project-home-content {
   display: grid;
@@ -84,7 +84,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  --discuss-chat-background: light-dark(#f2f2f2, #222424);
+  --discuss-chat-background: light-dark(var(--light-panel), #222424);
   max-width: 1200px;
   width: 100%;
   margin: 0 auto;
@@ -121,18 +121,18 @@
   white-space: nowrap;
   border: 0;
   border-radius: 5px 5px 0 0;
-  background: light-dark(#e2e3e3, #303232);
+  background: light-dark(var(--light-panel), #303232);
   color: light-dark(#3b3b3b, #bbb);
   padding: 5px 7px 5px 13px;
   cursor: pointer;
 }
 .discuss-conversation-tab:hover {
-  background: light-dark(#eaebeb, #292b2b);
-  color: light-dark(#1e1e1e, #ddd);
+  background: light-dark(var(--light-hover), #292b2b);
+  color: light-dark(var(--light-ink), #ddd);
 }
 .discuss-conversation-tab[aria-selected='true'] {
-  color: light-dark(#0f0f0f, #eee);
-  background: var(--discuss-chat-background);
+  color: light-dark(var(--light-selected-ink), #eee);
+  background: light-dark(var(--light-selected), var(--discuss-chat-background));
 }
 .discuss-conversation-tab > span {
   overflow: hidden;
@@ -154,7 +154,7 @@
 }
 .discuss-tab-close:hover {
   color: light-dark(#000000, #fff);
-  background: light-dark(#cacccc, #454848);
+  background: light-dark(var(--light-control), #454848);
 }
 .discuss-conversation-tab:not(:hover) .discuss-tab-close {
   opacity: 0;
@@ -171,7 +171,7 @@
 }
 .discuss-toolbar label:not(.discuss-icon-control) {
   display: grid;
-  flex: 1 1 125px;
+  flex: var(--chat-field-flex, 1 1 125px);
   min-width: 0;
   gap: 3px;
   font-size: 10px;
@@ -185,9 +185,9 @@
   padding: 0 10px;
   font: inherit;
   font-size: 12px;
-  color: light-dark(#1e1e1e, #ddd);
-  background: light-dark(#e2e3e3, #303232);
-  border: 1px solid light-dark(#cacccc, #454848);
+  color: light-dark(var(--light-ink), #ddd);
+  background: light-dark(var(--light-panel), #303232);
+  border: 1px solid light-dark(var(--light-control), #454848);
   border-radius: 6px;
 }
 .discuss-toolbar select {
@@ -212,7 +212,7 @@
 }
 .discuss-icon-control:hover {
   color: light-dark(#000000, #fff);
-  background: light-dark(#e2e3e3, #303232);
+  background: light-dark(var(--light-panel), #303232);
 }
 .discuss-icon-control:disabled {
   opacity: 0.45;
@@ -256,7 +256,7 @@
 }
 .discuss-empty h2 {
   font-size: 22px;
-  color: light-dark(#1e1e1e, #ddd);
+  color: light-dark(var(--light-ink), #ddd);
   font-weight: 500;
 }
 .discuss-message {
@@ -267,7 +267,7 @@
   margin: 6px 0;
 }
 .discuss-message.user {
-  background: light-dark(#f1f1f1, #232525);
+  background: light-dark(var(--light-guide), #232525);
   border-radius: 9px;
   margin-left: auto;
 }
@@ -293,7 +293,7 @@
 }
 .discuss-message-body a,
 .discuss-attachment a {
-  color: light-dark(#1b2f4b, #a9c0e0);
+  color: light-dark(var(--light-primary), #a9c0e0);
 }
 .discuss-message-body code {
   background: light-dark(#ffffff, #121313);
@@ -339,14 +339,14 @@
   height: 24px;
   padding: 3px;
   color: light-dark(#3b3b3b, #bbb);
-  background: light-dark(#e1e3e3, #303333);
-  border: 1px solid light-dark(#c2c5c5, #4b4f4f);
+  background: light-dark(var(--light-panel), #303333);
+  border: 1px solid light-dark(var(--light-control), #4b4f4f);
   border-radius: 6px;
   cursor: pointer;
 }
 .discuss-icon-button:hover {
   color: light-dark(#000000, #fff);
-  background: light-dark(#cdd0d0, #414545);
+  background: light-dark(var(--light-hover), #414545);
 }
 .discuss-icon-button svg {
   width: 16px;
@@ -362,7 +362,7 @@
   flex-shrink: 0;
   z-index: 2;
   margin-bottom: 12px;
-  border: 1px solid light-dark(#c6c6c6, #4b4b4b);
+  border: 1px solid light-dark(var(--light-control), #4b4b4b);
   border-radius: 11px;
   padding: 14px;
   background: var(--discuss-chat-background);
@@ -389,7 +389,7 @@
 .discuss-suggestion {
   position: relative;
   padding: 5px;
-  color: light-dark(#707070, #aaa);
+  color: light-dark(var(--light-muted), #aaa);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   pointer-events: none;
@@ -402,7 +402,7 @@
 .discuss-composer-actions,
 .discuss-composer-actions > div {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: var(--chat-wrap, wrap);
   gap: 7px;
   align-items: center;
 }
@@ -416,14 +416,14 @@
   width: 42px;
   height: 42px;
   padding: 9px;
-  color: light-dark(#fefefe, #171919);
-  background: light-dark(#141616, #e6e8e8);
+  color: light-dark(var(--light-panel), #171919);
+  background: light-dark(var(--light-primary), #e6e8e8);
   border: 0;
   border-radius: 50%;
   cursor: pointer;
 }
 .discuss-send-button:hover {
-  background: light-dark(#000000, #fff);
+  background: light-dark(var(--light-primary-hover), #fff);
 }
 .discuss-send-button:disabled {
   opacity: 0.5;
@@ -510,7 +510,7 @@
   padding: 15px;
   border: 1px solid light-dark(#cdbd9c, #79663d);
   border-radius: 7px;
-  background: light-dark(#f4f2ef, #29261e);
+  background: light-dark(var(--light-warning), #29261e);
 }
 .discuss-approval h3 {
   margin: 0 0 10px;
@@ -533,7 +533,7 @@
   overflow: auto;
   z-index: 10;
   border: 1px solid light-dark(#cecece, #444);
-  background: light-dark(#f3f3f3, #222);
+  background: light-dark(var(--light-panel), #222);
   border-radius: 8px;
 }
 .discuss-composer .skill-option {
@@ -543,12 +543,12 @@
   gap: 10px;
   padding: 11px;
   background: transparent;
-  color: light-dark(#1e1e1e, #ddd);
+  color: light-dark(var(--light-ink), #ddd);
   border: 0;
   cursor: pointer;
 }
 .discuss-composer .skill-option[aria-selected='true'] {
-  background: light-dark(#d8d8d8, #3b3b3b);
+  background: light-dark(var(--light-control), #3b3b3b);
 }
 .discuss-composer .skill-option-details {
   display: grid;
@@ -564,10 +564,6 @@
   .discuss-toolbar {
     gap: 7px;
     flex-wrap: wrap;
-  }
-  .discuss-toolbar label:not(.discuss-icon-control) {
-    flex: 1 1 125px;
-    min-width: 0;
   }
 }
 
@@ -585,8 +581,8 @@
 }
 .discuss-new-tab {
   padding: 0;
-  background: light-dark(#e2e3e3, #303232);
-  color: light-dark(#1e1e1e, #ddd);
+  background: light-dark(var(--light-panel), #303232);
+  color: light-dark(var(--light-ink), #ddd);
   cursor: pointer;
 }
 .discuss-new-tab:hover {
@@ -624,7 +620,7 @@
   inset-inline-end: 0;
   white-space: nowrap;
   padding: 5px 8px;
-  border: 1px solid light-dark(#cacccc, #454848);
+  border: 1px solid light-dark(var(--light-control), #454848);
   border-radius: 6px;
   color: light-dark(#0f0f0f, #eee);
   background: light-dark(#edeeee, #262828);
@@ -651,7 +647,7 @@
 .chat-composer-dock {
   grid-column: 2 / -1;
   min-width: 0;
-  background: light-dark(#f2f2f2, #222424);
+  background: light-dark(var(--light-panel), #222424);
   border-top: 1px solid var(--line);
 }
 
@@ -670,18 +666,46 @@
 }
 
 .chat-composer-controls {
-  flex-wrap: wrap;
-  min-width: 0;
+  flex: none;
+}
+
+.chat-composer-dock .discuss-composer-actions {
+  --chat-wrap: nowrap;
+  --chat-field-flex: none;
+  white-space: nowrap;
+}
+
+.chat-composer-dock .discuss-toolbar {
+  flex-wrap: nowrap;
+}
+
+.chat-composer-options:not(:popover-open) {
+  display: none;
+}
+
+.chat-composer-options:popover-open {
+  display: grid;
+  position: fixed;
+  inset: auto 12px 62px auto;
+  margin: 0;
+  max-height: calc(100dvh - 80px);
+  width: min(280px, calc(100vw - 24px));
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: light-dark(#fff, #222424);
 }
 
 .chat-composer-target {
+  padding: 8px clamp(12px, 2vw, 28px) 0;
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .chat-pin-controls [aria-pressed='true'] {
-  border-color: light-dark(#212f41, #b4c4d9);
+  border-color: light-dark(var(--light-primary), #b4c4d9);
   color: light-dark(#030c19, #e2ecfb);
 }
 
@@ -727,9 +751,15 @@
   [data-composer-docked] .chat-composer-dock {
     grid-row: 3;
   }
+}
 
-  .chat-composer-dock .discuss-toolbar {
-    flex-wrap: wrap;
+@media (max-width: 540px) {
+  [data-composer-docked] .sidebar {
+    grid-row-end: -2;
+  }
+
+  [data-composer-docked] .chat-composer-dock {
+    grid-column: 1 / -1;
   }
 }
 
@@ -795,7 +825,7 @@
   overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--panel, light-dark(#f3f3f3, #222));
+  background: var(--panel, light-dark(var(--light-panel), #222));
   font-size: 13px;
 }
 :where(#boss-batches) h3,
@@ -841,7 +871,7 @@
   border-radius: 10px;
 }
 .discuss-message.user[data-speaker] {
-  --speech-bubble: light-dark(#f1f1f1, #232525);
+  --speech-bubble: light-dark(var(--light-guide), #232525);
 }
 [data-speaker]::before {
   content: '';
@@ -951,10 +981,10 @@
   width: max-content;
   margin: 4px;
   padding: 4px;
-  border: 1px solid light-dark(#c2c5c5, #4b4f4f);
+  border: 1px solid light-dark(var(--light-control), #4b4f4f);
   border-radius: 6px;
-  background: light-dark(#f1f1f1, #232525);
-  color: light-dark(#1e1e1e, #ddd);
+  background: light-dark(var(--light-guide), #232525);
+  color: light-dark(var(--light-ink), #ddd);
   box-shadow: 0 4px 12px #0006;
 }
 [data-chat-message-menu]:popover-open {
@@ -972,7 +1002,7 @@
 }
 [data-chat-message-menu] button:hover,
 [data-chat-message-menu] button:focus-visible {
-  background: light-dark(#cdd0d0, #414545);
+  background: light-dark(var(--light-hover), #414545);
   color: light-dark(#000000, #fff);
 }
 
@@ -990,7 +1020,7 @@
   width: min(436px, calc(100vw - 24px));
   max-height: min(420px, 60dvh);
   overflow: auto;
-  border: 1px solid light-dark(#cacccc, #454848);
+  border: 1px solid light-dark(var(--light-control), #454848);
   border-radius: 8px;
   padding: 10px 12px;
   color: light-dark(#0f0f0f, #eee);
@@ -1035,7 +1065,7 @@
   padding: 8px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  background: light-dark(#fbfbfb, #1a1b1b);
+  background: light-dark(var(--light-panel), #1a1b1b);
 }
 
 [data-discuss-sending-response] .activity-indicator {
@@ -1054,4 +1084,25 @@ button[data-prompt-sending]:disabled {
 }
 .discuss-draft-wrap textarea {
   align-self: stretch;
+}
+
+[data-light] .discuss-empty {
+  margin-block: 16px;
+  padding: 24px;
+  background: var(--light-guide);
+  border: 1px solid var(--light-guide-line);
+  border-radius: 10px;
+}
+@media (max-width: 540px) {
+  [data-light] .discuss-messages {
+    padding-inline: 0;
+  }
+  [data-light] .discuss-empty {
+    margin-block: 6px;
+    padding: 8px;
+    line-height: 1.35;
+    h2 {
+      font-size: 16px;
+    }
+  }
 }

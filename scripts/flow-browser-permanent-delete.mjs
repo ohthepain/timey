@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { revealInboxRow, writeBrowserIssue, removeBrowserIssues } from './flow-browser-fixture.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
-import { cleanReleasedIssueUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { uploadKey } from './factory-ui/stores/asset-claims.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { captureTutorial } from './capture-tutorial.mjs';
 
 export async function confirmPermanentDelete(page, dialog) {
   const [response] = await Promise.all([
@@ -22,23 +22,46 @@ export async function confirmPermanentDelete(page, dialog) {
   return response.json();
 }
 
-export async function permanentDeleteAction(page, target, status) {
+export async function permanentDeleteAction(page, target, status, id) {
   const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
   if (!(await dialog.isVisible())) {
     await page.getByRole('switch', { name: 'Dev mode' }).check();
     await page.locator('#project-actions').click();
   }
-  const card = dialog.locator('.server-action-card').filter({
-    has: page.getByRole('heading', { name: 'Permanent Delete', exact: true }),
-    hasText: target,
-  });
+  const card = dialog
+    .getByRole('region', { name: 'Background Jobs' })
+    .locator(id ? `article[data-job-id="${id}"]` : 'article')
+    .filter({
+      has: page.getByRole('heading', { name: 'Permanent Delete', exact: true }),
+      hasText: target,
+    })
+    .filter({ has: page.getByText(status, { exact: true }) });
   try {
-    await card.getByText(status + ' · project-issue-deletion', { exact: true }).waitFor({ timeout: 15_000 });
+    await card.waitFor({ timeout: 15_000 });
   } catch (error) {
-    const feedback = await card.allInnerTexts();
+    const feedback = await dialog.getByRole('region', { name: 'Background Jobs' }).innerText();
     throw new Error(`Actions did not show ${target} as ${status}. ${feedback}`, { cause: error });
   }
   return { card, close: () => dialog.getByRole('button', { name: 'Close action list' }).click() };
+}
+
+async function recordJobControl(page, target, status, name, expectedStatus, expected) {
+  const { card } = await permanentDeleteAction(page, target.title, status);
+  const control = card.getByRole('button', { name, exact: true });
+  await control.scrollIntoViewIfNeeded();
+  await captureTutorial('Factory', [
+    {
+      screen: page.getByRole('dialog', { name: 'Action list' }),
+      control,
+      instruction: 'Select ' + name + ' on the Permanent Delete job.',
+      expected,
+      async act() {
+        await control.click();
+        if (expectedStatus) await permanentDeleteAction(page, target.title, expectedStatus);
+        else await card.waitFor({ state: 'detached' });
+      },
+    },
+  ]);
 }
 
 function heldPhase() {
@@ -53,7 +76,7 @@ function heldPhase() {
   };
 }
 
-function holdIssueRemoval(stores, issueId, removal) {
+export function holdIssueRemoval(stores, issueId, removal) {
   const { coordination } = stores;
   const commit = coordination.commit;
   coordination.commit = async function (operation, expected, writes, token) {
@@ -178,35 +201,86 @@ async function runPermanentDelete({ page, service, project, stores, poll, screen
       issue: others[0],
     });
     await sidebarIssue.waitFor({ state: 'detached' });
-    removal.release();
-    const cleaning = await verifyDeletePhase({
-      ...check,
-      phase: cleanup,
-      label: 'Cleaning up S3 objects…',
-      issue: others[1],
-    });
-    assert.equal((await catalog()).value.state, 'deleted');
-    assert.equal(fixture.objects.size, 1, 'The fixture object remains until the S3 response is released.');
-    cleanup.release();
-    const failed = caseName === 'failure';
-    const action = await permanentDeleteAction(page, target.title, failed ? 'failed' : 'completed');
-    const terminal = await action.card.innerText();
-    if (failed) assert.match(terminal, /AccessDenied/);
-    assert.equal(fixture.objects.size, Number(failed));
-    await screenshot('permanent-delete-' + caseName + '-result');
-    await action.close();
-    if (failed) {
-      fixture.allowDelete();
-      await cleanReleasedIssueUploads(service, [uploadKey(fixture.store.describeUpload(artifact))]);
-      assert.equal(fixture.objects.size, 0);
-    }
+    const terminal = await checkCleanup({ ...check, fixture, others, removal, cleanup, catalog });
     fixture.close();
-    return { modalDismissedWhileIssuePresent: true, hiddenBeforeTombstone: true, removing, cleaning, terminal };
+    return { modalDismissedWhileIssuePresent: true, hiddenBeforeTombstone: true, removing, ...terminal };
   } finally {
     removal.release();
     cleanup.release();
     restore();
   }
+}
+
+async function checkCleanup({
+  page,
+  target,
+  caseName,
+  fixture,
+  others,
+  removal,
+  cleanup,
+  catalog,
+  poll,
+  screenshot,
+  notes,
+}) {
+  const cancel = caseName === 'cancel';
+  const failed = caseName === 'failure';
+  if (cancel) {
+    await page.getByText(/cannot undo deletions/).waitFor();
+    await recordJobControl(page, target, 'running', 'Pause', 'paused', 'The job pauses independently of Factory.');
+    await recordJobControl(page, target, 'paused', 'Resume', 'running', 'The job resumes with the same issue.');
+    await page.getByRole('button', { name: 'Close action list' }).click();
+    await page.getByRole('button', { name: 'Pause Factory', exact: true }).click();
+    await page.getByRole('button', { name: 'Play Factory', exact: true }).waitFor();
+  }
+  removal.release();
+  await poll(() => cleanup.entered, Boolean, 'Cleanup starts even with foreground work paused');
+  if (cancel) await page.getByRole('button', { name: 'Play Factory', exact: true }).click();
+  const cleaning = await verifyDeletePhase({
+    page,
+    poll,
+    screenshot,
+    caseName,
+    target,
+    notes,
+    phase: cleanup,
+    label: 'Cleaning up S3 objects…',
+    issue: others[1],
+  });
+  assert.match(cleaning.action, /0 completed · 0 retained · 0 failed · 1 remaining/);
+  assert.match(cleaning.action, /Last progress/);
+  assert.ok(cleaning.action.includes(target.id));
+  assert.equal((await catalog()).value.state, 'deleted');
+  assert.equal(fixture.objects.size, 1, 'The fixture object remains until the S3 response is released.');
+  if (cancel)
+    await recordJobControl(page, target, 'running', 'Cancel', 'cancelling', 'Cleanup continues for the deleted issue.');
+  cleanup.release();
+  const terminal = await checkResult({ failed, cancel, page, target, fixture, caseName, screenshot, catalog });
+  return { cleaning, terminal };
+}
+
+async function checkResult({ failed, cancel, page, target, fixture, caseName, screenshot, catalog }) {
+  if (failed) {
+    const outage = await permanentDeleteAction(page, target.title, 'outage');
+    assert.match(await outage.card.innerText(), /AccessDenied/);
+    assert.match(await outage.card.innerText(), /retries automatically/);
+    assert.equal(fixture.objects.size, 1);
+    fixture.allowDelete();
+  }
+  const status = cancel ? 'cancelled' : 'completed';
+  const action = await permanentDeleteAction(page, target.title, status);
+  const terminal = await action.card.innerText();
+  assert.match(terminal, /1 completed · 0 retained · 0 failed · 0 remaining/);
+  assert.equal(fixture.objects.size, 0);
+  await screenshot('permanent-delete-' + caseName + '-result');
+  if (cancel) {
+    await page.reload();
+    await recordJobControl(page, target, status, 'Clear history', null, 'The cancelled job disappears from history.');
+    assert.equal((await catalog()).value.state, 'deleted');
+  }
+  await action.close();
+  return terminal;
 }
 
 export async function permanentDeleteBrowserChecks({
@@ -229,10 +303,11 @@ export async function permanentDeleteBrowserChecks({
   const before = new Set(notes.read().map(({ id }) => id));
   const options = { page, service, project, stores, poll, screenshot, notes, others };
   const success = await runPermanentDelete({ ...options, caseName: 'success' });
+  const cancel = await runPermanentDelete({ ...options, caseName: 'cancel' });
   const failure = await runPermanentDelete({ ...options, caseName: 'failure' });
   writeFileSync(
     join(output, 'permanent-delete.json'),
-    JSON.stringify({ candidate, command, success, failure }, null, 2) + '\n'
+    JSON.stringify({ candidate, command, success, cancel, failure }, null, 2) + '\n'
   );
   await page.goto('about:blank');
   for (const { id } of notes.read()) {

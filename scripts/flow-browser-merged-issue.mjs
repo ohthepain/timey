@@ -1,3 +1,4 @@
+import { captureTutorial } from './capture-tutorial.mjs';
 import { submitClose, importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -95,7 +96,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   observations.set(id, { pr: { ...pr, mergedAt: new Date().toISOString(), revision: 'confirmed-merge' } });
   await page.clock.fastForward(60_000);
   await expectResolved(page);
-  await checkRecoveredDelivery(page, pr.url);
+  await checkRecoveredDelivery(page, pr.url, true);
   const saved = await poll(
     () => {
       const saved = flows.read(flows.selected(id));
@@ -247,7 +248,7 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
   await page.goto('/?issue=' + batch.id);
   await page
     .locator('#issue-execution-status')
-    .filter({ hasText: /^Implemented\b/ })
+    .filter({ hasText: /^Integrated\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
     await checkResolvedList(page, [id, historical], [unmerged, batch.id]);
@@ -397,17 +398,31 @@ async function closeDirectly({ page, flows, poll }, id, reason) {
   await poll(() => !flows.closureBusy(id), Boolean, 'Direct closure cleanup did not finish.');
 }
 
-async function checkRecoveredDelivery(page, url) {
+async function checkRecoveredDelivery(page, url, record = false) {
   for (const [kind, description] of [
     ['publish', 'GitHub confirms PR #91 was published.'],
-    ['merge', 'GitHub confirms PR #91 merged into dev.'],
+    ['merge', 'Merged externally. GitHub confirms PR #91 merged into dev.'],
   ]) {
     const card = page.locator('[data-node="' + kind + '"]');
     await card.locator('.block-status').getByText('completed', { exact: true }).waitFor();
-    await card.click();
-    const details = page.locator('#inspector-body');
-    await details.getByText(description, { exact: false }).waitFor();
-    assert.equal(await details.getByRole('link', { name: /PR #91/ }).getAttribute('href'), url);
-    assert.equal(await page.locator('#run-block').isVisible(), false);
+    const act = async () => {
+      await card.click();
+      const details = page.locator('#inspector-body');
+      await details.getByText(description, { exact: false }).waitFor();
+      assert.equal(await details.getByRole('link', { name: /PR #91/ }).getAttribute('href'), url);
+      assert.equal(await page.locator('#run-block').isVisible(), false);
+    };
+    if (record && kind === 'merge') {
+      await card.scrollIntoViewIfNeeded();
+      await captureTutorial('Factory', [
+        {
+          screen: page.locator('body'),
+          control: card,
+          instruction: 'Select Merge on a delivered issue to inspect the GitHub receipt.',
+          expected: 'The inspector shows Merged externally and links to the pull request. Merge cannot run again.',
+          act,
+        },
+      ]);
+    } else await act();
   }
 }

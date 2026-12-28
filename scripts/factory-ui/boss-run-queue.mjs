@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { mergedDelivery } from './merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
 import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
 import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
@@ -29,8 +30,8 @@ function sameSubmission(entry, intent, runnerId) {
 }
 
 export function bossRunQueue(store) {
-  async function read() {
-    return (await store.get(key))?.value ?? initial();
+  async function read(source = store) {
+    return (await source.get(key))?.value ?? initial();
   }
 
   async function find(issueId) {
@@ -90,6 +91,7 @@ export function bossRunQueue(store) {
       const requestedAt = store.now();
       const ticket = {
         ...intent,
+        requestedAt,
         ...(freeSlots(state) > 0 ? {} : { waitStartedAt: requestedAt }),
         id: randomUUID(),
         runnerId: store.runnerId,
@@ -265,6 +267,32 @@ export function bossRunQueue(store) {
     });
   }
 
+  async function deliveryRecord(issueId) {
+    const record = await store.get('flows/' + issueId);
+    if (record && mergedDelivery(record.value)) return record;
+  }
+
+  function retireDelivered(issueId) {
+    return update(async (state) => {
+      const ticket = state.entries.find(
+        (row) => cancellable(row, issueId) && ['action', 'route', 'night'].includes(row.kind)
+      );
+      if (!ticket) return;
+      const record = await deliveryRecord(issueId);
+      if (!record) return;
+      const claim = await claimFor(issueId);
+      if (claim.value) return;
+      state.entries = state.entries.filter((row) => row !== ticket);
+      return {
+        expected: [
+          { key: record.key, revision: record.revision },
+          { key: claim.key, revision: null },
+        ],
+        result: true,
+      };
+    });
+  }
+
   function cancel(issueId, ticketId) {
     return update((state) => {
       const entry = state.entries.find((row) => cancellable(row, issueId, ticketId));
@@ -339,6 +367,7 @@ export function bossRunQueue(store) {
     transition,
     requeue,
     cancel,
+    retireDelivered,
     reconcile,
   };
 }

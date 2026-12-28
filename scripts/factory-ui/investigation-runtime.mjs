@@ -26,9 +26,25 @@ const observation = z.object({
   status: z.int(),
   replayStatus: z.int(),
 });
+const renewalCookies = z.array(
+  z.object({
+    name: z.literal('session'),
+    maxAge: z.int(),
+    expires: expiry,
+    httpOnly: z.boolean(),
+    secure: z.boolean(),
+    sameSite: z.enum(['lax', 'strict', 'none']),
+    rootPath: z.boolean(),
+  })
+);
+const renewal = observation.extend({
+  headers: z.object({ application: renewalCookies, direct: renewalCookies }).optional(),
+  pastExpiryStatus: z.int().optional(),
+});
 const mode = z.object({
-  application: observation,
-  direct: observation,
+  application: renewal,
+  direct: renewal,
+  concurrent: renewal.optional(),
   logout: observation,
   independent: observation,
   resetFirst: observation,
@@ -37,7 +53,7 @@ const mode = z.object({
 });
 const sessions = z.object({ remembered: mode, temporary: mode });
 
-function environment(cwd) {
+export function investigationEnvironment(cwd) {
   return {
     PATH: process.env.PATH,
     HOME: cwd,
@@ -58,16 +74,24 @@ function stop(pid, signal) {
   }
 }
 
-export async function runtimeCommand(cwd, signal, command, args, options = {}) {
-  const { stderr = 'ignore', output = 'ignore', timeoutMs, tmpdir = cwd, accept = [0] } = options;
-  signal.throwIfAborted();
-  const child = spawn(command, args, {
+function launchOptions(cwd, { input = 'ignore', output = 'ignore', stderr = 'ignore', tmpdir = cwd, env, trace }) {
+  return {
     cwd,
-    env: { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: options.trace },
     detached: true,
-    stdio: ['ignore', output, stderr],
-  });
-  return waitForExit(child, signal, timeoutMs, accept);
+    env: env ?? { ...investigationEnvironment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: trace },
+    stdio: [input, output, stderr],
+  };
+}
+
+export async function runtimeCommand(cwd, signal, command, args, options = {}) {
+  signal.throwIfAborted();
+  const child = spawn(command, args, launchOptions(cwd, options));
+  if (options.onData) {
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (chunk) => options.onData(chunk, stream));
+    }
+  }
+  return waitForExit(child, signal, options.timeoutMs, options.accept);
 }
 
 function monitorChild(child, signal, timeoutMs) {
@@ -194,14 +218,10 @@ export async function installFrozen(cwd, signal, tmpdir = cwd) {
   await installWorkspace(cwd, signal, tmpdir, storeDir);
 }
 
+export const frozenInstall = ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy'];
+
 async function installWorkspace(cwd, signal, tmpdir, storeDir) {
-  await runtimeCommand(
-    cwd,
-    signal,
-    'pnpm',
-    ['install', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=copy', '--store-dir', storeDir],
-    { tmpdir }
-  );
+  await runtimeCommand(cwd, signal, 'pnpm', [...frozenInstall, '--store-dir', storeDir], { tmpdir });
 }
 
 async function prepare(cwd, signal, result, timeoutMs) {
@@ -212,8 +232,8 @@ async function prepare(cwd, signal, result, timeoutMs) {
   accessSync(join(cwd, 'src/server/auth-runtime/node_modules/better-auth/package.json'));
   result.frozenWorkspaceInstalled = true;
   result.stage = 'Playwright CLI missing or unusable';
-  accessSync(environment(cwd).PWCLI, constants.X_OK);
-  await runtimeCommand(cwd, signal, environment(cwd).PWCLI, ['--version']);
+  accessSync(investigationEnvironment(cwd).PWCLI, constants.X_OK);
+  await runtimeCommand(cwd, signal, investigationEnvironment(cwd).PWCLI, ['--version']);
   result.stage = 'Chrome unavailable to Playwright';
   await runtimeCommand(cwd, signal, process.execPath, [
     '-e',

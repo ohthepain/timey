@@ -58,6 +58,7 @@ async function createMaster(page, flows) {
   await page.goto('/?folder=' + encodeURIComponent(folder));
   for (const id of ids) await page.locator('#member-' + id).check();
   await page.locator('[data-folder-command="group"]').click();
+  await page.getByLabel('Discard existing work').check();
   const submit = page.locator('#folder-group-form button[type=submit]');
   await cancelRewind(page, submit, flows, ids[2]);
   assert.equal(flows.selected(ids[1]).state, 'needs-approval');
@@ -68,7 +69,8 @@ async function createMaster(page, flows) {
       {
         screen: page.locator('body'),
         control: submit,
-        instruction: 'Create the master and confirm the rewind for Show save failures.',
+        instruction:
+          'Choose Discard existing work for this empty attempt. Create the master and confirm the rewind for Show save failures.',
         expected: 'All three issues join the master. Only the issue with Work attempts asks for a rewind.',
         async act() {
           const response = page.waitForResponse(

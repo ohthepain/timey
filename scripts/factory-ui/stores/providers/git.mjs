@@ -220,15 +220,7 @@ export async function openGitRecords(config, { root, projectId, importContext, i
     if (!contention || attempt === 4) throw failure(error);
     return null;
   }
-  async function readTree(head, directory, visit) {
-    if (!head) return;
-    const entries = (await git(['ls-tree', '-rz', '-l', head, '--', directory])).split('\0').filter(Boolean);
-    for (const batch of treeBatches(entries.map(treeEntry))) {
-      const objects = batch.map(({ object }) => object).join('\n') + '\n';
-      const contents = Buffer.from(await plumbing(['cat-file', '--batch'], objects));
-      await visitTreeBatch(contents, batch, visit);
-    }
-  }
+  const readTree = treeReader(git, plumbing);
   async function listAt(head, start, visit) {
     const records = [];
     await readTree(head, `${prefix}records/`, (record) => {
@@ -314,6 +306,7 @@ export async function openGitRecords(config, { root, projectId, importContext, i
           let records;
           return read({
             get: (key) => transactions.get(head, pinned, recordPath(key)),
+            activityBatch: (keys) => activityBatch(readTree, head, pinned, keys.map(recordPath)),
             list: async (start) => {
               records ||= transactions.snapshotRecords(head, pinned);
               transactions.trackList(head, start);
@@ -349,6 +342,29 @@ export async function openGitRecords(config, { root, projectId, importContext, i
       });
     },
   };
+}
+
+function treeReader(git, plumbing) {
+  return async function readTree(head, directory, visit) {
+    if (!head) return;
+    const entries = (await git(['ls-tree', '-rz', '-l', head, '--', ...[directory].flat()]))
+      .split('\0')
+      .filter(Boolean);
+    for (const batch of treeBatches(entries.map(treeEntry))) {
+      const objects = batch.map(({ object }) => object).join('\n') + '\n';
+      const contents = Buffer.from(await plumbing(['cat-file', '--batch'], objects));
+      await visitTreeBatch(contents, batch, visit);
+    }
+  };
+}
+
+async function activityBatch(readTree, head, changes, paths) {
+  const records = new Map(changes);
+  const missing = paths.filter((path) => !records.has(path));
+  for (let index = 0; index < missing.length; index += 128) {
+    await readTree(head, missing.slice(index, index + 128), (record, path) => records.set(path, record));
+  }
+  return paths.map((path) => records.get(path) ?? null);
 }
 
 function treeEntry(entry) {

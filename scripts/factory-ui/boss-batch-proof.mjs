@@ -210,10 +210,17 @@ function browserReportingOnly(check) {
   );
 }
 
-function fixtureBrowserInput(requested, check, attached = false) {
-  const prose = check.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
-    browserCommand(['node', 'scripts/' + file]) ? file : ''
+function browserRequestProse(check) {
+  const retainedScripts =
+    /\bdaily review (?:must |should )?retains?\b/i.test(check) &&
+    !/\b(?:run|rerun|replay|execute|exercise)\b/i.test(check);
+  return check.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
+    !retainedScripts && browserCommand(['node', 'scripts/' + file]) ? file : ''
   );
+}
+
+function fixtureBrowserInput(requested, check, attached = false) {
+  const prose = browserRequestProse(check);
   if (!/\bbrowser\b/i.test(prose)) return true;
   if (/^\s*simulate (?:a |the )?(?:browser )?request to\b/i.test(prose)) return true;
   return /\bfixture\b/i.test(requested) && !deliveryBrowserRequest(check, attached);
@@ -817,13 +824,13 @@ export async function replayBossContributions(
   contributions,
   execute,
   timing = untimedBossReplay,
-  { repair, target } = {}
+  { repair, target, onReplay } = {}
 ) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const identity = bossReplayIdentity(candidate, target, repair);
   const records = [];
-  for (const command of contributionCommands(contributions)) {
-    if (!supportedCommand(command, policy)) continue;
+  const commands = contributionCommands(contributions).filter((command) => supportedCommand(command, policy));
+  for (const command of commands) {
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
     const replay = () =>
@@ -832,7 +839,9 @@ export async function replayBossContributions(
         repair,
         requireTests: timing === untimedBossReplay,
       });
-    records.push(await timing.measure(phase, { ...identity, command }, replay, replayTiming));
+    const record = await timing.measure(phase, { ...identity, command }, replay, replayTiming);
+    onReplay?.(record);
+    records.push(record);
   }
   return records;
 }

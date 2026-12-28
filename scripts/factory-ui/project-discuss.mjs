@@ -228,6 +228,21 @@ function text(value, empty = false) {
 function containsMessage(session, id) {
   return [...session.messages, ...session.queue].some((message) => message.id === id);
 }
+function screenPair(image = {}, context = {}) {
+  return [
+    image.mime === 'image/png',
+    /^screen-\d+\.png$/.test(image.name),
+    context.mime === 'application/json',
+    context.name === String(image.name).replace(/\.png$/, '.json'),
+  ].every(Boolean);
+}
+function screenPairs(files = []) {
+  if (!Array.isArray(files)) return false;
+  for (let index = 0; index < files.length; index += 2) {
+    if (!screenPair(files[index], files[index + 1])) return false;
+  }
+  return true;
+}
 function checkInlineSuggestion(session, input) {
   if (input.suggestionId == null) return;
   const reply = session.messages.at(-1) ?? {};
@@ -242,7 +257,7 @@ function checkInlineSuggestion(session, input) {
     reply.suggestion === input.text,
     Boolean(input.text),
     !input.recommendationId,
-    !input.attachments?.length,
+    screenPairs(input.attachments),
     !input.settings?.skills?.includes('dnextnote'),
     input.text !== '/dnextnote',
     !isAddressedToBoss(input),

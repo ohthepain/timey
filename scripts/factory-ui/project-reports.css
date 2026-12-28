@@ -37,7 +37,7 @@
   min-width: 0;
   max-width: 100%;
   color: inherit;
-  background: light-dark(#eaebeb, #292b2b);
+  background: light-dark(var(--light-hover), #292b2b);
   border: 1px solid var(--line);
   padding: 7px;
   border-radius: 5px;
@@ -95,7 +95,7 @@
   padding: 16px 24px;
 }
 .report-created-issues a {
-  color: light-dark(#172a40, #b6cce5);
+  color: light-dark(var(--light-primary), #b6cce5);
 }
 .project-reports:has(.report-library) {
   grid-template-rows: auto auto minmax(0, 1fr);
@@ -108,7 +108,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 20px clamp(16px, 4vw, 72px) 40px;
-  background: light-dark(#f4f5f5, #202222);
+  background: light-dark(var(--light-panel), #202222);
   border-radius: 7px;
   line-height: 1.8;
 }
@@ -123,7 +123,7 @@
   margin-top: 20px;
 }
 .report-reading a {
-  color: light-dark(#172a40, #b6cce5);
+  color: light-dark(var(--light-primary), #b6cce5);
 }
 .report-reading pre {
   white-space: pre;

@@ -132,7 +132,7 @@
   gap: 5px;
   padding: 6px 10px 8px;
   color: inherit;
-  background: light-dark(#f2f2f2, #232323);
+  background: light-dark(var(--light-panel), #232323);
   border: 1px solid light-dark(#d9d9d9, #3a3a3a);
   border-radius: 8px;
   box-shadow: 0 8px 24px #0008;

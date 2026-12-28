@@ -1,0 +1,36 @@
+:root {
+  color-scheme: light dark;
+  --light-workspace: #eeeff1;
+  --light-panel: #fff;
+  --light-sidebar: #fafafa;
+  --light-line: #d8dbe0;
+  --light-control: #cbd0d6;
+  --light-ink: #20242d;
+  --light-muted: #596172;
+  --light-primary: #17636c;
+  --light-primary-hover: #104750;
+  --light-hover: #e8eff1;
+  --light-selected: #dbe8eb;
+  --light-selected-ink: #174c54;
+  --light-guide: #e2eff1;
+  --light-guide-line: #c0d9dc;
+  --light-warning: #fff3de;
+  --light-warning-ink: #77480a;
+  --light-error: #fceae6;
+  --light-error-ink: #9f371b;
+  color: light-dark(var(--light-ink), #dfdfdf);
+  background: light-dark(var(--light-workspace), #161616);
+}
+
+.deletion-feedback {
+  inset: auto 0 1rem;
+  margin: auto;
+  width: min(32rem, 90vw);
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 1rem;
+  border: 1px solid light-dark(var(--light-line), #555);
+  border-radius: 7px;
+  box-shadow: 0 8px 25px #0006;
+}

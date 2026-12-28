@@ -1,3 +1,4 @@
+import { withActivity, activityRecords } from './activity-records.mjs';
 import { observeActivity } from '../../diagnostic-activity.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -462,6 +463,13 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
     );
   };
   const decode = async (record) => record && { ...record, value: await unpackPayload(record.value) };
+  function readActivity(source, keys) {
+    assertStore(
+      keys.every((key) => validKey(key) && /^(flows|claims)\//.test(key)),
+      'Expected flow and claim keys.'
+    );
+    return activityRecords(source, keys);
+  }
   async function decodeBatch(source, keys) {
     assertStore(Array.isArray(keys) && keys.every(validKey), 'Bounded record keys are required.');
     return Promise.all((await source.getMany(keys)).map(decode));
@@ -538,6 +546,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
               return await readScopes.run({ readers, decoding: false }, () =>
                 read({
                   get: async (key) => decode(await pinned.get(key)),
+                  activityRecords: (keys) => readActivity(pinned, keys),
                   ...(pinned.getMany && { getMany: (keys) => decodeBatch(pinned, keys) }),
                   ...(pinned.listNamespaces && { listNamespaces: (prefixes) => decodeNamespaces(pinned, prefixes) }),
                   list: (prefix, select) => listDecoded(pinned, prefix || '', select),
@@ -550,6 +559,11 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         );
       },
     }),
+    activityRecords(keys) {
+      return readCurrent(() =>
+        observeActivity('stores', 'Read activity records', { store: storeId }, () => readActivity(reader(), keys))
+      );
+    },
     async get(key) {
       assertStore(validKey(key), 'A bounded record key is required.');
       return readCurrent(() =>
@@ -717,13 +731,17 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
                 : {
                     key,
                     revision: revisionFor(request.operationId, key),
-                    value: indexRecordReferences(await pack(value, artifacts, allowInlineLarge, inlineLimit), value),
+                    value: withActivity(
+                      indexRecordReferences(await pack(value, artifacts, allowInlineLarge, inlineLimit), value),
+                      key,
+                      value
+                    ),
                   },
           }))
         );
         const records = writes.flatMap((item) => (item.record ? [item.record] : []));
         const receiptRecords = records.map(
-          ({ key, revision, value: { referenceIndex: _referenceIndex, ...value } }) => ({
+          ({ key, revision, value: { referenceIndex: _referenceIndex, activity: _activity, ...value } }) => ({
             key,
             revision,
             value,

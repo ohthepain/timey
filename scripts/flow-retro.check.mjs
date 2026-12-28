@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { deliveryRetro, retroFile } from './flow-retro-fixture.mjs';
+import { join } from 'node:path';
 import { digest, git } from './factory-ui/common.mjs';
 import { bossClosureProof, bossContributionProof } from './factory-ui/boss-batch-proof.mjs';
 import { retainCloseDeliveryRecord } from './factory-ui/close-delivery-record.mjs';
@@ -243,49 +244,6 @@ test('retrospective exports retain archived public messages and separate call ou
   assert.equal(items[2].output, 'passed');
   assert.equal(items[3].content, undefined);
 });
-
-function retroFile(path, body) {
-  const bytes = typeof body === 'string' ? body : JSON.stringify(body);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, bytes);
-  return { path, sha256: digest(bytes) };
-}
-
-async function deliveryRetro(t, blocks, setup = () => ({})) {
-  const { root, git } = gitFixture(t, 'retro-delivery-');
-  const issues = join(root, '.issues');
-  mkdirSync(issues);
-  cpSync(new URL('../.issues/triage-labels.md', import.meta.url), join(issues, 'triage-labels.md'));
-  const id = '20261113-one';
-  const content = `---\nid: ${id}\ntitle: Review delivery\nstate: backlog\ncreated: 2026-11-13T12:00:00Z\n---\n\n## Original request\n\nReview delivery.\n`;
-  writeFileSync(join(issues, id + '.md'), content);
-  git('commit', '--allow-empty', '-qm', 'Fixture');
-  const service = {
-    root,
-    store: { runs: [], directory: issues },
-    codex: { async ready() {}, async call() {} },
-  };
-  const flow = { blocks };
-  Object.assign(service, await setup({ root, service, flow, id }));
-  const result = await runRetro(
-    service,
-    {
-      issue: { id, content },
-      flow,
-      definition: { prompt: 'Review delivery.' },
-      signal: new AbortController().signal,
-    },
-    () => ({
-      async begin() {},
-      async ask() {
-        return JSON.stringify({ summary: 'Reviewed delivery.', recommendations: [] });
-      },
-      close() {},
-    })
-  );
-  const { sections } = JSON.parse(readFileSync(result.evidence[0].path));
-  return (key) => JSON.parse(readFileSync(sections[key].path));
-}
 
 test('Retro exports each recorded repair once with all its command logs and its turn link', async (t) => {
   const attempt = { id: 'merge-attempt', evidence: [] };

@@ -1,3 +1,4 @@
+import { reserveIssueBranch } from './issue-branch.mjs';
 import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
 import { ensureProjectCoordination } from './stores/runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
@@ -700,7 +701,7 @@ function adoptExistingCheckout(work, checkout, legacy, delivery, run) {
 
 function createIssueCheckout(service, record, run, issue, work) {
   work.checkout = join(service.root, '.issues/issue-work', issue.id);
-  work.branch = `codex/issue-${issue.id}`;
+  work.branch = reserveIssueBranch(service.root, issue, work.config.target);
   work.base = run.base;
   mkdirSync(join(service.root, '.issues/issue-work'), { recursive: true });
   requireThat(!existsSync(work.checkout), 'An existing issue checkout needs manual reconciliation.');

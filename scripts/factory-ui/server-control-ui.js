@@ -55,6 +55,11 @@ const serverControlUI = (() => {
       <p data-actions-empty role="status"></p>
       <p>Stop cancels the current action. Pause lets it finish and prevents later work on that issue. Open the issue for Flow controls.</p>
       <div data-server-action-list></div>
+      <section aria-labelledby="background-jobs-title">
+        <h2 id="background-jobs-title">Background Jobs</h2>
+        <p>Pause Factory only pauses foreground work. Cancel skips the remaining issues. It cannot undo deletions. Cleanup continues for deleted issues.</p>
+        <div data-background-jobs></div>
+      </section>
     `;
     document.querySelector('header').append(dialog);
     dialog.querySelector('[data-actions-close]').onclick = () => {
@@ -113,7 +118,7 @@ const serverControlUI = (() => {
     const playback = playbackControls[state.mode === 'paused' ? 'paused' : 'running'];
     const { action, label } = playback;
     button.setAttribute('aria-label', label);
-    button.title = label;
+    button.title = label + ' (foreground work only)';
     button.disabled = busy || !state.pauseSupported;
     button.innerHTML = playbackMarkup(playback);
     button.onclick = () => {
@@ -125,20 +130,16 @@ const serverControlUI = (() => {
     const text = requestedPlayback?.pending ?? status;
     return `<svg width="12" height="12" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${actionIcons[action]}</svg> ${text}`;
   }
-  function restartLocked(restart = {}) {
-    if (!restart) return false;
-    return [restart.stage, restart.push, restart.requiredRevisions].some(Boolean);
+  function restartButtonLabel(phase, cancel) {
+    if (phase === 'restarting') return 'Restarting…';
+    return cancel ? 'Cancel restart' : 'Restart server';
   }
   function configureRestart(button, request) {
-    const cancel = ['draining', 'blocked'].includes(state.restartPhase);
+    const phase = state.restartPhase ?? state.autoRestart?.phase;
+    const cancel = ['pending', 'draining', 'blocked'].includes(phase);
     button.hidden = !state.supported;
-    button.disabled = [
-      busy,
-      !state.supported,
-      restartLocked(state.autoRestart),
-      ['restarting', 'deployment'].includes(state.restartPhase),
-    ].some(Boolean);
-    button.textContent = cancel ? 'Cancel restart' : 'Restart server';
+    button.disabled = [busy, !state.supported, ['restarting', 'deployment'].includes(phase)].some(Boolean);
+    button.textContent = restartButtonLabel(phase, cancel);
     button.onclick = () => (cancel ? change('server-cancel-restart', request) : openRestart(request));
   }
   function openRestart(request) {
@@ -289,8 +290,9 @@ const serverControlUI = (() => {
     const dialog = actionsDialog();
     const list = dialog.querySelector('[data-server-action-list]');
     const empty = dialog.querySelector('[data-actions-empty]');
-    empty.textContent = items.length
-      ? `${items.length} ${items.length === 1 ? 'action' : 'actions'} listed.`
+    const foreground = items.filter((item) => !item.backgroundJob);
+    empty.textContent = foreground.length
+      ? `${foreground.length} ${foreground.length === 1 ? 'action' : 'actions'} listed.`
       : 'No current actions.';
     const signature = JSON.stringify(items);
     if (signature === renderedActions) return;
@@ -299,7 +301,98 @@ const serverControlUI = (() => {
       [...list.querySelectorAll('[data-steer-text]')].map((field) => [field.dataset.steerText, field.value])
     );
     list.replaceChildren();
-    for (const item of items) list.append(actionCard(item, request, drafts));
+    for (const item of foreground) list.append(actionCard(item, request, drafts));
+    renderJobs(dialog, items, request);
+  }
+  function renderJobs(dialog, items, request) {
+    const jobs = dialog.querySelector('[data-background-jobs]');
+    const expanded = new Set([...jobs.querySelectorAll('details[open]')].map((detail) => detail.dataset.job));
+    jobs.replaceChildren();
+    for (const { backgroundJob } of items) {
+      if (backgroundJob) jobs.append(jobCard(backgroundJob, request, expanded));
+    }
+    if (!jobs.childElementCount) jobs.textContent = 'No background jobs.';
+  }
+  function jobCard(job, request, expanded) {
+    const card = document.createElement('article');
+    card.className = 'server-action-card';
+    card.dataset.jobId = job.id;
+    card.style.overflowWrap = 'anywhere';
+    const finished = ['cancelled', 'completed'].includes(job.status);
+    const heading = textNode('h3', job.title);
+    const status = textNode('strong', job.status);
+    card.append(heading, status);
+    appendJobPhase(card, job);
+    appendJobProgress(card, job);
+    if (finished) card.append(textNode('p', `Deleted ${job.completed} ${job.completed === 1 ? 'issue' : 'issues'}.`));
+    appendJobResults(card, job, expanded);
+    card.append(jobControls(job, finished, request));
+    return card;
+  }
+  function appendJobPhase(card, job) {
+    card.append(textNode('p', job.phase));
+    if (job.currentId) {
+      const current = job.results.find((row) => row.id === job.currentId);
+      card.append(textNode('p', jobIssueLabel(current)));
+    }
+    if (job.phase === 'Cleaning up S3 objects…') card.append(textNode('p', 'Issue deleted. Cleanup pending.'));
+  }
+  function appendJobProgress(card, job) {
+    const counts = `${job.completed} completed · ${job.retained} retained · ${job.failed} failed · ${job.remaining} remaining`;
+    card.append(textNode('p', counts));
+    let timing = 'Last progress ' + new Date(job.updatedAt).toLocaleString();
+    if (job.estimateMs > 0) timing += ' · About ' + Math.ceil(job.estimateMs / 1000) + ' seconds left';
+    card.append(textNode('p', timing));
+    if (job.error) card.append(textNode('p', job.error));
+    if (job.status === 'outage')
+      card.append(textNode('p', 'Check storage access. Factory retries automatically when storage recovers.'));
+  }
+  function jobIssueLabel(row) {
+    return row.title && row.title !== row.id ? row.title + ' (' + row.id + ')' : row.id;
+  }
+  function appendJobResults(card, job, expanded) {
+    const rows = document.createElement('details');
+    rows.dataset.job = job.id;
+    rows.open = expanded.has(job.id);
+    rows.append(textNode('summary', 'Issue results'));
+    const collapse = job.results.length > 5;
+    const listed = job.results.filter((row) => row.id !== job.currentId || row.status !== 'pending');
+    for (const row of listed) {
+      const text = [jobIssueLabel(row), row.status, row.reason].filter(Boolean).join(' · ');
+      const target = collapse ? rows : card;
+      target.append(textNode('p', text));
+    }
+    if (rows.childElementCount > 1) card.append(rows);
+  }
+  function jobLabels(status, finished) {
+    if (finished) return ['Clear history'];
+    if (status === 'cancelling') return [];
+    return [status === 'paused' ? 'Resume' : 'Pause', 'Cancel'];
+  }
+  function jobControls(job, finished, request) {
+    const controls = document.createElement('div');
+    controls.className = 'server-action-controls';
+    const feedback = document.createElement('small');
+    feedback.setAttribute('role', 'status');
+    for (const label of jobLabels(job.status, finished)) {
+      const button = textNode('button', label);
+      button.type = 'button';
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const action = finished ? 'clear' : label.toLowerCase();
+          await request('background-job', { id: job.id, action });
+          fetchActions(actionsDialog(), request);
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+      controls.append(button);
+    }
+    controls.append(feedback);
+    return controls;
   }
   function actionCard(item, request, drafts) {
     const card = document.createElement('article');
@@ -360,10 +453,16 @@ const serverControlUI = (() => {
     clock.dateTime = `PT${seconds}S`;
     clock.textContent = text;
   }
+  function actionActivity(issue, waitDetail) {
+    return window.issueActivityNode?.(issue.id, waitDetail) ?? '';
+  }
   function flowSummary(item, issue) {
     const summary = document.createElement('p');
     const number = issue.issueNumber ? `#${issue.issueNumber}` : issue.id;
-    summary.append(issueLink(issue, `${number}: ${issue.title}: ${item.title}`));
+    summary.append(
+      issueLink(issue, `${number}: ${issue.title}: ${item.title}`),
+      actionActivity(issue, item.status === 'waiting' ? item.details : undefined)
+    );
     return summary;
   }
   function appendActionDetails(card, item) {
@@ -398,7 +497,7 @@ const serverControlUI = (() => {
     links.dataset.serverActionLinks = '';
     for (const issue of issues) {
       const link = issueLink(issue, `Issue: ${issue.title}${issue.issueNumber ? ` (#${issue.issueNumber})` : ''}`);
-      links.append(link, document.createTextNode(' '));
+      links.append(link, actionActivity(issue), document.createTextNode(' '));
     }
     if (item.outputHref) links.append(actionOutputLink(item.outputHref));
     return links;
@@ -493,9 +592,9 @@ const serverControlUI = (() => {
     return waitMessage(value);
   }
   function waitMessage(value) {
-    return value.actions || value.locks.length
-      ? 'Restart is waiting for current actions to finish.'
-      : 'Restarting the installed UI…';
+    return value.restartPhase === 'restarting'
+      ? 'Restarting the installed UI…'
+      : 'Restart is waiting for current actions to finish.';
   }
   async function change(path, request, showFailure = showProblem, data = {}) {
     if (busy) return;

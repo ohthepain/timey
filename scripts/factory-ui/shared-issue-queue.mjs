@@ -448,26 +448,45 @@ export function createSharedIssueQueue(service, options = {}) {
     const context = acquire({ id, content }, true);
     return publicState(checkpoint(id, 'Explicit report update', context, content));
   }
-  function moveStorage(id, action, content) {
-    const previous = receipt(id);
-    if (previous?.storageAction === action && previous.status !== 'published')
-      return previous.status === 'review'
-        ? publicState(previous)
-        : previous.status === 'claimed'
-          ? recover(id)
-          : retry(id);
-    const live = publication.readTarget(id);
-    if (action === 'archive' && live.report === null) return null;
+  function requireRetroSource(location, report, content) {
     requireThat(
-      action === 'restore' || live.location === 'closed' || investigationReport(root, id, content),
-      'Close the shared issue before archiving it.'
+      location === 'open' && report === content,
+      'The shared Retro issue changed or is unpublished. Refresh the shared queue before archiving.'
     );
+  }
+  function moveStorage(id, action, content, authorizeRetro) {
+    const previous = receipt(id);
+    if (previous?.storageAction === action && previous.status !== 'published') {
+      return resumeStorage(previous, id, content, authorizeRetro);
+    }
+    const live = publication.readTarget(id);
+    if (authorizeRetro) requireRetroSource(live.location, live.report, content);
+    else if (action === 'archive') {
+      if (live.report === null) return null;
+      requireThat(
+        live.location === 'closed' || investigationReport(root, id, content),
+        'Close the shared issue before archiving it.'
+      );
+    }
     const context = acquireTarget({ id, content }, () => live, {
       allowDraft: false,
       restoring: action === 'restore',
       storageAction: action,
     });
+    authorizeRetro?.();
     return saveStorageCheckpoint(id, action, content, context);
+  }
+  function resumeStorage(previous, id, content, authorizeRetro) {
+    if (authorizeRetro) {
+      requireRetroSource(previous.baseLocation, previous.base, content);
+      authorizeRetro();
+    }
+
+    return previous.status === 'review'
+      ? publicState(previous)
+      : previous.status === 'claimed'
+        ? recover(id)
+        : retry(id);
   }
   function saveStorageCheckpoint(id, action, content, context) {
     if (action === 'archive') {

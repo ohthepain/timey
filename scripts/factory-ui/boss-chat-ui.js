@@ -201,7 +201,7 @@
     const link = document.createElement('a');
     link.href = '/?issue=' + encodeURIComponent(issueId);
     link.textContent = title || issueId;
-    item.append(link, ' · ' + status);
+    item.append(link, window.issueActivityNode?.(issueId) ?? '', ' · ' + status);
     return item;
   }
 
@@ -222,7 +222,7 @@
     const list = document.createElement('ol');
     const held = deliveries.filter((entry) => entry.state === 'held').length;
     for (const { issue, title, state } of deliveries) {
-      list.append(issueQueueItem(issue, title, state === 'held' ? 'Slot held' : 'Waiting for a merge slot'));
+      list.append(issueQueueItem(issue, title, state === 'held' ? 'Waiting to merge' : 'Waiting for a merge slot'));
     }
     const panel = document.createElement('div');
     panel.append(held + ' merge slots held · Limit ' + mergeSlots, list);
@@ -306,6 +306,11 @@
     strip.scrollLeft = scrollLeft;
   }
 
+  function batchActivity(batch) {
+    if ([batch.killed, batch.delivery].some(Boolean)) return '';
+    return window.issueActivityNode?.(batch.issue) ?? '';
+  }
+
   function batchCard(batch) {
     const card = document.createElement('article');
     card.id = 'boss-batch-' + batch.issue;
@@ -313,6 +318,7 @@
     const status = batch.killed ? 'Killed' : batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
     const heading = document.createElement('h3');
     heading.append(batchTitle(batch, title), ' · ' + status);
+    heading.append(batchActivity(batch));
     card.append(
       heading,
       batchQueue('Run', batch.runQueue.map(batchRunItem)),

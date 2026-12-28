@@ -1,3 +1,4 @@
+import { confirmImportedDelivery } from './factory-ui/import-operations.mjs';
 import { prepareDraftHandoff, requireDraftHandoff, draftHandoffBody } from './issue-draft-handoff.mjs';
 import { deliveryMode, draftHandoff } from './factory-ui/delivery-mode.mjs';
 import { checkHandoff } from './factory-ui/handoff-checks.mjs';
@@ -419,6 +420,7 @@ export class IssueDelivery {
         'record-integration',
         delivery.merge.revision
       );
+    confirmImportedDelivery(this.root, delivery.merge.revision);
     const verified = store.save({ ...delivery, state: 'verified', integration: receipt });
     this.recordIntegrations(delivery, receipt);
     return verified;
@@ -429,7 +431,7 @@ export class IssueDelivery {
     for (const base of new Set(bases)) {
       checked = await this.check(checkout, base, join(folder, base));
       requireThat(checked.head === git(checkout, 'rev-parse', 'HEAD'), 'The checked delivery changed.');
-      retained.push(...checkedEvidence(checked.summaries, base, checked.tree));
+      retained.push(...checkedEvidence(checked.summaries, base, checked.tree, false, checked.head));
     }
     return { checked, evidence: retained };
   }

@@ -1,0 +1,374 @@
+{
+  "original": {
+    "pr": {
+      "base": {
+        "ref": "number_2",
+        "repo": {
+          "full_name": "ohthepain/timey"
+        },
+        "sha": "bc65a802eb8209b34eb8c9cc46bf089e151e1b7d"
+      },
+      "head": {
+        "ref": "codex/issue-20261226T231826388-871082358b2eef7c",
+        "repo": {
+          "full_name": "ohthepain/timey"
+        },
+        "sha": "5de0db493b813bb4b13026a8e44c67638bb7a139"
+      },
+      "html_url": "https://github.com/ohthepain/timey/pull/551",
+      "merge_commit_sha": "807263a3c3fa2bb76664a19a4385b0087d5096cb",
+      "merged_at": "2026-12-27T01:51:57Z",
+      "number": 551,
+      "state": "closed"
+    },
+    "run": {
+      "conclusion": "failure",
+      "event": "pull_request",
+      "head_branch": "codex/issue-20261226T231826388-871082358b2eef7c",
+      "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+      "id": 52029559071,
+      "path": ".github/workflows/test.yml",
+      "pull_requests": [],
+      "repository": {
+        "full_name": "ohthepain/timey"
+      },
+      "run_attempt": 1,
+      "status": "completed",
+      "workflow_id": 161910542
+    },
+    "jobs": {
+      "jobs": [
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872475205,
+          "name": "Early checks",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872475390,
+          "name": "Terraform",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915658,
+          "name": "Factory browser smoke",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915659,
+          "name": "Timey browser",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915664,
+          "name": "Non-browser tests 2",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915682,
+          "name": "Non-browser tests 4",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "failure",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915708,
+          "name": "Non-browser tests 1",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160872915715,
+          "name": "Non-browser tests 3",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "failure",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160875765820,
+          "name": "test",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed",
+          "steps": [
+            {
+              "conclusion": "failure",
+              "name": "Require all suites to pass"
+            }
+          ]
+        },
+        {
+          "conclusion": "skipped",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160876066010,
+          "name": "deploy-staging",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        },
+        {
+          "conclusion": "skipped",
+          "head_sha": "5de0db493b813bb4b13026a8e44c67638bb7a139",
+          "id": 160876066061,
+          "name": "deploy-production",
+          "run_attempt": 1,
+          "run_id": 52029559071,
+          "status": "completed"
+        }
+      ],
+      "total_count": 11
+    },
+    "checkout": {
+      "parents": [
+        {
+          "sha": "bc65a802eb8209b34eb8c9cc46bf089e151e1b7d"
+        },
+        {
+          "sha": "5de0db493b813bb4b13026a8e44c67638bb7a139"
+        }
+      ],
+      "sha": "8a7a4819381fab02a43714b67e762427d2ef95f1",
+      "tree": {
+        "sha": "7ea0bca3e7837a29963f5a7d0e80eee3ba38d698"
+      }
+    },
+    "check": {
+      "__typename": "CheckRun",
+      "checkSuite": {
+        "app": {
+          "slug": "github-actions"
+        },
+        "status": "COMPLETED",
+        "workflowRun": {
+          "createdAt": "2026-12-27T00:09:56Z",
+          "runAttempt": 1,
+          "workflow": {
+            "name": "Verify"
+          }
+        }
+      },
+      "completedAt": "2026-12-27T00:20:01Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/ohthepain/timey/actions/runs/52029559071/job/160875765820",
+      "isRequired": true,
+      "name": "test",
+      "startedAt": "2026-12-27T00:19:16Z",
+      "status": "COMPLETED"
+    },
+    "log": "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/551/merge\nHEAD is now at 8a7a4819 Merge 5de0db493b813bb4b13026a8e44c67638bb7a139 into bc65a802eb8209b34eb8c9cc46bf089e151e1b7d\n[command]/usr/bin/git log -1 --format=%H\n8a7a4819381fab02a43714b67e762427d2ef95f1\nSTART factory: env TIMEY_FACTORY_TEST_SHARD=1/3 pnpm run test:factory\n$ node --test scripts/flow.check.mjs scripts/flow-stacked-master.check.mjs\n✖ Night Run measures standalone and master delivery, worker overlap, and retry costs (38792.641077ms)\n✖ Night Run executes the chosen skill and retains its exact Markdown after edits (6047.769198ms)\n✖ Work All Night integrates parallel child Work serially before the protected target merge (11318.811223ms)\n✖ Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it (9290.383902ms)\n✖ Night Run repairs a target conflict and verifies the stack on the new target (9231.789928ms)\n✖ Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only (14573.97293ms)\n✖ Work All Night verifies an attributable reversion and withholds a stack that cannot pass (15479.765918ms)\n✖ Typed Night Run dependencies order Stacked Work and check the current destination before acceptance (10345.006868ms)\n✖ Typed Night Run dependencies wait after stack detachment until independent delivery (11711.538776ms)\n✖ Typed Night Run dependencies identify cycles before affected Work starts (7091.421777ms)\n✖ Stacked Work detaches a child with its own checkout and preserves its committed work (11763.649227ms)\n✖ Night Run leaves child input for separate work and retries a temporary focused check (15321.189738ms)\n✖ Retry resumes a partially integrated stack without repeating completed child work (11447.964799ms)\n✖ Retry verifies a committed repair above the retained integrated children (9338.433945ms)\n✖ A conflicting stack reversion leaves the next removal trial available (9352.522557ms)\n✖ Retry verifies retained integrations after Fix Branch with an unintegrated child already detached (7896.144358ms)\n✖ a revised request keeps the open PR and requires fresh Work for manual delivery (1330.17269ms)\nℹ tests 17\nℹ pass 0\nℹ fail 17\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n✖ failing tests:\ntest at scripts/flow-stacked-master.check.mjs:328:1\n✖ Night Run measures standalone and master delivery, worker overlap, and retry costs (38792.641077ms)\ntest at scripts/flow-stacked-master.check.mjs:417:1\n✖ Night Run executes the chosen skill and retains its exact Markdown after edits (6047.769198ms)\ntest at scripts/flow-stacked-master.check.mjs:450:1\n✖ Work All Night integrates parallel child Work serially before the protected target merge (11318.811223ms)\ntest at scripts/flow-stacked-master.check.mjs:520:1\n✖ Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it (9290.383902ms)\ntest at scripts/flow-stacked-master.check.mjs:572:1\n✖ Night Run repairs a target conflict and verifies the stack on the new target (9231.789928ms)\ntest at scripts/flow-stacked-master.check.mjs:606:1\n✖ Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only (14573.97293ms)\ntest at scripts/flow-stacked-master.check.mjs:671:1\n✖ Work All Night verifies an attributable reversion and withholds a stack that cannot pass (15479.765918ms)\ntest at scripts/flow-stacked-master.check.mjs:734:1\n✖ Typed Night Run dependencies order Stacked Work and check the current destination before acceptance (10345.006868ms)\ntest at scripts/flow-stacked-master.check.mjs:797:1\n✖ Typed Night Run dependencies wait after stack detachment until independent delivery (11711.538776ms)\ntest at scripts/flow-stacked-master.check.mjs:827:1\n✖ Typed Night Run dependencies identify cycles before affected Work starts (7091.421777ms)\ntest at scripts/flow-stacked-master.check.mjs:861:1\n✖ Stacked Work detaches a child with its own checkout and preserves its committed work (11763.649227ms)\ntest at scripts/flow-stacked-master.check.mjs:935:1\n✖ Night Run leaves child input for separate work and retries a temporary focused check (15321.189738ms)\ntest at scripts/flow-stacked-master.check.mjs:1022:1\n✖ Retry resumes a partially integrated stack without repeating completed child work (11447.964799ms)\ntest at scripts/flow-stacked-master.check.mjs:1052:1\n✖ Retry verifies a committed repair above the retained integrated children (9338.433945ms)\ntest at scripts/flow-stacked-master.check.mjs:1078:1\n✖ A conflicting stack reversion leaves the next removal trial available (9352.522557ms)\ntest at scripts/flow-stacked-master.check.mjs:1100:1\n✖ Retry verifies retained integrations after Fix Branch with an unintegrated child already detached (7896.144358ms)\ntest at scripts/flow.check.mjs:3303:1\n✖ a revised request keeps the open PR and requires fresh Work for manual delivery (1330.17269ms)\n"
+  },
+  "repair": {
+    "pr": {
+      "base": {
+        "ref": "number_2",
+        "repo": {
+          "full_name": "ohthepain/timey"
+        },
+        "sha": "87d117bcd2620d2355e9e03e570036b9ab1a32d4"
+      },
+      "head": {
+        "ref": "codex/issue-20261224T171412501-ed4f68fb3406a96f",
+        "repo": {
+          "full_name": "ohthepain/timey"
+        },
+        "sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683"
+      },
+      "html_url": "https://github.com/ohthepain/timey/pull/493",
+      "merge_commit_sha": "96a6effdda9ed937eae2dc3a62e88dc6ed0ec853",
+      "merged_at": "2026-12-27T04:42:13Z",
+      "number": 493,
+      "state": "closed"
+    },
+    "run": {
+      "conclusion": "success",
+      "event": "pull_request",
+      "head_branch": "codex/issue-20261224T171412501-ed4f68fb3406a96f",
+      "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+      "id": 52056311646,
+      "path": ".github/workflows/test.yml",
+      "pull_requests": [],
+      "repository": {
+        "full_name": "ohthepain/timey"
+      },
+      "run_attempt": 1,
+      "status": "completed",
+      "workflow_id": 161910542
+    },
+    "jobs": {
+      "jobs": [
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160958834760,
+          "name": "Early checks",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160958835020,
+          "name": "Terraform",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163070,
+          "name": "Factory browser smoke",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163079,
+          "name": "Timey browser",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163097,
+          "name": "Non-browser tests 2",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163107,
+          "name": "Non-browser tests 4",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163116,
+          "name": "Non-browser tests 3",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160962163221,
+          "name": "Non-browser tests 1",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160964100373,
+          "name": "test",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed",
+          "steps": [
+            {
+              "conclusion": "success",
+              "name": "Require all suites to pass"
+            }
+          ]
+        },
+        {
+          "conclusion": "skipped",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160964410984,
+          "name": "deploy-staging",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        },
+        {
+          "conclusion": "skipped",
+          "head_sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683",
+          "id": 160964411027,
+          "name": "deploy-production",
+          "run_attempt": 1,
+          "run_id": 52056311646,
+          "status": "completed"
+        }
+      ],
+      "total_count": 11
+    },
+    "checkout": {
+      "parents": [
+        {
+          "sha": "87d117bcd2620d2355e9e03e570036b9ab1a32d4"
+        },
+        {
+          "sha": "ee0a807c4829dd8bffc364d20c59c6c7dee18683"
+        }
+      ],
+      "sha": "788132a77e1ad45ff528217f99846f04cd55d250",
+      "tree": {
+        "sha": "58646cfeadbc9141fa6682f7be31a00d0f29853f"
+      }
+    },
+    "check": {
+      "__typename": "CheckRun",
+      "checkSuite": {
+        "app": {
+          "slug": "github-actions"
+        },
+        "status": "COMPLETED",
+        "workflowRun": {
+          "createdAt": "2026-12-27T04:23:22Z",
+          "runAttempt": 1,
+          "workflow": {
+            "name": "Verify"
+          }
+        }
+      },
+      "completedAt": "2026-12-27T04:40:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/ohthepain/timey/actions/runs/52056311646/job/160964100373",
+      "isRequired": true,
+      "name": "test",
+      "startedAt": "2026-12-27T04:39:46Z",
+      "status": "COMPLETED"
+    },
+    "log": "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/493/merge\nHEAD is now at 788132a7 Merge ee0a807c4829dd8bffc364d20c59c6c7dee18683 into 87d117bcd2620d2355e9e03e570036b9ab1a32d4\n[command]/usr/bin/git log -1 --format=%H\n788132a77e1ad45ff528217f99846f04cd55d250\nSTART factory: env TIMEY_FACTORY_TEST_SHARD=1/3 pnpm run test:factory\n$ node --test scripts/flow.check.mjs scripts/flow-stacked-master.check.mjs\n✔ Night Run measures standalone and master delivery, worker overlap, and retry costs (34764.029602ms)\n✔ Night Run executes the chosen skill and retains its exact Markdown after edits (8117.69139ms)\n✔ Work All Night integrates parallel child Work serially before the protected target merge (9945.924586ms)\n✔ Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it (8862.193829ms)\n✔ Night Run repairs a target conflict and verifies the stack on the new target (8917.339864ms)\n✔ Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only (13653.943044ms)\n✔ Work All Night verifies an attributable reversion and withholds a stack that cannot pass (25371.834325ms)\n✔ Typed Night Run dependencies order Stacked Work and check the current destination before acceptance (21944.038713ms)\n✔ Typed Night Run dependencies wait after stack detachment until independent delivery (18849.325236ms)\n✔ Typed Night Run dependencies identify cycles before affected Work starts (6493.091489ms)\n✔ Stacked Work detaches a child with its own checkout and preserves its committed work (8528.619286ms)\n✔ Night Run leaves child input for separate work and retries a temporary focused check (11568.965849ms)\n✔ Retry resumes a partially integrated stack without repeating completed child work (6384.460382ms)\n✔ Retry verifies a committed repair above the retained integrated children (4486.801967ms)\n✔ A conflicting stack reversion leaves the next removal trial available (4647.714986ms)\n✔ Retry verifies retained integrations after Fix Branch with an unintegrated child already detached (5885.273584ms)\n✔ a revised request keeps the open PR and requires fresh Work for manual delivery (5288.724534ms)\nℹ tests 17\nℹ pass 17\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n"
+  }
+}

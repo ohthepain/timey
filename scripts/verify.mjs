@@ -93,6 +93,7 @@ const deliveryCases = { browser: flowBrowserSmokeCases };
 let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
+delete isolatedEnv.TIMEY_RETRO_CANDIDATE;
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 delete isolatedEnv.TIMEY_FACTORY_TEST_CONCURRENCY;
 delete isolatedEnv.TIMEY_FACTORY_FIRST_FAILURE;
@@ -267,6 +268,17 @@ function coverageEnvironment(name) {
   if (name === 'factory') return node;
   if (isBrowserCheck(name)) return { ...node, TIMEY_CI_COVERAGE_DIR: coverageOutput };
   return {};
+}
+
+function affectedEnvironment() {
+  if (!workChecks) return {};
+  return {
+    TIMEY_RETRO_CANDIDATE: JSON.stringify({
+      phase: workMerge ? 'work' : 'merge',
+      commit: report.revision,
+      tree: report.snapshot_tree,
+    }),
+  };
 }
 
 function verificationEnvironment(name) {
@@ -602,12 +614,12 @@ try {
     report.changed_files.length &&
     prRepairPaths.some((path) => existsSync(join(snapshot, path)))
   )
-    await run('affected-compatibility', process.execPath, [
-      'scripts/pr-repair-tests.mjs',
-      '--affected',
-      '--base',
-      base,
-    ]);
+    await run(
+      'affected-compatibility',
+      process.execPath,
+      ['scripts/pr-repair-tests.mjs', '--affected', '--base', base],
+      { environment: affectedEnvironment() }
+    );
   if (!auditOnly && !workChecks && !failure) await runVerificationChecks();
   if (!auditOnly && workMerge && !failure) await runWorkMergeChecks();
 } catch (error) {

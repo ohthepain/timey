@@ -70,6 +70,12 @@ reports survive permanent deletion. It also checks that the outstanding child
 proof checkbox and label share a row in Close. It saves `closure-review.json` and
 screenshots. The `closure-review-after-retro` PR repair check runs Close and
 Retro before Review so the Issues tab also loads the open Retro follow-ups.
+The Boss batch included issues check also races Permanent Delete against a
+storage lock after rewind and on an ordinary issue. It checks the failure on
+the initiating page, repeated confirmation while blocked, recovery from a
+confirmed migration and persistence after reload. Run
+`node --test scripts/deletion-gate.check.mjs` for lock ownership and replacement races.
+
 The `closure-review-flow-browser-2b` repair check runs Retro and Review in their
 shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the
@@ -416,6 +422,11 @@ reuse. The timing record shows the failed checks' completion time, when
 Factory collected their evidence, and when it handed off to the repair worker.
 When the job completion time is unavailable, the record shows an unknown
 interval. Retry timing covers only the period within that attempt.
+
+Run `node --test scripts/checkpoint-close.check.mjs` to check manual Close
+after restoring an earlier Work checkpoint. Close uses the saved issue branch
+to identify the merged PR. The restored checkout supplies Git objects. Only
+proof for the delivered tree counts as current.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
@@ -1135,6 +1146,11 @@ interrupts Coordination during a running suite and opens recovery from a
 replacement runner. It checks receipt priority, an already landed batch,
 claim release after verified interruption, and claim retention when the
 outcome is ambiguous or the operator has paused or stopped Merge.
+Run `pnpm run test:factory:retro-recovery` to reproduce #523. A temporary
+report claim prevents Cleanup from starting after Retro confirmation. Fixer
+keeps continuation pending across restart, respects Pause, and checks the saved
+closure on Play. The test requires one unchanged Retro and one Cleanup attempt.
+
 The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
 interrupts an artifact upload before confirming the original finish receipt.
 It covers the original batch route and a saved Investigation route with the
@@ -1195,6 +1211,16 @@ For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
 pass marker.
+During Work and Merge, affected verification runs the `retro-merge-retry`
+record with a 120-second deadline. Only a subprocess deadline can trigger one
+fresh run of that record alone. The verifier checks the exported commit and
+index tree before replay and before accepting the result. A failed case,
+cancellation or failed cleanup prevents recovery. Every required name must pass
+in the replay. The affected compatibility log retains a `RETRO` JSON line per
+attempt with case times, heartbeat gaps and Git events. Match Git starts to exits
+by `sid` within an attempt. An unmatched start has no recorded finish.
+Direct Merge still uses the record's optional deadline.
+
 Merge compatibility checks select TAP on the replay command line and remove
 inherited Node reporter and destination options from that replay. Other Node
 options remain available to the tests. Verification likewise replaces inherited
@@ -1432,6 +1458,12 @@ copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
 
+For standalone deliveries, Close runs only missing focused checks in a clean,
+detached worktree at the delivered commit. It verifies the saved result, log
+and tutorial files against their digests before reusing them on retry. Failed
+checks, unavailable revisions and missing required tutorials block acceptance.
+`node --test scripts/standalone-close.check.mjs` covers recovery and retry.
+
 Work runs `verify -- --work-checks --write-format --base REF` to format
 issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
@@ -1457,11 +1489,25 @@ comparison revision and the missing flags. Work retains the candidate replay wit
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
-For Factory changes spanning scenarios that share browser state, run those
-scenarios together from the clean committed Work candidate. In the Work
-manifest, set `orderedBrowserReplay.results` to the browser runner's
-`results.json` path and optionally set `orderedBrowserReplay.comparison` to the
-results from the same command on a comparison commit. The runner records the
+
+Running one Flow browser scenario on two revisions still counts as one
+scenario. List the passing command in `focusedTests`. Put before and after
+evidence in ordinary proof, including whether each checkout was clean.
+Omit `orderedBrowserReplay`.
+
+`{"focusedTests":[["node","scripts/flow-browser.mjs","--queue-header"]],"files":{"proof":"queue-proof.json"}}`
+
+For Factory changes spanning scenarios that share state, run at least two
+distinct registered scenarios together on the clean committed candidate.
+For example, run `node scripts/flow-browser.mjs --local-notes --pinned-chat-composer`.
+Preserve the runner's execution order and submit its checkout-local
+`results.json` even if the run failed. Include `comparison` only if you ran
+the same command on a clean comparison commit that registers every scenario
+and CI-part flag in the command. Keep passing focused checks in `focusedTests`.
+
+`{"orderedBrowserReplay":{"results":"candidate/results.json","comparison":"baseline/results.json"}}`
+
+The runner records the
 actual execution order and identifies the request's scenario when a later
 console check detects an unexpected HTTP response. Work retains this evidence
 alongside passing focused checks. A failed ordered replay blocks Work. The failure appears in Results and
@@ -1469,11 +1515,11 @@ carries through Update Branch and Publish. Merge reruns the same command on
 the candidate and records that run in the delivery receipt. Only a passing
 matching replay on the current revision clears the warning.
 
-For one Flow browser scenario, list the passing command in `focusedTests` and
-declare its `results.json` as a proof file. If you also submit the file through
-`orderedBrowserReplay.results`, Work checks the candidate commit, tree, and
-passing scenario, retains the file as focused proof, and reports the field
-mismatch in the Work summary.
+If you submit one scenario through `orderedBrowserReplay.results`, Work checks
+the candidate commit, tree, passing scenario and matching focused command.
+It retains the result and its attachments alongside any declared proof.
+The Work summary explains why Factory excluded any attached comparison
+from ordered evidence.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
@@ -1920,6 +1966,16 @@ declared workspaces. If dependencies are missing or stale, it runs
 `pnpm install --frozen-lockfile`, then checks the installation again before
 running verification. The block records the install output and stops if setup
 fails.
+
+If the merge hook reports that installed dependencies differ from the staged
+lockfile, Update Branch can recover even when the merge leaves the lockfile
+unchanged. It confirms the mismatch in that checkout, runs
+`pnpm install --frozen-lockfile`, and retries the commit once through the hooks.
+The merge parents, branch, and staged tree must stay unchanged, with all
+conflicts resolved. If installation or verification fails, inspect the command
+log and the pending merge before retrying. Run
+`node --test scripts/flow-update-dependencies.check.mjs` to reproduce the
+conflict and recovery in a disposable checkout.
 
 Before a final Boss batch merges a fetched target, Merge runs the worktree’s
 `node_modules/.bin/vp fmt --help` to check the staged formatter. A failed probe
@@ -2744,6 +2800,34 @@ the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.
 
+### Registered investigation tests and evidence
+
+Use `factory_test_runtime` from a read-only Investigate turn. For example,
+`{"runner":"work","id":"retro-merge-retry","repetitions":2,"concurrency":2}`
+runs the registered Node manifest through the inspected PR repair runner.
+Use `merge` for direct compatibility reporting. The checked-in manifest must
+match the installed Factory registration. For `project`, choose `flow-save-git`,
+`branch-repair` or `pr-repair-tests`. The tool accepts one request at a time,
+1–10 repetitions and 1–2 workers. Both counts default to one.
+
+Factory verifies the clean snapshot against its commit, tree and Factory history.
+On macOS it prepares a disposable copy with frozen offline dependencies and
+scripts disabled. A disposable Git comparison selects only the requested Work manifest. Each run gets its
+own workspace, home and temporary files. Setup failure stops scheduling.
+The investigation receives a redacted preview of up to 49,152 characters and timings.
+Merge checks expected passes across the full stream, including output beyond
+the preview. On macOS, `node --test scripts/investigation-output.check.mjs`
+checks passing, missing and failing final cases after more than 2 MiB of output.
+The runtime limits
+each outer command to 15 minutes and preserves shorter manifest deadlines.
+
+Use `factory_investigation_artifacts` with a linked `issueId` and optional
+`attemptId`. Select an `artifactId` from the list to read text. To follow
+a JSON reference, append its ID to `parents` (up to three levels). Pass
+`nextOffset` as `offset` for the next 20 entries or 16,384 characters.
+Missing, expired and corrupt results return no content. Truncated results
+without a next offset exceed the 4 MiB read limit.
+
 ### Read-only auth investigations
 
 For inspected snapshots with the Timey auth fixture, Investigate can call
@@ -2764,9 +2848,12 @@ Each version probe and `pnpm store path` has a 30-second deadline. Cancellation 
 
 Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
 The linking probe substitutes Google responses at the provider boundary.
-The session probe ages database sessions and persistent cookies, compares
-`/api/session` with `/api/auth/get-session`, and replays the pre-action cookies
-against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
+Run `pnpm run test:auth:sessions` for the isolated session probe alone.
+It ages database sessions and persistent cookies, then calls `/api/session`
+and `/api/auth/get-session` in both orders and concurrently. Chrome requests
+the identity again after the former remembered expiry. The probe retains
+cookie attributes under the name `session` and omits values. It also replays
+pre-action cookies against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
 `-1` means session-only. A missing cookie or row has a null expiry.
 Older fixtures without these probes can verify the browser flow alone.
 
@@ -2788,6 +2875,23 @@ baseline tree against the candidate in a separate disposable worktree and
 runs `--gate all`. This avoids an empty merge-base diff. Only the forward comparison determines the strict decision.
 A completed replay can still fail the gate. Factory retains the reports,
 configuration, source paths and decisions with the investigation reads.
+The default operation is `isolated`. Choose `paired` to also feed a new-branch
+update directly to the recorded pre-push hook. The clone has no remote.
+Factory sets the destination to the verified base and checks the push
+snapshot tree, revision, file list and Fallow arguments. Both forward
+decisions must pass. Choose `unused-selector` to run the same pair on a
+disposable child commit with a unique class added to the already changed
+`scripts/factory-ui/flow.css`. Run `paired` again to check the original inputs.
+
+Read the retained Factory investigation evidence through
+`factory_investigation_artifacts` on the linked issue. All runs include
+each audit's attribution and introduced styling findings inline. To recover
+the complete redacted JSON, decode that audit's `auditGzipBase64` as base64
+and decompress it with gzip. Each invocation has a distinct run ID, including
+strict rejections. A failed identity check leaves the run unverified.
+
+Run `node --test scripts/investigation-pre-push.check.mjs` with full history
+to compare the 211-file case before and after the selector control.
 Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
 to replay the 61-file case and the disposable control.
 
