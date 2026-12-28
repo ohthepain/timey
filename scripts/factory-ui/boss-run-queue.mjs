@@ -184,7 +184,7 @@ export function bossRunQueue(store) {
 
   function observeDispatchWait(entry) {
     if (entry.waitStartedAt) return;
-    const changed = Boolean(entry.dependencies);
+    const changed = entry.dependencies !== undefined;
     delete entry.dependencies;
     entry.reason = 'Waiting for Run capacity.';
     entry.waitStartedAt = store.now();

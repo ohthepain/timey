@@ -308,6 +308,10 @@ details. Select **Expand queue** to restore the scrolling row with titles
 and prerequisite links. The Queue starts expanded and remembers your choice
 when you reload the tab.
 
+If Factory cannot check prerequisites, the issue stays queued. The Queue,
+sidebar and remote tools show **Activity unconfirmed** and omit the previous
+blocker link until a successful check identifies a blocker or clears the wait.
+
 When a Run slot opens, Boss gives eligible Retros from individual and bulk
 closures first priority. Retros can run together up to the Run limit. Running
 work continues, and regular requests can use any remaining slots. If a Retro

@@ -90,6 +90,7 @@ function dependencyId(value) {
 }
 function runWait({ run, queues }) {
   const { dependencies, reason, waitStartedAt } = run;
+  if (dependencies === null) return { code: 'unconfirmed', detail: reason };
   if (/restart or deployment required|restart factory|waiting for factory update/i.test(reason))
     return { code: 'restart', detail: reason };
   if (dependencies) return wait('dependency', reason, dependencyId(dependencies[0]), queues);
