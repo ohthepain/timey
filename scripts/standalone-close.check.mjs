@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { digest, git } from './factory-ui/common.mjs';
+import { recordClosingApproval } from './factory-ui/closure-approval.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 
@@ -16,7 +17,7 @@ function retain(root, name, body) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
-function standalone(t, exit = 0) {
+function standalone(t, exit = 0, invalidated = false) {
   const {
     queue: { root },
     source,
@@ -25,13 +26,16 @@ function standalone(t, exit = 0) {
   const [issue] = readQueue(root).issues;
   const config = { provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' };
   retain(root, 'git-settings.json', config);
+  const historical = invalidated && invalidatedWork(root, source);
   writeFileSync(join(source.root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
   writeFileSync(join(source.root, '.gitignore'), 'node_modules/\n.issues/\n');
   source.git('add', '.gitignore', 'pnpm-lock.yaml');
   source.git('commit', '-qm', 'Candidate');
   const head = source.git('rev-parse', 'HEAD');
   const tree = source.git('rev-parse', 'HEAD^{tree}');
-  const delivered = { commit: source.git('commit-tree', tree, '-p', head, '-m', 'Delivery'), tree };
+  const delivered = invalidated
+    ? mergeCandidate(source)
+    : { commit: source.git('commit-tree', tree, '-p', head, '-m', 'Delivery'), tree };
   const candidate = { commit: head, tree };
   const log = retain(root, 'passing.log', 'passed');
   const deliveryReceipt = retain(root, 'receipt.json', {
@@ -53,8 +57,9 @@ function standalone(t, exit = 0) {
     target: { branch: 'dev', remote: 'origin' },
     workspace,
     merged: { head, tree, pr: 17, revision: delivered.commit, deliveryReceipt },
-    blocks: [{ kind: 'work', id: 'work', attempts: [{ id: 'original', status: 'completed', result }] }],
+    blocks: [{ kind: 'work', id: 'work', attempts: [historical || { id: 'original', status: 'completed', result }] }],
   };
+  if (invalidated) delete flow.merged.deliveryReceipt;
   const ctx = {
     issue,
     flow,
@@ -86,9 +91,12 @@ function standalone(t, exit = 0) {
         const modules = join(cwd, 'node_modules', '.pnpm');
         mkdirSync(modules, { recursive: true });
         cpSync(join(cwd, 'pnpm-lock.yaml'), join(modules, 'lock.yaml'));
+        if (mode === 'wrong checkout') git(cwd, 'checkout', '--detach', head);
+        if (mode === 'dirty checkout') writeFileSync(join(cwd, 'code.js'), 'changed');
         return '';
       }
       assert.equal(git(cwd, 'rev-parse', 'HEAD'), delivered.commit);
+      assert.equal(git(cwd, 'rev-parse', 'HEAD^{tree}'), delivered.tree);
       assert.equal(git(cwd, 'status', '--porcelain'), '');
       assert.notEqual(cwd, source.root);
       if (mode === 'interrupted' && args.at(-1) === other[2]) {
@@ -101,18 +109,27 @@ function standalone(t, exit = 0) {
       writeFileSync(log, output);
       if (mode === 'interrupted') throw Error('Executor interrupted');
       if (mode === 'fail') throw Object.assign(Error('failed'), { exitCode: 1 });
-      if (mode === 'pass') saveTutorial(environment.TIMEY_FOCUSED_TEST_OUTPUT);
+      if (mode !== 'no capture') {
+        const capture = tutorial(mode === 'historical');
+        if (mode === 'wrong subject') capture.issueId = 'another';
+        if (mode === 'malformed') capture.steps[0].before = '/9j/AA==';
+        if (mode === 'changed') capture.steps[0].expected = 'Nothing happens.';
+        writeFileSync(join(environment.TIMEY_FOCUSED_TEST_OUTPUT, 'tutorial-restart.json'), JSON.stringify(capture));
+      }
       return output;
     };
     return flowClosureArtifact({ root }, ctx, workspace, folder, { provider, replayBossProof });
   }
-  return { close, calls, ctx, pr, delivered };
+  return { root, close, calls, ctx, pr, delivered };
 }
 
-function saveTutorial(folder) {
+const jpeg =
+  '/9j/4AAQSkZJRgABAQAASABIAAD/wAARCAABAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBQMDAwUGBQUFBQYIBgYGBgYICggICAgICAoKCgoKCgoKDAwMDAwMDg4ODg4PDw8PDw8PDw8P/9sAQwECAgIEBAQHBAQHEAsJCxAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ/90ABAAB/9oADAMBAAIRAxEAPwD';
+
+function tutorial(historical = false) {
   const step = {
-    before: '/9j/AA==',
-    after: '/9j/BB==',
+    before: jpeg + (historical ? '876KKKAP/2Q==' : '+f+iiigD/2Q=='),
+    after: jpeg + (historical ? '9mKKKKAP/2Q==' : 'n6KKKAP/Z'),
     x: 0,
     y: 0,
     width: 1,
@@ -120,7 +137,7 @@ function saveTutorial(folder) {
     instruction: 'Click Restart',
     expected: 'The dialog opens.',
   };
-  writeFileSync(join(folder, 'tutorial-restart.json'), JSON.stringify({ surface: 'Factory', steps: [step] }));
+  return { surface: 'Factory', steps: [step] };
 }
 
 test('standalone Close reuses the passing check and retains only the missing replay on the delivered commit', async (t) => {
@@ -199,4 +216,156 @@ test('Close keeps completed proof if the next executor call is interrupted', asy
   const artifact = await close();
   assert.equal(artifact.verifiedChecks.length, 2);
   assert.equal(calls.length, 2);
+});
+
+function invalidatedWork(root, source) {
+  mkdirSync(join(source.root, 'scripts/factory-ui'), { recursive: true });
+  writeFileSync(join(source.root, restart[2]), 'captureTutorial();\n');
+  writeFileSync(join(source.root, 'scripts/factory-ui/restart.js'), 'restart();\n');
+  source.git('add', 'scripts');
+  source.git('commit', '-qm', 'Work');
+  const head = source.git('rev-parse', 'HEAD');
+  const tree = source.git('rev-parse', 'HEAD^{tree}');
+  const directory = 'factory-ui/flow-evidence/original';
+  mkdirSync(join(root, '.issues', directory), { recursive: true });
+  const proof = retain(root, directory + '/artifact-proof-proof.json', {
+    candidate: head,
+    tree,
+    focusedTests: [{ command: restart, exitCode: 0, output: '✔ Restart control opens\n' }],
+    walkthroughs: [{ ...tutorial(true), command: restart }],
+  });
+  return {
+    id: 'original',
+    status: 'completed',
+    invalidatedAt: '2026-12-27T03:25:54.309Z',
+    artifacts: { files: { proof } },
+    result: { head, commit: head, tree, uncommitted: false, focusedTests: [other, restart] },
+  };
+}
+
+function mergeCandidate(source) {
+  writeFileSync(join(source.root, 'code.js'), 'export const value = 3;\n');
+  source.git('commit', '-qam', 'Delivery');
+  return { commit: source.git('rev-parse', 'HEAD'), tree: source.git('rev-parse', 'HEAD^{tree}') };
+}
+
+test('Close recovers only the capture command from invalidated Work and reuses verified delivery evidence', async (t) => {
+  const { root, close, ctx, calls, delivered } = standalone(t, 0, true);
+  const flow = structuredClone(ctx.flow);
+  const first = await close();
+  assert.deepEqual(first.tutorialRequirements, [{ id: ctx.issue.id, command: restart }]);
+  assert.deepEqual(first.walkthroughs, [{ ...tutorial(), command: restart }]);
+  const record = JSON.parse(readFileSync(first.deliveryRecord.path));
+  assert.equal(record.workProof.tutorialRecovery.source.attemptId, 'original');
+  assert.deepEqual(
+    record.featureProof.current.checks.map((check) => check.command),
+    [restart]
+  );
+  const [check] = record.featureProof.current.checks;
+  assert.deepEqual(check.replay.candidate, delivered);
+  assert.deepEqual(ctx.flow, flow);
+  ctx.flow = JSON.parse(JSON.stringify(flow));
+  const retry = await close();
+  assert.deepEqual(retry.walkthroughs, first.walkthroughs);
+  const saved = JSON.parse(readFileSync(retry.deliveryRecord.path));
+  assert.deepEqual(saved.featureProof.current.checks[0].replay.record, check.replay.record);
+  const pending = { ...ctx.issue, human_checks: [{ id: 'device', kind: 'evidence', status: 'pending' }] };
+  assert.throws(() => recordClosingApproval({ root }, readQueue(root), pending, retry), /actual observation.*device/);
+  writeFileSync(check.replay.files[0].path, 'altered');
+  await assert.rejects(close(), /missing or altered Close tutorial/);
+
+  assert.equal(calls.length, 1);
+});
+
+test('Close refuses missing, altered or ambiguous invalidated proof before starting replay', async (t) => {
+  const { close, ctx, calls } = standalone(t, 0, true);
+  const { attempts } = ctx.flow.blocks[0];
+  const [attempt] = attempts;
+  const { proof } = attempt.artifacts.files;
+  attempts.push(structuredClone(attempt));
+  await assert.rejects(close(), /ambiguous|multiple|conflict/i);
+  attempts.pop();
+  const original = JSON.parse(readFileSync(proof.path));
+  async function reject(change, reason) {
+    const body = structuredClone(original);
+    change(body);
+    writeFileSync(proof.path, JSON.stringify(body));
+    proof.sha256 = digest(readFileSync(proof.path));
+    await assert.rejects(close(), reason);
+  }
+  await reject((body) => (body.tree = 'b'.repeat(40)), /tree|candidate|revision/i);
+  await reject((body) => (body.walkthroughs[0].issueId = 'another'), /subject|issue|owner/i);
+  await reject((body) => body.walkthroughs.push({ ...tutorial(), command: other }), /ambiguous|multiple|conflict/i);
+  await reject((body) => (body.focusedTests[0].exitCode = 1), /pass|fail/i);
+  await reject(
+    (body) => (body.walkthroughs[0].command = body.focusedTests[0].command = other),
+    /unchanged|missing|inapplicable/i
+  );
+  const unsafe = ['node', '--test', 'scripts/../untrusted.check.mjs'];
+  attempt.result.focusedTests = [unsafe];
+  await reject(
+    (body) => (body.walkthroughs[0].command = body.focusedTests[0].command = unsafe),
+    /unsafe|eligible|allow|command|supported/i
+  );
+  writeFileSync(proof.path, 'tampered');
+  await assert.rejects(close(), /proof|digest|restore/i);
+  unlinkSync(proof.path);
+  await assert.rejects(close(), /proof|missing|restore/i);
+  assert.deepEqual(calls, []);
+});
+
+for (const mode of ['fail', 'no capture', 'wrong subject', 'malformed', 'changed', 'historical']) {
+  test('Invalidated Work cannot supply a recording after replay with ' + mode, async (t) => {
+    const { close, calls } = standalone(t, 0, true);
+    await assert.rejects(close(mode), /failed|tutorial|capture|recording|subject/i);
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('A different standalone delivery cannot substitute a tutorial exemption or switch subjects', async (t) => {
+  const { root, close, ctx, calls, delivered } = standalone(t, 0, true);
+  const id = '20261226T231826388-1111111111111111';
+  ctx.issue.id = ctx.flow.issueId = id;
+  const { head: commit, tree } = ctx.flow.merged;
+  const key = digest(JSON.stringify([id, { commit, tree }, delivered, [id]]));
+  mkdirSync(join(root, '.issues/tutorial-reviews'), { recursive: true });
+  const path = 'tutorial-reviews/' + key + '.json';
+  retain(root, path, { tutorialRequirements: [{ id, command: null, reason: 'No interaction' }] });
+  await assert.rejects(close(), /conflicting tutorial decision/);
+  retain(root, path, { tutorialRequirements: [{ id, command: other }] });
+  await assert.rejects(close(), /conflicting tutorial decision/);
+  assert.equal(calls.length, 0);
+  retain(root, path, { tutorialRequirements: [{ id, command: restart }] });
+  assert.deepEqual((await close()).tutorialRequirements, [{ id, command: restart }]);
+  assert.equal(calls.length, 1);
+});
+
+test('Recovery rejects an unexpected candidate tree and checkout changes before the capture runs', async (t) => {
+  const { ctx, close, calls } = standalone(t, 0, true);
+  const { tree } = ctx.flow.merged;
+  ctx.flow.merged.tree = 'b'.repeat(40);
+  await assert.rejects(close(), /candidate tree/);
+  ctx.flow.merged.tree = tree;
+  await assert.rejects(close('wrong checkout'), /clean checkout/);
+  await assert.rejects(close('dirty checkout'), /clean checkout/);
+  assert.deepEqual(calls, []);
+});
+
+test('An existing pass without a capture needs a fresh recording but a failed check still blocks', async (t) => {
+  const { root, ctx, close, calls, delivered } = standalone(t, 0, true);
+  const { head: commit, tree } = ctx.flow.merged;
+  const log = retain(root, 'earlier.log', 'previous output');
+  const receipt = (exit) =>
+    retain(root, 'merge.json', {
+      candidate: { commit, tree },
+      delivered,
+      workProof: { attempts: [{ focusedTests: [restart] }] },
+      focusedReplays: [{ candidate: delivered, command: restart, exit, log }],
+    });
+  ctx.flow.merged.deliveryReceipt = receipt(1);
+  await assert.rejects(close(), /Delivered check failed/);
+  assert.equal(calls.length, 0);
+  ctx.flow.merged.deliveryReceipt = receipt(0);
+  assert.deepEqual((await close()).walkthroughs, [{ ...tutorial(), command: restart }]);
+  assert.equal(calls.length, 1);
 });

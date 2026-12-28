@@ -68,6 +68,7 @@ import {
   workFocusedCommands,
 } from './flow-focused-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
+import { commandLogError } from './flow-command-error.mjs';
 import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
 import {
   deliveryConnection,
@@ -1233,6 +1234,19 @@ function acknowledgePRHead(state, pr) {
   state.acknowledged = head;
 }
 
+function requireReviewChecks(replays) {
+  const failed = replays.find(({ exit }) => exit !== 0);
+  if (!failed) return;
+  const { command, exit, log, record } = failed;
+  const reason = exit === 124 ? 'timed out' : 'failed';
+  const diagnostic = log && commandLogError(log.path).original;
+  throw repairableBlocker(
+    'ci-failure',
+    [`Focused check ${reason}: ${command.join(' ')}`, diagnostic].filter(Boolean).join('\n'),
+    [log, record].filter(Boolean)
+  );
+}
+
 function candidateReview(ctx, workspace, state, candidate, root) {
   const { head, tree } = candidate;
   const base = state.comparisonTarget ?? workspace.base;
@@ -1245,6 +1259,7 @@ function candidateReview(ctx, workspace, state, candidate, root) {
     interactive,
     verify() {
       if (!interactive) return;
+      requireReviewChecks(state.focused.get(head) ?? []);
       const proof = deliveryFeatureProof(root, {
         candidate: { commit: head, tree },
         workProof,
@@ -1775,7 +1790,7 @@ async function refreshResumedTarget(service, ctx, workspace, invoke, options, st
     await fetchAndAdoptBatchHead(ctx, workspace, invoke, state);
   const synchronize = () => synchronizeCandidateTarget(ctx, workspace, invoke, state, options.execute, target);
   await synchronize().catch(async (error) => {
-    if (!state.conflicts.previouslyRecorded(error.conflict)) throw error;
+    if (!error.conflict) throw error;
     await repairCandidate(service, ctx, workspace, error, options, state);
     await synchronize();
   });

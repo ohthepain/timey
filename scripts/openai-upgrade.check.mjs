@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { captureTutorial } from './capture-tutorial.mjs';
-import { codexSchemaFixture } from './codex-schema-fixture.mjs';
+import { installCodexFixture } from './codex-schema-fixture.mjs';
 import {
   openAiAction,
   openAiOperator,
@@ -16,20 +16,12 @@ const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 const source = (name) => readFileSync(new URL('./factory-ui/' + name, import.meta.url), 'utf8');
 const operator = { operatorId: 'fixture', browserId: 'fixture' };
-const cli = `import {mkdirSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-const args=process.argv.slice(2);
-${codexSchemaFixture}`;
 
 async function fixture(t, machine) {
   mkdirSync('.cache', { recursive: true });
   const root = mkdtempSync(resolve('.cache/upgrade-'));
-  const path = process.env.PATH;
-  process.env.PATH = root + ':' + path;
-  t.after(() => {
-    process.env.PATH = path;
-    rmSync(root, { recursive: true, force: true });
-  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const replace = machine === 'remote' ? installCodexFixture(t, root) : null;
   const key = (available) => writeFileSync(resolve(root, '.env'), available ? 'FACTORY_OPENAI_API_KEY=fixture' : '');
   key(true);
   const device = {
@@ -47,10 +39,7 @@ async function fixture(t, machine) {
   function upgrade(required) {
     if (machine === 'local')
       device.credentials.upgrade = required ? 'Install or upgrade Codex CLI on the paired computer.' : undefined;
-    else
-      writeFileSync(resolve(root, 'codex'), '#!' + process.execPath + '\n' + (required ? 'process.exit(1)' : cli), {
-        mode: 0o700,
-      });
+    else replace(required);
   }
   upgrade(true);
   return {
@@ -62,6 +51,25 @@ async function fixture(t, machine) {
     launch: () => openAiOperator.run(operator, () => currentOperatorConnection(service)),
   };
 }
+
+test('Remote rejects an incompatible CLI before the first inspection', async (t) => {
+  const runner = await fixture(t, 'remote');
+  assert.throws(runner.launch, /upgrade Codex CLI/);
+  assert.match((await runner.view()).upgrade, /upgrade Codex CLI/);
+  runner.upgrade(false);
+  assert.equal(runner.launch().method, 'apiKey');
+});
+
+test('Remote rechecks CLI replacements between polls', async (t) => {
+  const runner = await fixture(t, 'remote');
+  runner.upgrade(false);
+  assert.equal((await runner.view()).upgrade, undefined);
+  assert.equal(runner.launch().machine, 'remote');
+  runner.upgrade(true);
+  assert.throws(runner.launch, /upgrade Codex CLI/);
+  runner.upgrade(false);
+  assert.equal(runner.launch().machine, 'remote');
+});
 
 async function browserPage(t, runner, initial) {
   const browser = await chromium.launch({ channel: 'chrome' });

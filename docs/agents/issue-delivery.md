@@ -470,6 +470,9 @@ same scenario order on replay. A required CI failure can also recover when a
 fresh GitHub readiness observation confirms the failed jobs passed on the same
 PR, head and target. The repair record retains both observations. Merge fetches
 the target and checks the checkout again before resuming its remaining gates.
+If that fetch brings in conflicting changes, Merge records the paths and
+starts repair on the same resume. A changed candidate still needs fresh
+approval under the human-first policy.
 
 The delivery receipt preserves the original Work artifact under its original
 commit and tree. The receipt and Close show each focused check as passed,

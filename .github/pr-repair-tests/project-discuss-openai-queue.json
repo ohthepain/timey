@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "a queued OpenAI discussion keeps its operator, machine and billing after a header switch",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^a queued OpenAI discussion keeps its operator, machine and billing after a header switch$",
+    "scripts/project-discuss.check.mjs"
+  ],
+  "expectedTests": ["a queued OpenAI discussion keeps its operator, machine and billing after a header switch"],
+  "source": {
+    "runId": "52238011111",
+    "jobId": "161541299362",
+    "checkout": "cf7dce65894d117e2380ec22bf38800c8159b803",
+    "tree": "f3018372227d3bb5187b7dad91cdb40c8b213b39"
+  }
+}

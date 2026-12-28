@@ -642,6 +642,9 @@ Factory is paused, reopens Factory, and verifies that Play fills two Run slots
 from the retained requests. It also verifies that Play leaves unstarted backlog
 issues untouched. The queue header browser scenario uses **Start** to request a
 Run slot and checks that cancelling the request removes the tile from the header.
+The `queue-header-tooltip` repair check compares the tooltip with the tile's
+accessible description on hover and keyboard focus. Each interaction checks the
+same batch, status and position while the elapsed time can advance.
 The saved checkpoint regression checks that Run usage drops when a Flow waits
 and another issue takes the freed slot.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
@@ -1458,10 +1461,22 @@ copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
 
+Before checking required Daily tutorials, Merge reports any failed focused
+command and its diagnostic. It keeps recordings from successful checks with
+the attempt. Once the checks pass, a missing required recording still blocks
+delivery. Run `pnpm run test:factory:merge-tutorials` to verify all three cases.
+
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
 and tutorial files against their digests before reusing them on retry. Failed
 checks, unavailable revisions and missing required tutorials block acceptance.
+If invalidation left a standalone UI delivery without current Work, Close
+can recover one focused Node test command from the invalidated attempt's
+digest-checked proof. The passing check and recording must agree, and the
+tracked test must be unchanged from Work through the PR to delivery. Close
+keeps the attempt invalidated. It saves the subject and command in
+`.issues/tutorial-reviews` only after verifying a fresh recording on the
+delivered revision. Restore missing or damaged evidence before retrying.
 `node --test scripts/standalone-close.check.mjs` covers recovery and retry.
 
 Work runs `verify -- --work-checks --write-format --base REF` to format

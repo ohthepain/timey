@@ -294,7 +294,14 @@ export function receiptFeatureProof(
 }
 
 function receiptWorkProof(workProof, recorded, boss) {
-  return boss ? bossWorkRequirements(workProof, recorded, boss.commands) : (recorded ?? workProof);
+  if (boss) return bossWorkRequirements(workProof, recorded, boss.commands);
+  const proof = recorded ?? workProof;
+  return withTutorialCheck(proof, workProof);
+}
+
+function withTutorialCheck(proof, { tutorialRecovery: recovery } = {}) {
+  if (!recovery) return proof;
+  return { ...proof, attempts: [...proof.attempts, { focusedTests: [recovery.command] }] };
 }
 
 function featureWorkProof(workProof, includeChildRequirements) {

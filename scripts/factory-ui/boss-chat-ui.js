@@ -85,11 +85,11 @@
     menu.firstElementChild.focus();
   }
 
-  function notificationSchedule(chats = [], now) {
+  function notificationSchedule(chats = []) {
     const pending = chats.filter(({ input }) => input && input.hiddenUntil !== null);
-    const visible = pending.filter(({ input }) => !(input.hiddenUntil > now));
-    const deadlines = pending.map(({ input }) => input.hiddenUntil).filter((time) => time > now);
-    return { visible, deadline: Math.min(now + 5000, ...deadlines) };
+    const visible = pending.filter(({ input }) => !input.remainingMs);
+    const delays = pending.map(({ input }) => input.remainingMs).filter((ms) => ms > 0);
+    return { visible, delay: Math.min(5000, ...delays) };
   }
 
   function watchChats(request, update) {
@@ -99,12 +99,13 @@
       clearTimeout(timer);
       const revision = ++latest;
       if (document.hidden) return;
-      const started = Date.now();
+      const started = performance.now();
       const chats = await request('/api/chat-index').catch(() => undefined);
       if (revision !== latest) return;
-      const schedule = notificationSchedule(chats, started);
+      const schedule = notificationSchedule(chats);
       if (chats) update(schedule.visible);
-      timer = setTimeout(refresh, Math.max(0, schedule.deadline - Date.now()));
+      const elapsed = performance.now() - started;
+      timer = setTimeout(refresh, Math.max(0, schedule.delay - elapsed));
     };
     document.addEventListener('visibilitychange', refresh);
     void refresh();
@@ -573,14 +574,15 @@
     const reasons = byId('merge-reasons');
     const link = byId('merge-report-link');
     const events = byId('merge-events');
-    let last;
+    let pending;
     async function refresh() {
       if (document.hidden || serverControlUI.isWaitingForServer()) return;
-      const token = (last = {});
+      const token = (pending = {});
       const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(
         diagnosticsUnavailable
       );
-      if (last !== token) return;
+      if (pending !== token) return;
+      pending = null;
       showWarnings(warnings.join('\n'));
     }
     function showWarnings(message) {
@@ -598,12 +600,14 @@
     };
     void refresh();
     window.addEventListener('factory-connection-changed', () => {
-      last = null;
+      pending = null;
       warning.hidden = true;
       void refresh();
     });
     document.addEventListener('visibilitychange', refresh);
-    setInterval(refresh, 5000);
+    setInterval(() => {
+      if (!pending) void refresh();
+    }, 5000);
   }
 
   window.createBossChatUI = ({ request, post }) => {

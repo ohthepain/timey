@@ -17,8 +17,9 @@ import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
-import { verifiedChecks } from './review-walkthrough.mjs';
-import { deliveryTutorials } from './delivery-tutorials.mjs';
+import { invalidatedTutorial, verifyRecoveredCapture } from './invalidated-tutorial.mjs';
+import { requiresTutorial, verifiedChecks } from './review-walkthrough.mjs';
+import { deliveryTutorials, requireRecoveryReplay } from './delivery-tutorials.mjs';
 import { deliveryBehaviors } from './tutorials.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -39,7 +40,7 @@ import {
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
 import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
@@ -1160,13 +1161,26 @@ function standaloneDelivery({ flow, issue }) {
   return !flow.bossBatch && !individualBossContribution(flow) && !groupChildren(issue).length;
 }
 
+function closureFiles(ctx, workspace, candidate, record) {
+  return !ctx.flow.bossBatch && (record.batchDelivery || !record.changedFiles)
+    ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
+    : record.changedFiles;
+}
+
 function closureWalkthroughs(ctx, workspace, candidate, record, read) {
-  const changedFiles =
-    !ctx.flow.bossBatch && (record.batchDelivery || !record.changedFiles)
-      ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
-      : record.changedFiles;
-  const workProof = deliveryWorkProof(ctx, candidate, record.delivered?.tree);
+  const changedFiles = closureFiles(ctx, workspace, candidate, record);
+  const workProof = singleRunMaster(ctx.issue)
+    ? deliveryWorkProof(ctx, candidate, record.delivered?.tree)
+    : record.workProof;
   return deliveryTutorials(ctx.evidenceRoot, ctx.issue, { ...record, changedFiles, workProof }, read);
+}
+
+function recoverTutorialRequirement(ctx, workspace, candidate, identity, prRecord, workProof) {
+  if (standaloneDelivery(ctx) && workProof.attempts.every((a) => !a.attemptId)) {
+    const files = closureFiles(ctx, workspace, candidate, prRecord);
+    if (requiresTutorial(files))
+      workProof.tutorialRecovery = invalidatedTutorial(ctx, workspace.checkout, candidate, identity);
+  }
 }
 
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, replayBossProof) {
@@ -1207,6 +1221,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   ]);
   ctx.signal.throwIfAborted();
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
+  const prRecord = withPullRequestFiles(delivered);
+  recoverTutorialRequirement(ctx, workspace, candidate, identity, prRecord, workProof);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
 
   const repairs = closureRepairRevisions(ctx.evidenceRoot, ctx.flow);
@@ -1218,6 +1234,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     candidate,
     {
       delivered: identity,
+      testedIssueCandidate,
       workProof,
       repairs,
       boss,
@@ -1232,7 +1249,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
   const record = {
-    ...withPullRequestFiles(delivered),
+    ...prRecord,
     ...(boss && { bossDeliveryHistory: closeBossHistory(ctx.evidenceRoot, folder, boss.history) }),
     candidateTree: candidate.tree,
     testedIssueCandidate,
@@ -1311,9 +1328,11 @@ function closureBrowserCandidateGap(root, browser, receipt, candidate, delivered
 async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, details, execute, repository) {
   const summarize = () => receiptFeatureProof(ctx.evidenceRoot, receipt, candidate, details);
   const proof = summarize();
-  if (standaloneDelivery(ctx) && execute) {
+  if (standaloneDelivery(ctx) && (execute || details.workProof.tutorialRecovery)) {
     return standaloneProof(ctx, receipt, details, proof, summarize, (commands, onReplay) =>
-      replayDeliveredChecks(ctx, workspace, folder, details.delivered, commands, execute, repository, onReplay)
+      execute
+        ? replayDeliveredChecks(ctx, workspace, folder, details.delivered, commands, execute, repository, onReplay)
+        : Promise.reject(Error('Run the delivered proof check before accepting Fixed.'))
     );
   }
   const commands = (proof?.current?.checks ?? []).filter(({ status }) => status !== 'passed');
@@ -1328,11 +1347,15 @@ async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, d
   return { ...summarize(), verificationRerun: records.length > 0 };
 }
 
-function missingChecks(proof) {
+function missingChecks(proof, recovery) {
   const checks = proof?.current?.checks ?? [];
   const failed = checks.find(({ status }) => status === 'failed');
   requireThat(!failed, 'Delivered check failed: ' + failed?.command.join(' ') + '. Review its log before closing.');
-  return checks.filter(({ status }) => status === 'missing');
+  return checks.filter((check) => check.status === 'missing' || needsCapture(check, recovery));
+}
+
+function needsCapture({ command, replay }, recovery) {
+  return recovery && isDeepStrictEqual(command, recovery.command) && !replay?.tutorialSource;
 }
 
 async function standaloneProof(ctx, receipt, details, proof, summarize, replay) {
@@ -1340,18 +1363,23 @@ async function standaloneProof(ctx, receipt, details, proof, summarize, replay) 
     details.delivered?.tree,
     'Restore the recorded delivered revision and tree before replaying missing checks.'
   );
-  const missing = missingChecks(proof);
+  const scope = { issueId: ctx.issue.id, delivered: details.delivered, recovery: details.workProof.tutorialRecovery };
+  const missing = missingChecks(proof, scope.recovery);
   if (!missing.length) return proof;
-  const scope = { issueId: ctx.issue.id, delivered: details.delivered };
   const restore = () => {
     details.closeReplays = recoveredCloseReplays(ctx.evidenceRoot, receipt, scope, missing);
     return summarize();
   };
   const restored = restore();
-  const pending = missingChecks(restored);
+  const pending = missingChecks(restored, scope.recovery);
   if (!pending.length) return restored;
+  if (scope.recovery) requireRecoveryReplay(ctx, details, scope, pending);
   await replay(pending, ({ browser, check }) => {
     const result = ownedCloseReplay(browser ?? check, scope.issueId);
+    if (scope.recovery && result.exit === 0 && isDeepStrictEqual(result.command, scope.recovery.command)) {
+      verifyRecoveredCapture(ctx.evidenceRoot, scope.issueId, scope.recovery, result);
+      result.tutorialSource = scope.recovery.source;
+    }
     saveCloseReplay(ctx.evidenceRoot, receipt, scope, result);
     requireThat(
       result.exit === 0,

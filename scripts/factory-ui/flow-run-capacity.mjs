@@ -122,7 +122,7 @@ export class FlowRunCapacity {
     } catch (error) {
       return {
         reason: 'Cannot check prerequisites. ' + redactValue(error.message),
-        dependencies,
+        dependencies: null,
       };
     }
   }
