@@ -1,7 +1,7 @@
 import { FactoryUI } from './factory-ui/service.mjs';
 import { acquireProjectWriter } from './factory-ui/project-writer.mjs';
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,6 +18,10 @@ const cloud = { id: 'assets', label: 'S3 fixture', kind: 's3', bucket: 'disposab
 const selected = ['first', 'second'].map((id) => ({ id, location: 'archive' }));
 const boundary = process.argv[2];
 const kill = (point) => {
+  if (boundary === 'hold' && point === 'receipt') {
+    process.send('held');
+    process.kill(process.pid, 'SIGSTOP');
+  }
   if (boundary === point) process.kill(process.pid, 'SIGKILL');
 };
 
@@ -81,6 +85,9 @@ async function open(root) {
       if (key === 'catalog/first' && value?.state === 'deleted') kill('tombstone');
       if (value?.kind === 'delete-issue' && value.status === 'confirmed') kill('receipt');
     }
+  });
+  after(project, 'resumeDelete', ({ operationId }) => {
+    appendFileSync(join(root, 'resumed'), operationId + '\n');
   });
   after(local, 'remove', () => kill('physical'));
   after(project.assetUploadRegistry(), 'registerArtifactUpload', (_upload, options) => {
@@ -152,6 +159,37 @@ async function execute(root) {
   assert.fail(JSON.stringify(await listBackgroundJobs(service)));
 }
 
+async function expire(records, id, pid) {
+  const key = 'background-jobs/' + id;
+  const { value, revision } = await records.get(key);
+  const owner = { ...value.owner, pid, until: 1 };
+  await records.commit({
+    operationId: 'expire-' + pid,
+    expected: [{ key, revision }],
+    writes: [{ key, value: { ...value, owner } }],
+  });
+  return owner;
+}
+
+async function replaceOwner(t, fixture, child) {
+  const { service, project } = fixture;
+  const [{ id }] = await listBackgroundJobs(service);
+  const owner = await expire(project.records, id, child.pid);
+  const stop = deletion.startDeletionJobs(service, service.flows);
+  t.after(stop);
+  await wait(950);
+  assert.deepEqual((await project.records.get('background-jobs/' + id)).value.owner, owner);
+  assert.equal(existsSync(join(service.root, 'resumed')), false);
+  stop();
+  child.kill('SIGKILL');
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  const unrelated = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+  t.after(() => unrelated.kill());
+  await once(unrelated, 'spawn');
+  await expire(project.records, id, unrelated.pid);
+  return unrelated;
+}
+
 async function verify(fixture, t) {
   const { service, project, only, shared, uploaded, protectedRef, local, remote } = fixture;
   const { root } = service;
@@ -195,6 +233,7 @@ async function verify(fixture, t) {
   const operations = await project.records.list('operations/', ({ value }) =>
     value.kind === 'delete-issue' ? value.input.issueId : undefined
   );
+  assert.deepEqual((await project.records.get('background-active')).value, {});
   assert.deepEqual(operations.sort(), ['first', 'second']);
   assert.equal(await project.records.get('project/migration'), null);
   assert.equal(await local.inspect(only), null);
@@ -208,7 +247,26 @@ async function verify(fixture, t) {
 }
 
 if (process.send) await execute(process.argv[3]);
-else
+else {
+  test('An expired lease protects a live deletion runner and allows recovery after PID reuse', async (t) => {
+    const { root } = gitFixture(t, 'deletion-owner-');
+    const seeded = await seed(root);
+    await seeded.service.closeProjectStores();
+    const child = fork(new URL(import.meta.url), ['hold', root]);
+    t.after(() => child.kill('SIGKILL'));
+    assert.equal((await once(child, 'message'))[0], 'held');
+    const fixture = { ...seeded, ...(await open(root)) };
+    t.after(() => fixture.service.closeProjectStores());
+    const unrelated = await replaceOwner(t, fixture, child);
+    await verify(fixture, t);
+    assert.equal(unrelated.exitCode, null);
+    const { id } = JSON.parse(readFileSync(join(root, 'accepted')));
+    const resumed = readFileSync(join(root, 'resumed'), 'utf8').trim().split('\n');
+    assert.deepEqual(
+      resumed,
+      [0, 1].map((index) => 'background-delete-' + id + '-' + index)
+    );
+  });
   for (const point of ['tombstone', 'physical', 'queued', 's3', 'receipt']) {
     test('Permanent Delete recovers after SIGKILL at ' + point, async (t) => {
       const { root } = gitFixture(t, 'permanent-delete-');
@@ -223,3 +281,4 @@ else
       await verify(fixture, t);
     });
   }
+}
