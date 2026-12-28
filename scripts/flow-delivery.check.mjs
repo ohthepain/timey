@@ -2322,6 +2322,42 @@ for (const [label, change] of [
     assert.deepEqual(f.calls, []);
   });
 
+function splitRepairShards({ original, repair }) {
+  original.jobs.jobs.find((job) => job.name === 'Non-browser tests 2').conclusion = 'failure';
+  for (const item of [original, repair]) {
+    const [prefix, results] = item.log.split('$ node --test ');
+    const [output, summary] = results.split('ℹ tests ');
+    const executions = output.trimEnd().split('\n').slice(1);
+    const records = summary.split('test at ').slice(1);
+    const shardLog = (number, suite, tests, failures) =>
+      [
+        prefix.replace('1/3 pnpm', number + '/3 pnpm') + '$ node --test scripts/' + suite + '.check.mjs',
+        ...tests,
+        'ℹ tests ' + tests.length,
+        'ℹ pass ' + (tests.length - failures.length),
+        'ℹ fail ' + failures.length,
+        'ℹ cancelled 0',
+        'ℹ skipped 0',
+        'ℹ todo 0',
+        ...failures.map((record) => 'test at ' + record.trimEnd()),
+        '',
+      ].join('\n');
+    item.log = shardLog(1, 'flow-stacked-master', executions.slice(0, -1), records.slice(0, -1));
+    item.secondLog = shardLog(2, 'flow', executions.slice(-1), records.slice(-1));
+  }
+}
+
+test('Required repair verifies both failed Factory shards before Fixed', async (t) => {
+  const f = fixture(t);
+  repairFixture(f, splitRepairShards);
+  const preview = await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  assert.equal(preview.matches.length, 17);
+  assert.equal(preview.matches.filter((m) => m.suite === 'scripts/flow-stacked-master.check.mjs').length, 16);
+  assert.equal(preview.matches.filter((m) => m.suite === 'scripts/flow.check.mjs').length, 1);
+  await f.close();
+  assert.equal(readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0].state, 'closed');
+});
+
 function supersededRepair(state, runGit) {
   const later = structuredClone(state.repair);
   later.pr.number = 973;
