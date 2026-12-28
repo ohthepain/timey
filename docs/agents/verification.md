@@ -1462,6 +1462,13 @@ For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
 and tutorial files against their digests before reusing them on retry. Failed
 checks, unavailable revisions and missing required tutorials block acceptance.
+If invalidation left a standalone UI delivery without current Work, Close
+can recover one focused Node test command from the invalidated attempt's
+digest-checked proof. The passing check and recording must agree, and the
+tracked test must be unchanged from Work through the PR to delivery. Close
+keeps the attempt invalidated. It saves the subject and command in
+`.issues/tutorial-reviews` only after verifying a fresh recording on the
+delivered revision. Restore missing or damaged evidence before retrying.
 `node --test scripts/standalone-close.check.mjs` covers recovery and retry.
 
 Work runs `verify -- --work-checks --write-format --base REF` to format
