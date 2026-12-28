@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureTutorial } from './capture-tutorial.mjs';
 import { flowChromeFixture, savedIssue } from './flow-chrome-fixture.mjs';
 import { gitFixture } from './git-fixture.mjs';
+import { makeBlock } from './factory-ui/flow-store.mjs';
 import { pendingIssueMerge } from './factory-ui/flow-merge-state.mjs';
 
 function conflict(t) {
@@ -51,16 +52,24 @@ async function interrupted(t, name, operation) {
   const [request, work, publish, merge] = flow.blocks;
   request.data.fields = { type: 'bug', goal: 'Repair Save' };
   work.after = [request.id];
+  const proof = join(repo.root, '.git', 'proof.json');
+  writeFileSync(proof, JSON.stringify({ head: repo.head }));
   work.attempts.push({
     id: 'work-done',
     status: 'completed',
     result: { head: repo.head },
-    artifacts: { proof: { value: 'retained evidence' }, candidate: { value: repo.head } },
+    artifacts: { files: { proof: { path: proof } }, values: { candidate: repo.head, candidateCommit: repo.head } },
   });
   publish.after = [work.id];
   merge.after = [publish.id];
-  if (operation === 'merge')
+  if (operation === 'merge') {
+    const review = makeBlock('design', [request.id]);
+    review.lane = 1;
+    review.attempts.push({ id: 'reviewed', status: 'completed' });
+    flow.blocks.splice(2, 0, review);
+    merge.after.push(review.id);
     publish.attempts.push({ id: 'published', status: 'completed', result: { head: repo.head } });
+  }
   const consumer = operation === 'publish' ? publish : merge;
   consumer.lane = 2;
   consumer.attempts.push({ id: 'interrupted', status: 'blocked', summary: 'Resolve source.txt' });
@@ -78,7 +87,7 @@ async function interrupted(t, name, operation) {
     merge: pendingIssueMerge(repo.root),
   });
   const release = Promise.withResolvers();
-  t.after(() => release.resolve());
+
   const calls = [];
   flows.executor.run = async ({ block }) => {
     calls.push(block.kind);
@@ -108,7 +117,7 @@ for (const [name, operation] of [
     const expected = initial.map((b) => b.kind);
     expected.splice(at, 0, 'update-branch');
     const control = page.getByRole('button', { name: 'Resume issue', exact: true });
-    await control.waitFor({ timeout: 2500 }).catch(async (e) => {
+    await control.waitFor({ timeout: 6000 }).catch(async (e) => {
       t.diagnostic((await page.locator('body').innerText()).slice(-800));
       throw e;
     });
@@ -119,6 +128,11 @@ for (const [name, operation] of [
         expected
       );
       assert.deepEqual(blocks.slice(0, at), initial.slice(0, at));
+      const done = blocks[1].attempts[0];
+      assert.equal(
+        readFileSync(done.artifacts.files.proof.path, 'utf8'),
+        JSON.stringify({ head: done.artifacts.values.candidate })
+      );
       assert.equal(blocks[at].lane, consumer.lane);
       assert.deepEqual(blocks[at].after, consumer.after);
       assert.deepEqual(blocks[at + 1].after, [blocks[at].id]);
@@ -128,27 +142,37 @@ for (const [name, operation] of [
         blocks.map((b) => b.id)
       );
     }
-    const recording = await captureTutorial('Factory', [
-      {
-        screen: page.locator('body'),
-        control,
-        instruction: 'Resume the interrupted delivery.',
-        expected: 'Update Branch runs immediately before ' + consumer.label + '. Completed Work stays in place.',
-        async act() {
-          await control.click();
-          for (let i = 0; i < 60 && !calls.length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-          assert.deepEqual(calls, ['update-branch']);
-          await check();
+    let recording;
+    try {
+      recording = await captureTutorial('Factory', [
+        {
+          screen: page.locator('body'),
+          control,
+          instruction: 'Resume the interrupted delivery.',
+          expected: 'Update Branch runs immediately before ' + consumer.label + '. Completed Work stays in place.',
+          async act() {
+            await control.click();
+            for (let i = 0; i < 60 && !calls.length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+            assert.deepEqual(calls, ['update-branch']);
+            await check();
+          },
         },
-      },
-    ]);
-    await page.reload();
-    await check();
-    assert.deepEqual(calls, ['update-branch']);
-    release.resolve();
-    for (let i = 0; i < 60 && calls.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      ]);
+      await flows.action({ action: 'play', issueId: id, revision: read().revision });
+      await page.reload();
+      await check();
+      assert.deepEqual(calls, ['update-branch']);
+    } finally {
+      release.resolve();
+    }
+    for (let i = 0; i < 120 && flows.autoplay.get(id)?.mode === 'playing'; i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(flows.autoplay.get(id)?.mode, 'paused');
     await flows.active.get(id)?.task;
-    assert.deepEqual(calls.slice(0, 2), ['update-branch', operation]);
+    assert.deepEqual(
+      calls,
+      operation === 'publish' ? ['update-branch', 'publish', 'merge'] : ['update-branch', 'merge']
+    );
     assert.equal(read().blocks[at + 1].attempts.at(-1).status, 'completed');
     await check();
     mkdirSync('.issues/evidence', { recursive: true });

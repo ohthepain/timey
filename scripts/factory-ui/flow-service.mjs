@@ -703,11 +703,18 @@ function shouldSuggestTargetUpdate(flow, environment) {
   return !flow.blocks.some((block) => coversTargetUpdate(block, id));
 }
 
-function suggestTargetUpdate(flow, environment, catalog) {
+function updateConsumer(issue, flow) {
+  return flow.blocks.find(
+    (block) =>
+      (isWorkBlock(block) || ['publish', 'merge'].includes(block.kind)) && !routeBlockComplete(issue, flow, block)
+  );
+}
+
+function suggestTargetUpdate(flow, environment, catalog, consumer) {
   if (!shouldSuggestTargetUpdate(flow, environment)) return null;
   const update = makeBlock('update-branch', [], true, catalog);
   update.id = 'target-' + environment.startingBranchRevision;
-  insertSuggestedTargetUpdate(flow, update);
+  insertSuggestedTargetUpdate(flow, update, consumer);
   return update;
 }
 
@@ -1774,7 +1781,7 @@ class IssueFlows {
     assignBlockSkills(flow, catalog, issueSettings);
     const flowDefinitions = requestOnly ? null : this.flowDefinitionOptions(flow, catalog, displayInputs);
     this.addLegacyOperation(flow, id, catalog);
-    this.suggestTargetUpdate(flow, environment, catalog);
+    this.suggestTargetUpdate(issue, flow, environment, catalog);
     const issuesWithSelected = issues.some((entry) => entry.id === id) ? issues : [...issues, issue];
     const selectedRow = this.observeSelectedRow({
       requestOnly,
@@ -2047,8 +2054,9 @@ class IssueFlows {
           output.fileAvailable = repoFilePath(fileRoot, output.value);
     }
   }
-  suggestTargetUpdate(flow, environment, catalog) {
-    if (!mergedDelivery(flow) && !flow.bossContribution) suggestTargetUpdate(flow, environment, catalog);
+  suggestTargetUpdate(issue, flow, environment, catalog) {
+    if (!mergedDelivery(flow) && !flow.bossContribution)
+      suggestTargetUpdate(flow, environment, catalog, updateConsumer(issue, flow));
   }
   async viewDelivery(issue, flow, environment, catalog, ownership) {
     if (environment.checkoutPending) return { flow, ownership };
@@ -3062,14 +3070,15 @@ class IssueFlows {
   }
   async nextAutoplayBlock(issue, flow, catalog) {
     const next = nextRouteBlock(issue, flow);
-    return (await this.checkSuggestedWorkUpdate(flow, next, catalog, { recoverBeforePublish: true })) || next;
+    return (await this.checkSuggestedWorkUpdate(flow, next, catalog, { recoverBeforeDelivery: true })) || next;
   }
-  async checkSuggestedWorkUpdate(flow, block, catalog, { recoverBeforePublish = false } = {}) {
+  async checkSuggestedWorkUpdate(flow, block, catalog, { recoverBeforeDelivery = false } = {}) {
     if (!block || flow.bossContribution || !flowWorkspace(this.service, flow)) return null;
     const work = isWorkBlock(block);
-    if (!work && !(recoverBeforePublish && block.kind === 'publish' && flow.blocks.some(isWorkBlock))) return null;
+    if (!work && !(recoverBeforeDelivery && ['publish', 'merge'].includes(block.kind) && flow.blocks.some(isWorkBlock)))
+      return null;
     const environment = await this.observer.observe(flow);
-    return work || environment.merge ? suggestTargetUpdate(flow, environment, catalog) : null;
+    return work || environment.merge ? suggestTargetUpdate(flow, environment, catalog, block) : null;
   }
   autoplayFinished(issueId, block, attempt) {
     if (this.autoplay.get(issueId)?.mode !== 'playing') return;
@@ -4083,7 +4092,7 @@ class IssueFlows {
       const current = await this.view(issue.id);
       const suggestion = current.flow.blocks.find((block) => block.id === input.blockId);
       requireThat(suggestion, 'The target changed again. Refresh its suggested block.');
-      insertSuggestedTargetUpdate(flow, suggestion);
+      insertSuggestedTargetUpdate(flow, suggestion, updateConsumer(issue, flow));
     }
     if (['start', 'continue', 'open-block', 'refresh-definition'].includes(input.action)) {
       const sharedOwner =
