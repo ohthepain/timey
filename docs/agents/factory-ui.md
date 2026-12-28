@@ -1161,7 +1161,8 @@ Right-click the flag and choose **Dismiss** to hide it permanently for that
 request or **Postpone for 24 hours** to see it again if it still needs input.
 Project Discussion and The Boss stay pinned without the flag. Other rows
 disappear while hidden. Factory remembers the choice across devices and
-restarts. A new request in the same chat gets its own flag. Neither choice
+restarts. Factory uses its own clock for the 24 hours, so changing devices
+doesn’t change when the flag returns. A new request in the same chat gets its own flag. Neither choice
 answers the request, grants approval or resumes work.
 
 Reading the chat keeps the flag. After the last answer, the sidebar removes
