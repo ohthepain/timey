@@ -1,3 +1,4 @@
+import { deliveryConnection } from './delivery-connection.mjs';
 import { publicationBranch } from './shared-delivery.mjs';
 import { savedGitConnection } from './git-connection.mjs';
 import { observePRReview } from './flow-human-input.mjs';
@@ -259,6 +260,7 @@ export function createFlowObserver(service, options = {}) {
   const retries = quotaRefreshes(options.retryObservation);
   const displays = checkoutDisplays(service, observe);
   const remote = new Map();
+  const recovering = new Map();
   function beginCheckout(flow) {
     const workspace = flowWorkspace(service, flow);
     const checkout = workspace?.checkout;
@@ -268,6 +270,14 @@ export function createFlowObserver(service, options = {}) {
     return { workspace, checkout, worktreeExists, root, finish: (result) => finishStatus(result, status) };
   }
 
+  async function observeForAction(flow, options = {}) {
+    if (!options.recovery) return observe(flow, options);
+    displays.invalidateDisplay(flow.issueId);
+    const workspace = flowWorkspace(service, flow);
+    const number = flowPullRequestNumber(flow, workspace);
+    const cache = await recoverPR(flow, number, workspace?.branch, options.recovery);
+    return currentIssueObservation(flow.issueId, number, cache);
+  }
   async function observe(flow, { refresh = false, backgroundRemote = false, pendingCheckout } = {}) {
     if (refresh) displays.invalidateDisplay(flow.issueId);
     const observation = pendingCheckout ?? beginCheckout(flow);
@@ -308,9 +318,42 @@ export function createFlowObserver(service, options = {}) {
     if (!pendingCheckout) await observation.finish(result);
     return result;
   }
+  function requireSamePRSource(id, cache, repository) {
+    requireThat(cache && remote.get(id) === cache, 'The GitHub observation changed. Resume again.');
+    requireThat(
+      cache.repository === repository && readProjectGitSettings(service.root)?.repository === repository,
+      'The GitHub repository changed. Check the linked PR before resuming.'
+    );
+  }
+  async function recoverPR(flow, number, branch, { signal, wait, validate }) {
+    const id = flow.issueId;
+    const connection = deliveryConnection({ signal }, wait);
+    const config = readProjectGitSettings(service.root);
+    requireThat(config, 'Check the GitHub project connection.');
+    recovering.set(id, signal);
+    retries.cancel(id);
+    try {
+      return await connection.read('Merge Resume PR lookup', async () => {
+        validate();
+        const cache = await observePR(flow, number, branch, true);
+        signal.throwIfAborted();
+        requireSamePRSource(id, cache, config.repository);
+        if (cache.failure) throw cache.failure;
+        return cache;
+      });
+    } catch (error) {
+      if (error.deliveryRecovery) throw Error(error.message + ' Resume again when connected.', { cause: error });
+      throw error;
+    } finally {
+      if (recovering.get(id) === signal) recovering.delete(id);
+    }
+  }
   function observeRemote(flow, number, branch, { refresh, backgroundRemote }) {
     const observation = observePR(flow, number, branch, refresh);
     if (!backgroundRemote || refresh) return observation;
+  }
+  function scheduleQuotaRefresh(id, value) {
+    if (!recovering.has(id)) retries.schedule(id, value.remoteRetryAt);
   }
   async function discover(flow) {
     const workspace = flowWorkspace(service, flow);
@@ -342,7 +385,7 @@ export function createFlowObserver(service, options = {}) {
     if (cached?.pending) return cached.promise;
     if (refresh || !cached)
       return refreshPR(flow, number, branch, cached, { config, path, identity, candidate, discovery });
-    retries.schedule(flow.issueId, cached.value.remoteRetryAt);
+    scheduleQuotaRefresh(flow.issueId, cached.value);
   }
   function refreshPR(flow, number, branch, previous, { config, path, identity, candidate, discovery }) {
     retries.cancel(flow.issueId);
@@ -357,6 +400,7 @@ export function createFlowObserver(service, options = {}) {
         cache.value = observedPRValue(service.root, config.repository, pr, number);
       })
       .catch((error) => {
+        cache.failure = error;
         const remoteRetryAt = error.code === 'GITHUB_QUOTA' ? error.retryAt : undefined;
         cache.value = { ...cache.value, remoteError: error.message, remoteRetryAt };
         if (candidate) cache.value.pr = null;
@@ -364,14 +408,14 @@ export function createFlowObserver(service, options = {}) {
       .finally(() => {
         if (remote.get(flow.issueId) !== cache) return;
         cache.pending = false;
-        if (!discovery) retries.schedule(flow.issueId, cache.value.remoteRetryAt);
+        if (!discovery) scheduleQuotaRefresh(flow.issueId, cache.value);
         if (unchangedObservation(discovery, previous, cache.value)) return;
         saveObservation(service, displays, flow.issueId, path, cache);
       })
       .then(() => cache);
     return cache.promise;
   }
-  return { observe, discover, beginCheckout, close: retries.close, ...displays };
+  return { observe: observeForAction, discover, beginCheckout, close: retries.close, ...displays };
 }
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };
