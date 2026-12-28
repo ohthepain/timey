@@ -3472,8 +3472,10 @@ test('Work binds grouped Daily recordings to the attached children and passing c
   await assert.rejects(f.run('work'), /must match a focused Work check/);
 });
 
-async function groupedTutorialFixture(t, includeHeadings) {
+async function groupedTutorialFixture(t, includeHeadings, timeout = false) {
   const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
+  const second = ['node', '--test', 'scripts/inline.check.mjs'];
+  const focusedTests = [command, second];
   const children = [headingsChild, { id: 'sort', title: 'Sort entries' }, { id: 'storage', title: 'Store logs' }];
   const tutorialRequirements = children.map(({ id }) =>
     id === 'storage' ? { id, command: null, reason: 'Logs are stored automatically.' } : { id, command }
@@ -3497,6 +3499,13 @@ async function groupedTutorialFixture(t, includeHeadings) {
   }));
   const f = mergeFixture(t, {
     browser({ args, log, environment }) {
+      if (args.at(-1) === second.at(-1)) {
+        if (timeout) {
+          writeFileSync(log, 'TimeoutError: waiting for inline editor exceeded 30000ms.\n1 test failed\n');
+          throw Object.assign(Error('Check failed'), { exitCode: 1 });
+        }
+        return writeFileSync(log, 'ok 1 - inline editor\n');
+      }
       assert.deepEqual(args, command.slice(1));
       writeFileSync(log, 'ok 1 - Daily recordings\n');
       for (const item of walkthroughs)
@@ -3512,7 +3521,7 @@ async function groupedTutorialFixture(t, includeHeadings) {
   const git = (...args) => f.git('-C', checkout, ...args);
   mkdirSync(join(checkout, 'scripts/factory-ui'), { recursive: true });
   writeFileSync(join(checkout, 'scripts/factory-ui/daily.js'), 'export const daily = true;');
-  writeFileSync(join(checkout, command.at(-1)), "import 'node:test';");
+  for (const check of focusedTests) writeFileSync(join(checkout, check.at(-1)), "import 'node:test';");
   git('add', 'scripts');
   git('commit', '-m', 'Change Daily headings');
   const head = git('rev-parse', 'HEAD');
@@ -3527,10 +3536,10 @@ async function groupedTutorialFixture(t, includeHeadings) {
     id,
     status: 'passed',
     observation: 'Focused check passed',
-    focusedTests: [command],
+    focusedTests,
   }));
   const files = { proof: retain('daily.json', { walkthroughs }), subIssueProof: retain('children.json', verdicts) };
-  const result = { head, tree, focusedTests: [command], tutorialRequirements };
+  const result = { head, tree, focusedTests, tutorialRequirements };
   f.flow.blocks.push({
     id: 'work',
     kind: 'work',
@@ -3539,6 +3548,19 @@ async function groupedTutorialFixture(t, includeHeadings) {
   f.publishHead(head);
   return { f, head };
 }
+
+test('Merge reports a focused timeout and keeps successful Daily recordings', async (t) => {
+  const { f } = await groupedTutorialFixture(t, true, true);
+  await assert.rejects(f.run('merge'), (error) => {
+    assert.match(error.message, /node --test scripts\/inline\.check\.mjs/);
+    assert.match(error.message, /TimeoutError: waiting for inline editor/);
+    assert.doesNotMatch(error.message, /Missing verified Daily tutorial/);
+    const recording = error.evidence.find(({ label }) => label === 'tutorial-sort.json');
+    assert.equal(JSON.parse(readFileSync(recording.path, 'utf8')).surface, 'Factory');
+    return true;
+  });
+  assert.ok(!f.observations.some(({ operation }) => operation === 'merge'));
+});
 
 async function checkDailyClose({ f, head }) {
   const { workspace } = f.flow;
@@ -3572,7 +3594,16 @@ for (const operation of ['Merge', 'Close']) {
   test(operation + ' checks grouped Daily recordings for #413 and its visual sibling', async (t) => {
     const run = async (includeHeadings) => {
       const fixture = await groupedTutorialFixture(t, includeHeadings);
-      return operation === 'Merge' ? fixture.f.run('merge') : checkDailyClose(fixture);
+      if (operation === 'Close') return checkDailyClose(fixture);
+      const { f } = fixture;
+      try {
+        return await f.run('merge');
+      } finally {
+        assert.equal(
+          f.observations.some(({ operation }) => operation === 'merge'),
+          includeHeadings
+        );
+      }
     };
     await assert.rejects(
       run(false),
