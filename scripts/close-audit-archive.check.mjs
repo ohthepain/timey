@@ -64,11 +64,14 @@ test('Close resolves embedded replay files in their own output and reopens retai
   const storage = join(root, '.issues');
   const checkout = join(root, 'checkout');
   const output = join(checkout, 'browser');
+  const sibling = join(checkout, 'other-browser');
   const reports = join(checkout, 'reports');
   const archive = join(storage, 'archive');
-  for (const folder of [output, reports, archive]) mkdirSync(folder, { recursive: true });
+  for (const folder of [output, sibling, reports, archive]) mkdirSync(folder, { recursive: true });
   const candidate = { revision: 'replay', tree: 'replay-tree' };
   const log = { path: 'runner.log', sha256: digest('passed') };
+  writeFileSync(join(output, 'screen.png'), 'first');
+  writeFileSync(join(sibling, 'screen.png'), 'second');
   writeFileSync(join(output, log.path), 'passed');
   writeFileSync(join(output, 'changed.png'), 'changed');
   const outside = join(root, 'outside.log');
@@ -80,8 +83,9 @@ test('Close resolves embedded replay files in their own output and reopens retai
       'header-candidate': {
         candidate,
         output,
-        files: [log, log, 'absent.png', { path: 'changed.png', sha256: digest('original') }, outside],
+        files: ['screen.png', log, log, 'absent.png', { path: 'changed.png', sha256: digest('original') }, outside],
       },
+      other: { candidate, output: sibling, screenshot: 'screen.png' },
       duplicate: { candidate, evidence: { path: join(output, log.path), sha256: log.sha256 } },
     })
   );
@@ -103,6 +107,11 @@ test('Close resolves embedded replay files in their own output and reopens retai
         ['changed.png', 'digest-mismatch'],
         [outside, 'The attachment is outside issue storage.'],
       ]
+    );
+    const screens = attachments.filter(({ reference }) => reference === 'screen.png');
+    assert.deepEqual(
+      screens.map(({ sha256 }) => sha256),
+      [digest('first'), digest('second')]
     );
     const copies = attachments.filter(({ sha256 }) => sha256 === log.sha256);
     assert.equal(copies.length, 1);

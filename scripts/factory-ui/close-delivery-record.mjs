@@ -122,8 +122,15 @@ function referenceDigests(value) {
 function attachmentFields(value, key) {
   if (key === 'requirements') return requirementFields(value);
   const fields = Object.entries(value);
-  const sourceInventory = key === 'css_analytics' || [value.baseline, value.comparison].some((report) => report?.audit);
-  return sourceInventory ? fields.filter(([field]) => field !== 'files') : fields;
+  return sourceInventory(value, key) ? fields.filter(([field]) => field !== 'files') : fields;
+}
+
+function sourceInventory(value, key) {
+  return (
+    key === 'css_analytics' ||
+    (key === 'prePush' && value.audit) ||
+    [value.baseline, value.comparison].some((report) => report?.audit)
+  );
 }
 
 function requirementFields(value) {
@@ -258,7 +265,7 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
   const base = identity(record.testedIssueCandidate ?? record, {});
   function collect(reference, context, key) {
     const entry = attachmentEntry(root, reference, context);
-    const id = JSON.stringify([entry, key === 'results']);
+    const id = JSON.stringify([entry, key === 'results', context.output]);
     if (visited.has(id)) return;
     visited.add(id);
     const found = attachmentBytes(storage, entry, context, key);
@@ -328,13 +335,14 @@ function nestedContext(context, expected, parent, data, workProof) {
     ...context,
     expected,
     parent,
-    output: browserOutput(data) ?? context.output,
+    output: browserOutput(data, context.output),
     workProof: context.workProof || workProof,
   };
 }
 
 function childContext(value, context, key) {
   const child = { ...context, expected: identity(value, context.expected) };
+  child.output = embeddedOutput(value, context.output);
   if (context.workProof || key === 'attempts') child.checkout = value.checkout ?? context.checkout;
   return child;
 }
@@ -396,8 +404,12 @@ export function retainBrowserResultAttachments(result, original) {
   return attachments.map(({ path, sha256 }) => ({ path: join(directory, path), sha256, archived: true }));
 }
 
-function browserOutput(data) {
-  if (typeof data?.output === 'string') return data.output;
+function embeddedOutput(value, fallback) {
+  return value.candidate ? browserOutput(value, fallback) : fallback;
+}
+
+function browserOutput(data, fallback) {
+  return typeof data?.output === 'string' ? data.output : fallback;
 }
 
 function changedRepositoryPath(file) {
