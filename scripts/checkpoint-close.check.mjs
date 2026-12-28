@@ -232,6 +232,9 @@ async function closeInBrowser({ browser, server, service }, issue, flow) {
         const result = await response;
         assert.equal(result.status(), 200, await result.text());
         await dialog.waitFor({ state: 'hidden' });
+        await control.waitFor({ state: 'detached' });
+        await service.flows.closureTasks.get(issue.id);
+        await service.flows.active.get(issue.id)?.task;
         const closed = service.flows.selected(issue.id);
         assert.equal(closed.closed, true);
         assert.equal(closed.accepted_result.revision, flow.merged.head);
