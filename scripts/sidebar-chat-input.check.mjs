@@ -16,7 +16,11 @@ import {
 import { answerBoss, recordDeliveryMessage } from './factory-ui/boss-chat.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 
-const expiryIssue = '20261227T022146324-e9c1fc7cfafe1a07';
+const walkthroughs = [];
+async function recordChat(steps) {
+  const recording = await captureTutorial('Factory', steps, '20261227T022330857-2a49200bc4d0239a');
+  walkthroughs.push({ ...recording, command: ['node', '--test', 'scripts/sidebar-chat-input.check.mjs'] });
+}
 
 function reply(id, text, role = 'assistant') {
   return { id, text, role, status: 'completed', createdAt: new Date().toISOString() };
@@ -138,23 +142,19 @@ async function answerNote(page, answers) {
   await note.waitFor();
   const control = page.locator('[data-discuss-approval="permission"]').first();
   await control.waitFor();
-  await captureTutorial(
-    'Factory',
-    [
-      {
-        screen: page.locator('body'),
-        control,
-        instruction: 'Answer the last request in the local note.',
-        expected: 'The note disappears from Chats while the conversation stays open.',
-        async act() {
-          await control.click();
-          await note.waitFor({ state: 'detached' });
-          assert.equal(await page.locator('#sidebar-chat-list a').count(), 2);
-        },
+  await recordChat([
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Answer the last request in the local note.',
+      expected: 'The note disappears from Chats while the conversation stays open.',
+      async act() {
+        await control.click();
+        await note.waitFor({ state: 'detached' });
+        assert.equal(await page.locator('#sidebar-chat-list a').count(), 2);
       },
-    ],
-    expiryIssue
-  );
+    },
+  ]);
   assert.deepEqual(answers, ['question', 'permission']);
 }
 
@@ -225,36 +225,32 @@ async function hideFlag(page, name, action, pinned) {
   const menu = page.getByRole('menu');
   const choice = menu.getByText(action, { exact: true });
   const expected = pinned ? 'The chat stays pinned without its flag.' : 'The chat disappears from the sidebar.';
-  return captureTutorial(
-    'Factory',
-    [
-      {
-        screen,
-        control,
-        instruction: 'Right-click Needs input beside ' + name + '.',
-        expected: 'Dismiss and Postpone for 24 hours appear.',
-        async act() {
-          const url = page.url();
-          await control.click({ button: 'right' });
-          await menu.getByText('Dismiss', { exact: true }).waitFor();
-          await menu.getByText(postpone, { exact: true }).waitFor();
-          assert.equal(page.url(), url);
-        },
+  return recordChat([
+    {
+      screen,
+      control,
+      instruction: 'Right-click Needs input beside ' + name + '.',
+      expected: 'Dismiss and Postpone for 24 hours appear.',
+      async act() {
+        const url = page.url();
+        await control.click({ button: 'right' });
+        await menu.getByText('Dismiss', { exact: true }).waitFor();
+        await menu.getByText(postpone, { exact: true }).waitFor();
+        assert.equal(page.url(), url);
       },
-      {
-        screen,
-        control: choice,
-        instruction: 'Choose ' + action + '.',
-        expected,
-        async act() {
-          await choice.click();
-          await control.waitFor({ state: 'detached' });
-          assert.equal(await page.locator('#sidebar-chats a').filter({ hasText: name }).count(), Number(pinned));
-        },
+    },
+    {
+      screen,
+      control: choice,
+      instruction: 'Choose ' + action + '.',
+      expected,
+      async act() {
+        await choice.click();
+        await control.waitFor({ state: 'detached' });
+        assert.equal(await page.locator('#sidebar-chats a').filter({ hasText: name }).count(), Number(pinned));
       },
-    ],
-    expiryIssue
-  );
+    },
+  ]);
 }
 
 async function loadIndex(page, url) {
@@ -267,14 +263,12 @@ async function loadIndex(page, url) {
 
 async function hideRequests(page) {
   const before = Date.now();
-  const walkthroughs = [
-    await hideFlag(page, 'Project Discussion', postpone, true),
-    await hideFlag(page, 'The Boss', 'Dismiss', true),
-    await hideFlag(page, 'Fixer', postpone, false),
-    await hideFlag(page, 'Issue decision', postpone, false),
-    await hideFlag(page, 'A very long', 'Dismiss', false),
-    await hideFlag(page, 'Temporary request', postpone, false),
-  ];
+  await hideFlag(page, 'Project Discussion', postpone, true);
+  await hideFlag(page, 'The Boss', 'Dismiss', true);
+  await hideFlag(page, 'Fixer', postpone, false);
+  await hideFlag(page, 'Issue decision', postpone, false);
+  await hideFlag(page, 'A very long', 'Dismiss', false);
+  await hideFlag(page, 'Temporary request', postpone, false);
   const after = Date.now();
   const entries = await loadIndex(page);
   await onlyPinned(page);
@@ -288,7 +282,7 @@ async function hideRequests(page) {
   for (const id of ['project', 'fix', 'decision', 'temporary']) {
     assert.ok(deadlines[id] >= before + day && deadlines[id] <= after + day);
   }
-  return { walkthroughs, deadlines };
+  return deadlines;
 }
 
 async function checkHidden(page, deadlines, url) {
@@ -384,7 +378,7 @@ test('Chat notification choices persist across restart and expire only for the p
   await loadIndex(behind, page.url());
   await flag(behind, 'Project Discussion').waitFor();
   const approvals = discuss.read(noteId).approvals;
-  const { walkthroughs, deadlines } = await hideRequests(page);
+  const deadlines = await hideRequests(page);
   assert.deepEqual(discuss.read(noteId).approvals, approvals);
   assert.deepEqual(answers, []);
   assert.deepEqual(executions, []);
@@ -396,12 +390,8 @@ test('Chat notification choices persist across restart and expire only for the p
   }
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   await restartedPages(fixture, pages, deadlines, t.mock.timers);
-  const command = ['node', '--test', 'scripts/sidebar-chat-input.check.mjs'];
   await mkdir('.issues/evidence', { recursive: true });
-  await writeFile(
-    '.issues/evidence/chat-proof.json',
-    JSON.stringify({ deadlines, walkthroughs: walkthroughs.map((recording) => ({ ...recording, command })) })
-  );
+  await writeFile('.issues/evidence/chat-proof.json', JSON.stringify({ deadlines, walkthroughs }));
 });
 
 test('A repeated workflow question belongs to the new attempt even when the decision ID is reused', async (t) => {
