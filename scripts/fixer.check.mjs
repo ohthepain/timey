@@ -1275,10 +1275,11 @@ for (const [conflict, id, status] of [
   test('Detached-Work keeps ownership on conflicting command ' + conflict, async (t) => {
     const { flows, stores, owner, command, assignment, turn, issue, retries } = await stalledWork(t);
     command('item/completed', 'failed');
+    const ready = await flows.fixerState(assignment);
+    assert.equal(ready.status, 'retryable');
     turn.items.push({ type: 'commandExecution', id, status });
     assert.equal((await flows.fixerState(assignment)).status, 'owned');
-    await flows.service.fixer.tick();
-    assert.equal((await flows.fixerState(assignment)).status, 'owned');
+    assert.equal((await flows.fixerResume(assignment, ready)).status, 'owned');
     assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
     assert.deepEqual(retries, []);
   });
