@@ -210,10 +210,17 @@ function browserReportingOnly(check) {
   );
 }
 
-function fixtureBrowserInput(requested, check, attached = false) {
-  const prose = check.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
-    browserCommand(['node', 'scripts/' + file]) ? file : ''
+function browserRequestProse(check) {
+  const retainedScripts =
+    /\bdaily review (?:must |should )?retains?\b/i.test(check) &&
+    !/\b(?:run|rerun|replay|execute|exercise)\b/i.test(check);
+  return check.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
+    !retainedScripts && browserCommand(['node', 'scripts/' + file]) ? file : ''
   );
+}
+
+function fixtureBrowserInput(requested, check, attached = false) {
+  const prose = browserRequestProse(check);
   if (!/\bbrowser\b/i.test(prose)) return true;
   if (/^\s*simulate (?:a |the )?(?:browser )?request to\b/i.test(prose)) return true;
   return /\bfixture\b/i.test(requested) && !deliveryBrowserRequest(check, attached);

@@ -82,6 +82,10 @@ async function login(auth, address) {
     asResponse: true,
   });
   const params = new URL((await begin.json()).url).searchParams;
+  const state = params.get('state');
+  expect(Boolean(state)).toBe(true);
+  expect(db.verification.length).toBe(1);
+  expect(db.verification[0].identifier.includes(state)).toBe(false);
   const issued = { accessToken: secret(), refreshToken: secret(), idToken: idToken(address, params.get('nonce')) };
   vi.stubGlobal('fetch', async (url) => {
     if (String(url) === 'https://www.googleapis.com/oauth2/v3/certs')
@@ -96,10 +100,11 @@ async function login(auth, address) {
     });
   });
   const callback = new URL('/api/auth/callback/google', origin);
-  callback.searchParams.set('state', params.get('state'));
+  callback.searchParams.set('state', state);
   callback.searchParams.set('code', secret());
   const result = await auth.handler(new Request(callback, { headers: cookies(begin) }));
   expect(result.headers.get('location') === origin + '/').toBe(true);
+  expect(db.verification.length).toBe(0);
   const headers = cookies(result);
   const session = await auth.api.getSession({ headers });
   expect(session?.user.email).toBe(address);
