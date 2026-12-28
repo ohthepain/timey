@@ -364,7 +364,10 @@ class FixerRuntime {
   }
 
   recordReconciliation(assignment, operation, state) {
-    const confirmed = state.confirmation === 'finish-' + operation.attemptId;
+    const newConfirmation = operation.observedConfirmation !== state.confirmation;
+    const confirmed =
+      state.confirmation === 'finish-' + operation.attemptId &&
+      [newConfirmation, state.status === 'finished'].some(Boolean);
     operation.status = confirmed ? 'confirmed' : 'reconciled';
     if (confirmed) operation.receipt = state.confirmation;
     this.note(assignment, 'Checked the interrupted Flow operation against the saved Flow. ' + statusText(state));
@@ -389,13 +392,18 @@ class FixerRuntime {
     const operation = this.resumeOperation(assignment, state);
     try {
       const receipt = await this.openFlows().fixerResume(assignment, state, signal);
-      operation.status = 'confirmed';
-      operation.receipt = receipt;
-      this.note(assignment, 'Flow recovery operation returned. ' + JSON.stringify(receipt ?? {}));
+      this.recordResume(assignment, operation, state, receipt);
     } catch (error) {
       if (storeUnavailable(error)) throw error;
       this.failOperation(assignment, operation, signal, 'Flow recovery could not continue. ' + error.message);
     }
+  }
+
+  recordResume(assignment, operation, state, receipt) {
+    if (state.operation === 'continue-closure') return;
+    operation.status = 'confirmed';
+    operation.receipt = receipt;
+    this.note(assignment, 'Flow recovery operation returned. ' + JSON.stringify(receipt ?? {}));
   }
 
   resumeOperation(assignment, state) {

@@ -91,6 +91,7 @@ export function bossRunQueue(store) {
       const requestedAt = store.now();
       const ticket = {
         ...intent,
+        requestedAt,
         ...(freeSlots(state) > 0 ? {} : { waitStartedAt: requestedAt }),
         id: randomUUID(),
         runnerId: store.runnerId,

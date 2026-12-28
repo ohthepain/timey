@@ -141,3 +141,41 @@ async function listener(service, request, requiredRevisions) {
   service.autoRestart = createBossAutoRestart(service);
   await service.autoRestart.ready(async () => {});
 }
+
+test('cancelling a required restart survives queue dispatch and leaves the saved Merge waiting for its revision', async (t) => {
+  const { service, git, source, delivery, flows, capacity, queue, starts, ticket } = await waitingFixture(t);
+  writeFileSync(join(service.root, 'source.js'), 'export const value = 3;\n');
+  git('commit', '-qam', 'Required change');
+  const revision = git('rev-parse', 'HEAD');
+  source.closed = true;
+  delivery.merged = { revision };
+  await scheduleDeliveryRestart(flows, source);
+  assert.equal(service.autoRestart.active().phase, 'draining');
+  service.autoRestart.cancel();
+  service.autoRestart = createBossAutoRestart(service);
+  await scheduleDeliveryRestart(flows, source);
+  await pumpRunCapacity(capacity);
+  const waiting = await queue.find(dependent.id);
+  assert.equal(waiting.id, ticket.id);
+  assert.match(waiting.reason, new RegExp(revision));
+  assert.deepEqual(starts, []);
+  assert.equal(service.autoRestart.status(), null);
+});
+
+test('cancelling during pull preparation prevents the handoff', async (t) => {
+  const { service } = await waitingFixture(t);
+  const restart = service.autoRestart;
+  restart.requestUser(true);
+  let handedOff = false;
+  const pulling = restart.start(
+    () => {
+      handedOff = true;
+    },
+    () => true
+  );
+  assert.equal(restart.status().stage, 'pulling');
+  restart.cancel();
+  await pulling;
+  assert.equal(handedOff, false);
+  assert.equal(createBossAutoRestart(service).status(), null);
+});
