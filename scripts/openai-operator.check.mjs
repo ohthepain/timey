@@ -1,3 +1,4 @@
+import { installCodexFixture } from './codex-schema-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import {
 
 test('hosted preferences isolate operators and browsers and pin attempts to a runner and credential', async (t) => {
   const { root } = gitFixture(t, 'openai-operator-');
+  installCodexFixture(t, root);
   const secret = 'fixture-project-secret';
   writeFileSync(join(root, '.env'), 'FACTORY_OPENAI_API_KEY=' + secret);
   let paired = true;
@@ -90,6 +92,7 @@ test('hosted preferences isolate operators and browsers and pin attempts to a ru
 
 test('only the dedicated owner can authorize plan usage and a failed registration keeps the API key usable', async (t) => {
   const root = realpathSync(gitFixture(t, 'plan-operator-').root);
+  installCodexFixture(t, root);
   const home = realpathSync(gitFixture(t, 'plan-private-').root);
   const config = {
     FACTORY_HOSTED: '1',

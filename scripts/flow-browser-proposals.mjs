@@ -150,6 +150,7 @@ export async function proposalBrowserChecks({
   await remove.waitFor();
   await page.locator('#close-with-reason').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#worktree-menu').isVisible(), false);
+  await page.screenshot({ path: join(output, 'issue-needs-approval.png') });
   const approved = await clickAction(approval);
   await page.locator('#close-with-reason').waitFor();
   assert.equal(await approval.isVisible(), false);

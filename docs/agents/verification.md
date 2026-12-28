@@ -642,6 +642,9 @@ Factory is paused, reopens Factory, and verifies that Play fills two Run slots
 from the retained requests. It also verifies that Play leaves unstarted backlog
 issues untouched. The queue header browser scenario uses **Start** to request a
 Run slot and checks that cancelling the request removes the tile from the header.
+The `queue-header-tooltip` repair check compares the tooltip with the tile's
+accessible description on hover and keyboard focus. Each interaction checks the
+same batch, status and position while the elapsed time can advance.
 The saved checkpoint regression checks that Run usage drops when a Flow waits
 and another issue takes the freed slot.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause

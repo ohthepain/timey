@@ -2975,6 +2975,7 @@ try {
     workId = data.flow.blocks.find((item) => item.kind === 'work').id;
   });
   await check(flowMenuCheck, async () => {
+    await ensureBrowserFolderIssue('bug');
     const menu = page.locator('#issue-flow-menu');
     const flows = page.getByRole('group', { name: 'Flows for this issue type' });
     const expected = (await view()).flow.blocks.find((block) => block.kind === 'request').attempts;
@@ -3725,6 +3726,7 @@ try {
       'Work did not start.'
     );
     assert.equal((await view()).autoplay.mode, 'paused');
+    await screenshot('work-running');
     await clickAction(page.getByRole('button', { name: 'Pause Work', exact: true }));
     await poll(
       view,
@@ -3750,6 +3752,7 @@ try {
     await poll(view, (data) => data.autoplay.mode === 'paused', 'Pause was not applied.');
     const discard = page.getByRole('button', { name: 'Rewind', exact: true });
     await discard.waitFor();
+    await screenshot('playback-paused');
     page.once('dialog', (dialog) => dialog.dismiss());
     await discard.click();
     assert.equal((await view()).flow.blocks.find(({ id }) => id === 'work').attempts.length, 2);
@@ -3814,8 +3817,8 @@ try {
     await page.goto('/?issue=' + closureIssueId);
     await page.locator('#issue-title').filter({ hasText: 'Header closure fixture' }).waitFor();
     await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
-    const close = await readyControl(page.locator('#environment'), {
-      selector: '#worktree-hint + #close-with-reason',
+    const close = await readyControl(page.locator('.issue-playback'), {
+      selector: '#close-with-reason',
       action: 'Close with reason',
       view: 'Flow issue header',
       record: closureIssueId,
@@ -4017,6 +4020,7 @@ try {
     await archive.waitFor();
     const closedIndicator = page.getByRole('img', { name: 'Issue closed' });
     await closedIndicator.waitFor();
+    await screenshot('issue-closed');
     assert.equal(await page.locator('#issue-playback').isVisible(), false);
     assert.equal(await close.isVisible(), false);
     assert.equal(await archive.locator('option[value="reveal"]').textContent(), 'Reveal in Finder');

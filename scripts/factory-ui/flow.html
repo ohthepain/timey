@@ -335,7 +335,8 @@
         display: flex;
         flex-direction: column;
         position: relative;
-        flex: none;
+        flex: 0 1 auto;
+        min-height: min(var(--issue-chat-height, 128px), 100%);
         height: min(var(--issue-chat-height, 75%), 100%);
         margin-top: auto;
         padding: var(--divider-height) 30px 16px;
@@ -363,11 +364,21 @@
       }
       .issue-heading-banner {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 8px;
       }
       .issue-playback {
         justify-content: flex-start;
         text-align: left;
+      }
+      #playback-status:empty {
+        display: none;
+      }
+      .graph-region {
+        flex-direction: column;
+      }
+      #issue-flow-tools {
+        padding: 15px clamp(12px, 3vw, 30px);
       }
       .issue-header-icon:hover {
         background: transparent;
@@ -1183,36 +1194,100 @@
                 <span class="master-badge" id="issue-master-badge" data-issue-badge="master-issue" hidden>Master</span>
                 <span class="issue-heading-badges" id="issue-heading-badges"></span>
                 <a id="issue-boss-batch" hidden></a>
-                <button
-                  id="rework-boss-contribution"
-                  class="small-button"
-                  type="button"
-                  data-action="rework-boss-contribution"
-                  hidden
-                >
-                  Prepare batch repair
-                </button>
-                <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
                 <span id="issue-type-label"></span>
                 <span id="issue-subtitle"
                   ><span id="issue-execution-status" data-issue-execution-summary aria-live="polite" hidden></span
                   ><span id="issue-subtitle-summary"></span
                 ></span>
-                <details id="issue-flow-picker" class="issue-flow-picker">
-                  <summary id="issue-flow-menu" class="small-button" title="Choose a flow">
-                    Flow <span id="issue-flow-name"></span>
-                  </summary>
-                  <div id="issue-flow-options" class="issue-flow-options"></div>
-                </details>
-                <button id="rebuild-flow" class="small-button" type="button" data-action="rebuild-flow">
-                  <span aria-hidden="true">🪄</span> Rebuild flow
-                </button>
               </div>
             </div>
             <div class="issue-playback">
-              <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
               <button class="small-button" id="pause-current-block" type="button" hidden></button>
+              <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
+              <div id="issue-environment-actions" class="environment environment-status" hidden>
+                <select
+                  id="merge-state-menu"
+                  class="environment-chip merge-in-progress"
+                  aria-label="Merge in progress"
+                  hidden
+                >
+                  <option value="" disabled selected>Merge in progress</option>
+                  <option value="abort">Abort merge</option>
+                </select>
+                <button
+                  class="environment-chip issue-close-control"
+                  id="close-with-reason"
+                  type="button"
+                  title="Close with reason"
+                  aria-haspopup="dialog"
+                  hidden
+                >
+                  Close
+                </button>
+                <div class="environment-status" id="issue-pr-menus"></div>
+                <template id="pull-request-menu">
+                  <details class="issue-pr-menu" name="issue-pull-requests">
+                    <summary class="environment-chip issue-pr-control"></summary>
+                    <div class="issue-flow-options">
+                      <a data-pr-open target="_blank" rel="noopener noreferrer">Open</a>
+                      <a data-pr-review target="_blank" rel="noopener noreferrer">Approve</a>
+                      <ul
+                        class="folder-issues issue-sub-issues"
+                        data-pr-issues
+                        aria-label="Associated issues"
+                        role="list"
+                        hidden
+                      ></ul>
+                      <span class="muted" data-pr-issues-empty hidden>No associated issue</span>
+                    </div>
+                  </details>
+                </template>
+                <button
+                  class="environment-chip issue-approve-control approval-required"
+                  id="approve-issue"
+                  type="button"
+                  hidden
+                >
+                  Approve
+                </button>
+                <button
+                  class="environment-chip issue-delete-control"
+                  id="delete-pending-issue"
+                  type="button"
+                  title="Permanently delete this unapproved issue"
+                  hidden
+                >
+                  Delete
+                </button>
+                <button class="environment-chip issue-delete-control" id="delete-issue" type="button" hidden>
+                  Delete issue
+                </button>
+                <select class="environment-chip" id="issue-archive-menu" aria-label="Archive" hidden>
+                  <option value="" disabled selected>Archive</option>
+                  <option value="archive">Archive issue</option>
+                  <option value="reveal">Reveal in Finder</option>
+                  <option value="cleanup">Run Cleanup</option>
+                </select>
+                <button class="environment-chip" id="open-issue-report" type="button" aria-haspopup="dialog" hidden>
+                  Issue report
+                </button>
+              </div>
+              <div id="issue-disclosures" class="environment-status" hidden>
+                <button type="button" class="small-button" data-investigation-again hidden>Run again</button>
+                <button type="button" class="small-button" data-investigation-archive hidden>Archive issue</button>
+                <span role="alert" hidden></span>
+              </div>
+              <button
+                id="rework-boss-contribution"
+                class="small-button"
+                type="button"
+                data-action="rework-boss-contribution"
+                hidden
+              >
+                Prepare batch repair
+              </button>
+              <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
@@ -1375,7 +1450,6 @@
               Investigation settings
             </button>
           </div>
-          <div id="issue-disclosures" class="folder-controls"></div>
           <button
             type="button"
             class="icon-button issue-expand"
@@ -1436,15 +1510,6 @@
           <button id="fix-branch" class="environment-chip branch-repair-control" type="button" aria-haspopup="dialog">
             Fix Branch
           </button>
-          <select
-            id="merge-state-menu"
-            class="environment-chip merge-in-progress"
-            aria-label="Merge in progress"
-            hidden
-          >
-            <option value="" disabled selected>Merge in progress</option>
-            <option value="abort">Abort merge</option>
-          </select>
           <span id="worktree-hint">
             <select class="environment-chip worktree-menu" id="worktree-menu" aria-label="Worktree" disabled>
               <option value="" disabled selected>Worktree</option>
@@ -1454,63 +1519,6 @@
               <option value="delete">Delete</option>
             </select>
           </span>
-          <button
-            class="environment-chip issue-close-control"
-            id="close-with-reason"
-            type="button"
-            title="Close with reason"
-            aria-haspopup="dialog"
-            hidden
-          >
-            Close
-          </button>
-          <div class="environment-status" id="issue-pr-menus"></div>
-          <template id="pull-request-menu">
-            <details class="issue-pr-menu" name="issue-pull-requests">
-              <summary class="environment-chip issue-pr-control"></summary>
-              <div class="issue-flow-options">
-                <a data-pr-open target="_blank" rel="noopener noreferrer">Open</a>
-                <a data-pr-review target="_blank" rel="noopener noreferrer">Approve</a>
-                <ul
-                  class="folder-issues issue-sub-issues"
-                  data-pr-issues
-                  aria-label="Associated issues"
-                  role="list"
-                  hidden
-                ></ul>
-                <span class="muted" data-pr-issues-empty hidden>No associated issue</span>
-              </div>
-            </details>
-          </template>
-          <button
-            class="environment-chip issue-approve-control approval-required"
-            id="approve-issue"
-            type="button"
-            hidden
-          >
-            Approve
-          </button>
-          <button
-            class="environment-chip issue-delete-control"
-            id="delete-pending-issue"
-            type="button"
-            title="Permanently delete this unapproved issue"
-            hidden
-          >
-            Delete
-          </button>
-          <button class="environment-chip issue-delete-control" id="delete-issue" type="button" hidden>
-            Delete issue
-          </button>
-          <select class="environment-chip" id="issue-archive-menu" aria-label="Archive" hidden>
-            <option value="" disabled selected>Archive</option>
-            <option value="archive">Archive issue</option>
-            <option value="reveal">Reveal in Finder</option>
-            <option value="cleanup">Run Cleanup</option>
-          </select>
-          <button class="environment-chip" id="open-issue-report" type="button" aria-haspopup="dialog" hidden>
-            Issue report
-          </button>
         </div>
         <section id="folder-workspace" class="folder-workspace" aria-labelledby="folder-workspace-title" hidden>
           <div class="folder-landing-heading">
@@ -2388,6 +2396,17 @@
           </section>
         </section>
         <div class="graph-region" id="graph-region" role="tabpanel" aria-labelledby="issue-tab-flow">
+          <div id="issue-flow-tools" class="issue-flow-meta" hidden>
+            <details id="issue-flow-picker" class="issue-flow-picker">
+              <summary id="issue-flow-menu" class="small-button" title="Choose a flow">
+                Flow <span id="issue-flow-name"></span>
+              </summary>
+              <div id="issue-flow-options" class="issue-flow-options"></div>
+            </details>
+            <button id="rebuild-flow" class="small-button" type="button" data-action="rebuild-flow">
+              <span aria-hidden="true">🪄</span> Rebuild flow
+            </button>
+          </div>
           <section
             id="attached-issue-summary"
             class="attached-issue-summary"

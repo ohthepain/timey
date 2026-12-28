@@ -185,7 +185,7 @@ async function checkInvestigationToolbarLayout(page) {
   const toolbar = page.locator('#issue-disclosures');
   const issueSettingsTab = page.getByRole('tab', { name: 'Issue settings' });
   const investigationSettings = page.getByRole('tab', { name: 'Investigation settings' });
-  const [issueSettings, ...investigation] = await controlsAboveGraph(page, [
+  const [archive, issueSettings, investigation] = await controlsAboveGraph(page, [
     issueSettingsTab,
     investigationSettings,
     toolbar.getByRole('button', { name: 'Archive issue' }),
@@ -193,8 +193,8 @@ async function checkInvestigationToolbarLayout(page) {
   for (const control of [issueSettingsTab, investigationSettings])
     assert.equal(await control.locator('svg use[href="#settings-gear"]').isVisible(), true);
   assert.ok(
-    investigation.every(({ y }) => Math.abs(y - issueSettings.y) < issueSettings.height),
-    'Investigation settings and Archive sit on the same line as Issue settings.'
+    archive.y + archive.height <= issueSettings.y && Math.abs(investigation.y - issueSettings.y) < issueSettings.height,
+    'Archive sits above both settings tabs.'
   );
 }
 
@@ -293,7 +293,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(first.runs.length, 1);
   assert.equal(first.runs[0].issues[0].state, 'needs-approval');
   await screenshot('investigation-independent-outputs');
-  await controlsAboveGraph(page, [page.locator('.investigation-flow-controls')]);
+  await controlsAboveGraph(page, [page.locator('[data-investigation-again]')]);
   await rerunInvestigation(page, service, issueId, poll);
   assert.equal(calls.investigations, 2);
   assert.equal(reports.list().filter((entry) => entry.source.issueId === issueId).length, 2);
@@ -375,6 +375,9 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   assert.equal(await tab.getAttribute('aria-selected'), 'true');
   await settings.getByLabel('Investigation prompt').waitFor();
   assert.equal(await page.locator('#graph-region').isVisible(), false);
+  assert.equal(await page.locator('.issue-playback [data-investigation-archive]').isVisible(), true);
+  assert.equal(await page.locator('#issue-flow-menu').isVisible(), false);
+  assert.equal(await page.locator('#rebuild-flow').isVisible(), false);
   await screenshot('investigation-settings-tab');
   await page.getByRole('tab', { name: 'Flow', exact: true }).click();
   await settings.waitFor({ state: 'hidden' });
