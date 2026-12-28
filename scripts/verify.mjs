@@ -348,6 +348,7 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
       `${name} timed out after ${timeoutMs / 60_000} minutes: ${[command, ...commandArgs].join(' ')}. See its verification log.`
     );
   throwIfCancelled(result.error);
+  return { check, output };
 }
 
 function exportSource() {
@@ -537,12 +538,20 @@ async function checkFormatting(base) {
     .split('\0')
     .filter(Boolean);
   const files = formattingFiles(snapshot, names);
-  if (files.length) await run('format-changed', bin('vp'), ['fmt', '--check', ...formatArgs(files)]);
-  else if (report.changed_files.length)
-    await run('format-changed', process.execPath, [
-      '-e',
-      'console.log("No changed regular files require formatting.")',
-    ]);
+  if (!report.changed_files.length) return;
+  const { check, output } = files.length
+    ? await run('format-changed', bin('vp'), ['fmt', '--check', ...formatArgs(files)])
+    : await run('format-changed', process.execPath, [
+        '-e',
+        'console.log("No changed regular files require formatting.")',
+      ]);
+  if (!check.passed) throw Error(formattingFailure(output, check.log));
+}
+
+function formattingFailure(output, log) {
+  if (output.includes('Format issues found in above '))
+    return 'Fix changed-file formatting before continuing verification.';
+  return output.trim() || `Formatter failed without diagnostic output. See ${log}`;
 }
 
 try {
@@ -589,7 +598,6 @@ try {
   git(snapshot, 'cat-file', '-e', report.snapshot_tree + '^{tree}');
   Object.assign(report.phases.at(-1), { finishedAt: new Date().toISOString(), passed: true });
   if (!auditOnly && (!ciSuite || ciSuite === 'early')) await checkFormatting(base);
-  if (failure) throw Error('Fix changed-file formatting before continuing verification.');
   if (workChecks && !auditOnly && needsFactoryImportPreflight(report.changed_files))
     await run('factory-installation-import', process.execPath, ['scripts/factory-installation-fixture.mjs']);
   if (failure) throw Error('Fix the copied Factory installation before running behavioral checks.');
