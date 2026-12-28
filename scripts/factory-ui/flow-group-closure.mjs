@@ -1,7 +1,7 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { bossClosureProof, bossContributionClosureProof, bossContributionProof } from './boss-batch-proof.mjs';
 import { bossCloseRecovery } from './boss-recovered-proof.mjs';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { closureRepairRevisions, deliveryWorkProof } from './flow-delivery.mjs';
@@ -242,11 +242,15 @@ function reviewsChildProofAtClose(issue, flow) {
   return flow.bossBatch || individualBossContribution(flow) || !singleRunMaster(issue);
 }
 
+function proofRepository(root, checkout) {
+  return checkout && existsSync(checkout) ? checkout : root;
+}
+
 function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options) {
   const children = groupChildren(issue);
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
-  const project = checkout || root;
+  const project = proofRepository(root, checkout);
   const delivered = acceptedDelivery ?? savedDeliveryIdentity(root, project, receipt, delivery.revision);
   const contributionMerge = delivery.batch && localDeliveryIdentity(project, delivery.revision);
   return closureProof(root, { issue, flow, candidate, receipt, delivered, children, contributionMerge, ...options });

@@ -261,6 +261,7 @@ import {
   createFlowExecutor,
   executeCommand,
   manualFlowClosureArtifact,
+  manualClosureWorkspace,
   moveFlowStartingPoint,
 } from './flow-executor.mjs';
 import {
@@ -2272,7 +2273,11 @@ class IssueFlows {
     const flow = this.read(issue);
     const workspace = flowWorkspace(this.service, flow);
     if (!workspace?.checkout) return {};
-    const proof = await previewRequiredRepair(this.service, issue, flow, workspace, this.deliveryOptions);
+    const local =
+      flow.sourceCheckpoint && mergedDelivery(flow)?.head
+        ? await manualClosureWorkspace(this.service, issue, flow)
+        : workspace;
+    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions);
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {

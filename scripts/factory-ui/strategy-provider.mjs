@@ -60,6 +60,7 @@ export class StrategyProvider {
     const pr = await this.inspect(number);
     assertExternalPRState(pr);
     assertExternalPRRepository(pr, this.config.repository);
+    if (requiredChecksOnly) assertIssuePRSource(pr, number, this.config.repository);
     assertExternalPRTarget(pr, this.config.target, this.config.repository);
     const { targetRevision, checks, files, requiredRepair } = await externalDeliveryEvidence(
       this,
@@ -386,6 +387,14 @@ function assertExternalRevisions(pr) {
 
 function assertExternalPRRepository(pr, repository) {
   requireThat(pr.base?.repo?.full_name === repository, 'The other pull request belongs to a different repository.');
+}
+
+function assertIssuePRSource(pr, number, repository) {
+  requireThat(pr.number === undefined || pr.number === number, 'The inspected PR differs from the requested PR.');
+  requireThat(
+    !pr.head.repo || pr.head.repo.full_name === repository,
+    'The PR source belongs to a different repository.'
+  );
 }
 
 function assertExternalPRTarget(pr, target, repository) {

@@ -35,11 +35,11 @@ function revision(value) {
   return value;
 }
 
-function originalIdentity(pr, merged, workspace) {
+function originalIdentity(pr, merged, sourceBranch) {
   requireThat(
     pr.number === merged.pr &&
       pr.head.sha === merged.head &&
-      pr.head.ref === workspace.branch &&
+      pr.head.ref === sourceBranch &&
       pr.merge_commit_sha === merged.revision,
     'Failed checks belong to a different merged candidate.'
   );
@@ -300,7 +300,7 @@ function verifyReceipt(service, flow, merged, original) {
 }
 
 export async function verifySubsequentRepair(service, provider, workspace, flow, merged, pr, state) {
-  originalIdentity(pr, merged, workspace);
+  originalIdentity(pr, merged, workspace.sourceBranch);
   requireThat(
     pr.head.repo?.full_name === provider.config.repository,
     'The failed PR head belongs to another repository.'
