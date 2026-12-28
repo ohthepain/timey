@@ -185,7 +185,7 @@ Approval does not start work. Reports retains dated publications and evidence,
 with optional discussion below the reader. Recommended prompts sit above the
 report composer and send their full text with the selected report as context.
 Open the **Investigation settings** tab to edit the branch, prompt, instructions,
-or reusable setting. Use **Archive issue** beside the issue tabs to archive an investigation.
+or reusable setting. Use **Archive issue** above the issue tabs to archive an investigation.
 Archived investigations retain report access and discussion without starting another inquiry. See the
 [investigation reports design](../plans/investigation-reports.md).
 
@@ -846,6 +846,11 @@ to its configured repository. Discuss can look up the folder with `issues_list`.
 It sends a title and Markdown description in one request and returns a link
 with the GitHub issue number. If publication fails, Discuss reports the error
 without creating a local copy. An ordinary Inbox request stays local.
+
+Issue actions stay above the tabs. **Pause** lets the current block finish.
+**Pause Work** or **Pause Merge** interrupts the current attempt and keeps its
+progress. A merge already sent to GitHub must finish confirming. Open **Flow**
+to choose a flow or use **Rebuild flow** above the diagram.
 
 Expand a GitHub folder to see its saved issues. Each row
 starts with a status indicator, like a Factory issue, and shows the GitHub

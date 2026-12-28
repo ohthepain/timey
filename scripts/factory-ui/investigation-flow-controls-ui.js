@@ -1,17 +1,7 @@
 window.createInvestigationFlowControls = ({ request, post, changed, archive, settingsSaved }) => {
-  const panel = document.createElement('section');
-  panel.className = 'environment investigation-flow-controls';
-  panel.hidden = true;
-  panel.innerHTML =
-    '<button type="button" class="small-button" data-investigation-again hidden>Run again</button><span role="alert"></span>';
-  document.getElementById('graph-region').before(panel);
+  const panel = document.getElementById('issue-disclosures');
   const settingsSection = document.getElementById('issue-investigation-settings');
-  const archiveButton = document.createElement('button');
-  archiveButton.type = 'button';
-  archiveButton.className = 'small-button';
-  archiveButton.textContent = 'Archive issue';
-  archiveButton.hidden = true;
-  document.getElementById('issue-disclosures').append(archiveButton);
+  const archiveButton = panel.querySelector('[data-investigation-archive]');
   const form = settingsSection.querySelector('form');
   const settingsError = settingsSection.querySelector('[role="alert"]');
   const error = panel.querySelector('[role="alert"]');
