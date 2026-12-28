@@ -3501,7 +3501,7 @@ async function groupedTutorialFixture(t, includeHeadings, timeout = false) {
     browser({ args, log, environment }) {
       if (args.at(-1) === second.at(-1)) {
         if (timeout) {
-          writeFileSync(log, 'TimeoutError: waiting for inline editor exceeded 30000ms.\n');
+          writeFileSync(log, 'TimeoutError: waiting for inline editor exceeded 30000ms.\n1 test failed\n');
           throw Object.assign(Error('Check failed'), { exitCode: 1 });
         }
         return writeFileSync(log, 'ok 1 - inline editor\n');

@@ -1458,6 +1458,11 @@ copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
 
+Before checking required Daily tutorials, Merge reports any failed focused
+command and its diagnostic. It keeps recordings from successful checks with
+the attempt. Once the checks pass, a missing required recording still blocks
+delivery. Run `pnpm run test:factory:merge-tutorials` to verify all three cases.
+
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
 and tutorial files against their digests before reusing them on retry. Failed
