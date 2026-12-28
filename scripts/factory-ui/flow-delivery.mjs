@@ -832,6 +832,24 @@ function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candi
   return { ...record, status: 'unavailable', file };
 }
 
+function closureSource(flow, workspace, merged) {
+  const { checkout } = workspace;
+  if (flow.sourceCheckpoint && flow.workspace?.checkout !== checkout)
+    requireThat(
+      merged?.head && merged.revision,
+      'The restored checkout needs the recorded PR head and merge revision.'
+    );
+  if (!merged) return { checkout, sourceBranch: workspace.branch };
+  const recorded = flow.workspace ?? (flow.sourceCheckpoint ? null : workspace);
+  const linkedPRs = [flow.destination?.pr, recorded?.pr];
+  requireThat(recorded?.branch, 'The merged PR needs its recorded source branch before accepting.');
+  requireThat(
+    linkedPRs.every((pr) => pr == null || pr === merged.pr),
+    'The merged PR differs from the linked issue PR.'
+  );
+  return { checkout, sourceBranch: recorded.branch };
+}
+
 export async function flowClosureArtifact(service, ctx, workspace, folder, options = {}) {
   ctx = { ...ctx, evidenceRoot: service.root };
   requireThat(ctx.input?.confirmed === true, 'Accept the recorded result explicitly before closing this issue.');
@@ -843,7 +861,8 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   const pr = merged ? { number: merged.pr } : await provider.findByBranch(workspace.branch, provider.config.target);
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
   if (merged?.batch) {
-    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, workspace, merged);
+    const source = closureSource(ctx.flow, workspace, merged);
+    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, source, merged);
     return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
   const delivered = await inspectClosurePR(service, provider, workspace, ctx.flow, merged, pr.number);
@@ -891,7 +910,16 @@ export function requireBossFocusedProof(flow, artifact) {
   );
 }
 
-async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
+function matchesBatchDelivery({ revision, tested, merge }, pr) {
+  return (
+    revision === pr.mergeCommit &&
+    (!tested || tested.commit === pr.head) &&
+    (!merge?.parents || merge.parents[1] === pr.head) &&
+    (!merge || !tested || merge.tree === tested.tree)
+  );
+}
+
+async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBranch }, merged) {
   const boss = new BossDelivery(
     service.projectStores.coordination,
     provider.config.repository,
@@ -901,15 +929,17 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
   requireThat(batch?.delivery, 'Wait for the final Boss batch PR to deliver this issue before closing it.');
   const contribution = batch.included[ctx.issue.id];
   requireThat(
-    contribution?.pr === merged.pr && contribution.revision === merged.revision,
+    contribution?.pr === merged.pr &&
+      contribution.revision === merged.revision &&
+      (!merged.head || merged.head === contribution.head),
     'The contribution does not match the batch receipt.'
   );
   const finalPR = await provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true });
   requireThat(
-    finalPR.mergeCommit === batch.delivery.revision,
+    matchesBatchDelivery(batch.delivery, finalPR),
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
-  const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
+  const pr = await lookupFlowPR(provider, sourceBranch, merged.pr);
   const { branch: contributionBranch } = contributionOrigin(batch, contribution);
   requireThat(
     pr?.merged_at &&
@@ -923,7 +953,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     number: pr.number,
     url: pr.html_url,
     head: contribution.head,
-    branch: workspace.branch,
+    branch: sourceBranch,
     mergedAt: pr.merged_at,
     mergeCommit: contribution.revision,
     batchDelivery: batch.delivery,
@@ -931,13 +961,13 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
       finalPR.number,
       {
         commit: finalPR.head,
-        tree: batch.delivery.tested?.commit === finalPR.head ? batch.delivery.tested.tree : undefined,
+        tree: batch.delivery.tested?.tree,
       },
       finalPR
     ),
   };
   const commands = (contribution.proof?.requirements ?? []).flatMap(({ command }) => (command ? [command] : []));
-  const tree = localDeliveryIdentity(workspace.checkout, contribution.head)?.tree;
+  const tree = localDeliveryIdentity(checkout, contribution.head)?.tree;
   const history = await bossContributionDelivery(
     service,
     ctx.flow,
@@ -951,12 +981,12 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
   );
   const finalEvidence = await batchCloseEvidence(service, batch.issue, batch.delivery, {
     commit: finalPR.head,
-    tree: localDeliveryIdentity(workspace.checkout, finalPR.head)?.tree,
+    tree: localDeliveryIdentity(checkout, finalPR.head)?.tree,
   });
   return {
     delivered,
     boss: {
-      checkout: workspace.checkout,
+      checkout,
       commands,
       ...finalEvidence,
       history,
@@ -1383,8 +1413,13 @@ export function closureRepairRevisions(root, flow) {
 
 async function resolveClosureDelivery(ctx, workspace, provider, revision, receipt, batchMerge) {
   const local = savedDeliveryIdentity(ctx.evidenceRoot, workspace.checkout, receipt, revision);
+  if (batchMerge)
+    requireThat(
+      batchMerge.commit === revision && (!local?.tree || local.tree === batchMerge.tree),
+      'The final Boss batch PR no longer matches its delivery receipt.'
+    );
   if (local?.tree) return local;
-  if (batchMerge?.commit === revision && batchMerge.tree) return batchMerge;
+  if (batchMerge?.tree) return batchMerge;
   try {
     const identity = JSON.parse(
       await provider.gh(['api', `repos/${provider.config.repository}/git/commits/${revision}`])
