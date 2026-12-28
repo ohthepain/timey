@@ -166,22 +166,28 @@ async function observeScroll(page, strip, screenshot) {
 async function observeBatchName(page, strip, screenshot) {
   const tile = strip.getByRole('link').filter({ hasText: 'Close receipt' });
   const tooltip = page.locator('#factory-queue-tooltip').filter({ hasText: 'Delivery issue report' });
+  const readTooltip = async () => {
+    await tooltip.waitFor();
+    const snapshot = await tile.evaluate((link) => ({
+      text: document.getElementById('factory-queue-tooltip').innerText,
+      description: document.getElementById(link.getAttribute('aria-describedby'))?.textContent,
+    }));
+    assert.equal(snapshot.description, snapshot.text);
+    assert.match(
+      snapshot.text,
+      /^Delivery issue report\nWaiting for Run capacity\nWaiting for Run capacity\. · Position 3 (?:\d+:)?[0-5]\d:[0-5]\d$/
+    );
+    return snapshot;
+  };
   await tile.hover();
-  await tooltip.waitFor();
-  const hover = await tooltip.innerText();
+  const { text: hover } = await readTooltip();
   await screenshot('queue-header-hover');
   await page.mouse.move(0, 0);
   await tooltip.waitFor({ state: 'hidden' });
   await strip.getByRole('link').nth(1).focus();
   await page.keyboard.press('Tab');
-  await tooltip.waitFor();
+  const { text: focus, description } = await readTooltip();
   assert.equal(await tile.evaluate((link) => document.activeElement === link), true);
-  const focus = await tooltip.innerText();
-  assert.equal(focus, hover);
-  const description = await tile.evaluate(
-    (link) => document.getElementById(link.getAttribute('aria-describedby'))?.textContent
-  );
-  assert.equal(description, focus);
   await screenshot('queue-header-keyboard');
   await page.keyboard.press('Escape');
   await tooltip.waitFor({ state: 'hidden' });
