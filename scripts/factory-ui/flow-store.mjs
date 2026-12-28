@@ -382,7 +382,7 @@ export class FlowStore {
   }
   save(flow, expectedRevision, options = {}) {
     const stores = registeredProjectStores(this.root);
-    if (stores) return this.saveAuthoritative(stores, flow, expectedRevision, undefined, options);
+    if (stores) return this.saveAuthoritative(stores, flow, expectedRevision, options.owner, options);
     return this.saveLocal(flow, expectedRevision);
   }
   async saveAuthoritative(stores, flow, expectedRevision, owner = this.ownerForIssue?.(flow.issueId), options = {}) {

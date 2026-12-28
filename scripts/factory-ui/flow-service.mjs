@@ -1,3 +1,5 @@
+import { groupingClaim } from './group-reservation.mjs';
+import { startGroupCapture } from './group-recovery.mjs';
 import {
   issueActivity,
   executionStatus,
@@ -355,6 +357,9 @@ const retroFolder = 'Retro items';
 const closureActions = new Set(['retro-setting', 'auto-close-setting', 'retry-closure', 'skip-retro', 'cleanup-again']);
 const folderSelectionActions = new Set(['folder-selection', 'folder-scan', 'folder-move', 'folder-remove']);
 const folderGroupActions = new Set([
+  'folder-group-status',
+  'folder-group-recover',
+  'folder-group-history',
   'folder-group-preview',
   'folder-group-create',
   'folder-detach',
@@ -1832,6 +1837,7 @@ class IssueFlows {
         activity: selectedRow.activity,
         disconnected: selectedRow.disconnected,
         isMaster: selectedRow.isMaster,
+        ...(await groupingVisibility(this.service, id, savedFlow, ownership)),
         badges: selectedRow.badges,
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow, bossBatch),
@@ -3330,6 +3336,11 @@ class IssueFlows {
     ) {
       await this.requireAvailableClaim(input);
     }
+    if (input.issueId && !this.service.projectStores)
+      requireThat(
+        !(await groupingClaim(this.service, input.issueId)),
+        'Recover the interrupted grouping before changing this issue.'
+      );
     const waiting = this.autoplay.get(input.issueId);
     this.groups.requireScopeStable(input.issueId);
     try {
@@ -4324,7 +4335,7 @@ class IssueFlows {
     await this.rewindIssueRun(issue, flow);
     return this.view(issue.id);
   }
-  async rewindIssueRun(issue, flow, { deleting = false, grouping = false } = {}) {
+  async rewindIssueRun(issue, flow, { deleting = false, grouping = false, reservation } = {}) {
     const deletingKilledBatch = deleting && isKilledBossBatch(flow);
     requireThat(
       !issue.closed &&
@@ -4355,17 +4366,22 @@ class IssueFlows {
       assertWorktreeIdle(this.service, issue.id);
       this.flowBuilds.set(issue.id, Date.now());
       cleaning = true;
-      if (this.service.projectStores)
+      const options = reservation ?? {};
+      const { owner, foreign, operationId, guard } = options;
+      await guard?.();
+      if (this.service.projectStores && !owner)
         await this.requireAvailableClaim({ action: 'discard-work', issueId: issue.id, revision: flow.revision });
       if (!flow.discarding) {
-        flow.discarding = await planDiscard(this, issue, flow);
-        flow = await this.store.save(flow, flow.revision);
+        flow.discarding = foreign ? { id: operationId } : await planDiscard(this, issue, flow, owner);
+        if (operationId) flow.discarding.id = operationId;
+        flow = await this.store.save(flow, flow.revision, { owner });
       }
-      await discardResources(this, issue, flow, flow.discarding);
+      if (!foreign) await discardResources(this, issue, flow, flow.discarding, options);
+      await guard?.();
       const data = grouping && requestBlock(flow).data;
       resetDiscardedFlow(this.service.root, flow, { retainHistory: deletingKilledBatch });
       if (grouping) requestBlock(flow).data = data;
-      const reset = await this.store.save(flow, flow.revision);
+      const reset = await this.store.save(flow, flow.revision, { owner });
       this.autoplay.delete(issue.id);
       return reset;
     } finally {
@@ -6385,10 +6401,15 @@ class IssueFlows {
     const receiptPath = join(directory, input.requestId + '.json');
     const publish = (id) =>
       this.service.sharedIssues?.capture(id, input.needsApproval ? 'Proposed issue created' : 'Issue created');
-    if (existsSync(receiptPath))
+    if (existsSync(receiptPath)) {
+      requireThat(
+        !JSON.parse(readFileSync(receiptPath, 'utf8')).groupingPending,
+        'Use Retry grouping to continue the saved operation.'
+      );
       return this.resumeCapture({ input, receiptPath, identity, grouping, publish, storage });
+    }
     const startingPoint = await this.startingPointForCapture(input, folder);
-    await this.groups.prepareCapture(grouping, input.confirmedRewinds);
+    if (!grouping?.workMode) await this.groups.prepareCapture(grouping, input.confirmedRewinds);
     const at = new Date().toISOString();
     const id = at.replace(/[-:.Z]/g, '') + '-' + randomBytes(8).toString('hex');
     const title =
@@ -6446,6 +6467,8 @@ class IssueFlows {
         ...(storage.profileId && { profileId: storage.profileId }),
       }),
     };
+    if (grouping?.workMode)
+      return startGroupCapture(this, { input, grouping, receipt: { ...receipt, flow, complete: false } });
     if (this.service.projectStores) {
       if (grouping) this.groups.checkCapture(grouping);
       return this.captureStoredIssue(input, receiptPath, { ...receipt, flow }, storage);
@@ -6462,8 +6485,8 @@ class IssueFlows {
     publish(id);
     return { issueId: id };
   }
-  async resumeCapture({ input, receiptPath, identity, grouping, publish, storage }) {
-    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+  async resumeCapture({ input, receiptPath, identity, grouping, publish, storage, prepared }) {
+    const receipt = prepared ?? JSON.parse(readFileSync(receiptPath, 'utf8'));
     requireThat(receipt.identity === identity, 'This request identity already contains different wording.');
     if (receipt.deleted) return { deleted: true, issueId: receipt.id };
     if (receipt.complete !== false) {
@@ -6506,7 +6529,7 @@ class IssueFlows {
       'A master and its sub-issues must use the same Issue and Artifact stores.'
     );
   }
-  async captureStoredIssue(input, receiptPath, receipt, storage) {
+  async captureStoredIssue(input, receiptPath, receipt, storage, groupOwner) {
     requireThat(
       receipt.storeId === storage.storeId && receipt.artifactStoreId === storage.artifactStoreId,
       'This creation is assigned to different storage destinations. Restore the selected profile or submit a new request.'
@@ -6520,6 +6543,7 @@ class IssueFlows {
       report: receipt.content,
       flow: receipt.flow,
       operationId: 'capture-' + input.requestId,
+      groupOwner,
     });
     await this.service.projectStores.refresh({ issueIds: [receipt.id] });
     writeJson(receiptPath, { ...receipt, complete: true });
@@ -6902,4 +6926,11 @@ function sidebarFlowOutcome(flow, issue, status, last) {
   const closure = flow.blocks.findIndex(({ kind }) => ['close', 'retro', 'cleanup'].includes(kind));
   const blocks = closure < 0 ? flow.blocks : flow.blocks.slice(0, closure);
   if (blocks.length && blocks.every((block) => routeBlockComplete(issue, flow, block))) return 'completed';
+}
+
+async function groupingVisibility(service, id, savedFlow, ownership) {
+  return {
+    preservedWork: Boolean(savedFlow.preservedContributions?.length || savedFlow.restoredContributions?.length),
+    groupingInterrupted: Boolean(service.projectStores ? ownership?.groupingId : await groupingClaim(service, id)),
+  };
 }
