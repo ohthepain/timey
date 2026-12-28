@@ -7971,3 +7971,54 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     );
   });
 }
+
+test('Publish resolves a conflict in the owning conversation and Merge checks the updated head', async (t) => {
+  const publications = [];
+  const f = mergeFixture(t, {
+    onLookup: (pr) => (publications.length ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        : 'dev\t' + f.git('rev-parse', 'dev'),
+    respond(prompt, cwd) {
+      if (prompt.includes('Resolve only these conflicted paths')) {
+        assert.match(prompt, /\["source.txt"\]/);
+        writeFileSync(join(cwd, 'source.txt'), 'Issue and destination.\n');
+        f.git('-C', cwd, 'add', 'source.txt');
+        f.advanceTarget();
+        return;
+      }
+      writeFileSync(join(cwd, 'source.txt'), 'Issue.\n');
+      f.git('-C', cwd, 'commit', '-am', 'Issue');
+    },
+  });
+  const work = await f.run('work');
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async (_workspace, head) => {
+    publications.push(head);
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  writeFileSync(join(f.root, 'source.txt'), 'Destination.\n');
+  f.git('commit', '-am', 'Destination');
+  const original = f.git('rev-parse', 'dev');
+  const publication = await f.run('publish', { input: { automaticPublication: true } });
+  f.flow.workspace = publication.workspace;
+  const { head } = publication.result;
+  const target = f.git('rev-parse', 'dev');
+  assert.notEqual(original, target);
+  assert.notEqual(head, work.result.head);
+  assert.equal(f.git('rev-parse', head + '^2'), target);
+  assert.deepEqual(publications, [head]);
+  assert.equal(f.calls.filter((c) => c.method === 'turn').length, 2);
+  const review = await f.run('merge', humanFirstMerge);
+  assert.equal(review.status, 'blocked');
+  assert.equal(review.result.mergeConfirmation.head, head);
+  assert.equal(review.result.mergeConfirmation.target, target);
+  assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+  assert.ok(f.observations.some((event) => event.operation === 'ready'));
+  for (const event of f.observations) assert.equal(event.head, head);
+  t.diagnostic(
+    JSON.stringify({ work: work.result.head, original, target, head, publications, observations: f.observations })
+  );
+});

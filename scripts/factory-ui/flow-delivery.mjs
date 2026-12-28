@@ -62,7 +62,8 @@ import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 import { ensureWorkDependencies } from './flow-verification.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
-import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
+import { publicationMerge, updatePublication } from './publication-merge.mjs';
+import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -168,12 +169,12 @@ export function assertFlowRemote(workspace, remote, repository, direction = 'pus
   );
 }
 
-function committedCandidate(workspace) {
+function committedCandidate(workspace, pending) {
   importedOperations(workspace.checkout);
   const head = git(workspace.checkout, 'rev-parse', 'HEAD');
   const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
   requireThat(
-    !git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all'),
+    pending || !git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all'),
     'Commit the verified working-tree snapshot before publishing. If its content is unchanged, its verification remains valid.'
   );
   return { head, tree, base: workspace.base };
@@ -309,7 +310,8 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocked = (message) => ({ preview: { status: 'blocked', message, pr: link } });
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
-  const candidate = committedCandidate(workspace);
+  const pending = publicationMerge(ctx, workspace);
+  const candidate = committedCandidate(workspace, pending);
   requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))
@@ -337,6 +339,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const body = pr ? undefined : publicationBody(ctx, target);
   const previousHead = pr?.head.sha ?? branches.get(workspace.branch);
   const changes = {
+    ...(pending && { pendingMerge: true }),
     branch: workspace.branch,
     target,
     title,
@@ -350,13 +353,23 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   };
   const preview = {
     ...changes,
-    status: pr && !changes.push && !changes.rename ? 'current' : 'confirm',
+    status: !pending && pr && !changes.push && !changes.rename ? 'current' : 'confirm',
     token: digest(JSON.stringify(changes)),
   };
-  return { preview, candidate, provider, pr, remote, identity, connection, destinationRevision: branches.get(target) };
+  return {
+    preview,
+    candidate,
+    pending,
+    provider,
+    pr,
+    remote,
+    identity,
+    connection,
+    destinationRevision: branches.get(target),
+  };
 }
 
-async function preparePublicationAttempt(service, ctx, workspace, options) {
+async function preparePublicationAttempt(service, ctx, workspace, options, updating = false) {
   const automatic = ctx.input?.automaticPublication === true;
   requireThat(
     automatic || ctx.input?.confirmed === true,
@@ -366,7 +379,7 @@ async function preparePublicationAttempt(service, ctx, workspace, options) {
   const { preview, provider, pr, connection } = prepared;
   requireThat(preview.status !== 'blocked', preview.message);
   requireThat(
-    automatic || preview.token === ctx.input.previewToken,
+    updating || automatic || preview.token === ctx.input.previewToken,
     'Publish changed. Review the updated preview before publishing.'
   );
   if (pr && preview.status === 'confirm')
@@ -396,47 +409,30 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
 }
 
 async function refreshPublication(service, ctx, workspace, folder, options, prepared) {
-  const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
-  const { checkout, branch } = workspace;
-  const blocker = await publicationTargetBlocker(
-    workspace,
-    { branch: preview.target, remote },
-    revision,
-    provider.config.repository,
-    connection
-  );
-  requireThat(!blocker, blocker);
-  if (git(checkout, 'merge-base', revision, candidate.head) === revision) return prepared;
-  service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
-  await options.deliverySlot();
-  ctx.signal.throwIfAborted();
-  requireThat(git(checkout, 'branch', '--show-current') === branch, 'Open the managed issue branch and retry Publish.');
-  requirePublicationHead(workspace, candidate.head);
-  ctx.onPhase?.('update');
-  ctx.onProgress('Updating the issue branch from ' + preview.target + ' at ' + revision + '.\n', true);
-  const invoke = (command, args) =>
-    options.execute({
-      command,
-      args,
-      cwd: checkout,
-      log: join(folder, 'publish.log'),
-      signal: ctx.signal,
-      onProgress: ctx.onProgress,
-    });
-  await mergeIssueTarget(checkout, revision, invoke, (files) => {
-    throw Error('Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', '));
-  });
-  const updated = committedCandidate(workspace);
-  requireThat(
-    git(checkout, 'show', '-s', '--format=%P', updated.head) === candidate.head + ' ' + revision,
-    'The updated branch differs from the expected issue and destination. Review Publish again.'
-  );
-  const refreshed = await preparePublicationAttempt(service, ctx, workspace, options);
-  requireThat(
-    refreshed.candidate.head === updated.head && refreshed.destinationRevision === revision,
-    'The issue or destination changed during the update. Retry Publish.'
-  );
-  return refreshed;
+  const evidence = [];
+  for (let updates = 0; ; updates++) {
+    const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
+    const blocker = await publicationTargetBlocker(
+      workspace,
+      { branch: preview.target, remote },
+      revision,
+      provider.config.repository,
+      connection
+    );
+    requireThat(!blocker, blocker);
+    if (!prepared.pending && git(workspace.checkout, 'merge-base', revision, candidate.head) === revision) {
+      requireThat(
+        !updates || ctx.input.automaticPublication,
+        'Publish changed. Review the updated preview before publishing.'
+      );
+      return { ...prepared, evidence };
+    }
+    requireThat(updates < 3, 'The destination keeps changing. Retry Publish.');
+    const updated = await updatePublication(service, ctx, workspace, folder, options, prepared);
+    evidence.push(...updated.evidence);
+    prepared = await preparePublicationAttempt(service, ctx, workspace, options, true);
+    requireThat(prepared.candidate.head === updated.head, 'The issue changed during the update. Retry Publish.');
+  }
 }
 
 async function authorizePublication(service, ctx, options, prepared) {
@@ -456,6 +452,7 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     ctx.onPhase?.('publication');
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
+    requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = options.deliverySlot
       ? await refreshPublication(service, ctx, workspace, folder, options, initial)
       : initial;
@@ -562,7 +559,7 @@ function retainPublicationLog(evidence, log) {
 async function writePublication(service, ctx, workspace, folder, options, prepared) {
   const { preview, candidate } = prepared;
   const log = join(folder, 'publish.log');
-  const evidence = [];
+  const evidence = prepared.evidence ?? [];
   const completed = [];
   try {
     requirePublicationHead(workspace, candidate.head);
