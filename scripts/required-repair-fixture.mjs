@@ -34,8 +34,9 @@ function resources(items) {
   const paths = new Map();
   for (const item of items) {
     const { pr, run, jobs, checkout, log } = item;
-    const shard = jobs.jobs.find((job) => job.name === 'Non-browser tests 1');
     paths.set('pulls/' + pr.number, pr);
+    if (!run) continue;
+    const shard = jobs.jobs.find((job) => job.name === 'Non-browser tests 1');
     paths.set('actions/runs/' + run.id, run);
     paths.set('actions/runs/' + run.id + '/attempts/1/jobs?per_page=100', jobs);
     paths.set('actions/jobs/' + shard.id + '/logs', log);
@@ -123,4 +124,37 @@ export function extend({ state, source }, count) {
     later.pr.merge_commit_sha = state.target;
     state.later.push(later);
   }
+}
+
+// Give a disposable merge its own passing run and checkout on the supplied tree.
+export function advanceRepair(state, runGit, revision) {
+  const later = structuredClone(state.repair);
+  const { pr, run, jobs, checkout } = later;
+  const number = 2000 + state.later.length;
+  pr.number = number;
+  pr.base.sha = state.target;
+  const tree = runGit('rev-parse', revision + '^{tree}');
+  pr.head.sha = runGit('commit-tree', tree, '-p', state.target, '-m', 'Unrelated additions');
+  const merge = (message) => runGit('commit-tree', tree, '-p', state.target, '-p', pr.head.sha, '-m', message);
+  pr.merge_commit_sha = merge('Merge pull request #' + number + ' from fixture');
+  run.head_sha = pr.head.sha;
+  run.id += number;
+  run.pull_requests = [{ number }];
+  for (const job of jobs.jobs) {
+    job.run_id = run.id;
+    job.head_sha = pr.head.sha;
+    job.id += number * 100;
+  }
+  const gate = jobs.jobs.find((job) => job.name === 'test');
+  later.check.detailsUrl =
+    'https://github.com/' + pr.base.repo.full_name + '/actions/runs/' + run.id + '/job/' + gate.id;
+  later.checkout = {
+    sha: merge('Test checkout'),
+    tree: { sha: tree },
+    parents: [{ sha: state.target }, { sha: pr.head.sha }],
+  };
+  later.log = later.log.replaceAll(checkout.sha, later.checkout.sha);
+  state.target = pr.merge_commit_sha;
+  state.later.push(later);
+  return later;
 }

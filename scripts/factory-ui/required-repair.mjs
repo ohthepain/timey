@@ -116,33 +116,32 @@ function validatePull(pr, config, entry, original) {
   );
 }
 
-const controls = [
-  '.github/workflows/test.yml',
-  '.github/actions/verify-suite',
-  'scripts/verify.mjs',
-  'scripts/verify-ci-suites.mjs',
-];
-
-function checkHistory(root, original, repair, target, suites) {
+async function checkHistory(root, original, repair, suites) {
+  const { checkControls, checkHelpers } = await import('./repair-equivalence.mjs');
   requireThat(
     git(root, 'merge-base', original.merge, repair.head) === original.merge,
     'Original merge is outside repair ancestry.'
   );
   const changed = (from, to, paths) => git(root, 'diff', '--name-only', from, to, '--', ...paths);
-  requireThat(
-    !changed(original.base, original.testedTree, controls) &&
-      !changed(original.testedTree, repair.testedTree, controls),
-    'The trusted workflow or verification commands changed.'
-  );
-  const drift = changed(repair.merge, target, [...controls, ...suites]);
-  requireThat(!drift, 'The repair or tested coverage changed on the target. ' + drift.replaceAll('\n', ', '));
+  checkControls(root, original.base, original.testedTree);
+  checkControls(root, original.testedTree, repair.testedTree);
+  checkHelpers(root, original.testedTree, repair.testedTree, suites);
   const paths = changed(original.merge + '^1', original.merge, []).split('\n');
   requireThat(
     changed(repair.merge + '^1', repair.merge, [...suites, ...paths]),
     'Unrelated green PR has no repair changes.'
   );
+}
+
+async function targetChanges(root, original, repair, target, matches) {
+  const { checkControls, checkSuites } = await import('./repair-equivalence.mjs');
+  const suites = [...new Set(matches.map((m) => m.suite))];
+  const controls = checkControls(root, repair.merge, target);
+  const tests = checkSuites(root, repair.merge, target, suites);
+  const paths = git(root, 'diff', '--name-only', original.merge + '^1', original.merge).split('\n');
   preserveChanges(root, original.merge, target, paths);
   preserveChanges(root, repair.merge, target, [...paths, ...suites]);
+  return controls || tests;
 }
 
 function preserveChanges(root, merge, target, paths) {
@@ -153,16 +152,44 @@ function preserveChanges(root, merge, target, paths) {
   ]) {
     const changes = patchLines(root, merge + '^1', merge, sign, paths);
     const reversed = patchLines(root, merge, target, opposite, paths);
-    rejectReversals(merge, changes, reversed);
+    rejectReversals(root, merge, sign === '+' ? target : null, changes, reversed);
   }
 }
 
-function rejectReversals(merge, changes, removals) {
+function rejectReversals(root, merge, target, changes, removals) {
   for (const line of changes)
     requireThat(
-      !removals.has(line) || !/\w/.test(line.split('\0')[1]),
+      !removals.has(line) || retainedLine(root, target, line),
       'Delivery ' + merge + ' may have been reverted in ' + line.split('\0')[0]
     );
+}
+
+function retainedLine(root, target, line) {
+  const [path, text] = line.split('\0');
+  if (!/\w/.test(text)) return true;
+  if (!target) return false;
+  const source = git(root, 'show', target + ':' + path);
+  const statement = text.trim();
+  return (
+    source.split('\n').some((row) => sameStatement(row.trim(), statement, source)) || extendedReturn(statement, source)
+  );
+}
+
+function sameStatement(row, statement, source) {
+  if (row === statement) return true;
+  const guard = /^if \(!(\w+)\) (.+)$/.exec(row);
+  return guard?.[2] === statement && source.includes(guard[1] + ' = false');
+}
+
+function extendedReturn(statement, source) {
+  const fields = /^return \{ (.+) \};$/.exec(statement)?.[1].split(', ');
+  if (!fields) return false;
+  return [...source.matchAll(/^ *return \{ (.+) \};$/gm)].some(([, value]) => {
+    const names = value.split(', ');
+    const existing = names.filter((name) => fields.includes(name));
+    const additions = names.filter((name) => !fields.includes(name));
+    return existing.join(', ') === fields.join(', ') && additions.every((name) => /^\w+$/.test(name));
+  });
 }
 
 function patchLines(root, base, head, sign, paths) {
@@ -186,7 +213,7 @@ async function laterChecks(provider, number, head, state, review) {
 }
 
 async function compareDelivery(context, pr, check) {
-  const { root, api, original, state } = context;
+  const { root, api, original } = context;
   const repair = await outcome(api, root, pr, check, 'success', original.record.shards);
   requireThat(repair.record.workflow === original.record.workflow, 'Verify workflow identity changed.');
   const trees = { original: original.record.testedTree, repair: repair.record.testedTree };
@@ -197,8 +224,7 @@ async function compareDelivery(context, pr, check) {
   );
   const distinct = new Set(matches.map(({ suite, test }) => suite + '\0' + test));
   requireThat(distinct.size === matches.length, 'Ambiguous failure across Factory shards.');
-  const suites = [...new Set(matches.map((match) => match.suite))];
-  checkHistory(root, original.record, repair.record, state.targetRevision, suites);
+
   return { repair: repair.record, matches };
 }
 
@@ -223,7 +249,7 @@ async function subsequentPage({ provider, state, api }, pr, review) {
 
 async function candidates(context, pr, review) {
   const end = Math.min(review.index + 8, review.entries.length);
-  while (review.index < end && !review.result) {
+  while (review.index < end) {
     const entry = review.entries[review.index];
     const later = await entryPull(context.api, entry);
     if (later) {
@@ -231,6 +257,7 @@ async function candidates(context, pr, review) {
       await tryRepair(context, entry, later, review);
     }
     review.index++;
+    if (later) break;
   }
 }
 
@@ -238,9 +265,13 @@ async function tryRepair(context, entry, later, review) {
   try {
     const { check, checks } = await laterChecks(context.provider, entry.pr, later.head.sha, context.state, review);
 
-    review.result = { ...(await compareDelivery(context, later, check)), checks };
+    const result = await compareDelivery(context, later, check);
+    const suites = [...new Set(result.matches.map((m) => m.suite))];
+    await checkHistory(context.root, context.original.record, result.repair, suites);
+    review.result = { ...result, checks };
     review.history.start = review.index;
   } catch (error) {
+    if (review.history.start === review.index) throw error;
     recordFailure(error, review, entry);
   }
 }
@@ -264,29 +295,84 @@ async function reviewPages(context, pr, review) {
   if (review.result) await refreshRepair(context, review);
   else await candidates(context, pr, review);
   if (!review.result) return;
+  await checkTarget(context, review);
   for (let page = 0; page < 2; page++) await subsequentPage(context, pr, review);
+}
+
+async function checkTarget(context, review) {
+  const { repair, matches } = review.result;
+  review.revalidate ??= await targetChanges(
+    context.root,
+    context.original.record,
+    repair,
+    context.state.targetRevision,
+    matches
+  );
+}
+
+function confirmationScope(review, index) {
+  review.confirmations ??= new Map();
+  if (!review.confirmations.has(index)) review.confirmations.set(index, {});
+  return review.confirmations.get(index);
+}
+
+async function confirmEarlierPages({ provider, state }, review, earlier) {
+  // Only pages collected on a previous pass need a fresh observation.
+  const width = Math.max(32, Math.ceil(earlier / 8));
+  for (let i = 0; i < earlier; i += width) {
+    const entries = review.subsequent.slice(i, Math.min(i + width, earlier));
+    const scope = confirmationScope(review, i);
+    const live = await subsequentPulls(provider, entries, scope);
+    live.forEach(({ checks, targetRevision }, index) => {
+      requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+      if (JSON.stringify(checks) !== JSON.stringify(entries[index].checks)) {
+        finishReview(review);
+        throw Error('Required checks changed on PR #' + entries[index].pr + '. Retry Close to review the new run.');
+      }
+    });
+  }
 }
 
 async function discover(context, pr, review) {
   requireThat(!review.busy, 'Repair review already in progress. Retry Close.');
   review.busy = true;
   try {
+    const earlier = review.subsequent.length;
     await reviewPages(context, pr, review);
     if (review.index < review.entries.length)
       throw Error(
         'Reviewed ' + review.index + ' of ' + review.entries.length + ' target commits. Retry Close to continue.'
       );
+    await confirmEarlierPages(context, review, earlier);
+    if (review.revalidate) await verifyCurrent(context, pr, review);
     return finishReview(review);
   } finally {
     review.busy = false;
   }
 }
 
+async function verifyCurrent(context, originalPR, review) {
+  const entry = review.subsequent.at(-1);
+  requireThat(entry?.sha === context.state.targetRevision, 'Missing verified PR for the current target tree.');
+  const pr = await entryPull(context.api, entry);
+  validatePull(pr, context.provider.config, entry, originalPR);
+  const check = requiredSuccess(context.state.required, entry.checks, context.state.failed);
+  const { repair, matches } = await compareDelivery(context, pr, check);
+  const live = await laterChecks(context.provider, entry.pr, pr.head.sha, context.state, review);
+  requireThat(
+    JSON.stringify(live.checks) === JSON.stringify(entry.checks),
+    'Target checks changed during repair verification.'
+  );
+  review.result.current = { ...repair, matches };
+}
+
 function finishReview(review) {
   const { result, subsequent, reason } = review;
   review.index = review.history.start ?? 0;
   review.result = undefined;
+  review.revalidate = undefined;
   review.checkPages = undefined;
+  review.confirmations = undefined;
   review.subsequent = [];
   review.reason = undefined;
   requireThat(result, reason ?? 'No later merged PR verified the failed required check.');
@@ -342,8 +428,12 @@ function verifyRetainedLogs(saved, proof) {
   requireThat(original.size === proof.original.shards.length, 'The failed Factory shards changed.');
   for (const { shard, logSha256 } of proof.original.shards)
     requireThat(original.get(shard) === logSha256, 'The original failure evidence changed.');
-  for (const { shardJob, logSha256 } of retainedShards(saved.repair)) {
-    const current = proof.repair.shards.find((job) => job.shardJob === shardJob);
+  compareDigests(saved.repair, proof.repair);
+  if (saved.current && proof.current) compareDigests(saved.current, proof.current);
+}
+function compareDigests(saved, proof) {
+  for (const { shardJob, logSha256 } of retainedShards(saved)) {
+    const current = proof.shards.find((job) => job.shardJob === shardJob);
     if (current) requireThat(logSha256 === current.logSha256, 'The repair evidence changed.');
   }
 }
@@ -368,8 +458,6 @@ export async function verifySubsequentRepair(service, provider, workspace, flow,
   verifyReceipt(service, flow, merged, original.record);
   const history = repairReview(service, provider, original.record, state);
   const review = reviewCursor(root, history, revision(merged.revision), workspace.preview);
-  const drift = git(root, 'diff', '--name-only', original.record.testedTree, state.targetRevision, '--', ...controls);
-  requireThat(!drift, 'The trusted workflow or verification commands changed on the target. ' + drift);
   const result = await discover({ root, api, provider, state, original }, pr, review);
   const evidence = {
     repository: provider.config.repository,
