@@ -350,9 +350,26 @@ export function retainProofAttachments(root, checkout, directory, index, proof, 
   return writeAttachmentIndex(directory, index, attachments, gaps);
 }
 
+function uniqueGaps(gaps) {
+  const seen = new Set();
+  return gaps.filter((gap) => {
+    const key = JSON.stringify(gap, (_, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((field) => [field, value[field]])
+      );
+    });
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function writeAttachmentIndex(directory, index, attachments, gaps) {
   const path = join(directory, index);
-  writeJson(path, { kind: 'proof-attachments', version: 1, attachments, gaps });
+  writeJson(path, { kind: 'proof-attachments', version: 1, attachments, gaps: uniqueGaps(gaps) });
   return { path, sha256: digest(readFileSync(path)), label: 'Retained proof attachments' };
 }
 
@@ -413,7 +430,7 @@ export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
     version: 1,
     attachments,
     proofRevisions: savedProofRevisions(childProof, proofRevisions),
-    gaps: [...gaps, ...[browserCandidateGap].filter(Boolean)],
+    gaps: uniqueGaps([...gaps, ...[browserCandidateGap].filter(Boolean)]),
   });
   const retained = attachments.map(({ path, sha256, source }) => ({
     path: join(directory, path),
@@ -457,7 +474,7 @@ export function exportCloseReplayAttachments(
     ...record,
     childProof: groupProof,
     attachments: [...copied.values()],
-    gaps: [...priorGaps, ...gaps],
+    gaps: uniqueGaps([...priorGaps, ...gaps]),
     proofRevisions: savedProofRevisions(groupProof, record.proofRevisions),
   };
 }
