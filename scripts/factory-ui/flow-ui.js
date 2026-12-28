@@ -3533,6 +3533,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     window.timeyActivity.sync($('issue-activity'), Boolean(state.view?.issue) && issueWorking());
     const environment = state.view?.environment;
     $('environment').hidden = !environment;
+    $('issue-environment-actions').hidden = !environment;
     if (!environment) return;
     renderWorktreeHint(environment.worktreeExists);
     const mergeMenu = $('merge-state-menu');
@@ -5781,7 +5782,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderFlowPicker() {
     const definitions = state.view?.flowDefinitions;
     $('issue-flow-picker').hidden = !definitions || Boolean(state.view?.masterRun?.child);
-    $('rebuild-flow').hidden = !definitions;
+    $('issue-flow-tools').hidden = !definitions;
     if (!definitions) return;
     const current = state.view.flow.definition.id;
     $('issue-flow-name').textContent = definitions.current;
