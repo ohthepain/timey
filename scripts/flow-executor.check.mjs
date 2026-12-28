@@ -1,3 +1,4 @@
+import { seedContribution } from './group-contribution-fixture.mjs';
 import { startProject } from './factory-startup-fixture.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
@@ -7971,6 +7972,94 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     );
   });
 }
+
+test('Preserved master verifies the combined tree before one publication', async (t) => {
+  let publications = 0;
+  let checks = 0;
+  const children = ['access', 'review'].map((id) => ({ id, title: id, requestedProof: 'Read ' + id + '.txt' }));
+  const f = mergeFixture(t, {
+    onLookup: (pr) => (publications ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql' ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev\t' + base,
+    respond(prompt, cwd) {
+      const { subIssues, workComparisonBase } = JSON.parse(prompt);
+      assert.equal(workComparisonBase, base);
+      assert.equal(subIssues.integration.baseline, base);
+      const candidateTree = f.git('-C', cwd, 'rev-parse', 'HEAD^{tree}');
+      const rows = children.map(({ id }) => {
+        const observation = readFileSync(join(cwd, id + '.txt'), 'utf8');
+        assert.equal(observation, id);
+        return {
+          id,
+          status: 'passed',
+          observation,
+          candidateTree,
+          attemptId: checks ? subIssues.attemptId : 'historical',
+        };
+      });
+      const path = join(cwd, '.issues/subProof.json');
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(rows));
+      const manifest = {
+        files: { subIssueProof: path },
+        tutorialRequirements: children.map(({ id }) => ({ id, command: null, reason: 'Read file' })),
+      };
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    },
+    async verifyWork(ctx, workspace) {
+      assert.equal(
+        f.git('-C', workspace.checkout, 'diff', '--name-only', workspace.base, 'HEAD'),
+        'access.txt\nreview.txt'
+      );
+      checks++;
+      return { evidence: [] };
+    },
+  });
+  const base = f.git('rev-parse', 'dev');
+  f.git('update-ref', 'refs/remotes/origin/dev', base);
+  f.service.flows = {
+    service: f.service,
+    active: new Map(),
+    bossBatches: false,
+    issues: (id) => children.filter((child) => child.id === id),
+    deliveryOptions: { discardGit: () => '' },
+  };
+  f.issue.issue_group = { children };
+  f.flow.preservedContributions = [];
+  for (const { id } of children) f.flow.preservedContributions.push(await seedContribution(f.service.flows, id));
+  assert.equal(f.flow.workspace, null);
+  const old = await f.run('work');
+  assert.equal(old.status, 'blocked');
+  assert.match(old.summary, /fresh checks/);
+  const work = await f.run('work');
+  assert.equal(work.status, undefined);
+  assert.equal(work.result.head, old.result.head);
+  assert.equal(checks, 2);
+  f.flow.blocks.push({
+    kind: 'work',
+    id: 'work',
+    after: [],
+    attempts: [{ ...work, id: f.attempts.at(-1).id, status: 'completed' }],
+  });
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async () => {
+    publications++;
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  const result = await f.run('publish', { input: { automaticPublication: true } });
+  assert.equal(result.result.pr, 9);
+  assert.equal(publications, 1);
+  t.diagnostic(
+    JSON.stringify({
+      checks,
+      publications,
+      head: work.result.head,
+      tree: work.result.tree,
+      integration: work.result.integration,
+    })
+  );
+});
 
 test('Publish resolves a conflict in the owning conversation and Merge checks the updated head', async (t) => {
   const publications = [];
