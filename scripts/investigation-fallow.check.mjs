@@ -5,11 +5,16 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { digest, git } from './factory-ui/common.mjs';
 import { investigationLocalEvidence } from './factory-ui/flow-investigation-local-evidence.mjs';
-import { investigationSnapshot } from './factory-ui/investigation-snapshot.mjs';
+import { investigationSnapshot, removeInvestigationSnapshot } from './factory-ui/investigation-snapshot.mjs';
 import { installFrozen } from './factory-ui/investigation-runtime.mjs';
 import { runFallowAudit } from './factory-ui/investigation-fallow.mjs';
 
-const root = process.cwd();
+const evidenceFolder = join(process.cwd(), '.issues/evidence');
+mkdirSync(evidenceFolder, { recursive: true });
+const source = investigationSnapshot(process.cwd(), git(process.cwd(), 'rev-parse', 'HEAD'), evidenceFolder);
+const root = source.checkout;
+git(root, 'update-ref', 'refs/remotes/origin/replay', source.base);
+test.after(() => removeInvestigationSnapshot(source));
 const input = {
   candidate: '5d02f79be63be29cfecea15ef8e7eeaf93185f3f',
   base: 'c8d19ca9e584372af77627869eda5ec47be97d08',
@@ -18,19 +23,18 @@ const input = {
   fileCount: 61,
 };
 const sourceReport = { issueId: 'source-issue', report: 'Compare 5d02f79b with c8d19ca9' };
-const folder = join(root, '.issues/evidence');
+const folder = evidenceFolder;
 function state() {
   return [
     git(root, 'rev-parse', 'HEAD', 'HEAD^{tree}'),
     git(root, 'worktree', 'list', '--porcelain'),
     git(root, 'show-ref'),
     git(root, '--no-optional-locks', 'status', '--porcelain'),
-    digest(readFileSync(git(root, 'rev-parse', '--git-path', 'index'))),
+    digest(readFileSync(git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index'))),
     git(root, 'config', '--local', '--list'),
   ];
 }
 function fixture(t, source) {
-  mkdirSync(folder, { recursive: true });
   const dir = mkdtempSync(join(folder, 'replay-'));
   const before = state();
   const { TMPDIR, PATH } = process.env;
