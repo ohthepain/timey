@@ -4108,7 +4108,10 @@ function approvalAttempt(result) {
 }
 
 const humanFirstMerge = {
-  definition: { mergeWorkflow: { policy: 'human-first', pollSeconds: 5, checkTimeoutSeconds: 900, repairAttempts: 3 } },
+  definition: {
+    artifacts: [],
+    mergeWorkflow: { policy: 'human-first', pollSeconds: 5, checkTimeoutSeconds: 900, repairAttempts: 3 },
+  },
 };
 
 function approveMerge(f, result) {

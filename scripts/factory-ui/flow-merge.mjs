@@ -1748,7 +1748,7 @@ async function refreshResumedTarget(service, ctx, workspace, invoke, options, st
     await fetchAndAdoptBatchHead(ctx, workspace, invoke, state);
   const synchronize = () => synchronizeCandidateTarget(ctx, workspace, invoke, state, options.execute, target);
   await synchronize().catch(async (error) => {
-    if (!state.conflicts.previouslyRecorded(error.conflict)) throw error;
+    if (!error.conflict) throw error;
     await repairCandidate(service, ctx, workspace, error, options, state);
     await synchronize();
   });
