@@ -2,7 +2,7 @@ import { isConfiguredAdmin } from '~/server/admin';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFileRoute } from '@tanstack/react-router';
-import { getAuth } from '~/server/auth';
+import { getRequestSession } from '~/server/auth';
 import { z } from 'zod';
 
 const discovery = z.object({
@@ -30,8 +30,7 @@ async function reachableFactoryUrl(): Promise<string | null> {
 
 async function factoryDestination(request: Request) {
   if (!process.env.TIMEY_FACTORY_ADMIN_IDS) return null;
-  const auth = await getAuth();
-  const session = await auth.api.getSession({ headers: request.headers });
+  const session = await getRequestSession(request);
   if (!session) return null;
   if (!isConfiguredAdmin(session.user.id)) return null;
   return factoryOrigin(new URL(request.url).hostname);
