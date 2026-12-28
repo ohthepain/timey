@@ -53,7 +53,7 @@ const mode = z.object({
 });
 const sessions = z.object({ remembered: mode, temporary: mode });
 
-function environment(cwd) {
+export function investigationEnvironment(cwd) {
   return {
     PATH: process.env.PATH,
     HOME: cwd,
@@ -74,12 +74,12 @@ function stop(pid, signal) {
   }
 }
 
-function launchOptions(cwd, { output = 'ignore', stderr = 'ignore', tmpdir = cwd, env, trace }) {
+function launchOptions(cwd, { input = 'ignore', output = 'ignore', stderr = 'ignore', tmpdir = cwd, env, trace }) {
   return {
     cwd,
     detached: true,
-    env: env ?? { ...environment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: trace },
-    stdio: ['ignore', output, stderr],
+    env: env ?? { ...investigationEnvironment(tmpdir), TMPDIR: tmpdir, GIT_TRACE2_EVENT: trace },
+    stdio: [input, output, stderr],
   };
 }
 
@@ -232,8 +232,8 @@ async function prepare(cwd, signal, result, timeoutMs) {
   accessSync(join(cwd, 'src/server/auth-runtime/node_modules/better-auth/package.json'));
   result.frozenWorkspaceInstalled = true;
   result.stage = 'Playwright CLI missing or unusable';
-  accessSync(environment(cwd).PWCLI, constants.X_OK);
-  await runtimeCommand(cwd, signal, environment(cwd).PWCLI, ['--version']);
+  accessSync(investigationEnvironment(cwd).PWCLI, constants.X_OK);
+  await runtimeCommand(cwd, signal, investigationEnvironment(cwd).PWCLI, ['--version']);
   result.stage = 'Chrome unavailable to Playwright';
   await runtimeCommand(cwd, signal, process.execPath, [
     '-e',
