@@ -198,5 +198,14 @@ async function recordVerification(ctx, { group, update }) {
     .outcomeIntervals()
     .filter((item) => verificationPhases.has(item.phase) && item.finishedAt)
     .reduce((ms, item) => ms + Date.parse(item.finishedAt) - Date.parse(item.startedAt), 0);
-  if (elapsed) await update({ verificationMs: (group.verificationMs ?? 0) + elapsed });
+  if (elapsed) await saveVerification(update, (group.verificationMs ?? 0) + elapsed);
+}
+
+async function saveVerification(update, verificationMs) {
+  try {
+    await update({ verificationMs });
+  } catch (error) {
+    // A fenced write must preserve the original failure and its command log.
+    if (error.code !== 'BOSS_NOT_OWNER') throw error;
+  }
 }
