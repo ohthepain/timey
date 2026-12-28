@@ -55,16 +55,26 @@ export function originalOwner(target, attempt) {
   ].every(Boolean);
 }
 
+export function publicationConflict({ deliveries = [], deliveryGroups = {}, owner }) {
+  const held = deliveries.filter((entry) => entry.state === 'held');
+  if (!held.some((entry) => entry.groupId)) return false;
+  const [entry] = held;
+  const group = deliveryGroups[entry.groupId];
+  return [held.length !== 1, group?.leader !== entry.issue, owner && owner.issue !== entry.issue].some(Boolean);
+}
+
 function conflict(target) {
+  if (publicationConflict(target)) return true;
   const observed = owners(target);
   if (![target.owner, target.holder, observed.length, target.active.length].some(Boolean)) return false;
-  return !originalOwner(target, target.holder) || observed.length !== 1 || target.active.length !== 1;
+  return [!originalOwner(target, target.holder), observed.length !== 1, target.active.length !== 1].some(Boolean);
 }
 
 function affected(target) {
   return [
     ...new Set([
       ...owners(target),
+      ...(target.deliveries ?? []).filter((entry) => entry.state === 'held').map((entry) => entry.attempt),
       ...target.active,
       target.holder,
       target.owner?.attempt,
@@ -104,7 +114,7 @@ export function suspendAdmission(target) {
 
 export function checkOwner(target, attempt, runner) {
   assertStoreState(
-    originalOwner(target, attempt) && target.owner.runner === runner,
+    originalOwner(target, attempt) && target.owner.runner === runner && !publicationConflict(target),
     'BOSS_NOT_OWNER',
     'Merge lacks exclusive ownership.'
   );

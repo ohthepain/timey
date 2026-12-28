@@ -161,6 +161,19 @@ async function checkpointBytes(artifacts, checkpoint, incremental) {
   return body;
 }
 
+export async function importDeliveryCheckpoint({ checkpoint, artifacts, projectId, repositoryRoot }) {
+  verifyManifest(checkpoint, projectId);
+  const body = await checkpointBytes(artifacts, checkpoint, useIncremental(repositoryRoot, checkpoint));
+  const directory = mkdtempSync(join(tmpdir(), 'factory-member-'));
+  try {
+    const bundle = join(directory, 'member.bundle');
+    writeFileSync(bundle, body, { mode: 0o600 });
+    importBundle(repositoryRoot, bundle, checkpoint);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 export async function restoreSourceCheckpoint({ checkpoint, artifacts, projectId, checkout, repositoryRoot, branch }) {
   verifyManifest(checkpoint, projectId);
   assertStoreState(

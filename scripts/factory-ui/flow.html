@@ -2212,8 +2212,8 @@
             </div>
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
-              <p>Merge slots let issues publish PRs and run checks together. Final merges run one at a time.</p>
-              <form id="boss-slot-form">
+              <p>When Merge is free, the oldest ready issues share one pull request. Factory never waits to fill it.</p>
+              <form id="boss-limit-form">
                 <div class="boss-settings-row">
                   <label
                     >Managed target
@@ -2225,19 +2225,21 @@
                 </div>
                 <div class="boss-settings-row">
                   <label
-                    >Merge slots
+                    >Maximum issues per PR
                     <input
-                      id="boss-merge-slots"
+                      id="boss-max-issues-per-pr"
                       type="number"
                       required
                       min="1"
                       step="1"
                       max="9007199254740991"
-                      value="2"
+                      value="5"
                   /></label>
-                  <button name="action" value="merge-slots" type="submit" class="small-button">Save merge slots</button>
-                  <span id="boss-slot-status" role="status"></span>
-                  <p>Default 2 per branch. Lowering the limit lets current holders finish.</p>
+                  <button name="action" value="max-issues-per-pr" type="submit" class="small-button">
+                    Save PR limit
+                  </button>
+                  <span id="boss-limit-status" role="status"></span>
+                  <p>Default 5 per branch. Choose 1 for individual delivery. Changes apply to the next PR.</p>
                 </div>
               </form>
               <form id="boss-enable">

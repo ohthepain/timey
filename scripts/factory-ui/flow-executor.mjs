@@ -328,6 +328,11 @@ function assertIdle(service, issueId) {
   );
 }
 
+function checkpointBranch(ctx, saved, checkpoint) {
+  if (['publish', 'merge'].includes(ctx.block?.kind) && saved?.branch) return saved.branch;
+  return 'codex/checkpoint-' + ctx.issue.id + '-' + checkpoint.head.slice(0, 8);
+}
+
 async function sharedSourceWorkspace(service, ctx, record) {
   if (ctx.input?.stacked) return ctx.flow.workspace;
   if ((ctx.flow.reopen || ctx.flow.discarded || ctx.flow.discardedWork) && !ctx.flow.sourceCheckpoint)
@@ -360,7 +365,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
           projectId: service.projectStores.projectId,
           checkout,
           repositoryRoot: service.root,
-          branch: 'codex/checkpoint-' + ctx.issue.id + '-' + checkpoint.head.slice(0, 8),
+          branch: checkpointBranch(ctx, saved, checkpoint),
         });
     requireThat(
       git(checkout, 'rev-parse', 'HEAD') === checkpoint.head &&
@@ -1847,10 +1852,16 @@ async function runCommand(service, ctx, options) {
     );
     ctx.onPhase?.('workspace');
     const workspace = await mergeWorkCheckout(service, ctx);
-    const outcome = await withDeliverySlot(service, ctx, workspace, options, async (admitted) => {
-      await reconcileMergeRepair(service, ctx, workspace, admitted);
-      return mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), admitted);
-    });
+    const outcome = await withDeliverySlot(
+      service,
+      ctx,
+      workspace,
+      { ...options, memberFolder: () => evidenceDirectory(service, ctx) },
+      async (admitted) => {
+        await reconcileMergeRepair(service, ctx, workspace, admitted);
+        return mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), admitted);
+      }
+    );
     const recordResult = () => commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence);
     return {
       ...outcome,

@@ -22,7 +22,7 @@ import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-repl
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { batchBranchPrefix, bossBatchTarget, directDelivery, sealedBatchMembership } from './boss-batches.mjs';
-import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membership.mjs';
+import { bossBatchMembershipView } from './boss-batch-membership.mjs';
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue, eligibleWaiting } from './boss-delivery.mjs';
@@ -641,7 +641,7 @@ function batchWorkEligible(service, issue, flow, block) {
     !flow.sourceCheckpoint,
     !flow.sourceUnavailable,
     !flowWorkspace(service, flow),
-    !directDelivery(service, issue, flow),
+    !issue.issue_group,
   ].every(Boolean);
 }
 
@@ -943,8 +943,7 @@ function readyDecision(block, flow) {
 class IssueFlows {
   constructor(service, options) {
     this.service = service;
-    const config = join(service.root, 'factory.config.json');
-    this.bossBatches = !existsSync(config) || JSON.parse(readFileSync(config, 'utf8')).bossBatches !== false;
+    this.bossBatches = false;
     this.store = new FlowStore(service.root, {
       ownerForIssue: (id) => this.active.get(id)?.storeOwner,
       onSaved: (id) => this.service.flowChanges?.notify('flow', id),
@@ -1542,20 +1541,10 @@ class IssueFlows {
       const batch = queues.headerBatches.get(issue.id);
       if (batch) row.queueBatch = batch;
       row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
-      this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
+
       if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
       return row;
     });
-  }
-
-  batchMembershipRow(issue, flow, row, target, queues) {
-    if (!this.bossBatches || this.service.reviewMode === 'preview' || !target) return;
-    if (flow.bossBatch) {
-      const batch = target.batches?.find(({ id }) => id === flow.bossBatch);
-      row.bossBatchDrop = Boolean(bossBatchMembershipView(target, batch, flow, [], queues)?.canAdd);
-    } else if (!queues.claims.has(issue.id) && !queues.runRequests.has(issue.id) && !this.active.has(issue.id)) {
-      row.bossBatchAssignable = bossBatchAssignable(target, issue, flow, row.masterId);
-    }
   }
 
   async workspaceSettings(snapshot, requestOnly, sidebarOnly, displayInputs = {}) {
@@ -5522,8 +5511,7 @@ class IssueFlows {
     )
       return null;
     if (block?.kind === 'merge') return branch;
-    if (block?.kind === 'work' && (flow.bossContribution || batchWorkEligible(this.service, issue, flow, block)))
-      return branch;
+    if (block?.kind === 'work' && flow.bossContribution) return branch;
     return null;
   }
   async execute(issue, flow, blockId, attemptId, controller, input, definition) {
@@ -5542,6 +5530,7 @@ class IssueFlows {
     const { coordination } = this.service.projectStores;
     const boss = new BossDelivery(coordination, config.repository, target);
     const generation = flow.discardedWork?.id ?? flow.discarded?.id ?? flow.reopen?.id ?? issue.id;
+    if (!(await boss.hasLegacyAssignment(issue.id))) return flow;
     const batch = await boss.reserveWorkBatch(issue.id, generation);
     if (!batch) return flow;
     const authorize = async () => {
@@ -6824,11 +6813,13 @@ function deliveryClaim(owner) {
   if (owner) return inputDigest(owner.token);
 }
 
+const deliveryStatus = { held: 'holding', member: 'running', paused: 'paused' };
+
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
   const queued = new Map();
   for (const target of mergeTargets.values()) {
     for (const slot of target.deliveries ?? []) {
-      queued.set(slot.issue, slot.state === 'held' ? 'holding' : 'waiting-merge');
+      queued.set(slot.issue, deliveryStatus[slot.state] ?? 'waiting-merge');
     }
     for (const entry of target.queue) {
       const { issue, attempt, state } = entry;

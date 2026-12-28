@@ -211,26 +211,42 @@
   function renderTarget(target, remove) {
     const section = document.createElement('section');
     section.append(targetHeading(target));
-    if (target.deliveries?.length) section.append(mergeSlots(target));
+    if (target.deliveries?.length) section.append(mergeDeliveries(target));
     section.append(queueList(target, remove));
     appendTargetDetails(section, target);
     return section;
   }
 
-  function mergeSlots({ deliveries, mergeSlots = 2 }) {
+  function mergeDeliveries({ deliveries, maxIssuesPerPr = 5, repository }) {
     const list = document.createElement('ol');
-    const held = deliveries.filter((entry) => entry.state === 'held').length;
-    for (const { issue, title, state } of deliveries) {
-      list.append(issueQueueItem(issue, title, state === 'held' ? 'Slot held' : 'Waiting for a merge slot'));
+    for (const { issue, title, state, activity, pr, failingChecks = [] } of deliveries) {
+      const item = issueQueueItem(issue, title, deliveryActivity(state, activity));
+      if (pr) {
+        const link = document.createElement('a');
+        link.href = 'https://github.com/' + repository + '/pull/' + pr;
+        link.textContent = 'PR #' + pr;
+        item.append(' · ', link);
+      }
+      if (failingChecks.length) item.append(' · Failing checks · ' + failingChecks.join(', '));
+      list.append(item);
     }
     const panel = document.createElement('div');
-    panel.append(held + ' merge slots held · Limit ' + mergeSlots, list);
+    panel.append('Maximum issues per PR · ' + maxIssuesPerPr, list);
     return panel;
+  }
+
+  function deliveryActivity(state, activity) {
+    if (state === 'waiting') return 'Waiting for Merge';
+    if (state === 'paused') return 'Paused';
+    return activity || 'Preparing PR';
   }
 
   function targetHeading({ repository, branch, active, holder, deliveries }) {
     const heading = document.createElement('p');
-    const label = deliveries?.length && !active.length ? 'Awaiting final merge' : deliveryLabel(active, holder);
+    const label =
+      deliveries?.some((entry) => entry.state === 'held') && !active.length
+        ? 'Delivery in progress'
+        : deliveryLabel(active, holder);
     heading.textContent = repository + ' / ' + branch + ' · ' + label;
     return heading;
   }
@@ -464,7 +480,7 @@
     const id = crypto.randomUUID();
     const confirmed = true;
     for (const key of ['fullSuite', 'branchAssignments', 'automaticCleanup']) fields[key] = form.elements[key].checked;
-    if (action === 'merge-slots') fields.mergeSlots = byId('boss-merge-slots').valueAsNumber;
+    if (action === 'max-issues-per-pr') fields.maxIssuesPerPr = byId('boss-max-issues-per-pr').valueAsNumber;
     if (action === 'assign-branch') {
       const current = await request('/api/flow?issue=' + encodeURIComponent(fields.issueId));
       fields.revision = current.flow.revision;
@@ -476,24 +492,24 @@
     const form = byId('boss-enable');
     const error = byId('boss-error');
     const status = byId('boss-control-status');
-    const slots = byId('boss-merge-slots');
-    const slotStatus = byId('boss-slot-status');
+    const limit = byId('boss-max-issues-per-pr');
+    const limitStatus = byId('boss-limit-status');
     form.elements.branch.addEventListener('change', () => {
-      slots.value = form.elements.branch.selectedOptions[0]?.dataset.limit ?? '2';
-      slotStatus.textContent = '';
+      limit.value = form.elements.branch.selectedOptions[0]?.dataset.limit ?? '5';
+      limitStatus.textContent = '';
     });
     function reportSaved(input, selected) {
-      if (input.action === 'merge-slots') {
-        selected.dataset.limit = input.mergeSlots;
-        slotStatus.textContent = 'Saved ' + input.mergeSlots + ' for ' + input.branch + '.';
+      if (input.action === 'max-issues-per-pr') {
+        selected.dataset.limit = input.maxIssuesPerPr;
+        limitStatus.textContent = 'Saved ' + input.maxIssuesPerPr + ' for ' + input.branch + '.';
       } else status.textContent = input.action === 'schedule-asset' ? 'Cleanup scheduled.' : 'Coordination saved.';
     }
     byId('boss-settings').addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = event.submitter;
-      const settingSlots = button.value === 'merge-slots';
-      slotStatus.textContent = '';
-      if (settingSlots && !form.elements.branch.reportValidity()) return;
+      const settingLimit = button.value === 'max-issues-per-pr';
+      limitStatus.textContent = '';
+      if (settingLimit && !form.elements.branch.reportValidity()) return;
       const selected = form.elements.branch.selectedOptions[0];
       button.disabled = true;
       error.hidden = true;
@@ -529,7 +545,7 @@
             placeholder,
             ...branches.map((branch) => {
               const option = new Option(branch, branch);
-              option.dataset.limit = Object.hasOwn(limits, branch) ? limits[branch] : 2;
+              option.dataset.limit = Object.hasOwn(limits, branch) ? limits[branch] : 5;
               return option;
             })
           );

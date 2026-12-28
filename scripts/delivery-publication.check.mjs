@@ -1,10 +1,18 @@
+import { createSourceCheckpoint } from './factory-ui/stores/source-checkpoints.mjs';
+import { sharedReceipt } from './factory-ui/shared-delivery.mjs';
+import { digest } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gitFixture } from './git-fixture.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import { prepareFlowPublication, publishFlowPR } from './factory-ui/flow-delivery.mjs';
+import {
+  flowClosureArtifact,
+  requireBossFocusedProof,
+  prepareFlowPublication,
+  publishFlowPR,
+} from './factory-ui/flow-delivery.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
@@ -18,6 +26,17 @@ function destination(t) {
   writeProjectGitSettings(shared.root, config);
   shared.git('commit', '--allow-empty', '-m', 'Base');
   shared.checks = new Map();
+  const bodies = new Map();
+  shared.artifacts = {
+    put({ body }) {
+      const sha256 = digest(body);
+      bodies.set(sha256, body);
+      return { sha256 };
+    },
+    get(ref) {
+      return bodies.get(ref.sha256);
+    },
+  };
   return shared;
 }
 
@@ -25,7 +44,11 @@ async function runner(t, shared, id) {
   const records = await openFilesRecords({ id: 'coordination' }, { root: shared.root, projectId: 'delivery' });
   const coordination = createCoordination(recordStore(records, null));
   const boss = new BossDelivery(coordination, config.repository, config.target);
-  const service = { root: shared.root, projectStores: { coordination }, guard() {} };
+  const service = {
+    root: shared.root,
+    projectStores: { coordination, projectId: 'fixture', issueArtifacts: () => shared.artifacts },
+    guard() {},
+  };
   const { root, git } = gitFixture(t, 'slot-issue-');
   const branch = 'issue-' + id;
   git('fetch', shared.root, 'HEAD');
@@ -73,6 +96,7 @@ async function runner(t, shared, id) {
       shared.checks.set(id, sha);
       pr = {
         number: id,
+        html_url: 'https://github.com/test/delivery/pull/' + id,
         title,
         user: { login: 'factory[bot]' },
         state: 'open',
@@ -101,45 +125,64 @@ async function runner(t, shared, id) {
     return git('rev-parse', 'FETCH_HEAD');
   };
   const preview = async () => (await prepareFlowPublication(service, ctx, workspace, options)).preview;
-  return { boss, ctx, run, advance, preview, events, git, head, branch, waiting: waiting.promise };
+  return {
+    root,
+    service,
+    workspace,
+    options,
+    boss,
+    ctx,
+    run,
+    advance,
+    preview,
+    events,
+    git,
+    head,
+    branch,
+    waiting: waiting.promise,
+  };
 }
 
-test('ordinary delivery slots delay publication and refresh the exact candidate', async (t) => {
+test('one shared App PR includes exact queued commits against the latest destination', async (t) => {
   const shared = destination(t);
-  const [a, b, c] = await Promise.all([1, 2, 3].map((id) => runner(t, shared, id)));
-  await a.run();
-  await b.run();
-  assert.equal(a.events[1][0], 'publish');
-  assert.equal(b.events[1][0], 'publish');
-  const pending = c.run();
-  await Promise.race([c.waiting, pending.then(() => assert.fail('published before a slot opened'))]);
-  assert.deepEqual(c.events, []);
-  assert.deepEqual(
-    [...shared.checks],
-    [
-      [1, a.head],
-      [2, b.head],
-    ]
-  );
-  shared.checks.delete(1);
-  const latest = c.advance();
+  const a = await runner(t, shared, 1);
+  const b = await runner(t, shared, 2);
+  const c = await runner(t, shared, 3);
+  const first = await a.run();
+  assert.deepEqual(first.result.sharedDelivery.members, [a.branch]);
+  const second = b.run();
+  await b.waiting;
+  c.ctx.flow.sourceCheckpoint = await createSourceCheckpoint({
+    checkout: c.root,
+    artifacts: shared.artifacts,
+    projectId: 'fixture',
+    base: c.git('rev-parse', 'HEAD^'),
+  });
+  const follower = c.run();
+  await c.waiting;
+  assert.deepEqual([...shared.checks], [[1, a.head]]);
+
+  const latest = b.advance();
   await a.boss.releaseDelivery(a.ctx.attempt.id);
-  const { result } = await pending;
-  assert.deepEqual(
-    [...shared.checks],
-    [
-      [2, b.head],
-      [3, result.head],
-    ]
-  );
-  assert.equal(c.git('show', '-s', '--format=%P', result.head), c.head + ' ' + latest);
-  assert.deepEqual(c.events, [
-    ['push', result.head + ':refs/heads/' + c.branch],
-    ['publish', result.head],
+  const [leader, member] = await Promise.all([second, follower]);
+  assert.deepEqual(member.result, leader.result);
+  assert.deepEqual(leader.result.sharedDelivery.members, [b.branch, c.branch]);
+  for (const sha of [latest, b.head, c.head]) assert.equal(b.git('merge-base', sha, leader.result.head), sha);
+  assert.deepEqual(c.events, []);
+  assert.deepEqual(b.events, [
+    ['push', leader.result.head + ':refs/heads/' + b.branch],
+    ['publish', leader.result.head],
   ]);
-  c.ctx.attempt.id = 'retry';
-  assert.equal((await c.run()).result.pr, result.pr);
-  assert.equal(c.events.length, 2);
+  const replacement = gitFixture(t, 'restored-leader-');
+  replacement.git('fetch', b.root, b.head);
+  replacement.git('checkout', '-b', b.branch, 'FETCH_HEAD');
+  replacement.git('remote', 'add', 'origin', 'git@github.com:test/delivery.git');
+  b.workspace.checkout = replacement.root;
+  b.ctx.attempt.id = 'retry';
+  assert.equal((await b.run()).result.pr, leader.result.pr);
+  assert.equal(replacement.git('rev-parse', 'HEAD'), leader.result.head);
+  assert.equal(b.events.length, 2);
+  await verifyReceipt(b, c, leader.result, latest);
 });
 
 test('a destination merge invalidates manual approval before any delivery push', async (t) => {
@@ -160,7 +203,7 @@ test('cancellation and failed publication let waiting issues proceed', async (t)
   const a = await runner(t, shared, 5);
   const b = await runner(t, shared, 6);
   const c = await runner(t, shared, 7);
-  await a.boss.setMergeSlots(1);
+  await a.boss.setMaxIssuesPerPr(1);
   await a.run();
   const controller = new AbortController();
   b.ctx.signal = controller.signal;
@@ -174,8 +217,84 @@ test('cancellation and failed publication let waiting issues proceed', async (t)
   await a.boss.releaseDelivery(a.ctx.attempt.id);
   c.ctx.input = { confirmed: true, previewToken: 'stale' };
   await assert.rejects(pending, /Review the updated preview/);
-  assert.deepEqual((await a.boss.store.get(a.boss.key)).value.deliveries, []);
+  assert.ok((await a.boss.store.get(a.boss.key)).value.deliveries.every((entry) => entry.state === 'paused'));
   b.ctx.attempt.id = 'retry-publish';
   b.ctx.signal = new AbortController().signal;
   assert.equal((await b.run()).result.pr, 6);
 });
+
+async function verifyReceipt(b, c, result, target) {
+  const { head, sharedDelivery } = result;
+  const tree = b.git('rev-parse', head + '^{tree}');
+  const revision = b.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
+  const parents = [{ sha: target }, { sha: head }];
+  const provider = { config, gh: async () => JSON.stringify({ sha: revision, tree: { sha: tree }, parents }) };
+  const receipt = () => sharedReceipt(provider, { checkout: b.root }, sharedDelivery, { ...result, target, revision });
+  assert.equal((await receipt()).tree, tree);
+  parents.reverse();
+  await assert.rejects(receipt(), /landed merge differs/);
+  parents.reverse();
+  b.options.provider.gh = provider.gh;
+  const landed = { ...result, target, revision, checks: [{ name: 'Verify', conclusion: 'SUCCESS' }] };
+  const leader = await mergeMember(b, result, () => ({ result: landed }));
+  c.git('fetch', b.root, 'HEAD');
+  const member = await mergeMember(c, result, () => assert.fail('second merge'));
+  assert.equal(member.result.revision, leader.result.revision);
+  assert.deepEqual(member.result.sharedDelivery, leader.result.sharedDelivery);
+  await verifyMemberProof(c, member.result, b.branch);
+}
+
+test('conflicting member is isolated without dropping later eligible issues', async (t) => {
+  const shared = destination(t);
+  const [a, b, c, d] = await Promise.all([11, 12, 13, 14].map((id) => runner(t, shared, id)));
+  writeFileSync(join(c.root, b.branch), 'conflict');
+  c.git('add', b.branch);
+  c.git('commit', '-m', 'conflicting edit');
+  for (const member of [c, d]) b.git('fetch', member.root, 'HEAD');
+  await a.run();
+  const lead = b.run();
+  await b.waiting;
+  const conflict = assert.rejects(c.run(), /Resolve assembly conflicts.*issue-12/);
+  await c.waiting;
+  const last = d.run();
+  await d.waiting;
+  await a.boss.releaseDelivery(a.ctx.attempt.id);
+  const [published, , joined] = await Promise.all([lead, conflict, last]);
+  assert.deepEqual(published.result.sharedDelivery.members, [b.branch, d.branch]);
+  assert.deepEqual(joined.result, published.result);
+  assert.deepEqual(c.events, []);
+  assert.equal(b.git('status', '--porcelain'), '');
+});
+
+async function mergeMember(actor, publication, execute) {
+  const { service, workspace, ctx, options } = actor;
+  const folder = join(service.root, '.issues', 'proof-' + actor.branch);
+  mkdirSync(folder, { recursive: true });
+  options.memberFolder = () => folder;
+  ctx.block.attempts = [{ status: 'completed', result: publication }];
+  ctx.block = ctx.flow.blocks[2];
+  ctx.attempt = { id: 'merge-' + actor.branch };
+  return withDeliverySlot(service, ctx, workspace, options, execute);
+}
+
+async function verifyMemberProof({ service, workspace, options, ctx }, result, branch) {
+  const { deliveryReceipt, pr, head, target, revision } = result;
+  const receipt = JSON.parse(readFileSync(deliveryReceipt.path, 'utf8'));
+  assert.equal(receipt.workProof.attempts[0].status, 'missing');
+  ctx.block.attempts = [{ status: 'completed', result }];
+  ctx.block = { kind: 'close' };
+  ctx.input = { confirmed: true };
+  ctx.flow.type = 'feature';
+  options.provider.inspectExternalDelivery = async () => ({
+    number: pr,
+    branch,
+    head,
+    target: 'dev',
+    targetRevision: target,
+    mergedAt: '2026-12-28T00:00:00Z',
+    mergeCommit: revision,
+  });
+  const close = () => flowClosureArtifact(service, ctx, workspace, options.memberFolder(), options);
+  await assert.rejects(close(), /original Work proof/);
+  assert.throws(() => requireBossFocusedProof(ctx.flow), /shared PR/);
+}

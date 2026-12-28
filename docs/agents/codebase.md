@@ -55,7 +55,13 @@ the server recovers. Merge admission and write checks in `boss-delivery.mjs`
 remain independent of the header.
 `flow-merge.mjs` holds the slot through target refresh, focused checks, repair
 and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR updates.
-For explicitly enabled or retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+
+`flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
+records the selected group, branch limit, active owner and delivery metrics.
+`shared-delivery.mjs` assembles selected Work commits and verifies the landed
+merge against the group manifest. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
+
+For retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots

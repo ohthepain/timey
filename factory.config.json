@@ -1,6 +1,5 @@
 {
   "clarification": "combined",
-  "bossBatches": false,
   "factoryModel": "gpt-6-luna",
   "sharedIssueQueue": true,
   "sharedIssueQueueBranch": "issue-queue",
