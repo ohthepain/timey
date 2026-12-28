@@ -545,6 +545,7 @@ export function createProjectStores({
         artifactStoreId = this.artifacts.id,
         operationId,
         capture = false,
+        groupOwner,
       }) {
         validIdentity(id);
         const text = reportText(report);
@@ -562,7 +563,8 @@ export function createProjectStores({
         if (op.value.status === 'confirmed') return { status: 'confirmed', ...(await this.readIssue(id)) };
         try {
           await this.reserveCatalog(op);
-          await this.publishImportedIssue(op);
+          await groupClaimConditions(this.coordination, groupOwner);
+          await this.publishImportedIssue(op, groupOwner);
           return { status: 'confirmed', ...(await this.readIssue(id)) };
         } catch (error) {
           await this.coordination.pending(op, error);
@@ -636,7 +638,7 @@ export function createProjectStores({
         );
         return this.coordination.get(key);
       },
-      async publishImportedIssue(op) {
+      async publishImportedIssue(op, groupOwner) {
         const { id, storeId, report, location, flow } = op.value.input;
         const provider = this.issueStore(storeId);
         let current = await provider.read(id);
@@ -660,12 +662,13 @@ export function createProjectStores({
           'STORE_IMPORT_CONFLICT',
           'The destination flow differs from the imported history.'
         );
-        await this.activateImportedIssue(op, catalog, flow && !savedFlow ? flow : null);
+        await this.activateImportedIssue(op, catalog, flow && !savedFlow ? flow : null, groupOwner);
       },
-      async activateImportedIssue(op, catalog, initialFlow) {
+      async activateImportedIssue(op, catalog, initialFlow, groupOwner) {
         const operation = await this.coordination.get(op.key);
         const membership = await planSequentialActivation(this, op.value.input);
         const expected = [catalog, operation, ...membership.expected].map(({ key, revision }) => ({ key, revision }));
+        expected.push(...(await groupClaimConditions(this.coordination, groupOwner)));
         const writes = [
           { key: catalog.key, value: { ...catalog.value, state: 'active' } },
           { key: op.key, value: { ...operation.value, status: 'confirmed', confirmedAt: now() } },
@@ -1638,4 +1641,10 @@ function preservesClosureFlow(before, after) {
     Boolean(before.closing || after.closing) &&
     inputDigest(protectedFlow(before)) === inputDigest(protectedFlow(after))
   );
+}
+
+async function groupClaimConditions(coordination, owner) {
+  if (!owner) return [];
+  const { key, revision } = await coordination.owned(owner);
+  return [{ key, revision }];
 }

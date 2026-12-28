@@ -1,3 +1,4 @@
+import { sameOwner } from './stores/coordination.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -199,15 +200,21 @@ function conflictingRun(saved, resource) {
   return usesResource(runCheckout(saved), resource);
 }
 
-async function requireOwnership(service, issue, flow, resource) {
+async function requireOwnership(service, issue, flow, resource, owner) {
   requireThat(resource.branch !== deliveryTarget(flow).branch, 'The run branch is the delivery target.');
   const scoped = Object.assign(Object.create(service), { flowOperationIssueId: issue.id });
   assertWorktreeIdle(scoped, resource.issueId);
-  const claim = await service.projectStores?.coordination.get('claims/' + resource.issueId);
-  requireThat(!claim, 'Another runner still owns work for this branch or worktree.');
-  for (const saved of Object.values(service.lifecycleRuns || {})) {
+  await requireClaim(service, resource, owner);
+  for (const saved of Object.values(service.lifecycleRuns ?? {})) {
     requireThat(!conflictingRun(saved, resource), 'Another issue uses this run branch or worktree.');
   }
+}
+async function requireClaim(service, resource, owner) {
+  const claim = await service.projectStores?.coordination.get('claims/' + resource.issueId);
+  requireThat(
+    owner ? sameOwner(claim?.value, owner) : !claim,
+    'Another runner still owns work for this branch or worktree.'
+  );
 }
 
 function workspaceBranch(flow) {
@@ -364,8 +371,8 @@ async function reviewOwned(flows, flow, owned, local, attached, live) {
   return resources;
 }
 
-async function assertOwned(service, issue, flow, owned) {
-  for (const resource of owned) await requireOwnership(service, issue, flow, resource);
+async function assertOwned(service, issue, flow, owned, owner) {
+  for (const resource of owned) await requireOwnership(service, issue, flow, resource, owner);
 }
 
 async function keepBatchIntegration(service, flow, branch) {
@@ -460,7 +467,7 @@ async function stackAndOrdinaryResources(flows, issue, flow, root, local, attach
   );
 }
 
-export async function planDiscard(flows, issue, flow) {
+export async function planDiscard(flows, issue, flow, owner) {
   const { service } = flows;
   const root = realpathSync(service.root);
   const local = refs(root);
@@ -468,7 +475,7 @@ export async function planDiscard(flows, issue, flow) {
   const { remote } = deliveryTarget(flow);
   requireThat(!foreignRunner(flow, activeRunner(service)), 'Discard this run from the runner that owns its worktree.');
   const owned = await rewindResources(flows, issue, flow, root, local, attached, remote);
-  await assertOwned(service, issue, flow, owned);
+  await assertOwned(service, issue, flow, owned, owner);
   const live = await remoteHeads(
     flows,
     remote,
@@ -574,9 +581,9 @@ function remoteStillMatches(live, resource) {
   return !live.has(resource.branch) || live.get(resource.branch) === resource.remote?.head;
 }
 
-async function confirmPlan(service, issue, flow, root, plan, live) {
+async function confirmPlan(service, issue, flow, root, plan, live, owner) {
   for (const resource of plan.resources) {
-    await requireOwnership(service, issue, flow, resource);
+    await requireOwnership(service, issue, flow, resource, owner);
     currentWorkspace(root, resource);
     requireThat(remoteStillMatches(live, resource), 'The remote branch changed after review.');
   }
@@ -612,7 +619,7 @@ function discardBranches(resources) {
   return resources.filter(({ keepBranch }) => !keepBranch).map(({ branch }) => branch);
 }
 
-export async function discardResources(flows, issue, flow, plan) {
+export async function discardResources(flows, issue, flow, plan, { owner, preserve, guard = () => {} } = {}) {
   const { service } = flows;
   const root = realpathSync(service.root);
   requireThat(plan.runner === expectedRunner(service, root), 'Resume discard on its original runner.');
@@ -622,12 +629,23 @@ export async function discardResources(flows, issue, flow, plan) {
     plan.remote,
     plan.resources.map(({ branch }) => branch)
   );
-  await confirmPlan(service, issue, flow, root, plan, live);
+  await confirmPlan(service, issue, flow, root, plan, live, owner);
   // Child drafts target the stack branch. Close them before deleting their base.
   const ordered = discardOrder(plan.resources);
+  if (preserve) {
+    requireThat(
+      !live.size && !ordered.some((r) => r.remote),
+      'Remote work appeared. Reconcile before retrying grouping.'
+    );
+    await guard();
+    removePreserved(root, ordered);
+    return;
+  }
+  await guard();
   await deleteRemotes(flows, flow, plan, ordered, live);
   const removed = discardBranches(plan.resources);
   requireThat(!(await remoteHeads(flows, plan.remote, removed)).size, 'Remote branch deletion was not confirmed.');
+  await guard();
   deleteLocals(root, ordered);
 }
 
@@ -689,4 +707,18 @@ export function resetDiscardedFlow(root, flow, { retainHistory = false } = {}) {
   clearAttempts(flow);
   const request = requestBlock(flow);
   request.data = requestData(request);
+}
+
+function removePreserved(root, ordered) {
+  for (const resource of ordered) {
+    const current = currentWorkspace(root, resource);
+    if (current.registered) {
+      requireThat(
+        !git(resource.checkout, 'status', '--porcelain', '--untracked-files=all'),
+        'Commit new changes before grouping.'
+      );
+      git(root, 'worktree', 'remove', '--', resource.checkout);
+    }
+    if (current.local) git(root, 'update-ref', '-d', heads + resource.branch, current.local);
+  }
 }
