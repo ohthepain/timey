@@ -1,5 +1,5 @@
 (() => {
-  function showFailure(message) {
+  function showFeedback(message) {
     let feedback = document.querySelector('.deletion-feedback');
     if (!feedback) {
       feedback = document.createElement('section');
@@ -16,21 +16,36 @@
     alert.textContent = message;
     feedback.prepend(alert);
     feedback.showPopover();
+    return alert;
+  }
+
+  function clearWarning(warning) {
+    if (!warning) return;
+    const feedback = warning.parentElement;
+    warning.remove();
+    if (!feedback.querySelector('[role="alert"]')) feedback.remove();
   }
 
   function reportWait(previous, waiting) {
-    if (waiting && previous !== waiting) showFailure('Permanent Delete is waiting. ' + waiting);
-    return waiting;
+    if (!waiting) return clearWarning(previous);
+    const message = 'Permanent Delete is waiting. ' + waiting;
+    if (previous?.textContent === message) return previous;
+    clearWarning(previous);
+    return showFeedback(message);
   }
 
   async function waitForResult(actionId, request) {
     let warning;
-    for (;;) {
-      const job = await request('background-job?id=' + encodeURIComponent(actionId));
-      if (!job) return [];
-      if (job.results) return job.results;
-      warning = reportWait(warning, job.waiting);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      for (;;) {
+        const job = await request('background-job?id=' + encodeURIComponent(actionId));
+        if (!job) return [];
+        if (job.results) return job.results;
+        warning = reportWait(warning, job.waiting);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    } finally {
+      clearWarning(warning);
     }
   }
 
@@ -40,10 +55,10 @@
       const failures = results.filter((row) => row.reason);
       if (!failures.length) return;
       const reasons = failures.map(({ id, reason }) => (labels.get(id) || id) + '. ' + reason);
-      showFailure('Permanent Delete did not remove these issues. ' + reasons.join(' '));
+      showFeedback('Permanent Delete did not remove these issues. ' + reasons.join(' '));
       void refresh();
     } catch (error) {
-      showFailure('Permanent Delete status unavailable. ' + error.message + ' Check the issue before retrying.');
+      showFeedback('Permanent Delete status unavailable. ' + error.message + ' Check the issue before retrying.');
     }
   };
 })();

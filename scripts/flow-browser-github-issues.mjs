@@ -561,7 +561,7 @@ async function checkSharedIssueViews(page) {
   await draft.waitFor({ state: 'hidden' });
   await row(page, 11).getByRole('checkbox').uncheck();
 
-  await page.locator('[data-open-project-issues]').click();
+  await page.locator('#project-tab-issues').click();
   const issues = page.frameLocator('iframe[title="Project issues"]');
   await issues
     .getByRole('link', { name: /Local issue for GitHub/ })

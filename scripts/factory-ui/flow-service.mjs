@@ -261,6 +261,7 @@ import {
   createFlowExecutor,
   executeCommand,
   manualFlowClosureArtifact,
+  manualClosureWorkspace,
   moveFlowStartingPoint,
 } from './flow-executor.mjs';
 import {
@@ -2261,7 +2262,11 @@ class IssueFlows {
     const flow = this.read(issue);
     const workspace = flowWorkspace(this.service, flow);
     if (!workspace?.checkout) return {};
-    const proof = await previewRequiredRepair(this.service, issue, flow, workspace, this.deliveryOptions);
+    const local =
+      flow.sourceCheckpoint && mergedDelivery(flow)?.head
+        ? await manualClosureWorkspace(this.service, issue, flow)
+        : workspace;
+    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions);
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {
@@ -4805,6 +4810,7 @@ class IssueFlows {
         blockId: block.id,
         confirmed: true,
         previewToken: preview.token,
+        branchConflictAnswer: input.branchConflictAnswer,
       },
       catalog,
       'reviewed'
@@ -6827,8 +6833,9 @@ function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
       else if (eligibleWaiting(target, entry, batchRuns) && !queued.has(issue)) queued.set(issue, 'waiting-merge');
     }
   }
-  for (const [id, run] of runRequests) {
-    if (!queued.has(id)) queued.set(id, run.state === 'queued' ? 'queued' : 'running');
+  const requests = [...runRequests.values()].sort((a, b) => (a.requestedAt ?? '').localeCompare(b.requestedAt ?? ''));
+  for (const { issueId: id, state } of requests) {
+    if (!queued.has(id)) queued.set(id, state === 'queued' ? 'queued' : 'running');
   }
   for (const { queue } of mergeTargets.values()) {
     for (const { issue } of queue) {

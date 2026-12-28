@@ -4,7 +4,7 @@ import { digest } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { gitFixture } from './git-fixture.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import {
@@ -69,6 +69,7 @@ async function runner(t, shared, id) {
     signal: new AbortController().signal,
     flow: {
       issueId: branch,
+      workspace,
       target: { branch: config.target, remote: config.remote },
       blocks: [
         { kind: 'work', attempts: [{ status: 'completed', result: { head } }] },
@@ -83,6 +84,7 @@ async function runner(t, shared, id) {
     },
   };
   const events = [];
+  const pushes = [];
   let pr;
   const repo = { full_name: config.repository };
   const provider = {
@@ -108,10 +110,11 @@ async function runner(t, shared, id) {
   };
   const options = {
     provider,
-    async execute({ command, args }) {
+    async execute({ command, args, environment }) {
       assert.equal(command, 'git');
-      if (args[0] === 'merge') return git(...args);
+      if (['merge', 'commit'].includes(args[0])) return git(...args);
       assert.equal(args[0], 'push');
+      pushes.push({ head: git('rev-parse', 'HEAD'), target: environment.TIMEY_FACTORY_DESTINATION });
       events.push(['push', args[2]]);
     },
   };
@@ -130,6 +133,7 @@ async function runner(t, shared, id) {
     service,
     workspace,
     options,
+    pushes,
     boss,
     ctx,
     run,
@@ -298,3 +302,125 @@ async function verifyMemberProof({ service, workspace, options, ctx }, result, b
   await assert.rejects(close(), /original Work proof/);
   assert.throws(() => requireBossFocusedProof(ctx.flow), /shared PR/);
 }
+
+async function conflict(t) {
+  const shared = destination(t);
+  const issue = await runner(t, shared, 8);
+  const file = issue.branch;
+  writeFileSync(join(issue.root, '.git/info/exclude'), '.issues/\n');
+  writeFileSync(join(shared.root, file), 'destination');
+  shared.git('add', file);
+  const target = issue.advance();
+  const stage = (path, text) => {
+    writeFileSync(join(issue.root, path), text);
+    issue.git('add', path);
+  };
+  const resolve = (files, revision) => {
+    assert.deepEqual(files, [file]);
+    assert.equal(revision, target);
+    stage(file, 'issue and destination');
+    return { status: 'completed' };
+  };
+  issue.options.resolveBranchConflicts = resolve;
+  return { ...issue, shared, target, stage, resolve };
+}
+
+test('Publish resolves the conflict and checks the latest destination before one approved write', async (t) => {
+  const issue = await conflict(t);
+  const { ctx, options, git, events, run, preview, head, target, branch, pushes } = issue;
+  ctx.input = { confirmed: true, previewToken: (await preview()).token };
+  let latest;
+  options.resolveBranchConflicts = (files, revision) => {
+    latest = issue.advance();
+    return issue.resolve(files, revision);
+  };
+  await assert.rejects(run(), /Review the updated preview/);
+  const updated = await preview();
+  assert.equal(git('show', '-s', '--format=%P', 'HEAD^1'), head + ' ' + target);
+  assert.equal(git('rev-parse', 'HEAD^2'), latest);
+  assert.equal(git('show', 'HEAD:' + branch), 'issue and destination');
+  await assert.rejects(run(), /Review the updated preview/);
+  assert.deepEqual(events, []);
+  ctx.input.previewToken = updated.token;
+  ctx.attempt.id = 'approved';
+  assert.equal((await run()).result.head, updated.head);
+  assert.deepEqual(pushes, [{ head: updated.head, target: latest }]);
+  assert.equal(issue.shared.checks.get(8), updated.head);
+  ctx.attempt.id = 'again';
+  ctx.input.previewToken = (await preview()).token;
+  await run();
+  assert.deepEqual(events, [
+    ['push', updated.head + ':refs/heads/' + branch],
+    ['publish', updated.head],
+  ]);
+  t.diagnostic(JSON.stringify({ head, target, latest, pushes, events }));
+});
+
+test('Publish retries an ambiguous conflict only with its saved decision', async (t) => {
+  const { options, ctx, events, run, preview, resolve } = await conflict(t);
+  let calls = 0;
+  options.resolveBranchConflicts = (paths, target, { decision }) => {
+    calls++;
+    if (!decision) return { blocker: 'human-input', question: 'Which order?' };
+    assert.deepEqual(decision, { question: 'Which order?', answer: 'Issue first' });
+    return resolve(paths, target);
+  };
+  const error = await run().catch((error) => error);
+  assert.equal(error.humanInput.kind, 'branch-conflict');
+  assert.equal((await preview()).pendingMerge, true);
+  ctx.input.branchConflictAnswer = { token: 'wrong', text: 'Destination first' };
+  await assert.rejects(run(), /Which order/);
+  assert.equal(calls, 1);
+  assert.deepEqual(events, []);
+  ctx.input.branchConflictAnswer = { token: error.humanInput.token, text: 'Issue first' };
+  assert.equal((await run()).result.pr, 8);
+  assert.equal(calls, 2);
+});
+
+test('Publish preserves staged resolutions and rejects unrelated staged and untracked changes', async (t) => {
+  const { run, options, git, stage, branch, root, events } = await conflict(t);
+  options.resolveBranchConflicts = () => {
+    stage(branch, 'saved resolution');
+    stage('unrelated', 'keep');
+    throw Error('interrupted');
+  };
+  await assert.rejects(run(), /interrupted/);
+  options.resolveBranchConflicts = () => assert.fail('already staged');
+  await assert.rejects(run(), /Preserve staged edits/);
+  assert.equal(git('show', ':unrelated'), 'keep');
+  git('restore', '--staged', 'unrelated');
+  await assert.rejects(run(), /outside the conflicted files/);
+  assert.equal(readFileSync(join(root, 'unrelated'), 'utf8'), 'keep');
+  assert.deepEqual(events, []);
+  rmSync(join(root, 'unrelated'));
+  await run();
+  assert.equal(git('show', 'HEAD:' + branch), 'saved resolution');
+});
+
+test('Publish leaves an unrelated merge of the same destination untouched', async (t) => {
+  const { run, git, target, events } = await conflict(t);
+  assert.throws(() => git('merge', target));
+  const index = git('ls-files', '--stage');
+  await assert.rejects(run(), /does not match this Publish/);
+  assert.equal(git('rev-parse', 'MERGE_HEAD'), target);
+  assert.equal(git('ls-files', '--stage'), index);
+  assert.deepEqual(events, []);
+});
+
+test('Publish limits repair to three attempts and rejects staging outside the conflicts', async (t) => {
+  const { options, run, stage, events, git } = await conflict(t);
+  const attempts = [];
+  options.resolveBranchConflicts = (_paths, _target, { attempt }) => {
+    attempts.push(attempt);
+    return { status: 'blocked', summary: 'unresolved' };
+  };
+  await assert.rejects(run(), /stopped after 3 attempts/);
+  assert.deepEqual(attempts, [1, 2, 3]);
+  options.resolveBranchConflicts = () => {
+    stage('outside', 'preserve');
+    return { status: 'completed' };
+  };
+  await assert.rejects(run(), /staged changes outside/);
+  assert.equal(git('show', ':outside'), 'preserve');
+  assert.deepEqual(events, []);
+});

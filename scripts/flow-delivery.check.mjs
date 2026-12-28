@@ -2322,6 +2322,109 @@ for (const [label, change] of [
     assert.deepEqual(f.calls, []);
   });
 
+function splitRepairShards({ original, repair }) {
+  original.jobs.jobs.find((job) => job.name === 'Non-browser tests 2').conclusion = 'failure';
+  for (const item of [original, repair]) {
+    const [prefix, results] = item.log.split('$ node --test ');
+    const [output, summary] = results.split('ℹ tests ');
+    const executions = output.trimEnd().split('\n').slice(1);
+    const records = summary.split('test at ').slice(1);
+    const shardLog = (number, suite, tests, failures) =>
+      [
+        prefix.replace('1/3 pnpm', number + '/3 pnpm') + '$ node --test scripts/' + suite + '.check.mjs',
+        ...tests,
+        'ℹ tests ' + tests.length,
+        'ℹ pass ' + (tests.length - failures.length),
+        'ℹ fail ' + failures.length,
+        'ℹ cancelled 0',
+        'ℹ skipped 0',
+        'ℹ todo 0',
+        ...failures.map((record) => 'test at ' + record.trimEnd()),
+        '',
+      ].join('\n');
+    item.log = shardLog(1, 'flow-stacked-master', executions.slice(0, -1), records.slice(0, -1));
+    item.secondLog = shardLog(2, 'flow', executions.slice(-1), records.slice(-1));
+  }
+}
+
+test('Required repair verifies both failed Factory shards before Fixed', async (t) => {
+  const f = fixture(t);
+  repairFixture(f, splitRepairShards);
+  const preview = await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  assert.equal(preview.matches.length, 17);
+  assert.equal(preview.matches.filter((m) => m.suite === 'scripts/flow-stacked-master.check.mjs').length, 16);
+  assert.equal(
+    preview.matches.filter((m) => m.suite === 'scripts/flow.check.mjs' && m.shard === 'Non-browser tests 2').length,
+    1
+  );
+  await f.close();
+  assert.equal(readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0].state, 'closed');
+});
+
+function changedExecution(log, skipped) {
+  const passed = Number(log.match(/ℹ pass (\d+)/)[1]);
+  return log
+    .replace(/^✔ (.*)$/m, skipped ? '﹣ $1 # SKIP' : '✖ $1')
+    .replace('ℹ pass ' + passed, 'ℹ pass ' + (passed - 1))
+    .replace(skipped ? 'ℹ skipped 0' : 'ℹ fail 0', skipped ? 'ℹ skipped 1' : 'ℹ fail 1');
+}
+
+for (const [number, key] of [
+  [1, 'log'],
+  [2, 'secondLog'],
+]) {
+  for (const [label, change, reason] of [
+    ['missing original log', ({ original }) => (original[key] = ''), /Unavailable history/],
+    ['missing repair log', ({ repair }) => (repair[key] = ''), /Unavailable history/],
+    ['skipped test', ({ repair }) => (repair[key] = changedExecution(repair[key], true)), /skipped or ambiguous/],
+    ['unresolved failure', ({ repair }) => (repair[key] = changedExecution(repair[key], false)), /still has failures/],
+    ['ambiguous summary', ({ repair }) => (repair[key] += 'ℹ tests 1\n'), /Ambiguous Factory/],
+  ])
+    test('Required repair blocks ' + label + ' in shard ' + number, async (t) => {
+      const f = fixture(t);
+      const state = repairFixture(f, splitRepairShards);
+      change(state);
+      await assert.rejects(f.close(), reason);
+      assert.equal(readQueue(f.root).issues[0].state, 'verify');
+    });
+}
+
+test('Required repair rejects duplicate failure evidence across shards', async (t) => {
+  const f = fixture(t);
+  const { original, repair } = repairFixture(f, splitRepairShards);
+  for (const item of [original, repair]) item.log = item.secondLog.replace('2/3 pnpm', '1/3 pnpm');
+  await assert.rejects(f.close(), /Ambiguous failure across Factory shards/);
+});
+
+test('Required repair rejects swapped repair logs', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, splitRepairShards);
+  const { log, secondLog } = repair;
+  repair.log = secondLog;
+  repair.secondLog = log;
+  await assert.rejects(f.close(), /Factory shard or test command changed/);
+});
+
+test('Required repair rejects inconsistent checkouts', async (t) => {
+  const f = fixture(t);
+  const { original, repair } = repairFixture(f, splitRepairShards);
+  repair.secondLog = repair.secondLog.replace(repair.checkout.sha, original.checkout.sha);
+  await assert.rejects(f.close(), /different checkouts/);
+});
+
+test('Required repair rechecks the second shard log digest after restart', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, splitRepairShards);
+  await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  repair.secondLog += '\n';
+  const restarted = new FactoryUI(f.root);
+  t.after(() => restarted.close());
+  await assert.rejects(
+    previewRequiredRepair(restarted, f.ctx.issue, f.ctx.flow, f.workspace, f.options),
+    /repair evidence changed/
+  );
+});
+
 function supersededRepair(state, runGit) {
   const later = structuredClone(state.repair);
   later.pr.number = 973;

@@ -119,14 +119,16 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     return update(request, drainState());
   }
 
+  function deliveryRequested(revision, excluded) {
+    return queue.some((entry) => !excluded.includes(entry.phase) && entry.requiredRevisions?.includes(revision));
+  }
+
   function waitingForDelivery(revision) {
-    return queue.some(
-      (entry) => !['completed', 'cancelled'].includes(entry.phase) && entry.requiredRevisions?.includes(revision)
-    );
+    return deliveryRequested(revision, ['completed', 'cancelled']);
   }
 
   function requireDelivery(revision) {
-    if (service.hosted || waitingForDelivery(revision)) return;
+    if (service.hosted || deliveryRequested(revision, ['completed'])) return;
     requireThat(/^[a-f0-9]{40}$/.test(revision), 'A dependency restart needs a verified delivery commit.');
     const existing = queue.find(
       (entry) =>
@@ -256,13 +258,10 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function cancel() {
-    const request = active();
+    const request = active() ?? pending();
     if (!request) return;
-    requireThat(
-      !preparing && !request.push && !request.requiredRevisions,
-      'Finish the required restart or retry the failed step.'
-    );
-    update(request, { phase: 'cancelled' });
+    requireThat(request.phase !== 'restarting', 'Restart has already started.');
+    update(request, { phase: 'cancelled', stage: null });
     return request.playbacks;
   }
 
@@ -308,7 +307,10 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   async function pullAndRestart(request, restart, readyToRestart) {
-    const report = (changes) => update(request, changes);
+    const report = (changes) => {
+      requireThat(isActive(request), 'Restart is no longer active.');
+      update(request, changes);
+    };
     const { revision, push } = await preparePull(identity, request, report);
     const paths = await restartCheckouts(identity, runtime, revision);
     requireThat(!push?.approvalRequired || push.approved, 'Approve publication of the local commits to continue.');

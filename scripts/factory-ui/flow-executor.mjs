@@ -484,6 +484,10 @@ function mergeCheckoutIdentity({ checkout }) {
   return { revision: git(checkout, 'rev-parse', 'HEAD'), tree: git(checkout, 'rev-parse', 'HEAD^{tree}') };
 }
 
+export function manualClosureWorkspace(service, issue, flow) {
+  return workspaceFor(service, { issue, flow }, false);
+}
+
 export async function manualFlowClosureArtifact(service, issue, flow, options, replayBossProof = false) {
   const ctx = {
     issue,
@@ -496,7 +500,7 @@ export async function manualFlowClosureArtifact(service, issue, flow, options, r
     onProgress() {},
   };
   if (!flow.workspace?.checkout) return null;
-  const workspace = await workspaceFor(service, ctx, false);
+  const workspace = await manualClosureWorkspace(service, issue, flow);
   return flowClosureArtifact(service, ctx, workspace, evidenceDirectory(service, ctx), {
     ...options,
     replayBossProof: replayBossProof && options?.replayBossProof !== false && (options?.execute ?? executeCommand),

@@ -142,7 +142,6 @@ async function checkProjectControls(page, header, poll) {
   }
   for (const [trigger, dialog, close] of [
     ['#project-settings', '#project-settings-view', '[data-settings-close]'],
-    ['#new-issue', '#capture-dialog', '.icon-button[data-close-dialog="capture-dialog"]'],
     ['#project-actions', '#server-actions-dialog', '[data-actions-close]'],
   ]) {
     await header.locator(trigger).click();

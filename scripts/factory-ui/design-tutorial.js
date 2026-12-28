@@ -1,160 +1,150 @@
 (() => {
   'use strict';
+
   const completionKey = (id, behavior) => 'walkthrough:' + id + ':' + behavior;
+  const drafts = new Map();
+  const names = { design: 'Design mode', selected: 'Closure title', draft: 'Design comment', saved: 'Save comment' };
+  const closure = (id) => document.querySelector(`[data-closure-entry="${CSS.escape(id)}"]`);
 
   window.tutorialMarkup = ({ id, tutorials = [], designComments = [] }, escape) =>
     tutorials
       .map((behavior) => {
         const complete = sessionStorage.getItem(completionKey(id, behavior.id));
         return `<section data-tutorial="${escape(behavior.id)}">
-      <label><input type="checkbox" data-project-data> Use project data</label>
-      <p class="muted">Project mode saves comments on this closure. Otherwise, practice with disposable data.</p>
       <div><strong>${escape(behavior.title)}</strong><button class="small-button" data-start="show">Show me</button></div>
       <div>${escape(behavior.question)}<button class="small-button" data-start="verify">Verify this</button></div>
       <p data-guide-status>${complete ? 'Walkthrough complete · ' : ''}Human verdict · ${escape(behavior.verdict ?? 'Pending')}</p>
-      ${designComments.map(({ text }) => `<p>Title comment · ${escape(text)}</p>`).join('')}
+      <div><button class="small-button" data-design-mode>Design mode</button>
+      <span class="muted">Select the closure title to save a project comment.</span></div>
+      <section data-editor hidden>
+        <label class="field">Design comment<textarea data-design-comment rows="2" maxlength="4000"></textarea></label>
+        <button data-design-save class="small-button" disabled>Save comment</button>
+        <p role="alert"></p>
+      </section>
+      ${designComments.map(({ text }) => `<p data-design-saved>Title comment · ${escape(text)}</p>`).join('')}
     </section>`;
       })
       .join('');
 
-  function practiceBlock() {
-    const bars = Array.from(
-      { length: 44 },
-      (_, i) => `<i style="height:${20 + Math.round(Math.abs(Math.cos(i * 0.72)) * 80)}%"></i>`
-    ).join('');
-    return `<strong>Sixteenth notes · 90 BPM</strong><div aria-hidden="true" data-practice-bars>${bars}</div>4 bars · 4/4`;
+  function update(post, id, behavior, change) {
+    return post('closure-review', { action: 'tutorial', id, tutorial: { behavior, ...change } });
   }
 
-  function workspace(project, title, escape) {
-    return `<div data-guide-panel>
-      <div data-design-header>${project ? 'Closure title' : 'Timey · Practice page'} <button data-design-mode class="small-button">Design mode</button></div>
-      <div data-design-target role="button" tabindex="0" aria-disabled="true" aria-pressed="false">
-        ${project ? '<strong>' + escape(title) + '</strong>' : practiceBlock()}
-      </div>
-      <div data-editor hidden>
-        <label class="field">Design comment<textarea data-design-comment rows="2" maxlength="4000"></textarea></label>
-        <button data-design-save class="small-button" disabled>Save comment</button>
-        ${project ? '' : '<label><input type="checkbox" data-simulate> Simulate save failure</label>'}
-      </div>
-      <span data-guide-arrow aria-hidden="true"></span>
-    </div>`;
+  function renderEditor(row, draft) {
+    const editing = ['editing', 'saving'].includes(draft.phase);
+    const saving = draft.phase === 'saving';
+    const comment = row.querySelector('[data-design-comment]');
+    row.querySelector('[data-design-mode]').setAttribute('aria-pressed', draft.phase !== 'idle');
+    row.querySelector('[data-design-target]').disabled = draft.phase === 'idle';
+    row.querySelector('[data-editor]').hidden = !editing;
+    if (comment.value !== draft.text) comment.value = draft.text;
+    comment.readOnly = saving;
+    row.querySelector('[data-design-save]').disabled = saving || !draft.text.trim();
+    row.querySelector('[data-editor] [role=alert]').textContent = draft.error;
   }
 
-  function designActions(dialog, target, persist) {
-    const find = (selector) => dialog.querySelector(selector);
-    const tile = find('[data-design-target]');
-    const comment = find('textarea');
-    const save = find('[data-design-save]');
-    tile.onkeydown = (event) => {
-      if (!['Enter', ' '].includes(event.key)) return;
-      event.preventDefault();
-      tile.click();
-    };
-    comment.oninput = () => {
-      save.disabled = !comment.value.trim();
-    };
-    function draftOutcome() {
-      return comment.value.trim() && 'draft';
+  function confirmComment(id, text, saved) {
+    if (saved.target !== id || saved.text !== text) throw Error('Could not confirm this comment.');
+    closure(id)
+      ?.querySelector('[data-design-save]')
+      .dispatchEvent(new Event('design-saved', { bubbles: true }));
+  }
+  async function saveComment(id, draft, post, refresh) {
+    const text = draft.text.trim();
+    if (draft.phase !== 'editing') return;
+    draft.phase = 'saving';
+    draft.error = '';
+    renderEditor(closure(id), draft);
+    try {
+      const saved = await update(post, id, 'design-comment', { target: id, text });
+      confirmComment(id, text, saved);
+      draft.phase = 'idle';
+      draft.text = '';
+      void refresh();
+    } catch (error) {
+      draft.phase = 'editing';
+      draft.error = error.message;
     }
-    function draft() {
-      if (find('[data-simulate]')?.checked) throw Error('Save failed. Clear the simulation and retry.');
-      const text = comment.value.trim();
-      if (tile.getAttribute('aria-pressed') !== 'true') return;
-      return text;
-    }
-    async function saveComment() {
-      const text = draft();
-      if (!text) return;
-      comment.readOnly = true;
-      try {
-        const saved = await persist({ target, text });
-        if (saved.target !== target || saved.text !== text) throw Error('Could not confirm this comment. Retry.');
-        const note = document.createElement('p');
-        note.dataset.designSaved = '';
-        note.textContent = '↳ ' + saved.text;
-        tile.append(note);
-        find('[data-editor]').hidden = true;
-        tile.scrollIntoView({ block: 'nearest' });
-        return 'saved';
-      } finally {
-        comment.readOnly = false;
-      }
-    }
-    return ({ target: control }) => {
-      if (control.closest('[data-design-mode]')) {
-        control.disabled = true;
-        control.textContent = '✓ Design mode on';
-        tile.setAttribute('aria-disabled', 'false');
-        return 'design';
-      }
-      if (control.closest('[data-design-target]')) {
-        tile.setAttribute('aria-pressed', 'true');
-        find('[data-editor]').hidden = false;
-        return 'selected';
-      }
-      return control === save ? saveComment() : draftOutcome();
-    };
+    const row = closure(id);
+    if (row) renderEditor(row, draft);
   }
 
-  function showResult(dialog, verify, behavior, update, escape) {
-    const result = dialog.querySelector('[data-result]');
-    if (!verify) {
-      result.innerHTML = '<button class="small-button">Return to review</button>';
-      result.firstChild.onclick = () => dialog.close();
-    } else {
-      result.innerHTML =
-        `<p>${escape(behavior.question)}</p>` +
-        ['Clear', 'Unclear', 'Defer'].map((answer) => `<button class="small-button">${answer}</button>`).join('');
-      result.onclick = async ({ target }) => {
-        if (!target.matches('button')) return;
-        result.inert = true;
-        try {
-          await update({ verdict: target.textContent === 'Defer' ? 'Deferred' : target.textContent });
-          dialog.close();
-        } catch (failure) {
-          dialog.querySelector('[role=alert]').textContent = failure.message;
-          result.inert = false;
-        }
+  window.restoreDesignDraft = ({ draft, id }) => {
+    if (!draft) return;
+    if (draft.phase === 'saving') return;
+    drafts.set(id, draft);
+  };
+
+  window.bindDesignComments = (list, post, refresh) => {
+    for (const mode of list.querySelectorAll('[data-design-mode]')) {
+      const row = mode.closest('[data-closure-entry]');
+      const id = row.dataset.closureEntry;
+      const draft = drafts.get(id) ?? { phase: 'idle', text: '', error: '' };
+      drafts.set(id, draft);
+      renderEditor(row, draft);
+      mode.onclick = () => {
+        if (draft.phase === 'idle') draft.phase = 'selecting';
+        renderEditor(row, draft);
+      };
+      row.querySelector('[data-design-target]').onclick = () => {
+        if (draft.phase === 'selecting') draft.phase = 'editing';
+        renderEditor(row, draft);
+      };
+      row.querySelector('[data-design-comment]').oninput = (event) => {
+        draft.text = event.target.value;
+        renderEditor(row, draft);
+      };
+      row.querySelector('[data-design-save]').onclick = () => {
+        if (draft.text.trim()) return saveComment(id, draft, post, refresh);
       };
     }
-    result.querySelector('button').focus();
+  };
+
+  function verdict(panel, close, behavior, escape, save) {
+    const result = panel.querySelector('[data-result]');
+    result.innerHTML =
+      `<p>${escape(behavior.question)}</p>` +
+      ['Clear', 'Unclear', 'Defer'].map((answer) => `<button class="small-button">${answer}</button>`).join('');
+    result.onclick = async ({ target }) => {
+      if (!target.matches('button')) return;
+      result.inert = true;
+      try {
+        await save(target.textContent === 'Defer' ? 'Deferred' : target.textContent);
+        close();
+      } catch (failure) {
+        panel.querySelector('[role=alert]').textContent = failure.message;
+        result.inert = false;
+      }
+    };
   }
 
-  function useProjectData(section, review) {
-    return !review && section.querySelector('input').checked;
-  }
-
-  window.openDesignTutorial = ({ button, entry, post, refresh, escape, review }) => {
+  window.openDesignTutorial = ({ button, entry, post, refresh, escape, review, resume }) => {
     const section = button.closest('[data-tutorial]');
     const behavior = entry.tutorials.find((item) => item.id === section.dataset.tutorial);
-    const project = useProjectData(section, review);
-    const dialog = document.createElement('dialog');
-    dialog.className = 'design-tutorial';
-    dialog.dataset.outcome = 'initial';
-    dialog.setAttribute('aria-label', behavior.title);
-    dialog.innerHTML = `<header>${button.textContent} · ${project ? 'Project' : 'Disposable'} data<button class="small-button">Exit tutorial</button></header>
-      <h2>${escape(behavior.title)}</h2>
-      <section aria-live="polite"><strong data-guide-instruction></strong><progress aria-label="Tutorial progress"></progress>
-      <div data-result></div></section><p role="alert"></p>
-      ${workspace(project, entry.title, escape)}`;
-    document.body.append(dialog);
-    dialog.querySelector('header button').onclick = () => dialog.close();
-    dialog.addEventListener('close', refresh, { once: true });
-    const update = (change) =>
-      post('closure-review', { action: 'tutorial', id: entry.id, tutorial: { behavior: behavior.id, ...change } });
-    const disposable = new Map();
-    function practice({ target, text }) {
-      disposable.set(target, { target, text });
-      return disposable.get(target);
-    }
-    window.startTutorial({
-      dialog,
-      steps: behavior.steps,
-      perform: designActions(dialog, project ? entry.id : 'practice', project ? update : practice),
-      complete() {
+    const day = section.closest('[data-closure-day]').dataset.closureDay;
+    const steps = behavior.steps.map(({ target, event, outcome, instruction }) => ({
+      resolve: () => closure(entry.id)?.querySelector(target),
+      away: () => window.reviewAway() || document.getElementById('closure-review-date').value !== day,
+      instruction: outcome === 'selected' ? 'Select the closure title.' : instruction,
+      event: outcome === 'saved' ? 'design-saved' : event,
+      page: 'Review',
+      name: names[outcome],
+    }));
+    window.startLiveGuide({
+      steps,
+      resume,
+      session: { id: entry.id, day, mode: review ? 'review' : button.dataset.start, draft: drafts.get(entry.id) },
+      complete(panel, close) {
         sessionStorage.setItem(completionKey(entry.id, behavior.id), 'complete');
-        if (review) return review(dialog);
-        showResult(dialog, button.dataset.start === 'verify', behavior, update, escape);
+        if (review) return review(panel, close);
+        if (button.dataset.start === 'verify')
+          return verdict(panel, close, behavior, escape, async (verdict) => {
+            await update(post, entry.id, behavior.id, { verdict });
+            await refresh();
+          });
+        const result = panel.querySelector('[data-result]');
+        result.innerHTML = '<button class="small-button">Return to review</button>';
+        result.firstChild.onclick = close;
       },
     });
   };

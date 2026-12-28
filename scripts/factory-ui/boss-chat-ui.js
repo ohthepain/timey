@@ -236,9 +236,9 @@
   }
 
   function deliveryActivity(state, activity) {
-    if (state === 'waiting') return 'Waiting for Merge';
+    if (state === 'waiting') return 'Waiting for a merge slot';
     if (state === 'paused') return 'Paused';
-    return activity || 'Preparing PR';
+    return 'Waiting to merge · ' + (activity || 'Preparing PR');
   }
 
   function targetHeading({ repository, branch, active, holder, deliveries }) {

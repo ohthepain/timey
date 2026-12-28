@@ -47,7 +47,9 @@ async function setup(t) {
   const header = page.locator('#factory-queue-strip [data-queue-status]');
   await header.nth(2).waitFor();
   assert.deepEqual(await page.locator('#factory-queue-strip [data-queue-position]').allTextContents(), ['M1']);
-  for (const label of await header.allTextContents()) assert.doesNotMatch(label, /Slot held|Merging|M1/);
+  const labels = await header.allTextContents();
+  assert.equal(labels[0], 'Waiting to merge');
+  for (const label of labels) assert.doesNotMatch(label, /Slot held|Merging|M1/);
   const queueHeader = await page.locator('#factory-queue-strip').screenshot({ type: 'jpeg' });
   await page.goto(url + '/?projectTab=boss');
   return { page, boss, queueHeader };
@@ -59,9 +61,9 @@ test('Boss links shared PR members and applies each branch limit to future PRs',
   await queue.getByText('Maximum issues per PR · 5', { exact: false }).waitFor();
   const rows = await queue.locator('ol li').allTextContents();
   assert.deepEqual(rows, [
-    'alpha · Repairing tests · PR #42 · Failing checks · Browser checks',
-    'beta · Repairing tests · PR #42 · Failing checks · Browser checks',
-    'gamma · Waiting for Merge',
+    'alpha · Waiting to merge · Repairing tests · PR #42 · Failing checks · Browser checks',
+    'beta · Waiting to merge · Repairing tests · PR #42 · Failing checks · Browser checks',
+    'gamma · Waiting for a merge slot',
   ]);
   const links = queue.getByRole('link', { name: 'PR #42' });
   assert.equal(await links.count(), 2);

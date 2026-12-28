@@ -64,7 +64,8 @@ import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 import { ensureWorkDependencies } from './flow-verification.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
-import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
+import { publicationMerge, updatePublication } from './publication-merge.mjs';
+import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -170,12 +171,12 @@ export function assertFlowRemote(workspace, remote, repository, direction = 'pus
   );
 }
 
-function committedCandidate(workspace) {
+function committedCandidate(workspace, pending) {
   importedOperations(workspace.checkout);
   const head = git(workspace.checkout, 'rev-parse', 'HEAD');
   const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
   requireThat(
-    !git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all'),
+    pending || !git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all'),
     'Commit the verified working-tree snapshot before publishing. If its content is unchanged, its verification remains valid.'
   );
   return { head, tree, base: workspace.base };
@@ -311,7 +312,8 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocked = (message) => ({ preview: { status: 'blocked', message, pr: link } });
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
-  const candidate = committedCandidate(workspace);
+  const pending = publicationMerge(ctx, workspace);
+  const candidate = committedCandidate(workspace, pending);
   requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))
@@ -339,6 +341,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const body = pr ? undefined : publicationBody(ctx, target) + sharedMembers(options.shared?.group);
   const previousHead = pr?.head.sha ?? branches.get(workspace.branch);
   const changes = {
+    ...(pending && { pendingMerge: true }),
     branch: workspace.branch,
     target,
     title,
@@ -352,10 +355,20 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   };
   const preview = {
     ...changes,
-    status: pr && !changes.push && !changes.rename ? 'current' : 'confirm',
+    status: !pending && pr && !changes.push && !changes.rename ? 'current' : 'confirm',
     token: digest(JSON.stringify(changes)),
   };
-  return { preview, candidate, provider, pr, remote, identity, connection, destinationRevision: branches.get(target) };
+  return {
+    preview,
+    candidate,
+    pending,
+    provider,
+    pr,
+    remote,
+    identity,
+    connection,
+    destinationRevision: branches.get(target),
+  };
 }
 
 function sharedMembers(group) {
@@ -367,7 +380,7 @@ function sharedMembers(group) {
   );
 }
 
-async function preparePublicationAttempt(service, ctx, workspace, options) {
+async function preparePublicationAttempt(service, ctx, workspace, options, updating = false) {
   const automatic = ctx.input?.automaticPublication === true;
   requireThat(
     automatic || ctx.input?.confirmed === true,
@@ -377,7 +390,7 @@ async function preparePublicationAttempt(service, ctx, workspace, options) {
   const { preview, provider, pr, connection } = prepared;
   requireThat(preview.status !== 'blocked', preview.message);
   requireThat(
-    automatic || preview.token === ctx.input.previewToken,
+    updating || automatic || preview.token === ctx.input.previewToken,
     'Publish changed. Review the updated preview before publishing.'
   );
   if (pr && preview.status === 'confirm')
@@ -407,47 +420,30 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
 }
 
 async function refreshPublication(service, ctx, workspace, folder, options, prepared) {
-  const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
-  const { checkout, branch } = workspace;
-  const blocker = await publicationTargetBlocker(
-    workspace,
-    { branch: preview.target, remote },
-    revision,
-    provider.config.repository,
-    connection
-  );
-  requireThat(!blocker, blocker);
-  if (git(checkout, 'merge-base', revision, candidate.head) === revision) return prepared;
-  service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
-  await options.deliverySlot();
-  ctx.signal.throwIfAborted();
-  requireThat(git(checkout, 'branch', '--show-current') === branch, 'Open the managed issue branch and retry Publish.');
-  requirePublicationHead(workspace, candidate.head);
-  ctx.onPhase?.('update');
-  ctx.onProgress('Updating the issue branch from ' + preview.target + ' at ' + revision + '.\n', true);
-  const invoke = (command, args) =>
-    options.execute({
-      command,
-      args,
-      cwd: checkout,
-      log: join(folder, 'publish.log'),
-      signal: ctx.signal,
-      onProgress: ctx.onProgress,
-    });
-  await mergeIssueTarget(checkout, revision, invoke, (files) => {
-    throw Error('Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', '));
-  });
-  const updated = committedCandidate(workspace);
-  requireThat(
-    git(checkout, 'show', '-s', '--format=%P', updated.head) === candidate.head + ' ' + revision,
-    'The updated branch differs from the expected issue and destination. Review Publish again.'
-  );
-  const refreshed = await preparePublicationAttempt(service, ctx, workspace, options);
-  requireThat(
-    refreshed.candidate.head === updated.head && refreshed.destinationRevision === revision,
-    'The issue or destination changed during the update. Retry Publish.'
-  );
-  return refreshed;
+  const evidence = [];
+  for (let updates = 0; ; updates++) {
+    const { destinationRevision: revision, candidate, provider, connection, remote, preview } = prepared;
+    const blocker = await publicationTargetBlocker(
+      workspace,
+      { branch: preview.target, remote },
+      revision,
+      provider.config.repository,
+      connection
+    );
+    requireThat(!blocker, blocker);
+    if (!prepared.pending && git(workspace.checkout, 'merge-base', revision, candidate.head) === revision) {
+      requireThat(
+        !updates || ctx.input.automaticPublication,
+        'Publish changed. Review the updated preview before publishing.'
+      );
+      return { ...prepared, evidence };
+    }
+    requireThat(updates < 3, 'The destination keeps changing. Retry Publish.');
+    const updated = await updatePublication(service, ctx, workspace, folder, options, prepared);
+    evidence.push(...updated.evidence);
+    prepared = await preparePublicationAttempt(service, ctx, workspace, options, true);
+    requireThat(prepared.candidate.head === updated.head, 'The issue changed during the update. Retry Publish.');
+  }
 }
 
 async function authorizePublication(service, ctx, options, prepared) {
@@ -476,13 +472,15 @@ async function prepareSharedPublication(service, ctx, workspace, folder, options
   });
   if (!shared || shared.group.selected.length === 1) return refreshed;
   await assembleDelivery(service, ctx, workspace, options);
-  return preparePublicationAttempt(service, ctx, workspace, options);
+  const assembled = await preparePublicationAttempt(service, ctx, workspace, options);
+  return { ...assembled, evidence: refreshed.evidence };
 }
 
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     ctx.onPhase?.('publication');
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
+    requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     const authorize = () => authorizePublication(service, ctx, options, prepared);
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
@@ -587,7 +585,7 @@ function retainPublicationLog(evidence, log) {
 async function writePublication(service, ctx, workspace, folder, options, prepared) {
   const { preview, candidate } = prepared;
   const log = join(folder, 'publish.log');
-  const evidence = [];
+  const evidence = prepared.evidence ?? [];
   const completed = [];
   try {
     requirePublicationHead(workspace, candidate.head);
@@ -857,6 +855,24 @@ function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candi
   return { ...record, status: 'unavailable', file };
 }
 
+function closureSource(flow, workspace, merged) {
+  const { checkout } = workspace;
+  if (flow.sourceCheckpoint && flow.workspace?.checkout !== checkout)
+    requireThat(
+      merged?.head && merged.revision,
+      'The restored checkout needs the recorded PR head and merge revision.'
+    );
+  if (!merged) return { checkout, sourceBranch: workspace.branch };
+  const recorded = flow.workspace ?? (flow.sourceCheckpoint ? null : workspace);
+  const linkedPRs = [flow.destination?.pr, recorded?.pr];
+  requireThat(recorded?.branch, 'The merged PR needs its recorded source branch before accepting.');
+  requireThat(
+    linkedPRs.every((pr) => pr == null || pr === merged.pr),
+    'The merged PR differs from the linked issue PR.'
+  );
+  return { checkout, sourceBranch: recorded.branch };
+}
+
 export async function flowClosureArtifact(service, ctx, workspace, folder, options = {}) {
   ctx = { ...ctx, evidenceRoot: service.root };
   requireThat(ctx.input?.confirmed === true, 'Accept the recorded result explicitly before closing this issue.');
@@ -865,24 +881,30 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   if (type === 'investigation') return investigationClosureArtifact(ctx, workspace);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const merged = mergedDelivery(ctx.flow);
-  const pr = merged ? { number: merged.pr } : await provider.findByBranch(workspace.branch, provider.config.target);
+  const source = closureSource(ctx.flow, workspace, merged);
+  const pr = merged ? { number: merged.pr } : await provider.findByBranch(source.sourceBranch, provider.config.target);
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
   if (merged?.batch) {
-    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, workspace, merged);
+    const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, source, merged);
     return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
-  const delivered = await inspectClosurePR(service, provider, workspace, ctx.flow, merged, pr.number);
-  assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
+  const delivered = await inspectClosurePR(service, provider, source, ctx.flow, merged, pr.number);
   return recordClosureDelivery(ctx, workspace, folder, provider, delivered);
 }
 
-async function inspectClosurePR(service, provider, workspace, flow, merged, number) {
+async function inspectClosurePR(service, provider, source, flow, merged, number) {
   const delivered = await provider.inspectExternalDelivery(number, {
     requiredChecksOnly: true,
     ...(merged?.head && {
-      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, workspace, flow, merged, pr, state),
+      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, source, flow, merged, pr, state),
     }),
   });
+  assertMatchingDelivery(flow, source.sourceBranch, number, delivered, merged);
+  if (merged?.tree)
+    requireThat(
+      git(source.checkout, 'rev-parse', delivered.head + '^{tree}') === merged.tree,
+      'The merged PR head differs from the recorded candidate tree.'
+    );
   retainRequiredRepair(service, provider, merged, delivered);
   return delivered;
 }
@@ -891,8 +913,8 @@ export async function previewRequiredRepair(service, issue, flow, workspace, opt
   const merged = mergedDelivery(flow);
   if (!merged?.head || merged.batch || !workspace) return;
   const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
-  const delivered = await inspectClosurePR(service, provider, workspace, flow, merged, merged.pr);
-  assertMatchingDelivery(flow, workspace, merged.pr, delivered, merged);
+  const source = closureSource(flow, workspace, merged);
+  const delivered = await inspectClosurePR(service, provider, source, flow, merged, merged.pr);
   return delivered.requiredRepair;
 }
 
@@ -926,7 +948,16 @@ export function requireBossFocusedProof(flow, artifact) {
   );
 }
 
-async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
+function matchesBatchDelivery({ revision, tested, merge }, pr) {
+  return (
+    revision === pr.mergeCommit &&
+    (!tested || tested.commit === pr.head) &&
+    (!merge?.parents || merge.parents[1] === pr.head) &&
+    (!merge || !tested || merge.tree === tested.tree)
+  );
+}
+
+async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBranch }, merged) {
   const boss = new BossDelivery(
     service.projectStores.coordination,
     provider.config.repository,
@@ -936,15 +967,17 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
   requireThat(batch?.delivery, 'Wait for the final Boss batch PR to deliver this issue before closing it.');
   const contribution = batch.included[ctx.issue.id];
   requireThat(
-    contribution?.pr === merged.pr && contribution.revision === merged.revision,
+    contribution?.pr === merged.pr &&
+      contribution.revision === merged.revision &&
+      (!merged.head || merged.head === contribution.head),
     'The contribution does not match the batch receipt.'
   );
   const finalPR = await provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true });
   requireThat(
-    finalPR.mergeCommit === batch.delivery.revision,
+    matchesBatchDelivery(batch.delivery, finalPR),
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
-  const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
+  const pr = await lookupFlowPR(provider, sourceBranch, merged.pr);
   const { branch: contributionBranch } = contributionOrigin(batch, contribution);
   requireThat(
     pr?.merged_at &&
@@ -958,7 +991,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     number: pr.number,
     url: pr.html_url,
     head: contribution.head,
-    branch: workspace.branch,
+    branch: sourceBranch,
     mergedAt: pr.merged_at,
     mergeCommit: contribution.revision,
     batchDelivery: batch.delivery,
@@ -966,13 +999,13 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
       finalPR.number,
       {
         commit: finalPR.head,
-        tree: batch.delivery.tested?.commit === finalPR.head ? batch.delivery.tested.tree : undefined,
+        tree: batch.delivery.tested?.tree,
       },
       finalPR
     ),
   };
   const commands = (contribution.proof?.requirements ?? []).flatMap(({ command }) => (command ? [command] : []));
-  const tree = localDeliveryIdentity(workspace.checkout, contribution.head)?.tree;
+  const tree = localDeliveryIdentity(checkout, contribution.head)?.tree;
   const history = await bossContributionDelivery(
     service,
     ctx.flow,
@@ -986,12 +1019,12 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
   );
   const finalEvidence = await batchCloseEvidence(service, batch.issue, batch.delivery, {
     commit: finalPR.head,
-    tree: localDeliveryIdentity(workspace.checkout, finalPR.head)?.tree,
+    tree: localDeliveryIdentity(checkout, finalPR.head)?.tree,
   });
   return {
     delivered,
     boss: {
-      checkout: workspace.checkout,
+      checkout,
       commands,
       ...finalEvidence,
       history,
@@ -1055,10 +1088,10 @@ function ownedBatchBrowser(root, replay, issueId) {
   return { ...ownedCloseReplay(replay, issueId), scenarios, environment, scope: 'boss-batch' };
 }
 
-function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
+function assertMatchingDelivery(flow, sourceBranch, number, delivered, merged) {
   const expected = [
     delivered.number === number,
-    delivered.branch === publicationBranch(merged, workspace.branch),
+    delivered.branch === publicationBranch(merged, sourceBranch),
     delivered.target === deliveryTarget(flow).branch,
     delivered.mergedAt,
     delivered.mergeCommit,
@@ -1420,8 +1453,13 @@ export function closureRepairRevisions(root, flow) {
 
 async function resolveClosureDelivery(ctx, workspace, provider, revision, receipt, batchMerge) {
   const local = savedDeliveryIdentity(ctx.evidenceRoot, workspace.checkout, receipt, revision);
+  if (batchMerge)
+    requireThat(
+      batchMerge.commit === revision && (!local?.tree || local.tree === batchMerge.tree),
+      'The final Boss batch PR no longer matches its delivery receipt.'
+    );
   if (local?.tree) return local;
-  if (batchMerge?.commit === revision && batchMerge.tree) return batchMerge;
+  if (batchMerge?.tree) return batchMerge;
   try {
     const identity = JSON.parse(
       await provider.gh(['api', `repos/${provider.config.repository}/git/commits/${revision}`])

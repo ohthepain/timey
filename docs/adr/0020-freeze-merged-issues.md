@@ -65,9 +65,11 @@ Factory checks GitHub again at acceptance. It keeps the original candidate,
 failure and delivery in the closure record alongside the repair and the
 suite and test names matched across both attempts.
 
-For a failed Factory shard, Close looks through up to 32 first-parent commits
-on the same target. It checks the PRs, workflow, jobs, checkout parents,
-Git trees and individual executions. The repair checkout must have the
+When Factory shards fail, Close looks through up to 32 first-parent commits
+on the same target. It checks the PRs, workflow, jobs, checkout parents and
+Git trees. Each failed test must pass in the corresponding shard of the same
+repair run. Close retains each job ID and log digest and rejects ambiguous
+matches across shards. The repair checkout must have the
 delivered repair tree. Its commit ID can differ. Unavailable history,
 unresolved checks and changes that prevent proving coverage keep Fixed
 blocked. This review cannot start Work or repeat delivery.
