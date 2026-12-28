@@ -273,7 +273,7 @@ export function receiptFeatureProof(
   root,
   receipt,
   { head, tree },
-  { delivered, workProof, repairs, boss, includeChildRequirements = true } = {}
+  { delivered, workProof, repairs, boss, includeChildRequirements = true, closeReplays = [] } = {}
 ) {
   const candidate = { commit: head, tree };
   const data = matchingFeatureReceipt(root, receipt, candidate);
@@ -282,6 +282,7 @@ export function receiptFeatureProof(
     root,
     {
       ...data,
+      focusedReplays: [...(data.focusedReplays ?? []), ...closeReplays],
       candidate,
       delivered: delivered ?? data.delivered,
       workProof: featureWorkProof(proof, includeChildRequirements),

@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "name": "Flow startup and stream subscriptions after capture restoration was added",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Opening a stream during a selection|Flow loads its first|Flow leaves connections free|Flow ignores a late stream grant)",
+    "scripts/flow-startup.check.mjs"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "expectedTests": [
+    "Opening a stream during a selection avoids a duplicate read but reconnects refresh it",
+    "Flow loads its first issue snapshot without waiting for the live stream to open",
+    "Flow loads its first snapshot in a background tab and subscribes when visible",
+    "Flow leaves connections free for navigation and keeps extra tabs polling",
+    "Flow ignores a late stream grant after the tab hides"
+  ],
+  "source": {
+    "runId": "52138297233",
+    "jobId": "161221384203",
+    "checkout": "36fa75eaccd87e0ca268602a67715a595d9b870e",
+    "tree": "b8dd55e57b9f14b955b24b11da869f2109fbff3e"
+  }
+}

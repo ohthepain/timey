@@ -9,13 +9,14 @@ function fixtureMenu() {
   const menu = document.createElement('div');
   menu.id = 'capture-menu';
   menu.setAttribute('role', 'menu');
-  menu.style.cssText = 'position:fixed;left:80px;top:200px;width:300px;height:150px;z-index:100;background:white';
+  menu.style.cssText =
+    'position:fixed;left:80px;top:200px;width:320px;height:340px;z-index:100;background:white;color:black';
   menu.innerHTML =
-    '<button aria-pressed="true">Save</button><button>Edit</button><button>Remove</button><div role="dialog">Options</div><input type="password" value="private-fixture-field"><input type="hidden" value="private-fixture-hidden"><p data-sensitive>private-fixture-region</p>';
+    '<button aria-pressed="true">Save</button><button>Edit</button><button>Remove</button><div role="dialog">Options</div><input type="password" value="private-fixture-field"><input type="hidden" value="private-fixture-hidden"><p data-sensitive>private-fixture-region</p><p>Authorization: Bearer private-fixture-token</p><p><strong>API key:</strong><span>private-fixture-split</span></p><div data-sidebar-issue-shortcuts><a class="issue-row" style="color:black" href="#">#85 Repair sidebar</a><button aria-label="Resume issue"><svg aria-hidden="true" width="18" height="18"><path fill="#ff00ff" d="M1 1L17 9L1 17Z"/></svg></button><div data-sidebar-issue-actions style="opacity:0"><a data-sidebar-issue-chat>Chat</a><button data-sidebar-issue-play>Play</button></div></div><div>Review attachments</div><p role="alert">Could not upload</p><div hidden>private-fixture-hidden-text</div>';
   menu.querySelectorAll('button').forEach((button) => (button.style.width = '75px'));
   const manual = document.createElement('button');
-  manual.textContent = 'Delete';
-  manual.style.cssText = 'position:fixed;left:460px;top:220px;width:80px;height:32px;z-index:101';
+  manual.textContent = 'private-fixture';
+  manual.style.cssText = 'position:fixed;left:460px;top:220px;width:80px;height:32px;z-index:101;font-size:9px';
   document.body.append(menu, manual);
 }
 
@@ -45,10 +46,30 @@ async function maskPixels(page, image, points) {
   );
 }
 
+async function checkPaint(page, image) {
+  const painted = await page.locator('#capture-menu').evaluate(async (menu, image) => {
+    const bitmap = new Image();
+    bitmap.src = image;
+    await bitmap.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    function contains(selector, rgb) {
+      const { x, y, width, height } = menu.querySelector(selector).getBoundingClientRect();
+      const data = ctx.getImageData(x, y, width, height).data;
+      return data.some((v, i) => i % 4 === 0 && v === rgb[0] && data[i + 1] === rgb[1] && data[i + 2] === rgb[2]);
+    }
+    return [contains('svg', [255, 0, 255]), contains('.issue-row', [0, 0, 0])];
+  }, image);
+  assert.deepEqual(painted, [true, true]);
+}
+
 async function selectMenu(page) {
   await page.evaluate(fixtureMenu);
   const points = await page
-    .locator('#capture-menu input[type=password],#capture-menu [data-sensitive]')
+    .locator('#capture-menu input[type=password],#capture-menu p:not([role])')
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
   points.push({ x: 465, y: 225 });
   const center = async (button) => {
@@ -84,6 +105,12 @@ async function selectMenu(page) {
   const preview = JSON.parse(await page.getByRole('dialog', { name: 'Screen selection' }).locator('pre').textContent());
   const image = await page.locator('.factory-screen-dialog > svg').locator('image').getAttribute('href');
   assert.doesNotMatch(JSON.stringify(preview), /private-fixture/);
+  const row = preview.elements.find((el) => el.component === 'SidebarIssueRow' && el.role === 'group');
+  assert.match(row.label, /#85 Repair sidebar.*Resume issue/);
+  assert.deepEqual(row.actions, ['Chat', 'Start or resume issue']);
+  assert.match(JSON.stringify(preview), /Review attachments/);
+  assert.match(JSON.stringify(preview), /Could not upload/);
+  await checkPaint(page, image);
   const pixels = await maskPixels(page, image, points);
   assert.deepEqual(
     pixels,
@@ -190,7 +217,7 @@ test('connected screen references retain the masked menu and page where each was
   await submit(page, factory, 'What do you see?');
   const observed = await observation;
   assert.equal(observed.status(), 200);
-  assert.equal(captureRecords(observed.request().postDataJSON()).length, 1);
+  assert.deepEqual(captureRecords(observed.request().postDataJSON()), records);
   await page.getByLabel('Screen awareness').uncheck();
   await page.evaluate(() => {
     const original = HTMLCanvasElement.prototype.toDataURL;
@@ -230,4 +257,20 @@ test('connected screen references retain the masked menu and page where each was
     )
   );
   console.log('Sanitized capture evidence', join(project, 'sanitized-menu.png'));
+});
+
+test('Factory shares readable issue rows and icons with the same privacy controls as connected apps', async (t) => {
+  const { project, context, url, reply } = await connectedChatFixture(t);
+  reply.resolve();
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole('button', { name: 'Floating Factory chat' }).click();
+  await page.getByLabel('Select components').waitFor();
+  const { preview, points, pixels } = await selectMenu(page);
+  const sent = await submit(page, page, 'Explain this issue');
+  assert.deepEqual(captureRecords(sent)[0].elements, preview.elements);
+  const png = sent.attachments.find((file) => file.mime === 'image/png').data;
+  assert.deepEqual(await maskPixels(page, 'data:image/png;base64,' + png, points), pixels);
+  writeFileSync(join(project, 'factory-menu.png'), Buffer.from(png, 'base64'));
+  console.log('Factory capture evidence', join(project, 'factory-menu.png'));
 });

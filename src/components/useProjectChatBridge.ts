@@ -10,7 +10,44 @@ function locationEnvironment() {
     ] || 'unknown'
   );
 }
+function listenForReview(factoryOrigin: string) {
+  const factory: Window | null = window.opener;
+  if (!factory) return;
+  let current: MessageEvent | undefined;
+  const session = crypto.randomUUID();
+  const trusted = (event: MessageEvent) => event.origin === factoryOrigin && event.source === factory;
+  const receive = async (event: MessageEvent) => {
+    if (!trusted(event)) return;
+    const { type } = event.data ?? {};
+    if (type === 'review-probe') factory.postMessage({ type: 'review-ready', session }, factoryOrigin);
+    else await handle(type, event);
+  };
+  async function handle(type: string, event: MessageEvent) {
+    if (type === 'review-stop') stop();
+    if (type === 'review-step') await show(event);
+  }
+  async function show(event: MessageEvent) {
+    const { data } = event;
+    current = event;
+    const { showTimeyStep } = await import('./showTimeyStep');
+    if (current !== event) return;
+    showTimeyStep(data, (action: string) => {
+      if (current === event) factory?.postMessage({ type: 'review-action', action, index: data.index }, factoryOrigin);
+    });
+  }
+  function stop() {
+    if (current) window.closeLiveGuide?.();
+    current = undefined;
+  }
+  window.addEventListener('message', receive);
+  return () => {
+    window.removeEventListener('message', receive);
+    stop();
+  };
+}
+
 export function useProjectChatBridge(page: string, factoryOrigin: string) {
+  useEffect(() => listenForReview(factoryOrigin), [factoryOrigin]);
   const [conversation, setConversation] = useState('');
   const [shortcut, setShortcut] = useState('Alt+D');
   const peer = useRef<Window | null>(null);
@@ -35,10 +72,10 @@ export function useProjectChatBridge(page: string, factoryOrigin: string) {
   useEffect(() => {
     const report = () =>
       peer.current?.postMessage({ type: 'timey-source', source: source(), active: document.hasFocus() }, factoryOrigin);
-    function answer(id: string, value: ChatView, error: string) {
+    function answer(id: string, value: ChatView, error: string, status?: number) {
       const waiter = pending.current.get(id);
       pending.current.delete(id);
-      if (error) waiter?.reject(new Error(error));
+      if (error) waiter?.reject(Object.assign(new Error(error), { status }));
       else waiter?.resolve(value);
     }
     function probe(sender: Window) {
@@ -65,7 +102,7 @@ export function useProjectChatBridge(page: string, factoryOrigin: string) {
       const actions: Record<string, () => void> = {
         'factory-connected': () => connected(data.conversationId, data.dictateHot, data.tabId),
         'factory-disconnected': disconnect,
-        'factory-chat-response': () => answer(data.id, data.value, data.error),
+        'factory-chat-response': () => answer(data.id, data.value, data.error, data.status),
       };
       dispatch(actions, data.type);
     }
@@ -123,6 +160,14 @@ export type DesignSkill = {
   context: 'page' | 'selection' | 'prototype' | 'manual' | 'always';
   request: string;
 };
+type ChatMessage = {
+  id: string;
+  text: string;
+  role: string;
+  createdAt?: string;
+  error?: string;
+  attachments: Attachment[];
+};
 export type ChatView = {
   designSkills?: DesignSkill[];
   id?: string;
@@ -139,8 +184,8 @@ export type ChatView = {
   }[];
   mode: string;
   draft: { text: string; attachments: Attachment[] };
-  messages: { id: string; text: string; role: string; createdAt?: string }[];
-  queue: { id: string; text: string; role: string; createdAt?: string }[];
+  messages: ChatMessage[];
+  queue: ChatMessage[];
   status: string;
   response?: string;
   suggestion?: string;

@@ -1,3 +1,5 @@
+import { groupingStatus } from './group-reservation.mjs';
+import { reviewPreservation, recoverGrouping, preservedHistory, prepareReserved } from './group-recovery.mjs';
 import { childWalkthroughs, childTutorials, prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { resetDiscardedWork } from './stores/discard-work.mjs';
 import { stackedMaster } from './stacked-master.mjs';
@@ -212,7 +214,7 @@ export class FlowGrouping {
     requireThat(!this.hasStarted(flow), `${issue.title} has already started. Rewind it before moving it.`);
   }
 
-  async rewindCandidates(candidates, confirmations = []) {
+  requireConsent(candidates, confirmations = []) {
     const started = candidates.filter((item) => item.rewind);
     for (const { id, title, flowRevision, rewind } of started) {
       requireThat(
@@ -220,7 +222,10 @@ export class FlowGrouping {
         `Confirm rewinding ${title} before attaching it to the master.`
       );
     }
-    for (const candidate of started) await this.rewindCandidate(candidate);
+    return started;
+  }
+  async rewindCandidates(candidates, confirmations) {
+    for (const candidate of this.requireConsent(candidates, confirmations)) await this.rewindCandidate(candidate);
   }
 
   async rewindCandidate(candidate) {
@@ -327,7 +332,8 @@ export class FlowGrouping {
     return candidates;
   }
 
-  async prepareCapture(grouping, confirmations) {
+  async prepareCapture(grouping, confirmations, reservation) {
+    if (reservation) return prepareReserved(reservation);
     if (!grouping) return;
     const candidates = this.checkCapture(grouping);
     await this.rewindCandidates(candidates, confirmations);
@@ -354,6 +360,9 @@ export class FlowGrouping {
       'folder-attach': () => this.changeScopeAction(input),
       'folder-detach': () => this.manualDetach(input),
       'folder-reorder': () => this.reorder(input),
+      'folder-group-status': () => groupingStatus(this.flows, input.childId),
+      'folder-group-recover': () => recoverGrouping(this.flows, input),
+      'folder-group-history': () => preservedHistory(this.flows, input),
       'folder-group-create': () => this.create(input),
       'folder-group-preview': () => this.preview(input, reasoning),
     };
@@ -415,7 +424,7 @@ export class FlowGrouping {
     );
   }
 
-  previewCurrent(folder, issueIds, reasoning, strategy, acrossFolders) {
+  async previewCurrent(folder, issueIds, reasoning, strategy, acrossFolders) {
     requireThat(typeof folder === 'string' && folder.trim(), 'Choose an issue folder.');
     const candidates = this.snapshot(folder, issueIds, acrossFolders);
     const wording = [`# Group: ${folder}`, ...candidates.map(childRequestSection)].join('\n\n');
@@ -441,11 +450,12 @@ export class FlowGrouping {
       if ((statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) + previewLifetime <= Date.now())
         rmSync(path, { force: true });
     }
+    const preservation = await reviewPreservation(this.flows, candidates, grouping);
     writeJson(join(this.previews, `${id}.json`), { grouping, type, expires: Date.now() + previewLifetime });
     const rewinds = candidates
       .filter((item) => item.rewind === 'confirm')
       .map(({ id: issueId, title, flowRevision: revision }) => ({ issueId, title, revision }));
-    return { id, wording, rewinds, stackedAvailable: ['bug', 'feature'].includes(type) };
+    return { id, wording, rewinds, preservation, stackedAvailable: ['bug', 'feature'].includes(type) };
   }
 
   sequentialStrategy(strategy, type) {
@@ -473,9 +483,21 @@ export class FlowGrouping {
     return preview;
   }
 
-  async create({ previewId, wording, requestId, mode, confirmedRewinds }, retainedPreview) {
+  async create({ previewId, wording, requestId, mode, confirmedRewinds, workMode }, retainedPreview) {
     const preview = retainedPreview ? structuredClone(retainedPreview) : this.readPreview(previewId);
     this.applyCreationMode(preview, mode);
+    const { grouping } = preview;
+    this.applyWorkMode(grouping, workMode);
+    return this.captureReviewed(preview, { wording, requestId, confirmedRewinds });
+  }
+  applyWorkMode(grouping, workMode) {
+    if (grouping.inspections && !grouping.stacked) {
+      requireThat([undefined, 'preserve', 'discard'].includes(workMode), 'Choose how to handle existing work.');
+      grouping.workMode = workMode ?? 'preserve';
+    } else requireThat([undefined, 'discard'].includes(workMode), 'Preservation requires a new single-run master.');
+  }
+  async captureReviewed(preview, { wording, requestId, confirmedRewinds }) {
+    const { grouping } = preview;
     const stores = registeredProjectStores(this.service.root);
     const ids = preview.grouping.children.map((child) => child.id);
     await stores?.refresh({ issueIds: ids });
@@ -492,7 +514,7 @@ export class FlowGrouping {
         storage
       );
       if (result.deleted) return result;
-      await this.resetChildren(result.issue.id);
+      if (!grouping.workMode) await this.resetChildren(result.issue.id);
       return this.flows.view(result.issue.id);
     });
   }

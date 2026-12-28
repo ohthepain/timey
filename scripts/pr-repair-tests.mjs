@@ -15,6 +15,9 @@ const args = process.argv.slice(2);
 const baseIndex = args.indexOf('--base');
 const base = baseIndex === -1 ? undefined : args[baseIndex + 1];
 const affected = args.includes('--affected');
+const candidate = affected && process.env.TIMEY_RETRO_CANDIDATE;
+delete process.env.TIMEY_RETRO_CANDIDATE;
+const recordPath = Symbol('recordPath');
 if (baseIndex !== -1 || affected) assert.ok(base && !base.startsWith('--'), 'Pass a comparison revision with --base.');
 const changed =
   base &&
@@ -76,7 +79,7 @@ function readRecord(path, test) {
       test.environment,
       path + ' has unsupported replay environment settings.'
     );
-  return test;
+  return { ...test, [recordPath]: path };
 }
 
 function recordedTests() {
@@ -106,7 +109,8 @@ function isCaseName(name) {
   return typeof name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(name);
 }
 
-function replay({ expectedTests, environment, timeoutMs: timeout = 120_000 }, [command, ...args]) {
+function replay(test, [command, ...args]) {
+  const { expectedTests, environment, timeoutMs: timeout = 120_000 } = test;
   const saved = replayEnvironment(environment);
   const env = { ...process.env, NODE_OPTIONS: withoutNodeReporters(process.env.NODE_OPTIONS), ...saved };
   delete env.NODE_TEST_CONTEXT;
@@ -116,7 +120,15 @@ function replay({ expectedTests, environment, timeoutMs: timeout = 120_000 }, [c
       timeout,
       env: { ...process.env, ...saved, NODE_TEST_CONTEXT: undefined },
     });
-  const savedReporter = hasNodeReporter(args, saved.NODE_OPTIONS);
+  return replayNamed(test, command, args, env, timeout, hasNodeReporter(args, saved.NODE_OPTIONS));
+}
+
+function recoverableRecord(test, savedReporter) {
+  return candidate && test[recordPath] === records + '/retro-merge-retry.json' && !savedReporter;
+}
+
+async function replayNamed(test, command, args, env, timeout, savedReporter) {
+  const { expectedTests } = test;
   const reporters = savedReporter
     ? []
     : [
@@ -125,6 +137,12 @@ function replay({ expectedTests, environment, timeoutMs: timeout = 120_000 }, [c
         `--test-reporter=${caseReporter}`,
         '--test-reporter-destination=stdout',
       ];
+  if (recoverableRecord(test, savedReporter)) {
+    const { replayRetro } = await import('./retro-replay.mjs');
+    return replayRetro(JSON.parse(candidate), command, [...reporters, ...args], env, (names) =>
+      missingCases(expectedTests, names)
+    );
+  }
   const result = spawnSync(command, [...reporters, ...args], {
     stdio: savedReporter ? ['inherit', 'pipe', 'pipe'] : ['inherit', 'pipe', 'inherit'],
     encoding: 'utf8',
@@ -190,7 +208,7 @@ if (!tests.length) {
       const source = attemptId ? `Factory attempt ${attemptId}` : `run ${runId}, job ${jobId}`;
       console.log(`Source ${source}, checkout ${checkout}, tree ${tree}`);
     }
-    const result = replay(test, test.command);
+    const result = await replay(test, test.command);
     if (result.error || result.status !== 0) {
       console.error('FAIL PR repair: ' + test.name);
       if (result.error) console.error(result.error.message);

@@ -937,3 +937,35 @@ test('Missing, failed and unapproved prerequisites stay queued without repeated 
   assert.deepEqual(seen, [other.issueId]);
   assert.equal((await queue.find(b.issueId)).state, 'queued');
 });
+
+test('a manual merge retires a racing Run reservation and recovers queued work after restart', async (t) => {
+  const { seed, stores, queue, open } = await fixture(t, () => assert.fail('Delivered work ran again.'));
+  const { issueId, blockId } = await seed('delivered');
+  await stores.refresh();
+  const flows = open();
+  const issue = flows.selected(issueId);
+  const flow = flows.read(issue);
+  const intent = { kind: 'route', issueId, blockId, revision: flow.revision };
+  const ticket = await queue.request(intent);
+  const slot = await queue.grant(ticket, 'racer');
+  const other = await queue.request({ ...intent, issueId: 'other' });
+  const pr = {
+    number: 533,
+    branch: 'dev',
+    head: 'head',
+    revision: 'landed',
+    url: 'https://github.com/fixture/project/pull/533',
+    mergedAt: '2026-12-27T01:51:57Z',
+  };
+  assert.equal(await flows.retainMerge(issue, flow, pr), true);
+  assert.equal(await queue.find(issueId), undefined);
+  await assert.rejects(queue.bind(slot, {}), { code: 'BOSS_RUN_CANCELLED' });
+  assert.deepEqual(await queue.find('other'), other);
+  await queue.cancel('other');
+  await queue.request({ ...intent, kind: 'night', runId: 'test-night' });
+  flows.close();
+  const restarted = open();
+  await pumpRunCapacity(restarted.runCapacity);
+  assert.equal(await queue.find(issueId), undefined);
+  assert.equal((await stores.readIssue(issueId)).flow.merged.pr, pr.number);
+});

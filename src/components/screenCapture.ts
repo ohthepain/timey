@@ -2,6 +2,7 @@ type Rect = { x: number; y: number; width: number; height: number };
 type ScreenElement = Rect & {
   id: number;
   role: string;
+  actions?: string[];
   label: string;
   component: string;
   hovered: boolean;
@@ -23,6 +24,8 @@ export type ScreenCapture = {
 const factoryUI = '.timey-project-chat,[data-factory-ui]';
 const privateRegion = [
   'input',
+  '[data-credential]',
+  '[data-secret]',
   'select',
   'textarea',
   '[contenteditable]',
@@ -36,10 +39,8 @@ const privateRegion = [
   'embed',
   'video',
   'canvas',
-  'img',
-  'svg:not([data-component="ScoreView"] > svg)',
+  'img:not([src^="/assets/chat-icons/"][src$=".png"]),img[srcset]',
   '[inert]',
-  '[aria-hidden="true"]',
   '[hidden]',
 ].join(',');
 const semantics: Record<string, string> = {
@@ -81,6 +82,10 @@ const roles = new Set([
   'group',
 ]);
 const componentRoots = new Map([
+  [
+    '[data-sidebar-issue-shortcuts],[data-sidebar-issue-with-lock],[data-issue-row],.issue-row,[data-github-issue-row]',
+    'SidebarIssueRow',
+  ],
   ['.transport-controls', 'Transport'],
   ['.modules-list', 'ModuleList'],
   ['.beat-string-editor', 'BarDefEditor'],
@@ -108,12 +113,6 @@ function componentOf(el: Element) {
   for (const [selector, component] of componentRoots) if (el.closest(selector)) return component;
   return '';
 }
-const labels = new Set(
-  'Good Early Late Missed Exercises Home Modules Sequence Dev Admin Slave INT Metronome EXT MIDI Login Account Kick Snare Tempo Save Cancel Open Close Settings Home Methods Users Practice Play Pause Stop Edit Delete Add Remove Next Previous Back Menu Copy Search Submit Start Record Help File View Select Apply Done Options'.split(
-    ' '
-  )
-);
-
 function visible(el: Element) {
   if (el.checkVisibility) return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   return !['hidden', 'collapse'].includes(getComputedStyle(el).visibility);
@@ -146,41 +145,57 @@ function roleOf(el: Element) {
   const suggested = el.getAttribute('role') || '';
   return roles.has(suggested) ? suggested : semantics[el.localName] || 'group';
 }
-function safeLabel(el: Element, role: string) {
-  if (el.childNodes.length !== 1 || !(el.firstChild instanceof Text)) return role;
-  const text = el.firstChild.data.trim();
-  return labels.has(text) ? text : role;
+const credential =
+  /(?:password|passphrase|credentials?|secret|token|api[ _-]?key|access[ _-]?key|authorization)["']?\s*(?:[:=]|\bis\s+)|\b(?:bearer\s+\S+|gh[pousr]_|github_pat_|sk-[\w-]{8}|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+\.)|-----BEGIN [\w ]*PRIVATE KEY-----|:\/\/[^/\s]+:[^/\s]+@/i;
+
+function sidebarActions(el: Element) {
+  const row = el.closest('[data-sidebar-issue-shortcuts]');
+  if (!row) return;
+  return Array.from(row.querySelectorAll('[data-sidebar-issue-chat],[data-sidebar-issue-play]'))
+    .filter((child) => !child.closest(privateRegion))
+    .map((child) => (child.matches('[data-sidebar-issue-chat]') ? 'Chat' : 'Start or resume issue'));
 }
-function describe(el: Element, rect: Rect, id: number, masks: Rect[]): ScreenElement {
-  const role = roleOf(el);
-  const label = masks.some((mask) => overlaps(mask, rect)) ? role : safeLabel(el, role);
+
+function describe(el: Element, rect: Rect, id: number): ScreenElement {
   return {
     ...rect,
     id,
-    role,
-    label,
+    role: roleOf(el),
+    actions: sidebarActions(el),
+    label: '',
     component: componentOf(el),
     hovered: el.matches(':hover'),
     selected: el.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],details[open]'),
   };
 }
-function paintText(ctx: CanvasRenderingContext2D, el: Element, style: CSSStyleDeclaration) {
-  for (const node of el.childNodes) if (node instanceof Text) paintNode(ctx, node, style);
+
+function controlName(el: Element) {
+  if (!el.matches('button,a,[role=button],[role=link]')) return '';
+  const name = el.getAttribute('aria-label') ?? '';
+  return credential.test(name) ? '' : name;
 }
-function paintNode(ctx: CanvasRenderingContext2D, node: Text, style: CSSStyleDeclaration) {
-  const text = node.data.trim();
-  if (!text) return;
+
+function paintNode(ctx: CanvasRenderingContext2D, node: Text, el: Element) {
   const range = document.createRange();
-  range.selectNodeContents(node);
-  const box = range.getBoundingClientRect();
-  if (!labels.has(text) && !node.parentElement?.hasAttribute('data-screen-title')) {
-    obscure(ctx, box);
-    return;
+  const words = [];
+  for (const match of node.data.matchAll(/\S+/gu)) {
+    range.setStart(node, match.index);
+    range.setEnd(node, match.index + match[0].length);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width || !exposed(el, rect)) continue;
+    ctx.fillText(match[0], rect.x, rect.y + rect.height / 2, rect.width);
+    words.push(match[0]);
   }
+  return words.join(' ');
+}
+
+function paintText(ctx: CanvasRenderingContext2D, el: Element, style: CSSStyleDeclaration) {
   ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
   ctx.textBaseline = 'middle';
   ctx.fillStyle = style.color;
-  ctx.fillText(text, box.x, box.y + box.height / 2, box.width);
+  const labels = [controlName(el)];
+  for (const node of el.childNodes) if (node instanceof Text) labels.push(paintNode(ctx, node, el));
+  return [...new Set(labels.filter(Boolean))].join(' ');
 }
 function scoreMark(ctx: CanvasRenderingContext2D, mark: SVGGraphicsElement) {
   const matrix = mark.getScreenCTM();
@@ -194,33 +209,57 @@ function scoreMark(ctx: CanvasRenderingContext2D, mark: SVGGraphicsElement) {
   else paintShape(ctx, mark, style);
 }
 function paintGlyph(ctx: CanvasRenderingContext2D, mark: SVGTextElement, style: CSSStyleDeclaration) {
-  const text = mark.textContent || '';
-  if (!labels.has(text) && !/^[\uE000-\uF8FF0-9]{1,4}$/.test(text)) return;
+  const text = String(mark.textContent);
+  if (!/^[\uE000-\uF8FF0-9]{1,4}$/.test(text)) return;
   ctx.font = style.font;
-  ctx.fillText(text, mark.x.baseVal.getItem(0).value, mark.y.baseVal.getItem(0).value);
+  const { x, y } = mark.getStartPositionOfChar(0);
+  ctx.fillText(text, x, y);
 }
 function paintShape(ctx: CanvasRenderingContext2D, mark: SVGGraphicsElement, style: CSSStyleDeclaration) {
-  const shape = scoreShape(mark);
+  const shape = new Path2D(mark.getAttribute('d') ?? '');
+  scoreShape(shape, mark);
   if (style.fill !== 'none') ctx.fill(shape);
   if (style.stroke !== 'none') ctx.stroke(shape);
 }
-function scoreShape(mark: SVGGraphicsElement) {
-  const shape = new Path2D(mark.getAttribute('d') ?? '');
+function scoreShape(shape: Path2D, mark: SVGGraphicsElement) {
+  if (mark instanceof SVGCircleElement)
+    shape.arc(mark.cx.baseVal.value, mark.cy.baseVal.value, mark.r.baseVal.value, 0, Math.PI * 2);
   if (mark instanceof SVGRectElement)
     shape.rect(mark.x.baseVal.value, mark.y.baseVal.value, mark.width.baseVal.value, mark.height.baseVal.value);
-  return shape;
+  drawLines(shape, mark);
+}
+function drawLines(shape: Path2D, mark: SVGGraphicsElement) {
+  if (mark instanceof SVGLineElement) {
+    shape.moveTo(mark.x1.baseVal.value, mark.y1.baseVal.value);
+    shape.lineTo(mark.x2.baseVal.value, mark.y2.baseVal.value);
+  }
+  if (mark instanceof SVGPolygonElement) shape.addPath(new Path2D('M' + mark.getAttribute('points') + 'Z'));
+  if (mark instanceof SVGPolylineElement) shape.addPath(new Path2D('M' + mark.getAttribute('points')));
 }
 function paintScore(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, box: Rect) {
   ctx.save();
   ctx.beginPath();
   ctx.rect(box.x, box.y, box.width, box.height);
   ctx.clip();
-  for (const mark of svg.querySelectorAll<SVGGraphicsElement>('path,rect,text'))
+  for (const mark of svg.querySelectorAll<SVGGraphicsElement>('path,rect,text,circle,line,polyline,polygon'))
     if (!mark.closest(privateRegion)) scoreMark(ctx, mark);
   ctx.restore();
 }
+function paintIcon(ctx: CanvasRenderingContext2D, el: HTMLImageElement, box: Rect) {
+  const asset = el.currentSrc.slice(location.origin.length);
+  if (!el.naturalWidth || !/^\/assets\/chat-icons\/[\w-]+\.png$/.test(asset)) return '';
+  if (el.currentSrc === location.origin + asset) ctx.drawImage(el, box.x, box.y, box.width, box.height);
+  return '';
+}
 function paint(ctx: CanvasRenderingContext2D, el: Element, box: Rect) {
-  if (el instanceof SVGSVGElement) return paintScore(ctx, el, box);
+  if (el instanceof HTMLImageElement) return paintIcon(ctx, el, box);
+  if (el instanceof SVGSVGElement) {
+    paintScore(ctx, el, box);
+    return '';
+  }
+  return paintBox(ctx, el, box);
+}
+function paintBox(ctx: CanvasRenderingContext2D, el: Element, box: Rect) {
   const style = getComputedStyle(el);
   ctx.save();
   ctx.beginPath();
@@ -234,12 +273,13 @@ function paint(ctx: CanvasRenderingContext2D, el: Element, box: Rect) {
     ctx.lineWidth = border * 2;
     ctx.stroke();
   }
-  paintText(ctx, el, style);
+  const text = paintText(ctx, el, style);
   ctx.restore();
+  return text;
 }
 function exposed(el: Element, box: Rect) {
   // VexFlow disables pointer events on its SVG, so hit testing returns the score container.
-  const hitTarget = el instanceof SVGSVGElement ? el.parentElement : el;
+  const hitTarget = getComputedStyle(el).pointerEvents === 'none' ? el.parentElement : el;
   const points = [
     [0.5, 0.5],
     [0.1, 0.1],
@@ -266,17 +306,72 @@ function exposedBounds(el: Element, ctx: CanvasRenderingContext2D) {
   const box = bounds(el, ctx.canvas.width, ctx.canvas.height);
   if (box && exposed(el, box)) return box;
 }
-function paintPage(ctx: CanvasRenderingContext2D, masks: Rect[]) {
-  const elements: ScreenElement[] = [];
-  for (const el of document.querySelectorAll('body, body *:not(svg *)')) {
-    const box = exposedBounds(el, ctx);
-    if (!box) continue;
-    paint(ctx, el, box);
-    if (!el.matches(selector)) continue;
-    const element = describe(el, box, elements.length + 1, masks);
-    elements.push(element);
+const labelBounds = new WeakMap<ScreenElement, Rect[]>();
+function appendLabel(records: Map<Element, ScreenElement>, el: Element, box: Rect, text: string) {
+  if (!text) return;
+  for (let parent: Element | null = el; parent; parent = parent.parentElement) {
+    const record = records.get(parent);
+    if (!record) continue;
+    record.label = (record.label + ' ' + text).trim().slice(0, 512);
+    labelBounds.get(record)?.push(box);
   }
-  return elements;
+}
+function credentialContainer(el: Element) {
+  if (el.closest(factoryUI + ',' + privateRegion + ',script,style')) return [];
+  const root = el.closest('p,li,pre,tr,button,a,div,section') ?? el;
+  return [root, ...root.querySelectorAll('*')];
+}
+function credentialRegions() {
+  const regions = new Set<Element>();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!credential.test(String(node.textContent))) continue;
+    if (!el) continue;
+    credentialContainer(el).forEach((item) => regions.add(item));
+  }
+  return regions;
+}
+
+const targets = new WeakMap<ScreenElement, { node: Element; layer: number }>();
+function register(records: Map<Element, ScreenElement>, el: Element, box: Rect) {
+  if (!el.matches(selector)) return;
+  const record = describe(el, box, records.size + 1);
+  records.set(el, record);
+  labelBounds.set(record, []);
+  let layer = 0;
+  for (let node: Element | null = el; node; node = node.parentElement)
+    layer = Math.max(layer, Number.parseInt(getComputedStyle(node).zIndex) || 0);
+  targets.set(record, { node: el, layer });
+}
+function screenLayer(element: ScreenElement) {
+  return targets.get(element)?.layer ?? 0;
+}
+export function screenTarget(candidates: ScreenElement[], point: { x: number; y: number }) {
+  const stack = document.elementsFromPoint(point.x, point.y).filter((el) => !el.closest(factoryUI));
+  for (const el of stack) {
+    const hit = candidates.find((candidate) => targets.get(candidate)?.node === el);
+    if (hit) return hit;
+  }
+  return candidates.sort((a, b) => screenLayer(b) - screenLayer(a))[0];
+}
+function paintPage(ctx: CanvasRenderingContext2D, masks: Rect[]) {
+  const records = new Map<Element, ScreenElement>();
+  const secrets = credentialRegions();
+  secrets.forEach((el) => {
+    const box = exposedBounds(el, ctx);
+    if (box) masks.push(box);
+  });
+  document.querySelectorAll('body, body *:not(svg *)').forEach((el) => {
+    const box = exposedBounds(el, ctx);
+    if (!box || secrets.has(el)) return;
+    register(records, el, box);
+    appendLabel(records, el, box, paint(ctx, el, box));
+  });
+  return Array.from(records.values(), (element) => {
+    element.label ||= element.role;
+    return element;
+  });
 }
 export function captureScreen(): ScreenCapture {
   const width = innerWidth,
@@ -300,7 +395,7 @@ export function captureScreen(): ScreenCapture {
     image: ctx.canvas.toDataURL('image/png'),
     elements,
     omissions: [
-      'Timey titles and notation are included. Other unverified text, dynamic URL segments, query parameters, fragments, media and private fields are omitted.',
+      'Visible text and icons are included. Private fields, detected credentials, dynamic URL segments, query parameters, fragments and media are omitted.',
     ],
   };
 }
@@ -314,7 +409,9 @@ export async function maskScreen(capture: ScreenCapture, rect: Rect): Promise<Sc
   return {
     ...capture,
     image: ctx.canvas.toDataURL('image/png'),
-    elements: capture.elements.filter((el) => !overlaps(el, rect)),
+    elements: capture.elements.filter(
+      (el) => !overlaps(el, rect) && !labelBounds.get(el)?.some((box) => overlaps(box, rect))
+    ),
     omissions: [...new Set([...capture.omissions, 'Manually masked areas and their component details are omitted.'])],
   };
 }

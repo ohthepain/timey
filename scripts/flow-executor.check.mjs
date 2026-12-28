@@ -1,3 +1,4 @@
+import { seedContribution } from './group-contribution-fixture.mjs';
 import { startProject } from './factory-startup-fixture.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
@@ -184,7 +185,7 @@ function fixture(t, options = {}) {
   const attempts = [];
   let n = 0;
   let activeKind;
-  async function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+  async function run(kind = 'work', { attempt: attemptFields, onPhase, ...changes } = {}) {
     activeKind = kind;
     if (kind === 'merge' && !service.projectStores) await fixtureBoss({ root, service });
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
@@ -208,6 +209,7 @@ function fixture(t, options = {}) {
       signal: changes.signal,
       continuing: changes.continuing,
       input: changes.input ?? { confirmed: true },
+      onPhase,
       onProgress: (text) => progress.push(text),
       onWorkspace: (workspace) => {
         calls.push({ method: 'workspace', workspace });
@@ -1171,7 +1173,14 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'github_actions_read',
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const read = await invoke('github_actions_read', request);
       if (read.status === 'retrying')
@@ -1238,7 +1247,13 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['factory_investigation_report', 'factory_s3_diagnostics', 'factory_fallow_runtime']
+        [
+          'factory_investigation_report',
+          'factory_s3_diagnostics',
+          'factory_investigation_artifacts',
+          'factory_test_runtime',
+          'factory_fallow_runtime',
+        ]
       );
       const report = await invoke('factory_investigation_report', { reportId });
       assert.equal(report.status, 'retained-output');
@@ -7532,14 +7547,24 @@ void test('Merge refreshes the target while waiting for CI and incorporates an a
 
 test('Merge waits for pending GitHub tests before merging', async (t) => {
   let pending = true;
+  const phases = [];
+  const onPhase = (code, details) => phases.push({ code, ...details });
   const f = mergeFixture(t, {
-    onReady() {
+    onReady(_pr, _branch, head) {
       if (pending)
         throw Object.assign(Error('GitHub tests pending'), {
           code: 'STRATEGY_PENDING',
+          ciProgress: { head, completedSuites: [] },
+          pendingNames: ['Browser'],
         });
     },
+    onMerge() {
+      assert.equal(phases.at(-1).code, 'merging');
+    },
     onWait() {
+      assert.equal(phases.at(-1).code, 'ci');
+      assert.deepEqual(phases.at(-1).pendingChecks, ['Browser']);
+      assert.ok(!phases.some(({ code }) => code === 'merging'));
       assert.equal(
         f.observations.some(({ operation }) => operation === 'verify'),
         false
@@ -7548,7 +7573,9 @@ test('Merge waits for pending GitHub tests before merging', async (t) => {
     },
   });
   await f.run('understand');
-  assert.equal((await f.run('merge')).result.revision, 'actual-merge');
+  assert.equal((await f.run('merge', { onPhase })).result.revision, 'actual-merge');
+  assert.ok(phases.some(({ code }) => code === 'verification'));
+  assert.equal(phases.at(-1).code, 'confirmation');
 });
 
 void test('Merge extends for fresh suite progress once and accepts passing checks on the final poll', async (t) => {
@@ -7945,3 +7972,142 @@ for (const scenario of ['up to date', 'optional update', 'behind', 'merged durin
     );
   });
 }
+
+test('Preserved master verifies the combined tree before one publication', async (t) => {
+  let publications = 0;
+  let checks = 0;
+  const children = ['access', 'review'].map((id) => ({ id, title: id, requestedProof: 'Read ' + id + '.txt' }));
+  const f = mergeFixture(t, {
+    onLookup: (pr) => (publications ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql' ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev\t' + base,
+    respond(prompt, cwd) {
+      const { subIssues, workComparisonBase } = JSON.parse(prompt);
+      assert.equal(workComparisonBase, base);
+      assert.equal(subIssues.integration.baseline, base);
+      const candidateTree = f.git('-C', cwd, 'rev-parse', 'HEAD^{tree}');
+      const rows = children.map(({ id }) => {
+        const observation = readFileSync(join(cwd, id + '.txt'), 'utf8');
+        assert.equal(observation, id);
+        return {
+          id,
+          status: 'passed',
+          observation,
+          candidateTree,
+          attemptId: checks ? subIssues.attemptId : 'historical',
+        };
+      });
+      const path = join(cwd, '.issues/subProof.json');
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(rows));
+      const manifest = {
+        files: { subIssueProof: path },
+        tutorialRequirements: children.map(({ id }) => ({ id, command: null, reason: 'Read file' })),
+      };
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    },
+    async verifyWork(ctx, workspace) {
+      assert.equal(
+        f.git('-C', workspace.checkout, 'diff', '--name-only', workspace.base, 'HEAD'),
+        'access.txt\nreview.txt'
+      );
+      checks++;
+      return { evidence: [] };
+    },
+  });
+  const base = f.git('rev-parse', 'dev');
+  f.git('update-ref', 'refs/remotes/origin/dev', base);
+  f.service.flows = {
+    service: f.service,
+    active: new Map(),
+    bossBatches: false,
+    issues: (id) => children.filter((child) => child.id === id),
+    deliveryOptions: { discardGit: () => '' },
+  };
+  f.issue.issue_group = { children };
+  f.flow.preservedContributions = [];
+  for (const { id } of children) f.flow.preservedContributions.push(await seedContribution(f.service.flows, id));
+  assert.equal(f.flow.workspace, null);
+  const old = await f.run('work');
+  assert.equal(old.status, 'blocked');
+  assert.match(old.summary, /fresh checks/);
+  const work = await f.run('work');
+  assert.equal(work.status, undefined);
+  assert.equal(work.result.head, old.result.head);
+  assert.equal(checks, 2);
+  f.flow.blocks.push({
+    kind: 'work',
+    id: 'work',
+    after: [],
+    attempts: [{ ...work, id: f.attempts.at(-1).id, status: 'completed' }],
+  });
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async () => {
+    publications++;
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  const result = await f.run('publish', { input: { automaticPublication: true } });
+  assert.equal(result.result.pr, 9);
+  assert.equal(publications, 1);
+  t.diagnostic(
+    JSON.stringify({
+      checks,
+      publications,
+      head: work.result.head,
+      tree: work.result.tree,
+      integration: work.result.integration,
+    })
+  );
+});
+
+test('Publish resolves a conflict in the owning conversation and Merge checks the updated head', async (t) => {
+  const publications = [];
+  const f = mergeFixture(t, {
+    onLookup: (pr) => (publications.length ? pr : null),
+    github: ([, endpoint]) =>
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        : 'dev\t' + f.git('rev-parse', 'dev'),
+    respond(prompt, cwd) {
+      if (prompt.includes('Resolve only these conflicted paths')) {
+        assert.match(prompt, /\["source.txt"\]/);
+        writeFileSync(join(cwd, 'source.txt'), 'Issue and destination.\n');
+        f.git('-C', cwd, 'add', 'source.txt');
+        f.advanceTarget();
+        return;
+      }
+      writeFileSync(join(cwd, 'source.txt'), 'Issue.\n');
+      f.git('-C', cwd, 'commit', '-am', 'Issue');
+    },
+  });
+  const work = await f.run('work');
+  f.service.projectStores = { coordination: await fixtureCoordination(f.root) };
+  f.provider.credentials = { session: async () => ({ slug: 'factory' }) };
+  f.provider.publish = async (_workspace, head) => {
+    publications.push(head);
+    return { number: 9, html_url: 'https://example.invalid/pr/9' };
+  };
+  writeFileSync(join(f.root, 'source.txt'), 'Destination.\n');
+  f.git('commit', '-am', 'Destination');
+  const original = f.git('rev-parse', 'dev');
+  const publication = await f.run('publish', { input: { automaticPublication: true } });
+  f.flow.workspace = publication.workspace;
+  const { head } = publication.result;
+  const target = f.git('rev-parse', 'dev');
+  assert.notEqual(original, target);
+  assert.notEqual(head, work.result.head);
+  assert.equal(f.git('rev-parse', head + '^2'), target);
+  assert.deepEqual(publications, [head]);
+  assert.equal(f.calls.filter((c) => c.method === 'turn').length, 2);
+  const review = await f.run('merge', humanFirstMerge);
+  assert.equal(review.status, 'blocked');
+  assert.equal(review.result.mergeConfirmation.head, head);
+  assert.equal(review.result.mergeConfirmation.target, target);
+  assert.equal((await approveMerge(f, review)).result.revision, 'actual-merge');
+  assert.ok(f.observations.some((event) => event.operation === 'ready'));
+  for (const event of f.observations) assert.equal(event.head, head);
+  t.diagnostic(
+    JSON.stringify({ work: work.result.head, original, target, head, publications, observations: f.observations })
+  );
+});

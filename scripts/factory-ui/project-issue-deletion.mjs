@@ -1,5 +1,6 @@
 import { parse } from 'yaml';
-import { randomUUID } from 'node:crypto';
+import { enqueueBackgroundJob, startBackgroundJobs } from './background-jobs.mjs';
+import { deletionContext } from './stores/deletion-context.mjs';
 import { digest, requireThat } from './common.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
@@ -59,12 +60,21 @@ function rowBasis(row) {
 
 async function reviewSelectionIssue(service, workflow, entry) {
   const row = reviewIssue(service, workflow, entry);
+  if (service.projectStores) {
+    const current = await service.projectStores.readIssueReport(row.id);
+    requireThat(digest(current.report) === row.reportBasis, 'The issue changed during review.');
+    row.storeRevision = current.revision;
+    row.homeEpoch = current.homeEpoch;
+    row.storeId = current.storeId;
+    if (row.location === 'archive')
+      row.revision = (await service.projectStores.coordination.get('flows/' + row.id))?.revision ?? null;
+  }
   if (row.location === 'archive') return row;
   await reviewEditableIssue(service, workflow, row.id, row.killedBossBatch);
   if (row.masterId) await reviewMaster(service, workflow, row.masterId);
   const current = reviewIssue(service, workflow, entry);
   requireThat(
-    rowBasis(current) === rowBasis(row),
+    rowBasis({ ...row, ...current }) === rowBasis(row),
     'This issue changed during review. Review it again before deleting.'
   );
   return row;
@@ -87,7 +97,16 @@ async function reviewMaster(service, workflow, masterId) {
 
 function reviewedIssue(row) {
   const { id, title, masterId, rewind, killedBossBatch } = row;
-  return { id, title, masterId, rewind, killedBossBatch, basis: rowBasis(row) };
+  return {
+    id,
+    title,
+    masterId,
+    rewind,
+    killedBossBatch,
+    storeRevision: row.storeRevision,
+    revision: row.revision,
+    basis: rowBasis(row),
+  };
 }
 
 async function reviewSelection(service, workflow, selected) {
@@ -109,8 +128,8 @@ async function deleteIssue(service, workflow, row, options) {
   if (row.location === 'archive') {
     const { content } = checkedArchivedReport(service, row.id);
     requireThat(digest(content) === row.reportBasis, 'The archived report changed after review.');
-    const result = await deleteArchivedIssueReport(service.root, row.id, content, options);
-    options?.recordUploads(result);
+    await deleteArchivedIssueReport(service.root, row.id, content, options);
+
     return 'deleted';
   }
   if (row.proposal && !row.masterId && !row.rewind) return deleteProposal(workflow, row, options);
@@ -122,24 +141,31 @@ async function deleteIssue(service, workflow, row, options) {
   requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
   if (row.killedBossBatch)
     requireThat(service.projectStores, 'The project Issue Store is required to delete a killed Boss batch.');
-  let revision = row.revision;
-  if (row.rewind) {
-    if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row, options);
-    requireIdle(service, workflow, row.id);
-    const flow = workflow.read(issue);
-    requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
-    revision = (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
-  }
+  const revision = row.rewind ? await rewindForDeletion(service, workflow, row, issue, options) : row.revision;
   if (service.sharedIssues && !row.killedBossBatch)
     return deletionPublication(service.sharedIssues.deleteProposal(issue));
   const purpose = row.killedBossBatch ? 'killed-boss-batch' : 'open';
-  const result = await deleteRegisteredReport(service.root, issue, purpose, revision, row.masterId, options);
-  options?.recordUploads(result);
+  await deleteRegisteredReport(service.root, issue, purpose, revision, row.masterId, options);
+
   if (row.killedBossBatch) return 'deleted';
   const children = groupChildren(issue).map(({ id }) => id);
   if (children.length) await service.projectStores.refresh({ issueIds: children });
   if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');
   return 'deleted';
+}
+
+async function rewindForDeletion(service, workflow, row, issue, options) {
+  if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row, options);
+  requireIdle(service, workflow, row.id);
+  const flow = workflow.read(issue);
+  requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
+  await deletionContext.getStore()?.checkpoint();
+  try {
+    return (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
+  } catch (error) {
+    error.message = 'Rewind failed before Permanent Delete. ' + error.message;
+    throw error;
+  }
 }
 
 async function deleteProposal(workflow, row, options) {
@@ -153,7 +179,7 @@ async function deleteProposal(workflow, row, options) {
     },
     { storesReady: true, deletionOptions: options }
   );
-  options?.recordUploads(result);
+
   return deletionPublication(result.publication);
 }
 
@@ -270,65 +296,162 @@ function applyDeletion(service, workflow, rows, onProgress, options) {
   });
 }
 
-function notifyDeletion(service) {
-  service.flowChanges?.notify('actions');
-  service.flowChanges?.notify('inbox');
-}
-
 async function acceptDeletion(service, workflow, selected) {
   const { issues, blocked } = await reviewSelection(service, workflow, selected);
   const reviewed = new Map(issues.map((row) => [row.id, row]));
   const rows = selected.flatMap((entry) => {
     const issue = reviewed.get(entry.id);
     if (!issue) return [];
-    if (issue.basis === entry.basis) return [{ ...entry, ...issue }];
+    if (issue.basis === entry.basis) return [{ location: entry.location, ...issue }];
     blocked.push({ id: entry.id, reason: 'This issue changed after review. Review it again before deleting.' });
     return [];
   });
-  if (!rows.length) return { accepted: [], blocked };
-  const task = startDeletionAction(service, randomUUID(), 'Permanent Delete', rows);
-  const ids = rows.map(({ id }) => id);
-  service.pendingIssueDeletions = new Set(ids);
-  task.summary = 'Removing issues…';
-  notifyDeletion(service);
-  setImmediate(() => void finishBackgroundDeletion(service, workflow, rows, task, blocked));
-  return { accepted: ids, blocked, actionId: task.id };
+  rows.sort((a, b) => Number(Boolean(a.masterId)) - Number(Boolean(b.masterId)));
+  const result = await enqueueBackgroundJob(service, {
+    kind: deletionKind,
+    title: 'Permanent Delete',
+    rows,
+    blocked,
+  }).catch((error) => {
+    if (error.code !== 'STORE_MIGRATING') throw error;
+    return { accepted: [], blocked, reason: error.message };
+  });
+  if (result.accepted.length) startDeletionJobs(service, workflow);
+  return result;
 }
 
-async function finishBackgroundDeletion(service, workflow, rows, task, blocked) {
-  const uploads = new Set();
-  const options = {
-    scoped: true,
-    recordUploads(result) {
-      for (const key of result?.queuedUploads || []) uploads.add(key);
-    },
-  };
-  const titles = new Map(rows.map(({ id, title }) => [id, title]));
-  let summary = '';
-  let status = 'failed';
-  try {
-    const results = await applyDeletion(service, workflow, rows, () => {}, options);
-    const deleted = results.filter(({ status }) => status === 'deleted').length;
-    const issuesKept = results.filter(({ status }) => status !== 'deleted');
-    summary = `Deleted ${deleted} ${deleted === 1 ? 'issue' : 'issues'}.`;
-    for (const { id, reason } of [...blocked, ...issuesKept])
-      summary += ` ${titles.get(id) || id}: ${reason || 'Deletion is awaiting review.'}`;
-    service.pendingIssueDeletions.clear();
-    if (uploads.size) {
-      task.summary = 'Cleaning up S3 objects…';
-      notifyDeletion(service);
-      await cleanReleasedIssueUploads(service, [...uploads]);
-    }
-    status = blocked.length || issuesKept.length ? 'failed' : 'completed';
-  } catch (error) {
-    summary = [summary, error.message].filter(Boolean).join(' ');
-  } finally {
-    service.pendingIssueDeletions.clear();
-    service.issueStorageTasks.delete(task);
-    service.issueDeletionResults = [
-      { ...task, status, summary, endedAt: Date.now() },
-      ...(service.issueDeletionResults || []),
-    ].slice(0, 40);
-    notifyDeletion(service);
+function finishItem(job, rows, index, result) {
+  const now = Date.now();
+  const results = [...job.results];
+  if (result) results[index] = result;
+  const cancelling = job.status === 'cancelling';
+  if (cancelling) {
+    for (let i = 0; i < rows.length; i++) results[i] ??= { status: 'kept', reason: 'Cancelled before deletion.' };
   }
+  const finished = rows.every((_, i) => results[i]);
+  const status = finished ? (cancelling ? 'cancelled' : 'completed') : job.status;
+  return {
+    ...job,
+    results,
+    status,
+    updatedAt: now,
+    phase: finished ? 'Finished' : 'Queued',
+    currentId: null,
+    elapsedMs: (job.elapsedMs ?? 0) + now - (job.startedAt ?? now),
+    samples: (job.samples ?? 0) + 1,
+    startedAt: null,
+    retries: 0,
+    retryAt: 0,
+    error: null,
+  };
+}
+
+async function cleanupItem(service, operationId, context) {
+  const project = service.projectStores;
+  const result = await project.resumeDelete({ operationId });
+  await project.refresh({ issueIds: [result.issueId] });
+  if (result.queuedUploads?.length) {
+    await context.change((job) => ({ ...job, phase: 'Cleaning up S3 objects…', updatedAt: Date.now() }));
+    await context.checkpoint(true);
+    await cleanReleasedIssueUploads(service, result.queuedUploads);
+  }
+  return { status: 'deleted' };
+}
+
+async function performItem(service, workflow, entry, deleted, operationId, context) {
+  const project = service.projectStores;
+  const key = 'operations/' + operationId;
+  const saved = await project.coordination.get(key);
+  if (await needsRecovery(project, saved)) return cleanupItem(service, operationId, context);
+  await context.checkpoint();
+  const row = await checkedSelectionIssue(service, workflow, entry, deleted);
+  await context.checkpoint();
+  if (row.location === 'archive') context.archiveFlow = { key: 'flows/' + row.id, revision: row.revision };
+  const options = { scoped: true, operationId, storeRevision: row.storeRevision };
+  const status = await deleteIssue(service, workflow, row, options);
+  if (status === 'review') return { status: 'kept', reason: 'Deletion is awaiting review.' };
+  if (service.sharedIssues && !(await project.coordination.get(key))) return { status };
+  return cleanupItem(service, operationId, context);
+}
+
+async function runItem(service, workflow, job, rows, index, context) {
+  const entry = rows[index];
+  const operationId = 'background-delete-' + job.id + '-' + index;
+  const deleted = new Set(rows.filter((_, i) => job.results[i]?.status === 'deleted').map((row) => row.id));
+  const project = service.projectStores;
+  try {
+    return await deletionContext.run(context, () =>
+      performItem(service, workflow, entry, deleted, operationId, context)
+    );
+  } catch (error) {
+    const catalog = await project.coordination.get('catalog/' + entry.id);
+    if (catalog?.value.deletionOperation === operationId || error.pending) throw error;
+    return itemFailure(error, job, rows, index);
+  }
+}
+
+function itemFailure(error, job, rows, index) {
+  if (error.code === 'JOB_INTERRUPTED') return null;
+  if (error.code === 'STORE_CONFLICT' && (job.retries ?? 0) < 2) throw error;
+  if (error.code === 'STORE_ISSUE_REFERENCED' && canDefer(error, job, rows, index)) return { defer: true };
+  if (isTransient(error)) throw error;
+  const status = error.code === 'STORE_INVALID_OPERATION' ? 'failed' : 'kept';
+  return { status, reason: error.message };
+}
+
+function canDefer(error, job, rows, index) {
+  if (job.deferred?.includes(index)) return false;
+  const waiting = new Set(rows.filter((_, i) => !job.results[i]).map((row) => row.id));
+  return error.referenceIssueIds.some((id) => waiting.has(id));
+}
+
+function isTransient(error) {
+  if (!error.code) return /temporar|timed out|network|connection|outage/i.test(error.message);
+  return ![
+    'STORE_MIGRATING',
+    'STORE_ISSUE_REFERENCED',
+    'STORE_CONFLICT',
+    'STORE_BUSY',
+    'STORE_MERGED',
+    'STORE_ISSUE_MISSING',
+    'STORE_RETENTION_INDEX_REQUIRED',
+    'STORE_INVALID_OPERATION',
+  ].includes(error.code);
+}
+
+function nextItem(job, rows) {
+  if (job.currentId) return rows.findIndex((row) => row.id === job.currentId);
+  const fresh = rows.findIndex((_, i) => !job.results[i] && !job.deferred?.includes(i));
+  return fresh >= 0 ? fresh : rows.findIndex((_, i) => !job.results[i]);
+}
+
+async function deletionStep(service, workflow, job, rows, context) {
+  const index = nextItem(job, rows);
+  if (job.status === 'cancelling' && !job.currentId) return (value) => finishItem(value, rows, index, null);
+  const currentId = rows[index].id;
+  const current = await context.change((value) => ({
+    ...value,
+    currentId,
+    status: value.status === 'outage' ? 'running' : value.status,
+    startedAt: value.startedAt ?? Date.now(),
+    phase: value.currentId ? 'Reconciling deletion…' : 'Removing issues…',
+  }));
+  const result = await runItem(service, workflow, current, rows, index, context);
+  if (result?.defer) return (value) => ({ ...value, currentId: null, deferred: [...(value.deferred ?? []), index] });
+  if (!result) return (value) => (value.status === 'cancelling' ? finishItem(value, rows, index, null) : value);
+  return (value) => finishItem(value, rows, index, result);
+}
+
+export function startDeletionJobs(service, workflow) {
+  return startBackgroundJobs(service, {
+    [deletionKind]: (job, rows, context) =>
+      deletionStep(service, typeof workflow === 'function' ? workflow() : workflow, job, rows, context),
+  });
+}
+
+async function needsRecovery(project, saved) {
+  if (!saved) return false;
+  if (saved.value.status !== 'retryable') return true;
+  const gate = await project.coordination.get('project/migration');
+  return gate?.value.operationId === saved.value.id;
 }

@@ -55,13 +55,21 @@ export class StrategyProvider {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Return the actual issue PR number.');
     return JSON.parse(await this.gh(['api', `repos/${this.config.repository}/pulls/${number}`]));
   }
-  async inspectExternalDelivery(number, { requiredChecksOnly = false } = {}) {
+  async inspectExternalDelivery(number, { requiredChecksOnly = false, verifyRepair, checkScope } = {}) {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Enter the pull request number to verify.');
     const pr = await this.inspect(number);
     assertExternalPRState(pr);
     assertExternalPRRepository(pr, this.config.repository);
+    if (requiredChecksOnly) assertIssuePRSource(pr, number, this.config.repository);
     assertExternalPRTarget(pr, this.config.target, this.config.repository);
-    const { targetRevision, checks, files } = await externalDeliveryEvidence(this, number, pr, requiredChecksOnly);
+    const { targetRevision, checks, files, requiredRepair } = await externalDeliveryEvidence(
+      this,
+      number,
+      pr,
+      requiredChecksOnly,
+      verifyRepair,
+      checkScope
+    );
     assertExternalFiles(files);
     return {
       number,
@@ -73,6 +81,7 @@ export class StrategyProvider {
       mergedAt: pr.merged_at,
       mergeCommit: pr.merge_commit_sha,
       checks,
+      ...(requiredRepair && { requiredRepair }),
       files: files.map((file) => file.path),
     };
   }
@@ -134,7 +143,7 @@ export class StrategyProvider {
   targetFreshnessProtection() {
     return assertTargetFreshnessProtection(this);
   }
-  async merge(number, head, { beforeMerge, requireFreshTarget = false } = {}) {
+  async merge(number, head, { beforeMerge, onConfirming = () => {}, requireFreshTarget = false } = {}) {
     const repository = JSON.parse(await this.gh(['api', 'repos/' + this.config.repository]));
     requireThat(
       repository.allow_merge_commit === true,
@@ -157,6 +166,7 @@ export class StrategyProvider {
       ])
     );
     requireThat(merged.merged === true, 'The merge was not confirmed. Inspect the existing PR before retrying.');
+    onConfirming();
     const pr = await this.inspect(number);
     requireConfirmedMerge(pr, head, merged.sha);
     return { url: pr.html_url, revision: pr.merge_commit_sha, branch: pr.base?.ref, mergedAt: pr.merged_at };
@@ -325,9 +335,15 @@ function classicBatchCheck(classic, expected) {
   return hasExpectedCheck(expected, [...checks, ...contexts.map((context) => ({ context }))]);
 }
 
-async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly) {
+async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly, verifyRepair, checkScope) {
   if (requiredChecksOnly) {
-    const ready = await inspectRequiredPRChecks(provider, number, pr.head.sha);
+    const ready = await inspectRequiredPRChecks(
+      provider,
+      number,
+      pr.head.sha,
+      verifyRepair && ((state) => verifyRepair(pr, state)),
+      checkScope
+    );
     await compareExternalTarget(provider, pr.merge_commit_sha, ready.targetRevision);
     const { files } = await externalPRFields(provider, number, 'files');
     return { ...ready, files };
@@ -373,6 +389,14 @@ function assertExternalRevisions(pr) {
 
 function assertExternalPRRepository(pr, repository) {
   requireThat(pr.base?.repo?.full_name === repository, 'The other pull request belongs to a different repository.');
+}
+
+function assertIssuePRSource(pr, number, repository) {
+  requireThat(pr.number === undefined || pr.number === number, 'The inspected PR differs from the requested PR.');
+  requireThat(
+    !pr.head.repo || pr.head.repo.full_name === repository,
+    'The PR source belongs to a different repository.'
+  );
 }
 
 function assertExternalPRTarget(pr, target, repository) {

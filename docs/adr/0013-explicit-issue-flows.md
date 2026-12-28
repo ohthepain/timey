@@ -27,7 +27,10 @@ fails, Work reports the error before creating the checkout. Factory names new
 numbered issue branches `codex/<number>-<title-slug>`. Each store reserves
 the name with an exclusive file in the common Git directory under
 `factory-issue-branches`. The file records the internal issue ID and workspace
-suffix. Factory skips existing local and remote-tracking branches and adds
+suffix. If initial checkout stops before Git creates the branch, Factory looks
+up the reservation by those two fields on retry, even after a restart or title
+change. It reuses the name only if it remains available and differs from the
+delivery target. Factory skips existing local and remote-tracking branches and adds
 `-2`, `-3` and so on for collisions. Later runs reuse the saved checkout and
 branch even after title changes, including branches with older names.
 Destination follows the
@@ -180,9 +183,12 @@ turns. Local Git queries have short timeouts. PR reads run separately and retain
 freshness and failures. An externally merged PR is an observation, not acceptance.
 Factory suggests Update Branch when the cached upstream of Starting point
 contains commits missing from the issue branch. Start and Resume run that
-prerequisite before Work. A pending local merge can also trigger it before
-Publish when Work is already complete. The update fetches the starting branch
-and retains its own result.
+prerequisite before Work. If a local merge is pending after Work,
+Resume inserts Update Branch immediately before the pending Publish PR or
+Merge block. The update takes that block’s lane and prerequisites. Only that
+block changes its dependencies to wait for the update. Completed blocks keep
+their history and evidence. The update fetches the starting branch and retains
+its own result.
 
 The center column shows playback results and closure errors in a Results section
 directly below the issue banner, hidden when empty. Playback status remains visible
@@ -213,10 +219,13 @@ saved flows and omits them from older flow definitions. A change to Goal or
 Requested proof invalidates related flow results. Publish PR prepares and
 rechecks an exact preview before writing to GitHub. New PR descriptions include
 Requested proof when present. Repeat publication updates the title and commit as
-needed and preserves the original PR description. Publish only pushes the existing
-committed candidate and creates or updates its PR. It runs no tests, installs no
-dependencies, and makes no source edits or commits. Failed or missing verification
-evidence does not block publication.
+needed and preserves the original PR description. After acquiring a delivery slot, ordinary Publish PR merges the current
+destination into the clean issue branch. It uses Update Branch’s guarded resolver
+for conflicts and pauses for ambiguous decisions. Retry can finish a matching
+Publish merge, preserving staged resolutions. It leaves unrelated merges and
+edits alone. Publish rechecks the destination after each merge and before GitHub
+writes. A changed commit requires fresh manual confirmation. Publication checks
+run against the resulting candidate. Merge still owns full verification.
 When Merge repair stops after a verification failure, the block summary retains
 the failed test or check names and the repair's reason for stopping.
 

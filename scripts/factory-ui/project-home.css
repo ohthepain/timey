@@ -1,15 +1,15 @@
 .workspace[data-home-view='open'] {
   grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
 }
-.workspace[data-project-home-tab='issues'] #issue-list,
-body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new-issue,
-.workspace[data-project-home-tab='issues'] #migrate-issue-folders {
+
+[data-project-home-tab='issues'] [id='migrate-issue-folders'] {
   display: none;
 }
 
-.workspace[data-project-home-tab='issues'] #issue-list {
+.workspace[data-project-home-tab='issues'] .issue-list {
   display: block;
 }
+
 .workspace[data-project-home-tab='issues'] #closed-issues,
 .workspace[data-project-home-tab='issues'] #archived-issues {
   display: none;
@@ -578,4 +578,21 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 
 .home-messages [data-ai-controls] {
   position: static;
+}
+
+.home-review-options:popover-open {
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-block, flip-inline;
+  margin: 4px 0 4px auto;
+}
+.home-review-options .small-button {
+  justify-self: stretch;
+  margin: 0;
+  justify-content: start;
+  text-decoration: none;
 }

@@ -201,6 +201,7 @@ async function checkGroupedReview(page, root, date, screenshot) {
 async function exerciseReview({ page, service, output, candidate, runner, command, poll, screenshot }) {
   const { flows } = service;
   await page.goto('/');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
   await page.getByRole('link', { name: 'Daily closure review' }).click();
   const calendar = page.locator('#closure-review-date');
   const date = (ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);

@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './factory-ui/common.mjs';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
-import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
+import { confirmPermanentDelete, permanentDeleteAction, holdIssueRemoval } from './flow-browser-permanent-delete.mjs';
 import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
 
@@ -42,6 +42,20 @@ async function readBlockedReasons(page, dialog, cancel, blocked) {
   }
   assert.equal(new Set(reasons.map(({ title }) => title)).size, blocked.length);
   return reasons;
+}
+
+async function checkEstimate(page, dialog, stores, child) {
+  const release = Promise.withResolvers();
+  const restore = holdIssueRemoval(stores, child.id, { pause: () => release.promise });
+  try {
+    await confirmPermanentDelete(page, dialog);
+    const action = await permanentDeleteAction(page, child.title, 'running');
+    await action.card.getByText(/About [0-9]+ seconds left/).waitFor();
+    assert.match(await action.card.innerText(), /2 completed/);
+  } finally {
+    restore();
+    release.resolve();
+  }
 }
 
 export async function folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command }) {
@@ -147,8 +161,8 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
 
     service.lifecycleTasks.delete(busy.id);
     service.lifecycleTasks.set(changed.id, operation);
-    await confirmPermanentDelete(page, dialog);
-    const mixedAction = await permanentDeleteAction(page, confirmed.title, 'failed');
+    await checkEstimate(page, dialog, service.projectStores, child);
+    const mixedAction = await permanentDeleteAction(page, confirmed.title, 'completed');
     const result = await mixedAction.card.innerText();
     for (const text of ['Deleted 3 issues.', changed.id, busy.reason, withWorkspace.title, withWorkspace.reason])
       assert.ok(result.includes(text), result);

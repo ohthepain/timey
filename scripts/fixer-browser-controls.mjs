@@ -131,7 +131,7 @@ export async function checkFixerControls({ page, url, request, command, waitFor 
     const control = action === 'pause' ? playback('pause') : run.filter({ hasText: 'Stop' });
     await clickFlowAction(page, control, action);
     if (action === 'pause') {
-      await page.locator('#playback-status').getByText('Paused', { exact: true }).waitFor();
+      await page.locator('#playback-status').getByText('Pausing', { exact: true }).waitFor();
       await command('release', { issueId: issue.id });
     }
     await card.locator('.block-status').filter({ hasText: statusText }).waitFor();

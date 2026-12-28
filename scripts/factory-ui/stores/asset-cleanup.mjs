@@ -1,3 +1,4 @@
+import { deletionContext } from './deletion-context.mjs';
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
 import { randomUUID } from 'node:crypto';
 import { artifactLocationKey, inputDigest } from './coordination.mjs';
@@ -99,6 +100,7 @@ async function removeClaimedUploads(project, registry, claimed, onProgress) {
   let removed = 0;
   const errors = [];
   for (const group of Map.groupBy(claimed, ({ entry }) => entry.value.bucket).values()) {
+    await deletionContext.getStore()?.checkpoint(true);
     const uploads = group.map(({ entry }) => entry.value);
     const outcomes = await group[0].store
       .removeRegisteredUploads(uploads)
@@ -300,7 +302,10 @@ async function sweepReleased(project, registry, stores, { keys, session }) {
   const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
   let removed = 0;
   for (let offset = 0; offset < keys.length; offset += sweepLimit) {
-    const records = await Promise.all(keys.slice(offset, offset + sweepLimit).map((key) => registry.get(key)));
+    await deletionContext.getStore()?.checkpoint(true);
+    const records = await Promise.all(
+      keys.slice(offset, offset + sweepLimit).map((key) => releasedUpload(registry, key))
+    );
     const candidates = records.filter((entry) => entry?.value.released);
     if (!candidates.length) continue;
     const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
@@ -340,4 +345,14 @@ export async function collectReleasedUploads(project, registry, { keys, session 
   } finally {
     activeSweeps.delete(registry);
   }
+}
+
+async function releasedUpload(registry, key) {
+  const entry = await registry.get(key);
+  if (!entry && deletionContext.getStore()) {
+    const receipt = await registry.get(key.replace('artifact-uploads/', 'asset-deletions/'));
+    if (receipt?.value.status !== 'deleted')
+      throw Error('S3 cleanup confirmation is missing. Restore the upload registry to retry.');
+  }
+  return entry;
 }

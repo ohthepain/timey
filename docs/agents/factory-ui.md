@@ -5,6 +5,8 @@ to choose **Dark**, **Light**, or **System**. Factory starts in System and
 follows device appearance changes while it is open. Dark and Light keep the
 chosen appearance. Factory remembers the selection in this browser on this device.
 
+At the right of the header, choose Dark, Light or System. Settings and the profile button follow the theme choices.
+
 Use the Listly setup walkthrough as the light mode reference for new Factory
 views. [The shared palette](../../scripts/factory-ui/factory-theme.css) supplies
 the light side of `light-dark()` for the workspace and issue list. Use white
@@ -36,6 +38,12 @@ to verify protected merges and both announcements on a deployed candidate.
 **Restart server** pauses new Flow blocks immediately and lets active work
 finish. **Pull latest changes** starts checked and remembers your last choice
 in this browser. Clear it to reload the installed checkout without fetching.
+
+Choose **Cancel restart** while a manual or automatic request is pending,
+draining or blocked. Cancellation stops the restart but leaves any required
+revision in place. The dependent issue waits until Factory runs a revision
+that includes the delivery. Once **Restarting…** appears, cancellation is
+unavailable.
 
 Closing a verified prerequisite with **Require Factory restart after merge**
 schedules a local pull even if both Auto-restart and the manual checkbox are
@@ -101,7 +109,7 @@ field restores its inheritance. These values do not change Work, branch conflict
 repair, or other Merge operations. Each Merge attempt shows the settings used by
 its test-repair workers in **Merge repair worker settings**.
 
-The GitHub icon immediately left of the gear shows API requests made by Timey.
+The GitHub icon in the developer tools shows API requests made by Timey.
 Failed requests appear in red parentheses when the count is nonzero. Open the
 counter to see the latest 30 requests, newest first, with their repository, start
 time, result, and duration. Expand a failed result to read its explanation.
@@ -260,18 +268,25 @@ bottom-right handle to resize it. You can also focus the handle and press Up or
 Down. The browser remembers the setting and dragged height for each list.
 Showing more items preserves the saved height.
 
-The sidebar **Inbox** links to Project Issues. Its count shows matching open
+Select **Issues** in the header to open Project Issues. At the top of the
+sidebar, select **+ New issue** or press **N** to create an issue.
+The count beside the filters shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
 
-The Inbox row and the opened issue show the same execution status. A green check
-marks **Implemented** when Work is complete and delivery is pending. A gold
-ribbon marks **Delivered** once Factory confirms delivery to the final target.
-A Boss contribution stays Implemented after integration until its batch lands.
-An hourglass identifies a queued Run or Merge slot. When implemented work queues
-for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
-an Inbox row or focus it with the keyboard to read its status.
+The Inbox, Queue, issue, playback and connected runners show the current
+operation separately from the workflow block and slot ownership. Hover over
+a queue tile or focus it to inspect available timing, checks and reservations.
+Follow **Waiting for #…** to the blocking issue. **Merging** means the merge
+request is in progress. **Implemented** marks completed Work, **Integrated**
+marks a contribution in a batch, and **Delivered** requires confirmation at
+the final target. Closing the issue is a separate decision.
+
+The owner can show changes immediately. Other runners see the latest shared
+checkpoint on their next refresh. An unchanged operation can run for a long
+time. **Unconfirmed** means Factory lacks current evidence, while **Interrupted**
+means the owning runner has confirmed that the execution is no longer active.
 
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
 request. Find unstarted issues in the left sidebar and select **Start** to
@@ -295,13 +310,14 @@ closures first priority. Retros can run together up to the Run limit. Running
 work continues, and regular requests can use any remaining slots. If a Retro
 fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
 
-The active merge appears first with **M** beside the issue title. Admitted issues show **Slot held** while they publish or wait for their turn. Eligible
+The issue currently merging appears first with **M** beside the title.
+Other merge slot holders follow under **Waiting to merge**. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 An open batch stays visible without a merge number while child work is pending
 or Queue cannot read the run queue to check for it. A successful refresh assigns
 a position once Boss can admit the final merge.
-Running issues come next, then issues waiting to run. Each Run group shows
-the newest issue numbers first. A paused merge loses its position. Scroll right or tab
+Working issues come next, then issues waiting to start. Both groups show
+the oldest requests first. Paused issues come last. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
@@ -347,6 +363,54 @@ the Issue and Coordination stores to support the same transaction. On a combined
 master, the lock on a sub-issue identifies where Factory tracks its progress.
 Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
+
+#### Preserve work when creating a single-run master
+
+Select the issues in the folder and review **Group into one**. For started
+work, check each implementation commit, evidence count and local change.
+**Preserve and reuse existing work** is selected when all contributions qualify.
+A blocked or failed Work attempt can qualify even if it never published a source
+checkpoint. Stacked and sequential masters cannot reuse work this way.
+
+Finish or stop active runs and reconcile uncertain ownership before trying
+again. Commit pending edits, including staged and untracked files. Resolve
+published PRs, remote cleanup, missing evidence and incompatible stores or
+delivery targets separately. Preservation never closes a PR or removes a
+remote branch. To intentionally lose work instead, select **Discard existing
+work** and confirm the destructive rewind. Approving a proposal does not
+confirm a rewind. Cancel any confirmation to leave the selection unchanged.
+
+Factory reserves the selected issues and the master identity together.
+Before rewind, Factory protects each implementation with a Git reference
+and verifies a full source bundle in an independent checkout. The contribution
+manifest identifies the original base, commit, tree, history and evidence,
+including ignored evidence files. It retains artifact references separately
+from the recovery log. Keep those references until the master or restored
+issue owns and verifies them. Garbage collection must respect surviving
+owners, including archived masters and shared evidence chunks.
+
+If **Grouping interrupted** appears, open **View details** on the form or an
+affected issue. Check the last saved actions and confirm the earlier runner
+has stopped. A timeout does not transfer ownership. **Retry grouping** claims
+the saved operation with a new token and reuses its master identity.
+**Restore original work** detaches partially attached issues and restores the
+original contributions without resuming execution. An abandoned master returns
+to **Needs approval**. Resolve newer edits or conflicting ownership before
+retrying. Restoration is unavailable after explicit discard.
+
+Use the original runner for local recovery. A replacement runner with shared
+storage must reconstruct all preserved contributions and retrieve their
+evidence. Resolve outstanding local cleanup on the original runner when
+available. Shared recovery cannot remove a worktree on another runner.
+
+The master starts idle. Select all attached issues for **Work**. Factory uses
+the master's normal delivery baseline and
+integrates the preserved contributions in review order before agent execution.
+Resolve conflicts before continuing. **View preserved work** opens the original
+execution history and evidence. The combined candidate still needs fresh
+verification, separate proof for each issue and the usual review for one PR.
+Include the current Work attempt ID (`attemptId`) and combined Git tree
+(`candidateTree`) in each `subIssueProof` entry.
 
 A single-run master shows live Codex progress and keeps its commentary after
 the run. An attached sub-issue's **Request** tab replaces its block graph and
@@ -529,6 +593,48 @@ Every button provides clear feedback when activated. Show immediate progress for
 asynchronous operations, then report success or failure. Use a popup or toast for
 operations that run outside the block graph, such as updating a worktree. Keep
 block execution progress in its block.
+
+### Import an existing project
+
+Run `pnpm factory:ui` for the local project selector. Without a registration,
+Factory shows Add project and leaves the current checkout alone. Enter an
+absolute primary checkout path. To clone, enter a new destination and a trusted
+HTTPS or SSH Git URL. Use Git's credential store instead of embedding a token.
+Factory keeps registrations, draft overrides, validation logs and history
+archives under `~/.factory` or `FACTORY_INSTALL_HOME`, outside project folders.
+
+Review the audit sources and unknowns. Next saves a private draft. Apply a
+remote change only after reviewing the URL. Stop the selected workspace and
+save local edits before switching its branch. Other open workspaces continue.
+Check deployment triggers and confirm the delivery target independently.
+
+Open **Preview factory.operations.json** in Review to inspect the exact shared
+file. Initialize creates only the local issue store. If the file is missing,
+Factory keeps validated settings private and supplies them in the isolated
+issue checkout before dependencies run. Include the file with the application
+change in the first PR. Setup neither publishes changes nor verifies the
+candidate. Existing settings take precedence over detected commands. Reconcile
+draft overrides and local edits before validation. Keep credentials in the project's ignored `.env`. List only
+variable names in Environment names. Validate runs trusted shell commands with
+your local account in a disposable worktree. A worktree does not sandbox code.
+Review the commands, scripts and database destinations first. Use Test next to a command to run it with its prerequisites without
+authorizing later runs. Services and migrations require this separate action.
+Start scheduled workers manually only after checking their effects. Check
+validation gaps even after a pass. Revalidate changed commands before Work.
+
+If another issue lands first, update your branch from the actual target and
+verify the combined change again. Resolve differing settings in review.
+Factory checks the file from the candidate commit against the private review
+and checks the environment again. Once the delivered tree matches, new issues
+use the versioned file. A new installation needs its own validation.
+
+Open workspace starts the project's Factory on a separate loopback port.
+Use its Settings for active provider, storage and approval controls. Stop it
+before removal. Preview Remove Factory describes the archive and cleanup.
+Resolve nested worktrees and symlinks before archiving. On reimport choose
+Start fresh or Restore history. Deleting archives requires typed confirmation.
+
+### Open a single project
 
 Run `pnpm run factory:ui -- --project /absolute/path/to/timey` from a checkout
 containing this adapter. Open the printed loopback URL. Project settings can initialize
@@ -858,6 +964,15 @@ reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
 
+Open the action count in **Dev mode** and find **Background Jobs**. Each
+Permanent Delete job shows its current issue, progress, cleanup status and
+reasons for retaining issues. The header Pause affects foreground work only.
+Use **Pause** and **Resume** on the job to control it independently. **Cancel**
+skips the remaining issues. Factory finishes cleanup for any issue already
+deleted. You cannot undo deletion or recover discarded work. Completed and
+cancelled jobs stay here until you choose **Clear history**. This keeps the
+store's deletion receipts.
+
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
 run with managed resources, Delete uses Rewind to close draft PRs and remove
@@ -1103,7 +1218,12 @@ Discuss saves the draft text, attachments, and selected skills together.
 If the saved model is unavailable, the draft still saves. Choose an available
 model to send it.
 
-The context button next to dictation shows the latest provider-reported token
+In Discuss and issue chats, **Pin** keeps the composer open and shows its
+destination above the draft. When space is tight, open **More chat controls**
+for model, effort, skills, context and navigation. The microphone stays in
+the bottom row. Hovering over text no longer adds a Dictate button.
+
+The context button shows the latest provider-reported token
 count and percentage when the context limit is known. Open it for expandable
 messages, instructions, files, tool results, and summaries. Unsent drafts and
 queued messages are excluded. Codex uses the current provider history, including
@@ -1439,7 +1559,9 @@ Work saves each ordered browser result with its attachment index and verified
 files before its checkout can be removed. Close and Retro can read that archive
 alongside the separately declared Work proof. The archive keeps the Work
 revision and tree, checks recorded SHA-256 digests, and reports missing or
-changed files as proof gaps. Close also resolves nested relative Work proof paths
+changed files as proof gaps. When Close or Retro combines archives, it lists
+each identical gap once. Differences in source, digest, revision, parent or
+failure reason keep gaps separate. Close also resolves nested relative Work proof paths
 under the checkout's `.issues/evidence/` folder and hashes files that have no
 recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
@@ -1775,7 +1897,8 @@ numbers and titles when opened. A PR with an empty association shows
 
 ## Daily closure review
 
-On Project home, choose **Daily closure review** beside **Investigate**, or
+On Project home, open **Review** and choose **Review retros** to prepare a Discuss draft.
+Choose **Daily closure review** in the same menu or
 open the **Review** tab. The calendar defaults to yesterday in UTC. Pick any
 past date or choose **Today** for a partial review. Only closures from the
 selected UTC day appear, newest first. Empty days stay empty.
@@ -1830,10 +1953,17 @@ the verified steps. **Verify this** asks for a separate human judgment after
 the walkthrough. Choose **Clear**, **Unclear** or **Defer** to save that
 answer on the closure. Only **Mark reviewed** changes review status.
 
-The design walkthrough uses a disposable practice block by default. Exit to
-discard practice comments. The tab remembers completed walkthroughs for the
-session. Select **Use project data** to save a comment on the closure title
-instead. Project comments and explicit verdicts persist on the serving project.
+**Show me** opens a floating guide. Drag **Move** or focus it and use the
+arrow keys. Follow the arrow on the real page. Your changes persist, including
+design comments on the closure title. **Back** and **Next** only move the
+guide. Return to the indicated page to resume. If a control is missing,
+**Skip step** continues without credit and **Exit tutorial** closes the panel.
+Only performing all steps completes the walkthrough.
+
+New recordings include control and page information. For older recordings the
+guide uses the instruction to find a unique control. It never clicks recorded
+coordinates. For Timey, choose **Open Timey** to use the configured App URL
+with the Factory integration enabled.
 
 Choose **Open original issue** to open the saved issue. On the current eligible
 closure, choose **Reopen** and enter a comment to save with the decision. Factory

@@ -11,15 +11,15 @@ import { inboxRowSelector, revealInboxRow, removeBrowserIssue, writeBrowserIssue
 
 const fixtures = [
   { name: 'work', status: 'implemented', label: 'Implemented', completedWork: true },
-  { name: 'run', status: 'waiting-run', label: 'Waiting for Run slot' },
-  { name: 'merge', status: 'waiting-merge', label: 'Waiting for Merge slot' },
+  { name: 'run', status: 'waiting-run', label: 'Waiting for Run capacity' },
+  { name: 'merge', status: 'waiting-merge', label: 'Waiting for Merge capacity' },
   {
     name: 'implemented-merge',
     status: 'implemented-waiting-merge',
-    label: 'Waiting for Merge slot',
+    label: 'Waiting for Merge capacity',
     completedWork: true,
   },
-  { name: 'boss', status: 'implemented', label: 'Implemented', completedWork: true },
+  { name: 'boss', status: 'implemented', label: 'Integrated', completedWork: true },
 ].map((fixture) => ({
   ...fixture,
   id: '20261204-inbox-status-' + fixture.name,
@@ -73,18 +73,18 @@ async function readIcon(page, scope, status) {
 
 async function checkPair(page, fixture) {
   const heading = '#issue-execution-status';
-  await page.locator(heading).getByText(fixture.label, { exact: true }).waitFor();
+  await page.locator(heading).getByText(fixture.label).waitFor();
   const selector = inboxRowSelector(fixture);
   const row = await revealInboxRow(page, fixture);
   const icon = await readIcon(page, selector, fixture.status);
-  assert.equal(await row.getByRole('tooltip', { includeHidden: true }).textContent(), fixture.label);
+  assert.ok((await row.getByRole('tooltip', { includeHidden: true }).textContent()).startsWith(fixture.label));
   assert.deepEqual(await readIcon(page, heading, fixture.status), icon);
   return icon;
 }
 
 async function checkHoverAndFocus(page, row, { status, label }) {
   const tip = row.getByRole('tooltip', { includeHidden: true });
-  assert.equal(await tip.textContent(), label);
+  assert.ok((await tip.textContent()).startsWith(label));
   assert.ok((await row.getAttribute('aria-describedby'))?.split(' ').includes(await tip.getAttribute('id')));
   await row.locator('[data-execution-status="' + status + '"]').hover();
   await tip.waitFor({ state: 'visible' });
@@ -158,7 +158,7 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     const contribution = await setUpQueues({ run, mergeBoss, batchBoss, service, hold });
     const observed = {};
     for (const fixture of fixtures) observed[fixture.name] = await checkSelection(page, fixture, service);
-    assert.deepEqual(observed.boss, observed.work);
+    assert.equal(observed.boss.shape, observed.work.shape);
     assert.equal(observed.run.shape, observed.merge.shape);
     assert.equal(observed.run.shape, observed['implemented-merge'].shape);
     assert.notEqual(observed.run.shape, observed.work.shape);

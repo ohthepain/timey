@@ -32,6 +32,10 @@ export const sameRepairSource = (left, right) => JSON.stringify(left) === JSON.s
 
 export function prepareBranchRepair(source, identity, checkout) {
   const base = git(source, 'commit-tree', identity.tree, '-p', identity.head, '-m', 'Branch repair input snapshot');
+  if (process.env.FACTORY_IMPORT_ROOT) {
+    git(source, 'worktree', 'add', '--detach', checkout, base);
+    return base;
+  }
   git(source, 'clone', '--quiet', '--shared', '--no-checkout', '--', source, checkout);
   git(checkout, 'checkout', '--quiet', '--detach', base);
   git(checkout, 'remote', 'remove', 'origin');

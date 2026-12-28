@@ -214,8 +214,14 @@ ${escape(skill.markdown)}</textarea>
       $('night-add').disabled = pending || !select.value;
     }
 
-    function issueStatus(issue, { issueLink, statusIcon, issueProgress }) {
-      return `${issueProgress(issue) || statusIcon(issue.humanInput ? 'needs-input' : issue.status)} ${issueLink(issue)} <small>${escape(issue.humanInput ? 'Needs your input' : issue.status)}</small>`;
+    function liveIssue(issue) {
+      return ['running', 'stopping'].includes(snapshot?.status) && issue.activity;
+    }
+
+    function issueStatus(issue, { issueLink, statusIcon, activityMarkup }) {
+      if (liveIssue(issue)) return `${issueLink(issue)} · ${activityMarkup(issue.activity)}`;
+      const label = issue.humanInput ? 'needs-input' : issue.status;
+      return `${statusIcon(label)} ${issueLink(issue)} <small>${escape(issue.humanInput ? 'Needs your input' : issue.status)}</small>`;
     }
 
     function findIssue(issues, id) {

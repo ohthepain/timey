@@ -23,8 +23,8 @@ export async function checkErrorDismissal(page, control, instruction, running) {
           );
         if (running)
           await page
-            .locator('#issue-subtitle-summary')
-            .filter({ hasText: running + ' running' })
+            .locator('#graph .block-card:has(.block-status.running) .block-label')
+            .filter({ hasText: new RegExp('^' + running + '$') })
             .waitFor();
       },
     },

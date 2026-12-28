@@ -1,3 +1,4 @@
+import { repairFixture } from './required-repair-fixture.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { designBehavior } from './factory-ui/tutorials.mjs';
 import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
@@ -23,7 +24,12 @@ import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import { flowClosureArtifact, prepareFlowPublication, publishFlowPR } from './factory-ui/flow-delivery.mjs';
+import {
+  previewRequiredRepair,
+  flowClosureArtifact,
+  prepareFlowPublication,
+  publishFlowPR,
+} from './factory-ui/flow-delivery.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -1516,22 +1522,23 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   );
 });
 
-function githubClosureFixture(f, checks) {
+function githubClosureFixture(f, checks, receipt) {
   const provider = new StrategyProvider(f.workspace.checkout, f.provider.config);
-  const { head } = f.ctx.flow.blocks[0].attempts[0].result;
+  const head = receipt?.head ?? f.ctx.flow.blocks[0].attempts[0].result.head;
+  const revision = receipt?.revision ?? 'merge-revision';
   const repo = { full_name: provider.config.repository };
   provider.findByBranch = f.provider.findByBranch;
   provider.inspect = async () => ({
     state: 'closed',
-    merged_at: '2026-11-13T10:00:00Z',
-    merge_commit_sha: 'merge-revision',
+    merged_at: receipt?.mergedAt ?? '2026-11-13T10:00:00Z',
+    merge_commit_sha: revision,
     head: { sha: head, ref: f.workspace.branch, repo },
     base: { ref: 'dev', repo },
   });
   provider.gh = async ([command, resource]) => {
     if (command === 'pr') return JSON.stringify({ files: [{ path: 'src/feature.ts' }], statusCheckRollup: checks });
     if (resource.includes('/compare/')) {
-      assert.equal(resource, 'repos/test/fixture/compare/merge-revision...target-sha');
+      assert.equal(resource, `repos/test/fixture/compare/${revision}...target-sha`);
       return JSON.stringify({ status: 'ahead', behind_by: 0 });
     }
     assert.equal(resource, 'graphql');
@@ -1548,6 +1555,48 @@ function githubClosureFixture(f, checks) {
 }
 
 const failedCheck = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' };
+
+function externalClosure(f, pr, revision, conclusion) {
+  const receipt = {
+    pr,
+    url: `https://github.com/test/fixture/pull/${pr}`,
+    branch: 'dev',
+    head: f.source.git('rev-parse', 'HEAD'),
+    mergedAt: '2026-12-27T01:51:57Z',
+    revision,
+  };
+  f.ctx.flow.merged = receipt;
+  f.ctx.flow.blocks.push({
+    kind: 'publish',
+    attempts: [{ status: 'completed', result: { pr, head: f.input.revision } }],
+  });
+  githubClosureFixture(f, [{ ...failedCheck, conclusion, isRequired: true }], structuredClone(receipt));
+  return receipt;
+}
+
+test('external delivery #473 allows manual Fixed on the checked advanced head without a Merge attempt', async (t) => {
+  const f = fixture(t);
+  f.source.git('fetch', '-q', f.root, 'HEAD');
+  f.source.git('merge', '--no-edit', 'FETCH_HEAD');
+  const receipt = externalClosure(f, 533, 'e100cef448bd514e13d3cb97f26186ae97008b19', 'SUCCESS');
+  assert.notEqual(receipt.head, f.input.revision);
+  await f.close();
+  const [closed] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  assert.equal(closed.closure.source, 'manual');
+  assert.equal(closed.accepted_result.revision, receipt.head);
+});
+
+test('external delivery #497 retains its blocked Merge and failed required check prevents Fixed', async (t) => {
+  const f = fixture(t);
+  externalClosure(f, 551, '807263a3c3fa2bb76664a19a4385b0087d5096cb', 'FAILURE');
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ id: 'blocked', status: 'blocked', summary: 'Failed checks' }] });
+  const before = structuredClone(f.ctx.flow);
+  await assert.rejects(f.close(), /Failed checks/);
+  assert.deepEqual(f.ctx.flow, before);
+  const [issue] = readQueue(f.root).issues;
+  assert.equal(issue.state, 'verify');
+  assert.equal(issue.accepted_result, undefined);
+});
 
 const bossWorkCommands = [
   ['node', '--test', 'scripts/boss-batch.check.mjs'],
@@ -2190,6 +2239,340 @@ for (const [check, reason] of [
     await assert.rejects(f.close(), reason);
     assert.equal(readQueue(f.root).issues[0].state, 'verify');
   });
+
+function changedRepair(source, runGit, path, edit) {
+  const { repair } = source;
+  const suite = runGit('show', repair.checkout.tree.sha + ':' + path);
+  const file = join(runGit('rev-parse', '--show-toplevel'), 'test-source');
+  writeFileSync(file, edit(suite));
+  runGit('read-tree', repair.checkout.tree.sha);
+  runGit('update-index', '--cacheinfo', '100644', runGit('hash-object', '-w', file), path);
+  repair.checkout.tree.sha = runGit('write-tree');
+  repair.pr.merge_commit_sha = runGit(
+    'commit-tree',
+    repair.checkout.tree.sha,
+    '-p',
+    repair.pr.base.sha,
+    '-p',
+    repair.pr.head.sha,
+    '-m',
+    'Merge pull request #493 from example'
+  );
+}
+
+function alternateRepair(state, runGit) {
+  const { repair, original } = state;
+  original.pr.number = 901;
+  repair.pr.number = 902;
+  for (const item of [original, repair]) {
+    item.run.pull_requests = [{ number: item.pr.number }];
+    item.run.id += 100;
+    for (const job of item.jobs.jobs) {
+      job.run_id = item.run.id;
+      job.id += 100;
+    }
+    const required = item.jobs.jobs.find((job) => job.name === 'test');
+    item.check.detailsUrl =
+      'https://github.com/' + item.pr.base.repo.full_name + '/actions/runs/' + item.run.id + '/job/' + required.id;
+  }
+  repair.pr.merge_commit_sha = runGit(
+    'commit-tree',
+    repair.checkout.tree.sha,
+    '-p',
+    repair.pr.base.sha,
+    '-p',
+    repair.pr.head.sha,
+    '-m',
+    'Deliver alternate repair'
+  );
+}
+
+for (const [label, change] of [
+  ['#497', undefined],
+  ['alternate IDs', alternateRepair],
+])
+  test('Required repair permits explicit Fixed for ' + label, async (t) => {
+    const f = fixture(t);
+    const state = repairFixture(f, change);
+    const preview = await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+    assert.equal(preview.matches.length, 17);
+    assert.equal(preview.matches.filter((m) => m.suite === 'scripts/flow-stacked-master.check.mjs').length, 16);
+    assert.equal(preview.original.verdict, 'failure');
+    assert.equal(preview.repair.verdict, 'success');
+    assert.notEqual(preview.original.testedTree, preview.original.deliveredTree);
+    assert.equal(preview.repair.testedTree, preview.repair.deliveredTree);
+    assert.notEqual(preview.repair.checkout, preview.repair.merge);
+    assert.equal(readQueue(f.root).issues[0].state, 'verify');
+    await f.close();
+    const closed = () => readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0];
+    const saved = closed().accepted_result;
+    assert.equal(saved.revision, state.original.pr.head.sha);
+    const retained = saved.evidence.find((entry) => basename(entry.source) === 'merged-delivery.json');
+    const bytes = readFileSync(retained.path);
+    assert.equal(digest(bytes), retained.sha256);
+    const record = JSON.parse(bytes);
+    assert.deepEqual(record.requiredRepair, preview);
+    assert.equal(record.checks[0].conclusion, 'FAILURE');
+    const { sha256, ...proof } = record.requiredRepair;
+    assert.equal(digest(JSON.stringify(proof)), sha256);
+    assert.equal(state.requests.filter((r) => r.endsWith('/logs')).length, 2);
+    assert.ok(state.requests.length <= 30);
+    await assert.rejects(f.close());
+    assert.deepEqual(closed().accepted_result, saved);
+    assert.deepEqual(f.calls, []);
+  });
+
+function splitRepairShards({ original, repair }) {
+  original.jobs.jobs.find((job) => job.name === 'Non-browser tests 2').conclusion = 'failure';
+  for (const item of [original, repair]) {
+    const [prefix, results] = item.log.split('$ node --test ');
+    const [output, summary] = results.split('ℹ tests ');
+    const executions = output.trimEnd().split('\n').slice(1);
+    const records = summary.split('test at ').slice(1);
+    const shardLog = (number, suite, tests, failures) =>
+      [
+        prefix.replace('1/3 pnpm', number + '/3 pnpm') + '$ node --test scripts/' + suite + '.check.mjs',
+        ...tests,
+        'ℹ tests ' + tests.length,
+        'ℹ pass ' + (tests.length - failures.length),
+        'ℹ fail ' + failures.length,
+        'ℹ cancelled 0',
+        'ℹ skipped 0',
+        'ℹ todo 0',
+        ...failures.map((record) => 'test at ' + record.trimEnd()),
+        '',
+      ].join('\n');
+    item.log = shardLog(1, 'flow-stacked-master', executions.slice(0, -1), records.slice(0, -1));
+    item.secondLog = shardLog(2, 'flow', executions.slice(-1), records.slice(-1));
+  }
+}
+
+test('Required repair verifies both failed Factory shards before Fixed', async (t) => {
+  const f = fixture(t);
+  repairFixture(f, splitRepairShards);
+  const preview = await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  assert.equal(preview.matches.length, 17);
+  assert.equal(preview.matches.filter((m) => m.suite === 'scripts/flow-stacked-master.check.mjs').length, 16);
+  assert.equal(
+    preview.matches.filter((m) => m.suite === 'scripts/flow.check.mjs' && m.shard === 'Non-browser tests 2').length,
+    1
+  );
+  await f.close();
+  assert.equal(readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0].state, 'closed');
+});
+
+function changedExecution(log, skipped) {
+  const passed = Number(log.match(/ℹ pass (\d+)/)[1]);
+  return log
+    .replace(/^✔ (.*)$/m, skipped ? '﹣ $1 # SKIP' : '✖ $1')
+    .replace('ℹ pass ' + passed, 'ℹ pass ' + (passed - 1))
+    .replace(skipped ? 'ℹ skipped 0' : 'ℹ fail 0', skipped ? 'ℹ skipped 1' : 'ℹ fail 1');
+}
+
+for (const [number, key] of [
+  [1, 'log'],
+  [2, 'secondLog'],
+]) {
+  for (const [label, change, reason] of [
+    ['missing original log', ({ original }) => (original[key] = ''), /Unavailable history/],
+    ['missing repair log', ({ repair }) => (repair[key] = ''), /Unavailable history/],
+    ['skipped test', ({ repair }) => (repair[key] = changedExecution(repair[key], true)), /skipped or ambiguous/],
+    ['unresolved failure', ({ repair }) => (repair[key] = changedExecution(repair[key], false)), /still has failures/],
+    ['ambiguous summary', ({ repair }) => (repair[key] += 'ℹ tests 1\n'), /Ambiguous Factory/],
+  ])
+    test('Required repair blocks ' + label + ' in shard ' + number, async (t) => {
+      const f = fixture(t);
+      const state = repairFixture(f, splitRepairShards);
+      change(state);
+      await assert.rejects(f.close(), reason);
+      assert.equal(readQueue(f.root).issues[0].state, 'verify');
+    });
+}
+
+test('Required repair rejects duplicate failure evidence across shards', async (t) => {
+  const f = fixture(t);
+  const { original, repair } = repairFixture(f, splitRepairShards);
+  for (const item of [original, repair]) item.log = item.secondLog.replace('2/3 pnpm', '1/3 pnpm');
+  await assert.rejects(f.close(), /Ambiguous failure across Factory shards/);
+});
+
+test('Required repair rejects swapped repair logs', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, splitRepairShards);
+  const { log, secondLog } = repair;
+  repair.log = secondLog;
+  repair.secondLog = log;
+  await assert.rejects(f.close(), /Factory shard or test command changed/);
+});
+
+test('Required repair rejects inconsistent checkouts', async (t) => {
+  const f = fixture(t);
+  const { original, repair } = repairFixture(f, splitRepairShards);
+  repair.secondLog = repair.secondLog.replace(repair.checkout.sha, original.checkout.sha);
+  await assert.rejects(f.close(), /different checkouts/);
+});
+
+test('Required repair rechecks the second shard log digest after restart', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, splitRepairShards);
+  await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  repair.secondLog += '\n';
+  const restarted = new FactoryUI(f.root);
+  t.after(() => restarted.close());
+  await assert.rejects(
+    previewRequiredRepair(restarted, f.ctx.issue, f.ctx.flow, f.workspace, f.options),
+    /repair evidence changed/
+  );
+});
+
+function supersededRepair(state, runGit) {
+  const later = structuredClone(state.repair);
+  later.pr.number = 973;
+  later.pr.merged_at = '2026-12-28T00:00:00Z';
+  later.check.conclusion = 'FAILURE';
+  state.target = runGit(
+    'commit-tree',
+    later.checkout.tree.sha,
+    '-p',
+    later.pr.merge_commit_sha,
+    '-m',
+    'Merge pull request #973 from example'
+  );
+  later.pr.merge_commit_sha = state.target;
+  state.later.push(later);
+}
+
+for (const [label, change, reason] of [
+  [
+    'deleted test',
+    (s, g) =>
+      changedRepair(s, g, 'scripts/flow-stacked-master.check.mjs', (text) =>
+        text.replace(/^test\('Night Run measures[\s\S]*?^}\);/m, '')
+      ),
+    /weakened coverage/,
+  ],
+  [
+    'weakened test',
+    (s, g) =>
+      changedRepair(s, g, 'scripts/flow-stacked-master.check.mjs', (text) =>
+        text.replace('assert.ok(row.timing.elapsedMs >= 0);', 'assert.ok(true);')
+      ),
+    /weakened coverage/,
+  ],
+  [
+    'unrelated green PR',
+    ({ repair }, g) => {
+      const base = g('commit-tree', repair.checkout.tree.sha, '-p', repair.pr.base.sha, '-m', 'Prior changes');
+      repair.pr.merge_commit_sha = g(
+        'commit-tree',
+        repair.checkout.tree.sha,
+        '-p',
+        base,
+        '-p',
+        repair.pr.head.sha,
+        '-m',
+        'Unrelated delivery'
+      );
+    },
+    /Unrelated green PR/,
+  ],
+  ['unavailable log', (s) => (s.repair.log = ''), /Unavailable history/],
+  ['another target', (s) => (s.repair.pr.base.ref = 'elsewhere'), /another target/],
+  ['outside ancestry', (s) => (s.target = s.original.pr.base.sha), /outside current target ancestry/],
+  ['unrepaired failure', (s) => (s.target = s.original.pr.merge_commit_sha), /No later merged PR/],
+  ['wrong checkout tree', (s) => (s.repair.checkout.tree.sha = s.original.checkout.tree.sha), /Tested tree differs/],
+  ['skipped execution', (s) => (s.repair.log = s.repair.log.replace('✔', '﹣')), /Incomplete Factory/],
+  [
+    'omitted test',
+    (s) =>
+      (s.repair.log = s.repair.log
+        .replace(/✔ .*\n/, '')
+        .replace('tests 17', 'tests 16')
+        .replace('pass 17', 'pass 16')),
+    /Missing, skipped/,
+  ],
+  ['aggregate only', (s) => (s.repair.log = s.repair.log.split('$ node --test')[0]), /Missing Factory/],
+  [
+    'ambiguous result',
+    (s) => (s.repair.log = s.repair.log.replace(/✔ .*\n/, s.repair.log.match(/✔ .*\n/g)[1])),
+    /ambiguous/,
+  ],
+  ['wrong attempt', (s) => s.repair.run.run_attempt++, /attempt changed/],
+  ['missing jobs', (s) => s.repair.jobs.jobs.pop(), /Incomplete Verify/],
+  ['tampered head', (s) => (s.repair.run.head_sha = s.original.run.head_sha), /another repository or PR head/],
+  ['pending check', (s) => (s.repair.check.status = 'IN_PROGRESS'), /pending/],
+  ['subsequent failure', supersededRepair, /Failed checks/],
+  [
+    'revert',
+    (s, g) =>
+      (s.target = g(
+        'commit-tree',
+        s.original.checkout.tree.sha,
+        '-p',
+        s.repair.pr.merge_commit_sha,
+        '-m',
+        'Revert repair'
+      )),
+    /coverage changed/,
+  ],
+  ['shared cooldown', (s) => (s.cooldown = true), /Shared GitHub cooldown/],
+])
+  test('Required repair blocks ' + label, async (t) => {
+    const f = fixture(t);
+    const state = repairFixture(f, change);
+    await assert.rejects(f.close(), reason);
+    assert.equal(readQueue(f.root).issues[0].state, 'verify');
+    assert.deepEqual(f.calls, []);
+    assert.ok(state.requests.length <= 16);
+  });
+
+test('Required repair rechecks the target, live checks and stored digest after restart', async (t) => {
+  const f = fixture(t);
+  const state = repairFixture(f);
+  const preview = await previewRequiredRepair(f.service, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  const directory = join(f.root, '.issues/evidence');
+  const path = join(
+    directory,
+    readdirSync(directory).find((name) => name.startsWith('required-repair-'))
+  );
+  const retained = readFileSync(path);
+  state.repair.check.status = 'IN_PROGRESS';
+  await assert.rejects(f.close(), /pending/);
+  state.repair.check.status = 'COMPLETED';
+  state.target = state.original.pr.merge_commit_sha;
+  await assert.rejects(f.close(), /No later merged PR/);
+  state.target = state.repair.pr.merge_commit_sha;
+  assert.deepEqual(readFileSync(path), retained);
+  const restarted = new FactoryUI(f.root);
+  t.after(() => restarted.close());
+  const review = () => previewRequiredRepair(restarted, f.ctx.issue, f.ctx.flow, f.workspace, f.options);
+  assert.deepEqual(await review(), preview);
+  writeFileSync(path, JSON.stringify({ ...preview, matches: [] }));
+  await assert.rejects(f.close(), /Retained repair evidence changed/);
+  assert.equal(readQueue(f.root).issues[0].state, 'verify');
+  assert.deepEqual(f.calls, []);
+});
+
+test('Required repair still needs human proof', async (t) => {
+  const f = fixture(t);
+  repairFixture(f);
+  f.edit(
+    (metadata) =>
+      (metadata.human_checks = [
+        {
+          id: 'device',
+          kind: 'evidence',
+          status: 'pending',
+          blocks: 'closure',
+          instructions: 'Observe the physical device.',
+          revision: f.ctx.flow.merged.head,
+          result: null,
+        },
+      ])
+  );
+  await assert.rejects(f.close(), /actual observation/);
+  assert.equal(readQueue(f.root).issues[0].state, 'verify');
+});
 
 for (const status of ['pending', 'failed'])
   test(`flow closure retains the actual ${status} human observation guard`, async (t) => {

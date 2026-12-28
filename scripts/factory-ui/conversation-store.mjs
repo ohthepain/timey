@@ -27,7 +27,7 @@ export function conversationFiles(root, issueId, progress) {
 
 function issueConversationDirectory(root, issueId, record) {
   const legacy = join(root, '.issues/conversations', issueId);
-  const checkout = savedCheckout(record);
+  const checkout = savedCheckout(root, record);
   const managedRoot = join(root, '.issues');
   if (typeof checkout !== 'string' || !existsSync(checkout) || !existsSync(managedRoot)) return legacy;
   const canonicalManagedRoot = realpathSync(managedRoot);
@@ -138,6 +138,7 @@ export function saveConversationState(root, issueId, state) {
   writeJson(files.state, { ...bound, version: 1, issueId });
 }
 
-function savedCheckout(record = {}) {
-  return record.work?.checkout || record.chatCheckout?.checkout;
+function savedCheckout(root, record = {}) {
+  if (root === process.env.FACTORY_IMPORT_ROOT) return;
+  return [record.work, record.chatCheckout].find((entry) => entry?.checkout)?.checkout;
 }

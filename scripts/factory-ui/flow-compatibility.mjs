@@ -187,7 +187,12 @@ function namedNodeCases(args) {
   return cases;
 }
 
-function readRepairCheck(checkout, head, manifest, { record, plan } = readCompatibilityPlan(manifest, checkout, head)) {
+export function readRepairCheck(
+  checkout,
+  head,
+  manifest,
+  { record, plan } = readCompatibilityPlan(manifest, checkout, head)
+) {
   requireThat(
     typeof record.name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(record.name),
     `${manifest} must declare a single-line check name.`
@@ -348,7 +353,7 @@ function compatibilityExit(error, record) {
   throw error;
 }
 
-async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
+export async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
   const log = join(folder, 'check.log');
   const files = join(folder, 'files');

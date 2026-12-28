@@ -98,6 +98,9 @@ archive controls above the graph region. The controls attach before
 `investigation-history.mjs` projects retained runs and linked
 current issue states. Legacy custom layouts retain their original execution path
 until explicitly rebuilt.
+`investigation-tests.mjs` schedules registered test runs through
+`investigation-sandbox.mjs`. `investigation-artifacts.mjs` checks linked
+attempt ownership and digests before returning redacted pages.
 `investigation-snapshot.mjs` creates temporary detached copies and removes them
 after the executor retains results; it creates no source-project worktrees or
 branches. `investigation-records.mjs` supplies shared classification for Flow and
@@ -258,7 +261,17 @@ all affected users' history and clears content references, returning success onl
 MethodsAdminPage, ModuleList and BeatViewer. See the
 [deletion proof and concurrency tradeoff](../../AUTH_SETUP.md#ordinary-author-deletion-verification).
 
-Live startup in `scripts/factory-ui.mjs` waits for the previous process,
+Local startup without a project uses `factory-ui/import-projects.mjs` for
+the installation registry and `import.html` for Setup. `import-audit.mjs`
+reads project sources. `import-history.mjs` records setup ownership and
+archives. `import-workspace.mjs` starts a separate process per open checkout.
+`import-settings.mjs` selects the fields shared in the first application PR.
+`import-review.mjs` records the approved file and owns worktree preparation.
+`import-operations.mjs` runs the reviewed commands and checks candidate evidence.
+`import-delivery.mjs` checks that evidence before publication and confirms the
+delivered tree before retiring pending settings.
+
+Single-project live startup in `scripts/factory-ui.mjs` waits for the previous process,
 takes the project writer lock in `factory-ui/project-writer.mjs` and runs
 `scripts/migrate-delivery-settings.mjs` before constructing the service.
 See [upgrade recovery](issue-delivery.md#configure-delivery-and-migrate-an-existing-project).
@@ -989,7 +1002,7 @@ even while collapsed. Issue work has its own activity indicator.
 Factory chats share the message renderer in `issue-chat-ui.js` and compact bubble
 styles in `project-discuss.css`. Timey mounts `TimeyProjectChat` in the app shell and keeps
 window placement on the device. `screenCapture.ts` builds the sanitized viewport image and component metadata.
-`ScreenComposer.tsx` holds previews and numbered references locally until submission. See [Connect Project Chat to
+`ScreenComposer.tsx` keeps previews local and retains numbered references for follow-ups in the same conversation. See [Connect Project Chat to
 Timey](../plans/project-discuss.md#connect-project-chat-to-timey) for setup.
 Connected Design turns return a declarative preview through Project Discuss.
 `scripts/design-session.mjs` retains version history and queues builds.
@@ -1062,7 +1075,7 @@ records the agreed behavior and duration-estimate limits.
 Open conversation tabs stay in creation order; closing a tab marks its conversation
 closed and retains its saved history.
 
-`ai-text-ui.js` and `ai-text.css` provide shared Copy, Bro and Dictate controls
+`ai-text-ui.js` and `ai-text.css` provide shared Copy and Bro controls
 beneath AI text. The row takes up space while the text or controls are hovered,
 while a control has keyboard focus, or on devices without hover.
 Renderers mark AI content with `data-ai-text`, a stable
@@ -1071,7 +1084,7 @@ the simplified version until toggled off. `ai-text-bro.mjs` loads the installed 
 skill and rewrites in a separate read-only model conversation. Dictating into an
 output opens a local editable copy. It does not rewrite retained AI evidence.
 The default dictation shortcut, Alt+D, targets the hovered dictatable field, then
-the focused field, then the Discuss composer. A focused Dictate button targets
+the focused field, then the Discuss composer. A focused microphone button targets
 its own composer. The button tooltip shows the configured shortcuts on hover and
 keyboard focus. Clicking the button and using a shortcut share the same
 composer session. It prefers the on-device dictation pack, then tries the
@@ -1081,7 +1094,7 @@ the draft if the user has not edited it during dictation.
 Editable AI drafts use their existing field and save controls. The shared
 `chatMessageMarkup` envelope accepts AI source text and a stable key, so project
 and report conversations retain these controls. Shared chat dictation uses the
-same caret tracking as the hover controls.
+same caret tracking as keyboard dictation.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,
