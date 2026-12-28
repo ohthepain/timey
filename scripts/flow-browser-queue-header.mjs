@@ -1,3 +1,5 @@
+import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
+import { remoteIssueTools } from './factory-ui/remote-issue-tools.mjs';
 import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -34,7 +36,8 @@ const fixture = [
       github_issue: { workflow: true, id: 'I_queue_header', number, repository: 'fixture/timey', state: 'open' },
     }),
   });
-  return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' };
+  const dependency = number === 20 ? '\n## Blocked by\n\n20261208-queue-header-8\n' : '';
+  return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' + dependency };
 });
 
 function issueId(number) {
@@ -282,7 +285,9 @@ async function checkUnavailableRuns(service, coordination, strip, screenshot) {
       strip
         .locator('[data-queue-issue="' + issueId(number) + '"] [data-queue-position]')
         .evaluateAll((items) => items[0]?.getAttribute('aria-label') ?? null);
-    assert.equal(await position(126), null);
+    const final = strip.locator('[data-queue-issue="' + issueId(126) + '"]');
+    assert.ok(await final.isVisible());
+    assert.equal(await final.locator('[data-queue-position]').count(), 0);
     assert.equal(await position(116), 'Waiting for Merge slot 1');
     assert.equal(await position(105), 'Waiting for Merge slot 2');
   } finally {
@@ -358,6 +363,61 @@ async function checkBatchFinal({
     await observe('final-merging', ['M#126']);
   } finally {
     for (const attempt of ['child-143', 'slot-holder', 'child-112', 'workspace-final']) await boss.finish(attempt);
+  }
+}
+
+async function checkPrerequisiteRead({ flows }, run, page, strip, screenshot) {
+  const capacity = flows.runCapacity;
+  const id = issueId(20);
+  const source = issueId(8);
+  const ticket = await run.request({ issueId: id, kind: 'route', createdBy: capacity.session });
+  await capacity.grant(run, ticket);
+  const tile = strip.locator('[data-queue-issue="' + id + '"]');
+  const sidebar = await revealInboxRow(page, { id });
+  await tile.getByText('Waiting for #8', { exact: true }).waitFor();
+  await strip.locator('[data-prerequisite="' + source + '"]').waitFor({ state: 'attached' });
+  const read = flows.read.bind(flows);
+  const delivery = mock.method(flows, 'read', (issue, ...args) => {
+    const flow = read(issue, ...args);
+    return issue.id === source ? { ...flow, merged: { pr: 8, revision: 'delivered' } } : flow;
+  });
+  try {
+    const failure = mock.method(
+      flows.service.projectStores,
+      'refresh',
+      async () => {
+        throw Error('Coordination unavailable');
+      },
+      { times: 1 }
+    );
+    try {
+      await capacity.grant(run, await run.find(id));
+      assert.equal((await run.find(id)).state, 'queued');
+      const tools = remoteIssueTools(flows.service, { flows: () => flows });
+      const status = await tools.issue_status.run({ issueId: id });
+      const list = await tools.issues_list.run({ location: 'open', issueId: id });
+      for (const { activity } of [status.issue, list.issues[0]]) {
+        assert.equal(activity.freshness, 'unconfirmed');
+        assert.equal(activity.blocker, undefined);
+        assert.match(activity.detail, /Cannot check prerequisites/);
+      }
+      await tile.getByText('Activity unconfirmed', { exact: true }).waitFor();
+      await sidebar
+        .locator('[role=tooltip][data-activity="unconfirmed"]')
+        .filter({ hasText: 'Activity unconfirmed' })
+        .first()
+        .waitFor({ state: 'attached' });
+      for (const area of [strip, page.locator('#open-issues')]) {
+        assert.equal(await area.locator('[data-prerequisite="' + source + '"], [data-activity-blocker]').count(), 0);
+        assert.doesNotMatch(await area.textContent(), /Waiting for #8\b/);
+      }
+      await screenshot('queue-unconfirmed');
+    } finally {
+      failure.mock.restore();
+    }
+    assert.equal((await capacity.grant(run, await run.find(id))).state, 'granted');
+  } finally {
+    delivery.mock.restore();
   }
 }
 
@@ -451,6 +511,9 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     await updatedTile.waitFor({ state: 'detached' });
     await revealInboxRow(page, { id: themePicker });
     await checkMergePositions({ service, page, strip, coordination, run, session, output, screenshot });
+    await withQueueConfiguration({ page, project, root: process.cwd() }, () =>
+      checkPrerequisiteRead(service, run, page, strip, screenshot)
+    );
     writeFileSync(
       join(output, 'queue-header-proof.json'),
       JSON.stringify(
