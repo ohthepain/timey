@@ -7,7 +7,7 @@ import { digest, readJson, requireThat, writeJson } from './common.mjs';
 import { codexCredentialRef } from './codex-authentication.mjs';
 import { isolatedHostedCodex } from './codex-host-isolation.mjs';
 import { cachedRunnerChat, codexRunnerSettings } from './codex-runner-settings.mjs';
-import { checkCodexRunnerVersion } from './codex-runner-capabilities.mjs';
+import { checkCodexRunnerVersion, checkCodexRunnerVersionSync } from './codex-runner-capabilities.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { readStoreConfig } from './stores/config.mjs';
 
@@ -81,7 +81,6 @@ function target(service, operator, pref, machine) {
     online: true,
     paired: true,
     credentials: {
-      upgrade: remoteUpgrades.get(service),
       apiKey: { available: Boolean(credentialRef), credentialRef },
       chatgpt: hostedChat(service.root, {
         runnerId,
@@ -136,11 +135,17 @@ function creditConsent(pref, machine, method, credentialRef) {
     ? { allowCredits: true }
     : {};
 }
+function launchConnection(service, machine) {
+  const state = readConnection(service, machine);
+  if (state.machine === 'remote') checkCodexRunnerVersionSync();
+  return state;
+}
+
 export function currentOperatorConnection(service) {
   const request = openAiOperator.getStore();
   if (!request) return null;
   service ??= request.service;
-  const { operator, pref, machine, connection } = readConnection(service);
+  const { operator, pref, machine, connection } = launchConnection(service);
   requireThat(
     machine !== 'local' || pref.runnerId === connection.runnerId,
     'Confirm this paired computer in OpenAI settings.'
@@ -196,7 +201,7 @@ export function legacyRemoteConnection(service, binding) {
     binding?.accountType === 'apiKey',
     'The original server thread has no verified billing method or login owner. Reconnect its original account before continuing.'
   );
-  const { operator, pref, connection } = readConnection(service, 'remote');
+  const { operator, pref, connection } = launchConnection(service, 'remote');
   return {
     machine: 'remote',
     method: 'apiKey',
@@ -208,11 +213,8 @@ export function legacyRemoteConnection(service, binding) {
   };
 }
 
-export function openAiView(service, machine) {
-  const state = readConnection(service, machine);
-  const { pref, connection } = state;
-  const method = pref.methods[state.machine];
-  const credentials = Object.fromEntries(
+function visibleCredentials(connection) {
+  return Object.fromEntries(
     methods.map((key) => {
       const credential = connection.credentials[key] ?? {};
       return [
@@ -229,6 +231,13 @@ export function openAiView(service, machine) {
       ];
     })
   );
+}
+
+export function openAiView(service, machine) {
+  const state = readConnection(service, machine);
+  const { pref, connection } = state;
+  if (state.machine === 'remote') connection.credentials.upgrade = remoteUpgrades.get(service);
+  const method = pref.methods[state.machine];
   return {
     machine: state.machine,
     allowCredits: Boolean(
@@ -240,8 +249,8 @@ export function openAiView(service, machine) {
     name: connection.name,
     online: connection.online,
     paired: connection.paired,
-    upgrade: connection.credentials?.upgrade,
-    credentials,
+    upgrade: connection.credentials.upgrade,
+    credentials: visibleCredentials(connection),
     version: digest(
       JSON.stringify([method, connection.runnerId, connection.online, connection.credentials, connection.generation])
     ),
