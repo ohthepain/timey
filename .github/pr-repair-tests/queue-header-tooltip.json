@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "The Factory header scrolls the numbered queue with accessible, persistent Boss batch outlines",
+  "command": ["node", "scripts/flow-browser.mjs", "--queue-header"],
+  "source": {
+    "attemptId": "1338a634-774c-45a8-8584-a37ab389034b",
+    "checkout": "350f220bc186943b97c58e18eba4a627a8cd8288",
+    "tree": "677bc2bd300d3182d593823f8751341a764d8628"
+  }
+}
