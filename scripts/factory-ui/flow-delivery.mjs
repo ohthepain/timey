@@ -915,6 +915,15 @@ export function requireBossFocusedProof(flow, artifact) {
   );
 }
 
+function matchesBatchDelivery({ revision, tested, merge }, pr) {
+  return (
+    revision === pr.mergeCommit &&
+    (!tested || tested.commit === pr.head) &&
+    (!merge?.parents || merge.parents[1] === pr.head) &&
+    (!merge || !tested || merge.tree === tested.tree)
+  );
+}
+
 async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBranch }, merged) {
   const boss = new BossDelivery(
     service.projectStores.coordination,
@@ -925,12 +934,14 @@ async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBr
   requireThat(batch?.delivery, 'Wait for the final Boss batch PR to deliver this issue before closing it.');
   const contribution = batch.included[ctx.issue.id];
   requireThat(
-    contribution?.pr === merged.pr && contribution.revision === merged.revision,
+    contribution?.pr === merged.pr &&
+      contribution.revision === merged.revision &&
+      (!merged.head || merged.head === contribution.head),
     'The contribution does not match the batch receipt.'
   );
   const finalPR = await provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true });
   requireThat(
-    finalPR.mergeCommit === batch.delivery.revision,
+    matchesBatchDelivery(batch.delivery, finalPR),
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
   const pr = await lookupFlowPR(provider, sourceBranch, merged.pr);
@@ -955,7 +966,7 @@ async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBr
       finalPR.number,
       {
         commit: finalPR.head,
-        tree: batch.delivery.tested?.commit === finalPR.head ? batch.delivery.tested.tree : undefined,
+        tree: batch.delivery.tested?.tree,
       },
       finalPR
     ),
@@ -1407,8 +1418,13 @@ export function closureRepairRevisions(root, flow) {
 
 async function resolveClosureDelivery(ctx, workspace, provider, revision, receipt, batchMerge) {
   const local = savedDeliveryIdentity(ctx.evidenceRoot, workspace.checkout, receipt, revision);
+  if (batchMerge)
+    requireThat(
+      batchMerge.commit === revision && (!local?.tree || local.tree === batchMerge.tree),
+      'The final Boss batch PR no longer matches its delivery receipt.'
+    );
   if (local?.tree) return local;
-  if (batchMerge?.commit === revision && batchMerge.tree) return batchMerge;
+  if (batchMerge?.tree) return batchMerge;
   try {
     const identity = JSON.parse(
       await provider.gh(['api', `repos/${provider.config.repository}/git/commits/${revision}`])
