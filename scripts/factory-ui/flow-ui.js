@@ -1823,10 +1823,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status =
       issue.activity?.label ||
+      slotLabel ||
       (issue.bossBatchKilled
         ? 'Killed'
         : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue)));
-    const label = position === 'M' ? 'Delivery slot held' : 'Waiting for Merge slot ' + position?.slice(1);
+    const label = position === 'M' ? 'Currently merging' : 'Waiting for Merge slot ' + position?.slice(1);
     const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
@@ -1860,15 +1861,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const issue = visible.get(id);
       if (issue) groups[group].push(issue);
     }
-    const newestFirst = (a, b) =>
-      (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id);
     const tiles = [
       ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
-      ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Slot held')),
+      ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Waiting to merge')),
       ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
-      ...[groups.running, groups.queued, groups.paused].flatMap((rows) =>
-        rows.sort(newestFirst).map((issue) => queueIssueTile(issue))
-      ),
+      ...groups.running.map((issue) => queueIssueTile(issue)),
+      ...groups.queued.map((issue) => queueIssueTile(issue)),
+      ...groups.paused.map((issue) => queueIssueTile(issue)),
     ];
     $('factory-queue-row').hidden = !tiles.length;
     $('factory-queue-row').toggleAttribute('data-queue-compact', queueCompact);
@@ -6611,12 +6610,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     selectIssue(link.dataset.openFolderIssue);
     return true;
   }
-
-  document.querySelector('[data-open-project-issues]').addEventListener('click', (event) => {
-    if (!view.isPlainClick(event)) return;
-    event.preventDefault();
-    projectHome.openIssuesTab();
-  });
 
   async function useSidebarIssueShortcut(link, playButton) {
     const destination = new URL(link.href).searchParams;

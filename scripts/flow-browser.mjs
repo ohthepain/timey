@@ -1542,13 +1542,13 @@ try {
     await writeBrowserIssue(project, {
       id,
       title: 'Saved issue in Project Issues',
-      body: 'Open the Project Issues list from the sidebar.',
+      body: 'Open the Project Issues list from the header.',
     });
     try {
       await withQueueConfiguration({ page, project, root }, async () => {
         installBrowserHumanInput(project, root);
         await page.goto('/');
-        const issues = page.locator('.sidebar-issues-link');
+        const issues = page.locator('.sidebar-heading #new-issue');
         const notes = page.locator('#local-notes > header > h2');
         await issues.waitFor();
         await notes.waitFor();
@@ -1592,7 +1592,7 @@ try {
         assert.deepEqual(styles.issues, styles.notes, 'Issues text styling matches Local notes');
         const [queue] = await Promise.all([
           page.waitForResponse((response) => new URL(response.url()).pathname === '/api/project-issues'),
-          issues.click(),
+          page.locator('#project-tab-issues').click(),
         ]);
         assert.equal(queue.status(), 200, await queue.text());
         await page.locator('#project-issues').waitFor();

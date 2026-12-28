@@ -1,15 +1,15 @@
 .workspace[data-home-view='open'] {
   grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
 }
-.workspace[data-project-home-tab='issues'] #issue-list,
-body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new-issue,
-.workspace[data-project-home-tab='issues'] #migrate-issue-folders {
+
+[data-project-home-tab='issues'] [id='migrate-issue-folders'] {
   display: none;
 }
 
-.workspace[data-project-home-tab='issues'] #issue-list {
+.workspace[data-project-home-tab='issues'] .issue-list {
   display: block;
 }
+
 .workspace[data-project-home-tab='issues'] #closed-issues,
 .workspace[data-project-home-tab='issues'] #archived-issues {
   display: none;

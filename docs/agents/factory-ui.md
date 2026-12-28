@@ -39,6 +39,12 @@ to verify protected merges and both announcements on a deployed candidate.
 finish. **Pull latest changes** starts checked and remembers your last choice
 in this browser. Clear it to reload the installed checkout without fetching.
 
+Choose **Cancel restart** while a manual or automatic request is pending,
+draining or blocked. Cancellation stops the restart but leaves any required
+revision in place. The dependent issue waits until Factory runs a revision
+that includes the delivery. Once **Restarting…** appears, cancellation is
+unavailable.
+
 Closing a verified prerequisite with **Require Factory restart after merge**
 schedules a local pull even if both Auto-restart and the manual checkbox are
 off. Factory combines pending deliveries and checks each commit on the new
@@ -262,7 +268,9 @@ bottom-right handle to resize it. You can also focus the handle and press Up or
 Down. The browser remembers the setting and dragged height for each list.
 Showing more items preserves the saved height.
 
-The sidebar **Inbox** links to Project Issues. Its count shows matching open
+Select **Issues** in the header to open Project Issues. At the top of the
+sidebar, select **+ New issue** or press **N** to create an issue.
+The count beside the filters shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
@@ -302,13 +310,14 @@ closures first priority. Retros can run together up to the Run limit. Running
 work continues, and regular requests can use any remaining slots. If a Retro
 fails, only that issue’s Cleanup waits for a retry or a decision to skip Retro.
 
-The exclusive delivery holder appears first with **M** beside the title. Other slot holders show their current operation. Eligible
+The issue currently merging appears first with **M** beside the title.
+Other merge slot holders follow under **Waiting to merge**. Eligible
 merges follow in Boss admission order, starting at **M1** even when the slot is idle.
 An open batch stays visible without a merge number while child work is pending
 or Queue cannot read the run queue to check for it. A successful refresh assigns
 a position once Boss can admit the final merge.
-Running issues come next, then issues waiting to run. Each Run group shows
-the newest issue numbers first. A paused merge loses its position. Scroll right or tab
+Working issues come next, then issues waiting to start. Both groups show
+the oldest requests first. Paused issues come last. A paused merge loses its position. Scroll right or tab
 through the row to reach more issues. Hover over or focus a batched issue to
 reveal its Boss batch name. Issues in the same batch share a saved outline
 color. GitHub issues show the GitHub logo after the title.
