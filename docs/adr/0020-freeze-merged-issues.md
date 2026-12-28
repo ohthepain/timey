@@ -69,7 +69,7 @@ Close uses the saved PR source and merge receipt even when the issue checkout
 has been restored. It verifies the local checkpoint separately.
 
 When Factory shards fail, Close reads the target’s first-parent history in
-pages of 64 commits. A review can inspect up to eight candidate commits and
+pages of 64 commits. A review can inspect up to eight commits for one candidate PR and
 two groups of 16 subsequent PRs per pass. If Close reports partial progress,
 retry Close to continue on the same Factory server. A restart or changed
 target starts a fresh review. Acceptance checks the repair and later PRs
@@ -80,3 +80,15 @@ matches across shards. The repair checkout must have the
 delivered repair tree. Its commit ID can differ. Unavailable history,
 unresolved checks and changes that prevent proving coverage keep Fixed
 blocked. This review cannot start Work or repeat delivery.
+
+When a repaired suite gains independent tests or the verifier changes outside
+the CI path, Close also checks the Verify run for the current target tree.
+The dialog links that run. The closure record keeps the original and passing
+source lines for each case, its shard and the corresponding job and log
+digest for each run. A changed assertion, helper, selection or failure path
+blocks Fixed when Factory cannot prove equivalent coverage.
+
+A resumed review checks earlier PRs again before returning a result. Preview
+and acceptance have separate cursors. A change of target starts a new review
+even if the preview succeeded. Immutable job logs and checkout objects can be
+reused across these reads.

@@ -248,7 +248,7 @@
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
   }
 
-  function requiredRepairSummary({ original, repair, matched, unavailable }) {
+  function requiredRepairSummary({ original, repair, current, matched, unavailable }) {
     if (unavailable) return `<p>Could not verify required checks for Fixed. ${esc(unavailable)}</p>`;
     const link = ({ pr, run, url }) => {
       const label = `PR #${esc(pr)} run ${esc(run)}`;
@@ -257,6 +257,7 @@
         : label;
     };
     return `<p>Required check failed on ${link(original)}. Repair passed on ${link(repair)}.
+      ${current ? 'Current target verified on ' + link(current) + '.' : ''}
       <strong>${esc(matched)}/${esc(matched)} previously failing tests passed.</strong></p>`;
   }
 

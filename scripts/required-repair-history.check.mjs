@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { previewRequiredRepair, flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { gitFixture } from './git-fixture.mjs';
-import { extend, repairFixture } from './required-repair-fixture.mjs';
+import { advanceRepair, extend, repairFixture } from './required-repair-fixture.mjs';
 
 function fixture(t) {
   const source = gitFixture(t, 'repair-history-');
@@ -66,6 +66,7 @@ for (const length of [32, 33, 137])
     extend(f, length - 4);
     const proof = await complete(f, 'cold-' + length);
     assert.equal(proof.matches.length, 17);
+    assert.equal(proof.current, undefined);
     assert.deepEqual(
       proof.subsequent.map((x) => x.sha),
       f.state.later.map((x) => x.pr.merge_commit_sha)
@@ -103,13 +104,58 @@ test('Resume after quota and cover advances and failures across pages', async (t
   assert.equal(next.subsequent.length, 38);
 });
 
-test('Protect workflow at the reported boundary and the saved destination', async (t) => {
+test('Fixed revalidates the new target after preview and keeps all three attempts', async (t) => {
   const f = fixture(t);
-  for (const target of ['5474d7596eca4ed1bd21af9ba3814bcdac429ba6', '3603b7c16bbd4ae2fbadbb7979987af21225605f']) {
-    f.state.target = target;
-    await assert.rejects(f.preview(), /verification commands changed.*verify.mjs/);
-    await assert.rejects(f.accept(), /verification commands changed.*verify.mjs/);
-  }
+  advanceRepair(f.state, f.source.git, '555d2d98c');
+  const preview = await complete(f, 'suite-addition');
+  assert.equal(preview.current.matches.length, 17);
+  const tip = advanceRepair(f.state, f.source.git, '104e0d4e2');
+  const tree = tip.checkout.tree.sha;
+  tip.checkout.tree.sha = preview.current.testedTree;
+  await assert.rejects(f.accept(), /Tested tree differs/);
+  const restarted = fixture(t);
+  advanceRepair(restarted.state, restarted.source.git, '555d2d98c');
+  await complete(restarted, 'repeat-addition');
+  const next = advanceRepair(restarted.state, restarted.source.git, '104e0d4e2');
+  const artifact = await complete(restarted, 'advanced-accept', restarted.accept);
+  const { requiredRepair: proof } = JSON.parse(readFileSync(artifact.deliveryRecord.path));
+  assert.deepEqual(proof.original, preview.original);
+  assert.deepEqual(proof.repair, preview.repair);
+  assert.deepEqual(proof.current.matches, preview.matches);
+  assert.equal(proof.current.merge, next.pr.merge_commit_sha);
+  assert.equal(proof.current.testedTree, tree);
+  assert.notEqual(proof.current.run, preview.current.run);
+});
+
+test('Revalidation reuses immutable logs across quota recovery and manual acceptance', async (t) => {
+  const f = fixture(t);
+  extend(f, 34);
+  advanceRepair(f.state, f.source.git, '104e0d4e2');
+  const cold = await complete(f, 'changed-cold');
+  assert.deepEqual(await complete(f, 'changed-repeat'), cold);
+  const gh = f.options.provider.gh;
+  let pages = 0;
+  f.options.provider.gh = async (args) => {
+    if (args.join(' ').includes('pr1000: pullRequest') && ++pages === 1) f.state.cooldown = true;
+    return gh(args);
+  };
+  await assert.rejects(complete(f, 'changed-quota'), /cooldown/);
+  f.state.cooldown = false;
+  assert.deepEqual(await complete(f, 'changed-recovery'), cold);
+  const artifact = await complete(f, 'changed-accept', f.accept);
+  assert.deepEqual(JSON.parse(readFileSync(artifact.deliveryRecord.path)).requiredRepair, cold);
+  assert.equal(f.state.requests.filter((r) => r.endsWith('/logs')).length, 3);
+});
+
+test('Resume checks previous pages for invalidations after quota', async (t) => {
+  const f = fixture(t);
+  extend(f, 35);
+  await assert.rejects(f.accept(), /Reviewed 36/);
+  f.state.cooldown = true;
+  await assert.rejects(f.accept(), /cooldown/);
+  f.state.cooldown = false;
+  f.state.later[15].check.conclusion = 'FAILURE';
+  await assert.rejects(f.accept(), /Failed checks/);
 });
 
 test('Reject a different recorded candidate before discovering repairs', async (t) => {
