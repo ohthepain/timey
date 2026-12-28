@@ -33,6 +33,7 @@
     "tf:apply:staging": "./scripts/tf-apply.sh staging",
     "tf:apply:production": "./scripts/tf-apply.sh production",
     "test:auth": "python3 scripts/auth-fixture.py",
+    "test:auth:sessions": "python3 scripts/auth-fixture.py --sessions",
     "test:auth:browser": "python3 scripts/auth-fixture.py --browser",
     "test:auth:saved": "python3 scripts/auth-fixture.py --saved-auth",
     "factory:setup": "node scripts/factory-setup.mjs",

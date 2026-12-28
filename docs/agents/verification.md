@@ -2833,9 +2833,12 @@ Each version probe and `pnpm store path` has a 30-second deadline. Cancellation 
 
 Run `node --test scripts/investigation-runtime.check.mjs` from a clean commit.
 The linking probe substitutes Google responses at the provider boundary.
-The session probe ages database sessions and persistent cookies, compares
-`/api/session` with `/api/auth/get-session`, and replays the pre-action cookies
-against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
+Run `pnpm run test:auth:sessions` for the isolated session probe alone.
+It ages database sessions and persistent cookies, then calls `/api/session`
+and `/api/auth/get-session` in both orders and concurrently. Chrome requests
+the identity again after the former remembered expiry. The probe retains
+cookie attributes under the name `session` and omits values. It also replays
+pre-action cookies against `/api/session`. Expiry values are Unix seconds. A cookie expiry of
 `-1` means session-only. A missing cookie or row has a null expiry.
 Older fixtures without these probes can verify the browser flow alone.
 

@@ -10,7 +10,44 @@ function locationEnvironment() {
     ] || 'unknown'
   );
 }
+function listenForReview(factoryOrigin: string) {
+  const factory: Window | null = window.opener;
+  if (!factory) return;
+  let current: MessageEvent | undefined;
+  const session = crypto.randomUUID();
+  const trusted = (event: MessageEvent) => event.origin === factoryOrigin && event.source === factory;
+  const receive = async (event: MessageEvent) => {
+    if (!trusted(event)) return;
+    const { type } = event.data ?? {};
+    if (type === 'review-probe') factory.postMessage({ type: 'review-ready', session }, factoryOrigin);
+    else await handle(type, event);
+  };
+  async function handle(type: string, event: MessageEvent) {
+    if (type === 'review-stop') stop();
+    if (type === 'review-step') await show(event);
+  }
+  async function show(event: MessageEvent) {
+    const { data } = event;
+    current = event;
+    const { showTimeyStep } = await import('./showTimeyStep');
+    if (current !== event) return;
+    showTimeyStep(data, (action: string) => {
+      if (current === event) factory?.postMessage({ type: 'review-action', action, index: data.index }, factoryOrigin);
+    });
+  }
+  function stop() {
+    if (current) window.closeLiveGuide?.();
+    current = undefined;
+  }
+  window.addEventListener('message', receive);
+  return () => {
+    window.removeEventListener('message', receive);
+    stop();
+  };
+}
+
 export function useProjectChatBridge(page: string, factoryOrigin: string) {
+  useEffect(() => listenForReview(factoryOrigin), [factoryOrigin]);
   const [conversation, setConversation] = useState('');
   const [shortcut, setShortcut] = useState('Alt+D');
   const peer = useRef<Window | null>(null);

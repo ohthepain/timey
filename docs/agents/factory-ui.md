@@ -1502,7 +1502,9 @@ Work saves each ordered browser result with its attachment index and verified
 files before its checkout can be removed. Close and Retro can read that archive
 alongside the separately declared Work proof. The archive keeps the Work
 revision and tree, checks recorded SHA-256 digests, and reports missing or
-changed files as proof gaps. Close also resolves nested relative Work proof paths
+changed files as proof gaps. When Close or Retro combines archives, it lists
+each identical gap once. Differences in source, digest, revision, parent or
+failure reason keep gaps separate. Close also resolves nested relative Work proof paths
 under the checkout's `.issues/evidence/` folder and hashes files that have no
 recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
@@ -1894,10 +1896,17 @@ the verified steps. **Verify this** asks for a separate human judgment after
 the walkthrough. Choose **Clear**, **Unclear** or **Defer** to save that
 answer on the closure. Only **Mark reviewed** changes review status.
 
-The design walkthrough uses a disposable practice block by default. Exit to
-discard practice comments. The tab remembers completed walkthroughs for the
-session. Select **Use project data** to save a comment on the closure title
-instead. Project comments and explicit verdicts persist on the serving project.
+**Show me** opens a floating guide. Drag **Move** or focus it and use the
+arrow keys. Follow the arrow on the real page. Your changes persist, including
+design comments on the closure title. **Back** and **Next** only move the
+guide. Return to the indicated page to resume. If a control is missing,
+**Skip step** continues without credit and **Exit tutorial** closes the panel.
+Only performing all steps completes the walkthrough.
+
+New recordings include control and page information. For older recordings the
+guide uses the instruction to find a unique control. It never clicks recorded
+coordinates. For Timey, choose **Open Timey** to use the configured App URL
+with the Factory integration enabled.
 
 Choose **Open original issue** to open the saved issue. On the current eligible
 closure, choose **Reopen** and enter a comment to save with the decision. Factory

@@ -26,9 +26,25 @@ const observation = z.object({
   status: z.int(),
   replayStatus: z.int(),
 });
+const renewalCookies = z.array(
+  z.object({
+    name: z.literal('session'),
+    maxAge: z.int(),
+    expires: expiry,
+    httpOnly: z.boolean(),
+    secure: z.boolean(),
+    sameSite: z.enum(['lax', 'strict', 'none']),
+    rootPath: z.boolean(),
+  })
+);
+const renewal = observation.extend({
+  headers: z.object({ application: renewalCookies, direct: renewalCookies }).optional(),
+  pastExpiryStatus: z.int().optional(),
+});
 const mode = z.object({
-  application: observation,
-  direct: observation,
+  application: renewal,
+  direct: renewal,
+  concurrent: renewal.optional(),
   logout: observation,
   independent: observation,
   resetFirst: observation,

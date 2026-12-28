@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git, requireThat } from './common.mjs';
 
@@ -28,6 +28,14 @@ function reserveName(root, target, stem, owner) {
   const directory = claims(root);
   mkdirSync(directory, { recursive: true });
   const taken = existingBranches(root, target);
+  const reserved = readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => 'codex/' + entry.name)
+    .find((branch) => matchesClaim(directory, branch, owner.id, owner.suffix) && !taken(branch));
+  return reserved ?? claimNewBranch(directory, stem, owner, taken);
+}
+
+function claimNewBranch(directory, stem, owner, taken) {
   for (let name = stem, index = 2; ; name = stem + '-' + index++) {
     const branch = 'codex/' + name;
     if (!taken(branch) && claim(join(directory, name), owner)) return branch;
@@ -51,16 +59,24 @@ function claim(path, owner) {
 }
 
 export function ownsReservedBranch(root, id, branch, suffix) {
-  const owner = readClaim(root, branch);
+  return matchesClaim(claims(root), branch, id, suffix);
+}
+
+function matchesClaim(directory, branch, id, suffix) {
+  const owner = readClaim(directory, branch);
   return owner?.id === id && (suffix === undefined || owner.suffix === suffix);
 }
 
-function readClaim(root, branch) {
+function readClaim(directory, branch) {
   if (!/^codex\/[1-9]\d*-[\p{L}\p{N}-]+$/u.test(branch)) return null;
+  return readOwner(join(directory, branch.slice(6)));
+}
+
+function readOwner(path) {
   try {
-    return JSON.parse(readFileSync(join(claims(root), branch.slice(6)), 'utf8'));
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
     throw error;
   }
 }
