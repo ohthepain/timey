@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { preserveChanges } from './factory-ui/repair-statements.mjs';
+import { gitFixture } from './git-fixture.mjs';
 import { advanceRepair, historyFixture } from './required-repair-fixture.mjs';
 
 const path = 'scripts/factory-ui/flow-observer.mjs';
@@ -33,6 +35,10 @@ for (const [label, transform] of [
     (source) => source.replace(retry, 'if (!disabled) ' + retry) + '\nfunction unrelated(disabled = false) {}',
   ],
   [
+    'guard in another promise callback',
+    (source) => source.replace('cache.promise = Promise.resolve()', 'cache.promise = unrelated.resolve()'),
+  ],
+  [
     'guard under a different condition',
     (source) => source.replace(guard, 'if (paused) {\n          ' + guard + '\n        }'),
   ],
@@ -56,3 +62,18 @@ for (const [label, revision] of [
     assert.equal(requiredRepair.repair.merge, f.state.repair.pr.merge_commit_sha);
   });
 }
+
+test('An unchanged line must remain in the same branch even when only the enclosing condition changes', (t) => {
+  const { root, git } = gitFixture(t, 'repair-branch-');
+  function commit(condition, body) {
+    writeFileSync(join(root, 'check.js'), '\nfunction check() {\n  if (' + condition + ') {\n' + body + '  }\n}\n');
+    git('add', 'check.js');
+    git('commit', '-qm', condition);
+    return git('rev-parse', 'HEAD');
+  }
+  commit('ready', '');
+  const body = '    if (!valid) return;\n';
+  const repair = commit('ready', body);
+  const target = commit('paused', body);
+  assert.throws(() => preserveChanges(root, repair, target, ['check.js']), /may have been reverted in check.js/);
+});

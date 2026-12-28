@@ -88,6 +88,12 @@ source lines for each case, its shard and the corresponding job and log
 digest for each run. A changed assertion, helper, selection or failure path
 blocks Fixed when Factory cannot prove equivalent coverage.
 
+Close tracks delivered statements by their Git line numbers. When a later
+change moves a JavaScript or TypeScript statement, Close checks its enclosing
+functions and conditions. An identical line in an unrelated function cannot
+prove that the repair survived. A new guard on a retry must trace back to
+the default value passed by its caller.
+
 A resumed review checks earlier PRs again before returning a result. Preview
 and acceptance have separate cursors. A change of target starts a new review
 even if the preview succeeded. Immutable job logs and checkout objects can be
