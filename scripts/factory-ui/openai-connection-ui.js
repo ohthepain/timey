@@ -12,6 +12,8 @@ window.factoryConnectionLabel = (connection) =>
   const options = document.getElementById('openai-options');
   const message = document.getElementById('openai-message');
   const save = dialog.querySelector('[data-openai-action="save"]');
+  const readiness = element('p', '');
+  readiness.setAttribute('role', 'status');
   const methods = { chatgpt: 'ChatGPT', apiKey: 'API key' };
   let selected = JSON.parse(initial.textContent);
   let draft;
@@ -106,9 +108,18 @@ window.factoryConnectionLabel = (connection) =>
       return inspect(local ? 'remote' : 'local');
     });
   }
+  function checkedMethod(fallback) {
+    return options.querySelector('input[name=openai-method]:checked')?.value ?? fallback;
+  }
+  function updateReadiness(view, method) {
+    const status = health(view, method);
+    readiness.textContent = status;
+    save.disabled = status !== 'Connected';
+    return status;
+  }
   function renderReadiness(view) {
-    const status = health(view, view.method);
-    options.append(element('p', status));
+    const status = updateReadiness(view, view.method);
+    options.append(readiness);
     if (status === 'Upgrade required') {
       options.append(
         element('p', view.upgrade),
@@ -118,7 +129,6 @@ window.factoryConnectionLabel = (connection) =>
       actionButton(options, 'Check again', () => inspect(view.machine, generation));
     }
     if (status === 'Offline') message.textContent = 'This computer is offline. Reconnect it to start work.';
-    save.disabled = status !== 'Connected';
   }
   function renderSettings(view) {
     renderReadiness(view);
@@ -183,7 +193,7 @@ window.factoryConnectionLabel = (connection) =>
     radio.onchange = () => {
       const credits = options.querySelector('[name=allow-credits]');
       if (credits) credits.disabled = method !== 'chatgpt';
-      save.disabled = health(view, method) !== 'Connected';
+      updateReadiness(view, method);
     };
     const caption = element('label', ' ' + label);
     caption.prepend(radio);
@@ -501,7 +511,7 @@ window.factoryConnectionLabel = (connection) =>
     try {
       renderHeader(
         await connection('save', draft.machine, {
-          method: options.querySelector('input[name=openai-method]:checked').value,
+          method: checkedMethod(),
           allowCredits: options.querySelector('[name=allow-credits]')?.checked === true,
           version: draft.version,
         })
@@ -509,7 +519,8 @@ window.factoryConnectionLabel = (connection) =>
       dialog.close();
     } catch (error) {
       message.textContent = error.message;
-      save.disabled = false;
+      const method = checkedMethod();
+      if (method) updateReadiness(draft, method);
     }
   };
   window.openFactoryConnection = async (login) => {
@@ -541,7 +552,7 @@ window.factoryConnectionLabel = (connection) =>
     if (draft.machine !== view.machine) return;
     if (draft.version !== view.version) {
       generation++;
-      renderPanel(view);
+      renderPanel({ ...view, method: checkedMethod(view.method) });
     }
   }
   window.addEventListener('factory-openai-panel', ({ detail }) => updateOpenPanel(detail));
