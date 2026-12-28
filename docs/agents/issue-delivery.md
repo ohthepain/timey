@@ -38,6 +38,12 @@ wait expires. A required review or a failed required check still interrupts
 the wait. The final batch PR delivers the combined work to the
 configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
+When Close restores an earlier Work checkpoint on another runner, it uses
+the restored checkout to read Git objects. It checks the contribution PR
+against the source branch saved at Merge and records that branch in the
+delivery evidence. The batch receipt identifies the integration branch and
+the final delivery.
+
 Boss creates the batch issue with the **Boss Batch** issue type and its Request,
 Merge, and Close flow. To restore that flow on an existing batch, open
 **Request**, set **Issue type** to **Boss Batch**, and select **Save changes**.

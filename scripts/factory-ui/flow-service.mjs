@@ -4821,6 +4821,7 @@ class IssueFlows {
         blockId: block.id,
         confirmed: true,
         previewToken: preview.token,
+        branchConflictAnswer: input.branchConflictAnswer,
       },
       catalog,
       'reviewed'

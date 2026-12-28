@@ -423,6 +423,11 @@ Factory collected their evidence, and when it handed off to the repair worker.
 When the job completion time is unavailable, the record shows an unknown
 interval. Retry timing covers only the period within that attempt.
 
+Run `node --test scripts/checkpoint-close.check.mjs` to check manual Close
+after restoring an earlier Work checkpoint. Close uses the saved issue branch
+to identify the merged PR. The restored checkout supplies Git objects. Only
+proof for the delivered tree counts as current.
+
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
 uses the recorded Git identities and reconstructs the evidence structure with
@@ -2864,6 +2869,23 @@ baseline tree against the candidate in a separate disposable worktree and
 runs `--gate all`. This avoids an empty merge-base diff. Only the forward comparison determines the strict decision.
 A completed replay can still fail the gate. Factory retains the reports,
 configuration, source paths and decisions with the investigation reads.
+The default operation is `isolated`. Choose `paired` to also feed a new-branch
+update directly to the recorded pre-push hook. The clone has no remote.
+Factory sets the destination to the verified base and checks the push
+snapshot tree, revision, file list and Fallow arguments. Both forward
+decisions must pass. Choose `unused-selector` to run the same pair on a
+disposable child commit with a unique class added to the already changed
+`scripts/factory-ui/flow.css`. Run `paired` again to check the original inputs.
+
+Read the retained Factory investigation evidence through
+`factory_investigation_artifacts` on the linked issue. All runs include
+each audit's attribution and introduced styling findings inline. To recover
+the complete redacted JSON, decode that audit's `auditGzipBase64` as base64
+and decompress it with gzip. Each invocation has a distinct run ID, including
+strict rejections. A failed identity check leaves the run unverified.
+
+Run `node --test scripts/investigation-pre-push.check.mjs` with full history
+to compare the 211-file case before and after the selector control.
 Run `node --test scripts/investigation-fallow.check.mjs` with full Git history
 to replay the 61-file case and the disposable control.
 

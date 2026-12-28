@@ -213,7 +213,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
     const issues = page.frameLocator('#project-issues iframe');
     await issues.getByRole('button', { name: 'Resolved', exact: true }).click();
     const issueRow = issues.locator('[data-issue-row="' + id + '"]');
-    await issueRow.getByText('Resolved', { exact: true }).waitFor();
+    await issueRow.getByText('Delivered · Resolved', { exact: true }).waitFor();
     await screenshot('factory-merge-resolved-issues');
     await issueRow.getByRole('link').click();
     await close.waitFor();
