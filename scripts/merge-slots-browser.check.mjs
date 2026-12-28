@@ -31,7 +31,7 @@ async function setup(t) {
   const header = page.locator('#factory-queue-strip [data-queue-status]');
   await header.nth(2).waitFor();
   assert.deepEqual(await page.locator('#factory-queue-strip [data-queue-position]').allTextContents(), ['M1']);
-  for (const label of await header.allTextContents()) assert.doesNotMatch(label, /Slot held|Merging|M1/);
+  assert.deepEqual((await header.allTextContents()).slice(0, 2), ['Waiting to merge', 'Waiting to merge']);
   const queueHeader = await page.locator('#factory-queue-strip').screenshot({ type: 'jpeg' });
   await page.goto(url + '/?projectTab=boss');
   return { page, boss, queueHeader };
@@ -42,7 +42,7 @@ test('Boss shows shared slot holders, validates limits and saves each branch ind
   const queue = page.locator('#boss-targets');
   await queue.getByText('2 merge slots held · Limit 2', { exact: false }).waitFor();
   const rows = await queue.locator('ol li').allTextContents();
-  assert.deepEqual(rows, ['alpha · Slot held', 'beta · Slot held', 'gamma · Waiting for a merge slot']);
+  assert.deepEqual(rows, ['alpha · Waiting to merge', 'beta · Waiting to merge', 'gamma · Waiting for a merge slot']);
   const open = page.getByRole('link', { name: 'Merge coordination settings' });
   const branch = page.getByRole('combobox', { name: 'Managed target' });
   const slots = page.getByRole('spinbutton', { name: 'Merge slots' });

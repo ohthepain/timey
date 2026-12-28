@@ -26,9 +26,25 @@ const observation = z.object({
   status: z.int(),
   replayStatus: z.int(),
 });
+const renewalCookies = z.array(
+  z.object({
+    name: z.literal('session'),
+    maxAge: z.int(),
+    expires: expiry,
+    httpOnly: z.boolean(),
+    secure: z.boolean(),
+    sameSite: z.enum(['lax', 'strict', 'none']),
+    rootPath: z.boolean(),
+  })
+);
+const renewal = observation.extend({
+  headers: z.object({ application: renewalCookies, direct: renewalCookies }).optional(),
+  pastExpiryStatus: z.int().optional(),
+});
 const mode = z.object({
-  application: observation,
-  direct: observation,
+  application: renewal,
+  direct: renewal,
+  concurrent: renewal.optional(),
   logout: observation,
   independent: observation,
   resetFirst: observation,
@@ -71,7 +87,9 @@ export async function runtimeCommand(cwd, signal, command, args, options = {}) {
   signal.throwIfAborted();
   const child = spawn(command, args, launchOptions(cwd, options));
   if (options.onData) {
-    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', options.onData);
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (chunk) => options.onData(chunk, stream));
+    }
   }
   return waitForExit(child, signal, options.timeoutMs, options.accept);
 }

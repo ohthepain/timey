@@ -18,6 +18,18 @@ import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplace
 // No chat, worker or integration starts until a reviewed browser action is submitted.
 async function main() {
   await waitForPrevious(Number(optionValue('--after-pid') || 0));
+  if (
+    !process.argv.includes('--project') &&
+    !process.argv.includes('--preview') &&
+    process.env.FACTORY_HOSTED !== '1'
+  ) {
+    const port = Number(optionValue('--port') || 0);
+    validatePort(port);
+    const { launchProjects } = await import('./factory-ui/import-projects.mjs');
+    const server = launchProjects(port);
+    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close());
+    return;
+  }
   const { project, port } = options();
   const preview = process.argv.includes('--preview');
   if (!preview && process.env.FACTORY_HOSTED === '1' && process.env.CODEX_HOME)

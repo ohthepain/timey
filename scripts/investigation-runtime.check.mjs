@@ -1,3 +1,4 @@
+import { checkRenewal } from './session-renewal.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -136,7 +137,11 @@ test('auth investigation continues with retained observations from the clean ins
   assert.equal(result.attemptId, ctx.attempt.id);
   assert.ok(result.cleanCheckout && result.frozenWorkspaceInstalled);
   assert.equal(result.linking.length, 4);
-  for (const mode of Object.values(result.sessions)) {
+  for (const [name, mode] of Object.entries(result.sessions)) {
+    for (const order of ['application', 'direct', 'concurrent']) {
+      checkRenewal(mode[order], order, name === 'remembered');
+      if (name === 'remembered') assert.equal(mode[order].pastExpiryStatus, 200);
+    }
     assert.equal(mode.logout.replayStatus, 401);
     assert.equal(mode.independent.replayStatus, 200);
     assert.equal(mode.resetFirst.replayStatus, 401);

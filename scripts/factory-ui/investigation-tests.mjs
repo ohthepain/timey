@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { git, requireThat } from './common.mjs';
 import { readRepairCheck, runCompatibilityNode } from './flow-compatibility.mjs';
+import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { readCompatibilityPlan } from './compatibility-repair-plan.mjs';
 import { focusedEnvironment } from './flow-focused-evidence.mjs';
 import { redactArtifactText } from './investigation-artifacts.mjs';
@@ -139,20 +140,48 @@ function capture(run, root) {
   };
 }
 
+function caseLog(expectedCases, log) {
+  const missing = new Set(expectedCases);
+  const partial = new Map();
+  const limit = expectedCases.reduce((max, name) => Math.max(max, 2 * name.length), 0) + 1024;
+  const matches = [];
+  function observe(line) {
+    if (!line) return;
+    for (const name of observedFocusedPasses(line)) {
+      if (missing.delete(name)) matches.push(line);
+    }
+  }
+  return {
+    append(chunk, stream) {
+      if (!missing.size) return;
+      const lines = ((partial.get(stream) ?? '') + chunk).split('\n');
+      const tail = lines.pop();
+      partial.set(stream, tail.length > limit ? '# ' : tail);
+      lines.forEach(observe);
+    },
+    finish() {
+      for (const line of partial.values()) observe(line);
+      appendFileSync(log, matches.join('\n'));
+    },
+  };
+}
+
 async function executePlan({ ctx, plan, runner }, folder, cwd, run, output) {
   const home = privateFolder(folder);
   const { signal } = ctx;
   const start = Date.now();
   const execute = async ({ command, args, log, timeoutMs }) => {
     run.command = [command, ...args];
+    const cases = log && plan.expectedCases ? caseLog(plan.expectedCases, log) : undefined;
     await isolatedCommand(cwd, signal, home, command, args, {
       timeoutMs: timeoutMs ?? outerTimeoutMs,
       environment: plan.environment,
-      onData(chunk) {
+      onData(chunk, stream) {
         output.append(chunk);
-        if (log && !run.truncated) appendFileSync(log, chunk);
+        cases?.append(chunk, stream);
       },
     });
+    cases?.finish();
   };
   try {
     if (runner === 'work') {
@@ -173,7 +202,7 @@ async function testWorkspace({ single, template, ctx }, folder) {
   return cwd;
 }
 
-async function repeat(job, run) {
+export async function runInvestigationTest(job, run) {
   const { root, ctx } = job;
   const folder = mkdtempSync(join(root, 'run-'));
   const output = capture(run, root);
@@ -197,7 +226,7 @@ async function schedule(job, result) {
     while (!job.ctx.signal.aborted && result.runs.length < result.repetitions) {
       const run = { index: result.runs.length + 1 };
       result.runs.push(run);
-      await repeat(job, run);
+      await runInvestigationTest(job, run);
     }
   }
   const outcomes = await Promise.allSettled(Array.from({ length: result.concurrency }, worker));

@@ -928,9 +928,6 @@ Leave starting work to a separate action.`;
         navigateHome('night');
         return night.planFolder(folder);
       },
-      openIssuesTab() {
-        navigateHome('issues');
-      },
     };
   };
 })();

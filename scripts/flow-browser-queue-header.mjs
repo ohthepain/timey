@@ -169,10 +169,7 @@ async function observeBatchName(page, strip, screenshot) {
   await screenshot('queue-header-hover');
   await page.mouse.move(0, 0);
   await tooltip.waitFor({ state: 'hidden' });
-  await strip
-    .getByRole('link')
-    .nth(fixture.length - 2)
-    .focus();
+  await strip.getByRole('link').nth(1).focus();
   await page.keyboard.press('Tab');
   await tooltip.waitFor();
   assert.equal(await tile.evaluate((link) => document.activeElement === link), true);
@@ -218,13 +215,13 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
     work.attempts.push({ id: 'work-' + number, status: 'running', startedAt: '2026-12-08T11:10:00Z', result: {} });
     await service.flows.store.save(flow, flow.revision);
   }
-  const running = ['Working#110', 'Working#98'];
-  const runs = [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8'];
+  const running = ['Working#98', 'Working#110'];
+  const runs = [...running, '#143', '#8', '#112', '#20', '#116', '#126', '#105'];
   try {
     assert.ok(await request(20));
     assert.equal(await request(8), false);
     assert.equal(await request(116), false);
-    await observe('mixed', ['M#20', 'M1#8', 'M2#116', ...running, '#143', '#126', '#112', '#105']);
+    await observe('mixed', ['M#20', 'M1#8', 'M2#116', ...running, '#143', '#112', '#126', '#105']);
     const control = strip.locator('[data-queue-issue]').first();
     await captureTutorial(
       'Factory',
@@ -244,13 +241,13 @@ async function checkMergePositions({ service, page, strip, coordination, run, se
       process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
     );
     await boss.finish('merge-20');
-    await observe('completed', ['M1#8', 'M2#116', ...running, '#143', '#126', '#112', '#105', '#20']);
+    await observe('completed', ['M1#8', 'M2#116', ...running, '#143', '#112', '#20', '#126', '#105']);
     assert.ok(await request(8));
-    await observe('promoted', ['M#8', 'M1#116', ...running, '#143', '#126', '#112', '#105', '#20']);
+    await observe('promoted', ['M#8', 'M1#116', ...running, '#143', '#112', '#20', '#126', '#105']);
     await boss.finish('merge-8', { paused: true });
-    await observe('paused', ['M1#116', ...running, '#143', '#126', '#112', '#105', '#20', '#8']);
+    await observe('paused', ['M1#116', ...running, '#143', '#8', '#112', '#20', '#126', '#105']);
     assert.ok(await request(116));
-    await observe('resumed', ['M#116', ...running, '#143', '#126', '#112', '#105', '#20', '#8']);
+    await observe('resumed', ['M#116', ...running, '#143', '#8', '#112', '#20', '#126', '#105']);
     await boss.finish('merge-116', { paused: true, uncertain: true });
     await observe('failed', runs);
   } finally {
@@ -313,7 +310,7 @@ async function checkBatchFinal({
   });
   const finalize = () => boss.admission(batch.issue, 'workspace-final', undefined, batch.id);
   const child = () => boss.admission(issueId(112), 'child-112');
-  const rest = ['#116', '#105', '#20', '#8'];
+  const rest = ['#143', '#8', '#20', '#116'];
   try {
     assert.ok(await boss.admission(issueId(143), 'child-143'));
     await boss.finish('child-143', { result: { revision: 'first' } });
@@ -322,13 +319,13 @@ async function checkBatchFinal({
       await run.find(issueId(112))
     );
     assert.equal(await finalize(), false);
-    await observe('pending-work', [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8']);
+    await observe('pending-work', [...running, ...rest, '#126', '#105', '#112']);
     await checkUnavailableRuns(service, coordination, strip, screenshot);
-    await observe('recovered-pending', [...running, '#143', '#126', '#116', '#112', '#105', '#20', '#8']);
+    await observe('recovered-pending', [...running, ...rest, '#126', '#105', '#112']);
     assert.ok(await boss.admission(issueId(20), 'slot-holder'));
     assert.equal(await child(), false);
     await boss.finish('slot-holder');
-    await observe('blocked-final', ['M1#112', ...running, '#143', '#126', ...rest]);
+    await observe('blocked-final', ['M1#112', ...running, ...rest, '#126', '#105']);
     const control = strip.locator('[data-queue-issue]').first();
     await captureTutorial(
       'Factory',
@@ -349,10 +346,10 @@ async function checkBatchFinal({
     );
     assert.equal(await finalize(), false);
     assert.ok(await child());
-    await observe('child-merging', ['M#112', ...running, '#143', '#126', ...rest]);
+    await observe('child-merging', ['M#112', ...running, ...rest, '#126', '#105']);
     await boss.finish('child-112', { result: { revision: 'second' } });
     await run.cancel(issueId(112));
-    await observe('eligible-final', ['M1#126', ...running, '#143', ...rest]);
+    await observe('eligible-final', ['M1#126', ...running, ...rest, '#105']);
     for (const { id } of fixture) await run.cancel(id);
     await run.cancel(holder);
     assert.deepEqual((await run.read()).entries, []);
@@ -409,15 +406,15 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     const darkRows = await queueRows(strip);
     assert.deepEqual(
       darkRows.map(({ id, reference, number, nickname, status }) => ({ id, reference, number, nickname, status })),
-      fixture
-        .toSorted((a, b) => b.number - a.number)
-        .map(({ id, number, nickname }) => ({
+      [...fixture.filter(({ id }) => id !== themePicker), fixture.find(({ id }) => id === themePicker)].map(
+        ({ id, number, nickname }) => ({
           id,
           reference: String(number),
           number: '#' + number,
           nickname,
           status: 'Waiting for Run capacity',
-        }))
+        })
+      )
     );
     assert.ok(darkRows.every(({ statusOnLeft }) => statusOnLeft));
     assert.deepEqual(
@@ -435,6 +432,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     assert.deepEqual(light, { ...dark, background: 'rgb(255, 255, 255)' });
     await screenshot('queue-header-light');
 
+    await updatedTile.focus();
     assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
     await page.reload();
     await updatedTile.getByText('Waiting for Run capacity', { exact: true }).waitFor();

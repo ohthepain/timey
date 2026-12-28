@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { captureTutorial } from './capture-tutorial.mjs';
 
-async function tempoBundle() {
+export async function tempoBundle() {
   const { build } = await import('vite');
   const entry = resolve('scripts/tempo-example.js');
   const service = '~/lib/TempoService';
@@ -82,7 +82,7 @@ export function timeyTutorial(page) {
 export function factoryTutorial(page) {
   return disposable(page, async (example) => {
     await example.setContent(`<style>body { font: 16px system-ui }</style>
-      <input type="date" id="closure-review-date"><button id="closure-review-today">Today</button>
+      <div id="dates"><input type="date" id="closure-review-date"><button id="closure-review-today">Today</button></div>
       <p id="closure-review-status"></p><p id="closure-review-error"></p><div id="closure-review-days"></div>`);
     await example.addStyleTag({ path: 'scripts/factory-ui/closure-review.css' });
     for (const file of ['view-state', 'design-tutorial', 'closure-review-ui']) {
@@ -112,6 +112,16 @@ export function factoryTutorial(page) {
           async act() {
             await control.click();
             assert.equal(await comment.isVisible(), true);
+          },
+        },
+        {
+          control: example.locator('#closure-review-today'),
+          screen: example.locator('#dates'),
+          instruction: 'Select Today.',
+          expected: 'Review shows today’s closures.',
+          async act() {
+            await example.locator('#closure-review-today').click();
+            await example.locator('[data-closure-day="' + new Date().toISOString().slice(0, 10) + '"]').waitFor();
           },
         },
       ],

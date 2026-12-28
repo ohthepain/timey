@@ -173,7 +173,7 @@ async function browserLinkActions(page) {
   const links = [
     '.brand',
     '#project-tab-review',
-    '.sidebar-issues-link',
+    '#project-tab-issues',
     '#sidebar-file-tree a[data-file-root]',
     '#issue-list a[data-folder]',
     issueRow,

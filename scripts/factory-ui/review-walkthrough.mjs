@@ -5,6 +5,17 @@ const fraction = z.number().min(0).max(1);
 const frame = z.string().regex(/^\/9j\/[A-Za-z0-9+/]+=*$/);
 const step = z
   .object({
+    live: z
+      .object({
+        name: z.string(),
+        tag: z.string(),
+        id: z.string(),
+        page: z.string(),
+        closure: z.boolean(),
+        event: z.enum(['click', 'input', 'change', 'contextmenu', 'dragstart', 'keydown']),
+        key: z.string().optional(),
+      })
+      .optional(),
     before: frame,
     after: frame,
     x: fraction,
