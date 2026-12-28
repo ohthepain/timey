@@ -198,53 +198,45 @@ test('Settings follows the draft method through provider polls while the header 
   });
   await settings.click();
   await key.waitFor();
-  await captureTutorial(
-    'Factory',
-    [
-      select(
-        chat,
-        'Choose ChatGPT before signing in.',
-        'Settings shows Setup required and disables Save. The header still shows API key.',
-        'Setup required'
-      ),
-      select(key, 'Switch back to API key.', 'Settings shows Connected and enables Save.', 'Connected'),
-      select(chat, 'Select ChatGPT again.', 'The saved API key remains connected.', 'Setup required'),
-      {
-        screen,
-        control: cancel,
-        instruction: 'Cancel without saving.',
-        expected: 'The header keeps the saved API key.',
-        act: async () => {
-          await cancel.click();
-          await panel.waitFor({ state: 'hidden' });
-          await header('API key');
-        },
+  await captureTutorial('Factory', [
+    select(
+      chat,
+      'Choose ChatGPT before signing in.',
+      'Settings shows Setup required and disables Save. The header still shows API key.',
+      'Setup required'
+    ),
+    select(key, 'Switch back to API key.', 'Settings shows Connected and enables Save.', 'Connected'),
+    select(chat, 'Select ChatGPT again.', 'The saved API key remains connected.', 'Setup required'),
+    {
+      screen,
+      control: cancel,
+      instruction: 'Cancel without saving.',
+      expected: 'The header keeps the saved API key.',
+      act: async () => {
+        await cancel.click();
+        await panel.waitFor({ state: 'hidden' });
+        await header('API key');
       },
-    ],
-    '20261226T165643796-fa6b90ad4e418f70'
-  );
+    },
+  ]);
   await settings.click();
   await chat.click();
   available = true;
   await poll();
   await check(chat, 'Connected');
-  await captureTutorial(
-    'Factory',
-    [
-      {
-        screen,
-        control: save,
-        instruction: 'Once ChatGPT is connected, save settings.',
-        expected: 'The header switches to ChatGPT.',
-        act: async () => {
-          await save.click();
-          await panel.waitFor({ state: 'hidden' });
-          await header('ChatGPT');
-        },
+  await captureTutorial('Factory', [
+    {
+      screen,
+      control: save,
+      instruction: 'Once ChatGPT is connected, save settings.',
+      expected: 'The header switches to ChatGPT.',
+      act: async () => {
+        await save.click();
+        await panel.waitFor({ state: 'hidden' });
+        await header('ChatGPT');
       },
-    ],
-    '20261226T165643796-fa6b90ad4e418f70'
-  );
+    },
+  ]);
 });
 
 test('Remote ChatGPT requires explicit save and keeps API-key billing available', async (t) => {
