@@ -92,8 +92,17 @@
 .factory-queue-heading .icon-button:hover {
   color: var(--queue-ink);
 }
+[data-queue-compact] :where(#factory-queue-strip) {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+[data-queue-compact] li,
+[data-queue-compact] [data-queue-issue] {
+  max-width: min(100%, 22rem);
+}
 [data-queue-compact] [data-queue-issue] {
   min-width: 0;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 3px 5px;
 }
