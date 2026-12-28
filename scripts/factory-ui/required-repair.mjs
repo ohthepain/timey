@@ -2,8 +2,9 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDeliveryReceipt } from './flow-repair-evidence.mjs';
 import { repairRun } from './repair-run.mjs';
-import { checkIdentity, inspectRequiredPRChecks } from './strategy-readiness.mjs';
+import { checkIdentity, inspectRequiredPRChecks, subsequentPulls } from './strategy-readiness.mjs';
 import { digest, git, requireThat, writeJson, readJson } from './common.mjs';
+import { entryPull, repairReview, reviewCursor } from './repair-history.mjs';
 
 const caches = new WeakMap();
 function saveImmutable(cache, resource, body) {
@@ -100,28 +101,6 @@ async function outcome(api, root, pr, check, verdict, shards) {
   };
 }
 
-async function history(root, merge, target, api, branch) {
-  requireThat(
-    git(root, 'merge-base', merge, target) === merge,
-    'Original delivery is outside current target ancestry.'
-  );
-  const commits = git(root, 'log', '--first-parent', '-33', '--format=%H %s', merge + '..' + target)
-    .split('\n')
-    .filter(Boolean);
-  requireThat(commits.length <= 32, 'Target history exceeds the 32 commit repair lookup limit.');
-  const pulls = await api(
-    'pulls?state=closed&base=' + encodeURIComponent(branch) + '&sort=updated&direction=desc&per_page=100'
-  );
-  const merged = new Map(pulls.filter((item) => item.merged_at).map((item) => [item.merge_commit_sha, item.number]));
-  return commits
-    .map((line) => {
-      const [sha] = line.split(' ');
-      const pr = Number(/Merge pull request #(\d+) /.exec(line)?.[1]);
-      return { sha, pr: merged.get(sha) ?? pr };
-    })
-    .reverse();
-}
-
 function validatePull(pr, config, entry, original) {
   requireThat(pr.base.ref === config.target, 'Repair belongs to another target.');
   requireThat(
@@ -155,10 +134,8 @@ function checkHistory(root, original, repair, target, suites) {
       !changed(original.testedTree, repair.testedTree, controls),
     'The trusted workflow or verification commands changed.'
   );
-  requireThat(
-    !changed(repair.merge, target, [...controls, ...suites]),
-    'The repair or tested coverage changed on the target.'
-  );
+  const drift = changed(repair.merge, target, [...controls, ...suites]);
+  requireThat(!drift, 'The repair or tested coverage changed on the target. ' + drift.replaceAll('\n', ', '));
   const paths = changed(original.merge + '^1', original.merge, []).split('\n');
   requireThat(
     changed(repair.merge + '^1', repair.merge, [...suites, ...paths]),
@@ -200,9 +177,10 @@ function patchLines(root, base, head, sign, paths) {
   return lines;
 }
 
-async function laterChecks(provider, entry, pr, state) {
-  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, entry.pr, pr.head.sha);
-  requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+async function laterChecks(provider, number, head, state, review) {
+  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, number, head, undefined, review);
+  if (targetRevision !== state.targetRevision)
+    throw Object.assign(Error('Target changed while reviewing repairs.'), { targetChanged: true });
   const check = requiredSuccess(state.required, checks, state.failed);
   return { check, checks: checks.filter((item) => item.isRequired) };
 }
@@ -224,35 +202,95 @@ async function compareDelivery(context, pr, check) {
   return { repair: repair.record, matches };
 }
 
-function repairFailure(error, result, entry) {
-  if (result || error.code === 'GITHUB_QUOTA') throw error;
-  return 'PR #' + entry.pr + ' cannot verify repair. ' + error.message;
+async function subsequentPage({ provider, state, api }, pr, review) {
+  const entries = review.entries.slice(review.index, review.index + 16);
+  if (!entries.length) return;
+  for (const entry of entries) {
+    if (!entry.pr) await entryPull(api, entry);
+    requireThat(entry.pr, 'Unverified subsequent target commit ' + entry.sha);
+  }
+  const observations = await subsequentPulls(provider, entries, review);
+  const page = entries.map(({ sha, pr: number }, i) => {
+    const { checks, targetRevision, mergedAt } = observations[i];
+    requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+    requireThat(Date.parse(mergedAt) > Date.parse(pr.merged_at), 'Cannot confirm later merged PR #' + number);
+    requiredSuccess(state.required, checks, state.failed);
+    return { sha, pr: number, checks };
+  });
+  review.subsequent.push(...page);
+  review.index += page.length;
 }
 
-async function discover(context, pr, entries) {
-  const { provider, api, state } = context;
-  let result;
-  let reason = 'No later merged PR verified the failed required check.';
-  const subsequent = [];
-  for (const entry of entries.filter((item) => item.pr)) {
-    const later = await api('pulls/' + entry.pr);
-    validatePull(later, provider.config, entry, pr);
-    try {
-      const { check, checks } = await laterChecks(provider, entry, later, state);
-      if (result) subsequent.push({ ...entry, checks });
-      else result = { ...(await compareDelivery(context, later, check)), checks };
-    } catch (error) {
-      reason = repairFailure(error, result, entry);
+async function candidates(context, pr, review) {
+  const end = Math.min(review.index + 8, review.entries.length);
+  while (review.index < end && !review.result) {
+    const entry = review.entries[review.index];
+    const later = await entryPull(context.api, entry);
+    if (later) {
+      validatePull(later, context.provider.config, entry, pr);
+      await tryRepair(context, entry, later, review);
     }
+    review.index++;
   }
-  requireThat(result, reason);
-  verifySubsequentHistory(entries, result);
-  return { ...result, subsequent };
 }
-function verifySubsequentHistory(entries, result) {
-  const index = entries.findIndex((entry) => entry.sha === result.repair.merge);
-  for (const entry of entries.slice(index + 1))
-    requireThat(entry.pr, 'Unverified subsequent target commit ' + entry.sha);
+
+async function tryRepair(context, entry, later, review) {
+  try {
+    const { check, checks } = await laterChecks(context.provider, entry.pr, later.head.sha, context.state, review);
+
+    review.result = { ...(await compareDelivery(context, later, check)), checks };
+    review.history.start = review.index;
+  } catch (error) {
+    recordFailure(error, review, entry);
+  }
+}
+
+function recordFailure(error, review, entry) {
+  if (['GITHUB_QUOTA', 'CHECK_PAGE'].includes(error.code) || error.targetChanged) throw error;
+  const reason = 'PR #' + entry.pr + ' cannot verify repair. ' + error.message;
+  review.reason ??= reason;
+}
+
+async function refreshRepair(context, review) {
+  const { repair, checks } = review.result;
+  const current = await laterChecks(context.provider, repair.pr, repair.head, context.state, review);
+  if (JSON.stringify(current.checks) !== JSON.stringify(checks)) {
+    finishReview(review);
+    throw Error('Required repair checks changed. Retry Close to verify the new run.');
+  }
+}
+
+async function reviewPages(context, pr, review) {
+  if (review.result) await refreshRepair(context, review);
+  else await candidates(context, pr, review);
+  if (!review.result) return;
+  for (let page = 0; page < 2; page++) await subsequentPage(context, pr, review);
+}
+
+async function discover(context, pr, review) {
+  requireThat(!review.busy, 'Repair review already in progress. Retry Close.');
+  review.busy = true;
+  try {
+    await reviewPages(context, pr, review);
+    if (review.index < review.entries.length)
+      throw Error(
+        'Reviewed ' + review.index + ' of ' + review.entries.length + ' target commits. Retry Close to continue.'
+      );
+    return finishReview(review);
+  } finally {
+    review.busy = false;
+  }
+}
+
+function finishReview(review) {
+  const { result, subsequent, reason } = review;
+  review.index = review.history.start ?? 0;
+  review.result = undefined;
+  review.checkPages = undefined;
+  review.subsequent = [];
+  review.reason = undefined;
+  requireThat(result, reason ?? 'No later merged PR verified the failed required check.');
+  return { ...result, subsequent };
 }
 
 function historyRoot(service, workspace, target) {
@@ -325,10 +363,14 @@ export async function verifySubsequentRepair(service, provider, workspace, flow,
   );
   const root = historyRoot(service, workspace, revision(state.targetRevision));
   const api = github(service, provider);
-  const entries = await history(root, revision(merged.revision), state.targetRevision, api, pr.base.ref);
+
   const original = await outcome(api, root, pr, state.failed, 'failure');
   verifyReceipt(service, flow, merged, original.record);
-  const result = await discover({ root, api, provider, state, original }, pr, entries);
+  const history = repairReview(service, provider, original.record, state);
+  const review = reviewCursor(root, history, revision(merged.revision), workspace.preview);
+  const drift = git(root, 'diff', '--name-only', original.record.testedTree, state.targetRevision, '--', ...controls);
+  requireThat(!drift, 'The trusted workflow or verification commands changed on the target. ' + drift);
+  const result = await discover({ root, api, provider, state, original }, pr, review);
   const evidence = {
     repository: provider.config.repository,
     target: pr.base.ref,

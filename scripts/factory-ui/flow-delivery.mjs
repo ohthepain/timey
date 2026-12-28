@@ -896,6 +896,7 @@ async function inspectClosurePR(service, provider, source, flow, merged, number)
   const delivered = await provider.inspectExternalDelivery(number, {
     requiredChecksOnly: true,
     ...(merged?.head && {
+      checkScope: source.preview ? service : (service.projectStores ?? service),
       verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, source, flow, merged, pr, state),
     }),
   });
@@ -913,7 +914,7 @@ export async function previewRequiredRepair(service, issue, flow, workspace, opt
   const merged = mergedDelivery(flow);
   if (!merged?.head || merged.batch || !workspace) return;
   const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
-  const source = closureSource(flow, workspace, merged);
+  const source = { ...closureSource(flow, workspace, merged), preview: true };
   const delivered = await inspectClosurePR(service, provider, source, flow, merged, merged.pr);
   return delivered.requiredRepair;
 }

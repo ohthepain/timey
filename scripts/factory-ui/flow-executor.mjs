@@ -7,7 +7,7 @@ import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from '
 import { blockExecutionSettings } from './block-models.mjs';
 import { modelAgent, sessionAgent } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
-import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
+import { restoreSourceCheckpoint, verifyCheckpointManifest } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
 import { inlinePromptInstructions, extractInlinePrompt } from './chat-recommendations.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
@@ -333,6 +333,31 @@ function checkpointBranch(ctx, saved, checkpoint) {
   return 'codex/checkpoint-' + ctx.issue.id + '-' + checkpoint.head.slice(0, 8);
 }
 
+async function checkpointWorkspace(service, ctx, saved, checkpoint) {
+  const projectId = service.projectStores.projectId;
+  verifyCheckpointManifest(checkpoint, projectId);
+  const issueId = ctx.issue.id;
+  const checkout = join(service.root, '.issues/issue-work', issueId + '-' + checkpoint.head.slice(0, 12));
+  const restored = existsSync(checkout)
+    ? { checkout, branch: git(checkout, 'branch', '--show-current'), base: checkpoint.base }
+    : await restoreSourceCheckpoint({
+        checkpoint,
+        artifacts: await service.projectStores.issueArtifacts(issueId),
+        projectId,
+        checkout,
+        repositoryRoot: service.root,
+        branch: checkpointBranch(ctx, saved, checkpoint),
+      });
+  requireThat(
+    git(checkout, 'rev-parse', 'HEAD') === checkpoint.head &&
+      git(checkout, 'merge-base', checkpoint.base, checkpoint.head) === checkpoint.base &&
+      git(checkout, 'rev-parse', 'HEAD^{tree}') === checkpoint.tree &&
+      !git(checkout, 'status', '--porcelain', '--untracked-files=all'),
+    'The restored checkpoint changed. Reconcile its local edits.'
+  );
+  return restored;
+}
+
 async function sharedSourceWorkspace(service, ctx, record) {
   if (ctx.input?.stacked) return ctx.flow.workspace;
   if ((ctx.flow.reopen || ctx.flow.discarded || ctx.flow.discardedWork) && !ctx.flow.sourceCheckpoint)
@@ -356,24 +381,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
       !existsSync(saved.checkout) ||
       !resolve(saved.checkout).startsWith(join(service.root, '.issues') + sep))
   ) {
-    const checkout = join(service.root, '.issues/issue-work', ctx.issue.id + '-' + checkpoint.head.slice(0, 12));
-    const restored = existsSync(checkout)
-      ? { checkout, branch: git(checkout, 'branch', '--show-current'), base: checkpoint.base }
-      : await restoreSourceCheckpoint({
-          checkpoint,
-          artifacts: await service.projectStores.issueArtifacts(ctx.issue.id),
-          projectId: service.projectStores.projectId,
-          checkout,
-          repositoryRoot: service.root,
-          branch: checkpointBranch(ctx, saved, checkpoint),
-        });
-    requireThat(
-      git(checkout, 'rev-parse', 'HEAD') === checkpoint.head &&
-        git(checkout, 'rev-parse', 'HEAD^{tree}') === checkpoint.tree &&
-        !git(checkout, 'status', '--porcelain', '--untracked-files=all'),
-      'The restored checkpoint changed. Reconcile its local edits.'
-    );
-    saved = restored;
+    saved = await checkpointWorkspace(service, ctx, saved, checkpoint);
   } else if (ctx.block?.kind === 'work' && sourceRunner && !sourceIsLocal) {
     throw Error(
       'The saved issue checkout belongs to another runner. Retry Work there or synchronize its source first.'

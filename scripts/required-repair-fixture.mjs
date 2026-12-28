@@ -6,15 +6,28 @@ import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 
 function readiness(item, target) {
   const pullRequest = {
+    number: item.pr.number,
+    mergedAt: item.pr.merged_at,
+    mergeCommit: { oid: item.pr.merge_commit_sha },
+    headRepository: { nameWithOwner: item.pr.head.repo.full_name },
     headRefOid: item.pr.head.sha,
     baseRefName: item.pr.base.ref,
     baseRefOid: item.pr.base.sha,
     baseRef: { target: { oid: target } },
     commits: {
-      nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [item.check, ...(item.other ?? [])] } } } }],
+      nodes: [
+        {
+          commit: {
+            oid: item.pr.head.sha,
+            statusCheckRollup: {
+              contexts: { pageInfo: { hasNextPage: false }, nodes: [item.check, ...(item.other ?? [])] },
+            },
+          },
+        },
+      ],
     },
   };
-  return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  return pullRequest;
 }
 
 function resources(items) {
@@ -35,6 +48,20 @@ function resources(items) {
   return paths;
 }
 
+function graphql(items, args, target) {
+  const byNumber = (number) =>
+    readiness(
+      items.find((item) => item.pr.number === Number(number)),
+      target
+    );
+  const field = args.find((value) => value.startsWith('number='));
+  if (field) return JSON.stringify({ data: { repository: { pullRequest: byNumber(field.slice(7)) } } });
+  const repository = {};
+  for (const [, number] of args.join(' ').matchAll(/pr(\d+): pullRequest/g))
+    repository['pr' + number] = byNumber(number);
+  return JSON.stringify({ data: { repository } });
+}
+
 function fixtureGitHub(state, args) {
   const [command, resource] = args;
   state.requests.push(resource);
@@ -45,15 +72,12 @@ function fixtureGitHub(state, args) {
   }
   const items = [state.original, state.repair, ...state.later];
   if (resource === 'graphql') {
-    const number = args.find((value) => value.startsWith('number=')).slice(7);
-    return readiness(
-      items.find((item) => item.pr.number === Number(number)),
-      state.target
-    );
+    return graphql(items, args, state.target);
   }
   assert.equal(command, 'api');
   const path = resource.slice(('repos/' + state.original.pr.base.repo.full_name + '/').length);
-  if (path.startsWith('pulls?')) return JSON.stringify(items.map((item) => item.pr));
+  if (path.startsWith('commits/'))
+    return JSON.stringify(items.map((item) => item.pr).filter((pr) => path.includes(pr.merge_commit_sha)));
   if (path.startsWith('compare/')) return JSON.stringify({ status: 'ahead', behind_by: 0 });
   const result = resources(items).get(path);
   assert.ok(result, 'Unavailable history for ' + path);
@@ -87,4 +111,16 @@ export function repairFixture(f, change = () => {}) {
     base: pr.base.sha,
   });
   return state;
+}
+
+export function extend({ state, source }, count) {
+  for (let i = 0; i < count; i++) {
+    const later = structuredClone(state.repair);
+    const number = 1000 + state.later.length;
+    const message = 'Merge pull request #' + number + ' from example';
+    state.target = source.git('commit-tree', later.checkout.tree.sha, '-p', state.target, '-m', message);
+    later.pr.number = number;
+    later.pr.merge_commit_sha = state.target;
+    state.later.push(later);
+  }
 }
