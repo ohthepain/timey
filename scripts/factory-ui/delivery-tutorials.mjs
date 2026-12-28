@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { verifyRecoveredCapture } from './invalidated-tutorial.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest, readJson, writeJson } from './common.mjs';
@@ -45,11 +47,79 @@ function resolveRequirements(root, issue, record, work, recordings) {
   const { children = [] } = work;
   const subjects = children.length ? children : [issue];
   if (record.tutorialRequirements) return parseTutorialRequirements(subjects, record.tutorialRequirements);
+
+  return resolveWorkRows(root, issue, record, work, recordings, subjects);
+}
+
+function resolveWorkRows(root, issue, record, work, recordings, subjects) {
+  if (work.tutorialRecovery) return recoveredDecision(root, issue, record, work);
   const saved = workRows(work);
   const missing = subjects.filter(({ id }) => !saved.has(id));
   const rows = subjects.map(({ id }) => saved.get(id)).filter(Boolean);
   if (!missing.length) return rows;
   return completeLegacyReview({ root, issue, record, work, recordings }, rows, missing);
+}
+
+export function requireRecoveryReplay({ evidenceRoot, issue }, details, { recovery }, pending) {
+  if (
+    !isDeepStrictEqual(
+      pending.map((row) => row.command),
+      [recovery.command]
+    )
+  )
+    throw new TutorialError('Restore the other missing delivery checks before replaying the Daily tutorial.');
+  const scope = reviewScope(issue, details, details.workProof, [issue]);
+  const path = reviewPath(evidenceRoot, scope) + '.json';
+  const saved = matchingDecision(path, [{ id: issue.id, command: recovery.command }]);
+  if (saved?.replay)
+    throw new TutorialError(
+      'Restore the missing or altered Close tutorial replay, log and recording referenced by ' + path
+    );
+}
+
+function matchingDecision(path, requirements) {
+  if (!existsSync(path)) return;
+  let saved;
+  try {
+    saved = readJson(path);
+  } catch (cause) {
+    throw new TutorialError('Restore the saved tutorial decision in ' + path, { cause });
+  }
+  if (!isDeepStrictEqual(Object(saved).tutorialRequirements, requirements))
+    throw new TutorialError('Resolve the conflicting tutorial decision in ' + path);
+  return saved;
+}
+
+function recoveredDecision(root, issue, record, work) {
+  const { command, source } = work.tutorialRecovery;
+  const check = record.featureProof.current.checks.find((row) => isDeepStrictEqual(row.command, command));
+  const { replay = {}, status } = check ?? {};
+  if (!isDeepStrictEqual([status, replay.tutorialSource, replay.candidate], ['passed', source, record.delivered]))
+    throw Error('Restore the verified Close replay for the delivered tutorial before accepting Fixed.');
+  verifyRecoveredCapture(root, issue.id, work.tutorialRecovery, replay);
+  return saveDecision(root, issue, reviewScope(issue, record, work, [issue]), work.tutorialRecovery, replay);
+}
+
+function saveDecision(root, issue, scope, { command, source }, replay) {
+  const path = reviewPath(root, scope) + '.json';
+  const tutorialRequirements = [{ id: issue.id, command }];
+  const saved = matchingDecision(path, tutorialRequirements);
+  const decision = {
+    issueId: issue.id,
+    candidate: scope.candidate,
+    delivered: scope.delivered,
+    source,
+    tutorialRequirements,
+    replay: replay.record,
+  };
+  if (saved?.replay) {
+    if (!isDeepStrictEqual(saved, decision))
+      throw new TutorialError('Restore the matching delivery and tutorial evidence in ' + path);
+  } else {
+    mkdirSync(dirname(path), { recursive: true });
+    writeJson(path, decision);
+  }
+  return tutorialRequirements;
 }
 
 function completeLegacyReview({ root, issue, record, work, recordings }, rows, missing) {
