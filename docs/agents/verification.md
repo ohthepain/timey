@@ -1141,6 +1141,11 @@ interrupts Coordination during a running suite and opens recovery from a
 replacement runner. It checks receipt priority, an already landed batch,
 claim release after verified interruption, and claim retention when the
 outcome is ambiguous or the operator has paused or stopped Merge.
+Run `pnpm run test:factory:retro-recovery` to reproduce #523. A temporary
+report claim prevents Cleanup from starting after Retro confirmation. Fixer
+keeps continuation pending across restart, respects Pause, and checks the saved
+closure on Play. The test requires one unchanged Retro and one Cleanup attempt.
+
 The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
 interrupts an artifact upload before confirming the original finish receipt.
 It covers the original batch route and a saved Investigation route with the

@@ -489,38 +489,59 @@ test(
   }
 );
 
+async function restartWithReportClaim(t) {
+  const issue = { ...firstIssue, number: 523 };
+  const { fixture, run, calls, claim, retro } = await savedRetro(t, issue);
+  const options = { fixer: { manual: true, advise: () => assert.fail('Unexpected diagnosis') } };
+  const after = await startFactory(fixture, run, options);
+  const { flows, fixer } = after.service;
+  const { coordination } = after.stores;
+  const report = { ...claim, attemptId: 'report-523', token: 'temporary-report-owner' };
+  const advance = flows.advanceClosure.bind(flows);
+  const continuation = t.mock.method(flows, 'advanceClosure', async (id) => {
+    await coordination.acquire(report, 'claim-report');
+    return advance(id);
+  });
+  continuation.mock.mockImplementationOnce(async () => {});
+  await fixer.tick();
+  await flows.closureTasks.get(issue.id);
+  const read = async (factory) => (await factory.stores.readIssue(issue.id)).flow;
+  const confirmed = await read(after);
+  assert.equal((await coordination.get('operations/finish-' + retro.id)).value.status, 'confirmed');
+  assert.deepEqual(calls, ['retro']);
+  assert.equal(continuation.mock.callCount(), 1);
+  await fixer.tick();
+  await flows.closureTasks.get(issue.id);
+  await coordination.owned(report);
+  await after.close();
+
+  const restarted = await startFactory(fixture, run, options);
+  const recovery = restarted.service.fixer;
+  await recovery.tick();
+
+  assert.deepEqual(calls, ['retro']);
+  assert.equal(
+    recovery.assignments()[0].operations.some((op) => op.kind === 'diagnose'),
+    false
+  );
+  return { restarted, recovery, issue, read, confirmed, claim, calls, report };
+}
+
+test('a saved Retro #523 respects Stop after restart', { timeout: 60_000 }, async (t) => {
+  const { restarted, recovery, issue, read, confirmed, calls, report } = await restartWithReportClaim(t);
+  recovery.control(issue.id, 'stop');
+  await restarted.stores.coordination.release(report, 'release-after-stop');
+  await recovery.tick();
+  assert.deepEqual(await read(restarted), confirmed);
+  assert.deepEqual(calls, ['retro']);
+  assert.equal(recovery.assignments()[0].status, 'stopped');
+});
+
 test(
   'a saved Retro #523 survives a storage outage and retries Cleanup after a report claim across restart',
   { timeout: 60_000 },
   async (t) => {
-    const issue = { ...firstIssue, number: 523 };
-    const { fixture, run, calls, claim, retro } = await savedRetro(t, issue);
-    const options = { fixer: { manual: true, advise: assert.fail } };
-    const after = await startFactory(fixture, run, options);
-    const { flows, fixer } = after.service;
-    const { coordination } = after.stores;
-    const report = { ...claim, attemptId: 'report-523', token: 'temporary-report-owner' };
-    const advance = flows.advanceClosure.bind(flows);
-    const continuation = t.mock.method(flows, 'advanceClosure', async (id) => {
-      await coordination.acquire(report, 'claim-report');
-      return advance(id);
-    });
-    continuation.mock.mockImplementationOnce(async () => {});
-    await fixer.tick();
-    await flows.closureTasks.get(issue.id);
-    const read = async (factory) => (await factory.stores.readIssue(issue.id)).flow;
-    const confirmed = await read(after);
-    assert.equal((await coordination.get('operations/finish-' + retro.id)).value.status, 'confirmed');
-    assert.deepEqual(calls, ['retro']);
-    assert.equal(continuation.mock.callCount(), 1);
-    await fixer.tick();
-    await flows.closureTasks.get(issue.id);
-    await coordination.owned(report);
-    await after.close();
-
-    const restarted = await startFactory(fixture, run, options);
-    const recovery = restarted.service.fixer;
-    await recovery.tick();
+    const { restarted, recovery, issue, read, confirmed, claim, calls, report } = await restartWithReportClaim(t);
     recovery.control(issue.id, 'pause');
     await restarted.stores.coordination.release(report, 'release-after-restart');
     await recovery.tick();
