@@ -31,13 +31,17 @@ async function fixture(t) {
     config,
     async inspect(number) {
       requests.push(number);
+      if (world.inspect) return world.inspect();
       if (world.error) throw world.error;
       return world.pr;
     },
   };
   const calls = [];
   const executor = { run: (...args) => calls.push(args), close() {} };
-  const flows = createIssueFlows(service, { deliveryOptions: { provider }, executor });
+  const flows = createIssueFlows(service, {
+    deliveryOptions: { provider, mergeDelay: (...args) => world.wait(...args) },
+    executor,
+  });
   service.flows = flows;
   const read = () => flows.read(flows.selected(id));
   const initial = read();
@@ -96,4 +100,37 @@ test('a missing, unrelated or retargeted linked PR cannot authorize Work or reco
     assert.equal(read().merged, undefined);
   }
   assert.deepEqual(calls, []);
+});
+
+async function mergeResume(t) {
+  const f = await fixture(t);
+  const flow = f.read();
+  const merge = flow.blocks.find((block) => block.kind === 'merge');
+  const request = flow.blocks[0];
+  request.data.fields = { type: 'bug', goal: 'Resume delivery' };
+  merge.after = [request.id];
+  merge.attempts.push({ id: 'paused', status: 'stopped', details: [], artifacts: [] });
+  flow.blocks = [request, merge];
+  await f.flows.store.save(flow, flow.revision);
+  const waits = [];
+  f.world.wait = async (ms) => waits.push(ms);
+  const play = () => f.act({ action: 'play' });
+  return { ...f, waits, play };
+}
+
+test('Merge Resume recovers an offline PR lookup and starts Merge once', async (t) => {
+  const { world, play, calls, waits, flows } = await mergeResume(t);
+  world.inspect = async () => {
+    if (world.requests.length === 1) throw Object.assign(Error('fetch failed'), { cause: { code: 'ENETUNREACH' } });
+    return open;
+  };
+  await play();
+  await t.waitFor(() => assert.equal(calls.length, 1, JSON.stringify(flows.autoplay.get(id))));
+  await flows.active.get(id)?.task;
+  assert.deepEqual(
+    calls.map(([ctx]) => ctx.block.kind),
+    ['merge']
+  );
+  assert.deepEqual(waits, [1000]);
+  assert.deepEqual(world.requests, [42, 42, 42]);
 });
