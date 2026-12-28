@@ -423,55 +423,60 @@ test('Boss batch #526 Fixer recovers the original Merge route after an artifact 
   saveProof('boss-batch-526-fixer-proof.json', { scenarios: proof });
 });
 
+async function savedRetro(t, issue) {
+  const fixture = fixtureProject(t, [issue]);
+  const calls = [];
+  const run = ({ block }) => {
+    calls.push(block.kind);
+    return { summary: 'Saved ' + block.kind + '.', result: { recommendations: [] } };
+  };
+  let restarts = 0;
+  const before = await startFactory(fixture, run, { restart: () => restarts++ });
+  const retroConfirmation = Promise.withResolvers();
+  const save = before.service.flows.saveAttemptEvidence.bind(before.service.flows);
+  t.mock.method(before.service.flows, 'saveAttemptEvidence', (target, owner, outcome, block) => {
+    if (block.kind === 'retro') {
+      retroConfirmation.resolve(before.service.flows.active.get(issue.id).task);
+      throw Object.assign(Error('Fixture artifact upload failed.'), { code: 'STORE_UNAVAILABLE' });
+    }
+    return save(target, owner, outcome, block);
+  });
+  const { flow } = await issueFlow(before, issue);
+  const preview = await before.request('issue-closure?issue=' + issue.id);
+  await before.request('issue-decision', {
+    ...preview,
+    kind: 'close',
+    flowRevision: flow.revision,
+    resolution: 'duplicate',
+    reason: 'Existing issue covers this.',
+    runClosureRetro: true,
+  });
+  await retroConfirmation.promise;
+  const { value: claim } = await before.stores.coordination.get('claims/' + issue.id);
+  const pending = before.service.flows.store.pendingFlow(issue.id);
+  const retro = pending?.flow.blocks.find(({ kind }) => kind === 'retro')?.attempts.at(-1);
+  assert.equal(retro?.id, claim.attemptId, 'The durable Retro outcome belongs to the retained claim.');
+  assert.equal(retro.status, 'completed');
+  assert.equal(before.service.flows.active.has(issue.id), false);
+  before.service.flows.resumeClosure(issue.id);
+  await before.service.flows.closureTasks.get(issue.id);
+  assert.deepEqual(calls, ['retro']);
+  assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
+  await before.request('server-restart', {});
+  await waitFor(() => restarts === 1, 'restart to drain without confirming the Retro');
+  assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
+  assert.deepEqual(calls, ['retro']);
+  await before.close();
+
+  return { fixture, run, calls, claim, retro };
+}
+
 test(
   'a saved Retro lets Factory restart during a storage outage and resumes at Cleanup',
   { timeout: 60_000 },
   async (t) => {
     const issue = firstIssue;
-    const fixture = fixtureProject(t, [issue]);
-    const calls = [];
-    const run = ({ block }) => {
-      calls.push(block.kind);
-      return { summary: 'Saved ' + block.kind + '.', result: { recommendations: [] } };
-    };
-    let restarts = 0;
-    const before = await startFactory(fixture, run, { restart: () => restarts++ });
-    const retroConfirmation = Promise.withResolvers();
-    const save = before.service.flows.saveAttemptEvidence.bind(before.service.flows);
-    t.mock.method(before.service.flows, 'saveAttemptEvidence', (target, owner, outcome, block) => {
-      if (block.kind === 'retro') {
-        retroConfirmation.resolve(before.service.flows.active.get(issue.id).task);
-        throw Object.assign(Error('Fixture artifact upload failed.'), { code: 'STORE_UNAVAILABLE' });
-      }
-      return save(target, owner, outcome, block);
-    });
-    const { flow } = await issueFlow(before, issue);
-    const preview = await before.request('issue-closure?issue=' + issue.id);
-    await before.request('issue-decision', {
-      ...preview,
-      kind: 'close',
-      flowRevision: flow.revision,
-      resolution: 'duplicate',
-      reason: 'Existing issue covers this.',
-      runClosureRetro: true,
-    });
-    await retroConfirmation.promise;
-    const { value: claim } = await before.stores.coordination.get('claims/' + issue.id);
-    const pending = before.service.flows.store.pendingFlow(issue.id);
-    const retro = pending?.flow.blocks.find(({ kind }) => kind === 'retro')?.attempts.at(-1);
-    assert.equal(retro?.id, claim.attemptId, 'The durable Retro outcome belongs to the retained claim.');
-    assert.equal(retro.status, 'completed');
-    assert.equal(before.service.flows.active.has(issue.id), false);
-    before.service.flows.resumeClosure(issue.id);
-    await before.service.flows.closureTasks.get(issue.id);
-    assert.deepEqual(calls, ['retro']);
-    assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
-    await before.request('server-restart', {});
-    await waitFor(() => restarts === 1, 'restart to drain without confirming the Retro');
-    assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
-    assert.deepEqual(calls, ['retro']);
-    await before.close();
-
+    const { fixture, run, calls, claim } = await savedRetro(t, issue);
     const after = await startFactory(fixture, run, {});
     await after.service.fixer.tick();
     const flows = after.service.flows;
@@ -480,6 +485,60 @@ test(
     await flows.closureTasks.get(issue.id);
     assert.equal((await issueFlow(after, issue)).flow.closing.complete, true);
     assert.equal((await savedAttempt(after.stores, issue, claim.attemptId)).summary, 'Saved retro.');
+    assert.deepEqual(calls, ['retro', 'cleanup']);
+  }
+);
+
+test(
+  'a saved Retro #523 survives a storage outage and retries Cleanup after a report claim across restart',
+  { timeout: 60_000 },
+  async (t) => {
+    const issue = { ...firstIssue, number: 523 };
+    const { fixture, run, calls, claim, retro } = await savedRetro(t, issue);
+    const options = { fixer: { manual: true, advise: assert.fail } };
+    const after = await startFactory(fixture, run, options);
+    const { flows, fixer } = after.service;
+    const { coordination } = after.stores;
+    const report = { ...claim, attemptId: 'report-523', token: 'temporary-report-owner' };
+    const advance = flows.advanceClosure.bind(flows);
+    const continuation = t.mock.method(flows, 'advanceClosure', async (id) => {
+      await coordination.acquire(report, 'claim-report');
+      return advance(id);
+    });
+    continuation.mock.mockImplementationOnce(async () => {});
+    await fixer.tick();
+    await flows.closureTasks.get(issue.id);
+    const read = async (factory) => (await factory.stores.readIssue(issue.id)).flow;
+    const confirmed = await read(after);
+    assert.equal((await coordination.get('operations/finish-' + retro.id)).value.status, 'confirmed');
+    assert.deepEqual(calls, ['retro']);
+    assert.equal(continuation.mock.callCount(), 1);
+    await fixer.tick();
+    await flows.closureTasks.get(issue.id);
+    await coordination.owned(report);
+    await after.close();
+
+    const restarted = await startFactory(fixture, run, options);
+    const recovery = restarted.service.fixer;
+    await recovery.tick();
+    recovery.control(issue.id, 'pause');
+    await restarted.stores.coordination.release(report, 'release-after-restart');
+    await recovery.tick();
+    assert.deepEqual(await read(restarted), confirmed);
+    recovery.control(issue.id, 'play');
+    await recovery.tick();
+    const resumed = restarted.service.flows;
+    await resumed.closureTasks.get(issue.id);
+    await resumed.active.get(issue.id)?.task;
+    await resumed.closureTasks.get(issue.id);
+    await recovery.tick();
+    const final = await read(restarted);
+    assert.equal(final.closing.complete, true, 'Cleanup completes after the report claim clears');
+    const attempts = (flow, kind) => flow.blocks.find((block) => block.kind === kind).attempts;
+    assert.deepEqual(attempts(final, 'retro'), attempts(confirmed, 'retro'));
+    assert.equal(attempts(final, 'retro').length, 1);
+    assert.equal(attempts(final, 'cleanup').length, 1);
+    assert.equal((await savedAttempt(restarted.stores, issue, claim.attemptId)).summary, 'Saved retro.');
     assert.deepEqual(calls, ['retro', 'cleanup']);
   }
 );
