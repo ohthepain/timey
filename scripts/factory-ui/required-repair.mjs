@@ -60,10 +60,12 @@ function requiredSuccess(required, checks, failed) {
   return matches[required.indexOf(failed)];
 }
 
-async function outcome(api, root, pr, check, verdict, shard) {
-  const { log, ...run } = await repairRun(api, pr, check, verdict, shard);
+async function outcome(api, root, pr, check, verdict, shards) {
+  const { logs, ...run } = await repairRun(api, pr, check, verdict, shards);
   const { testedCheckout } = await import('./repair-coverage.mjs');
-  const checkout = testedCheckout(log);
+  const checkouts = new Set([...logs.values()].map(testedCheckout));
+  requireThat(checkouts.size === 1, 'Factory shards tested different checkouts.');
+  const [checkout] = checkouts;
   const commit = await api('git/commits/' + checkout);
   const head = revision(pr.head.sha);
   const merge = revision(pr.merge_commit_sha);
@@ -82,7 +84,7 @@ async function outcome(api, root, pr, check, verdict, shard) {
     'Tested tree differs from the original candidate or delivered repair tree.'
   );
   return {
-    log,
+    logs,
     record: {
       ...run,
       pr: pr.number,
@@ -207,13 +209,16 @@ async function laterChecks(provider, entry, pr, state) {
 
 async function compareDelivery(context, pr, check) {
   const { root, api, original, state } = context;
-  const repair = await outcome(api, root, pr, check, 'success', original.record.shard);
+  const repair = await outcome(api, root, pr, check, 'success', original.record.shards);
   requireThat(repair.record.workflow === original.record.workflow, 'Verify workflow identity changed.');
   const trees = { original: original.record.testedTree, repair: repair.record.testedTree };
   const { compareCoverage } = await import('./repair-coverage.mjs');
-  const matches = compareCoverage(original.log, repair.log, (side, path) =>
-    git(root, 'show', trees[side] + ':' + path)
+  const readSource = (side, path) => git(root, 'show', trees[side] + ':' + path);
+  const matches = original.record.shards.flatMap((job) =>
+    compareCoverage(original.logs.get(job.shard), repair.logs.get(job.shard), readSource, job)
   );
+  const distinct = new Set(matches.map(({ suite, test }) => suite + '\0' + test));
+  requireThat(distinct.size === matches.length, 'Ambiguous failure across Factory shards.');
   const suites = [...new Set(matches.map((match) => match.suite))];
   checkHistory(root, original.record, repair.record, state.targetRevision, suites);
   return { repair: repair.record, matches };
@@ -287,9 +292,22 @@ function validateRetainedRepair(path, delivered) {
     delivered.priorRequiredRepair = { ...saved, sha256 };
     return;
   }
-  requireThat(saved.original.logSha256 === proof.original.logSha256, 'The original failure evidence changed.');
-  if (saved.repair.shardJob === proof.repair.shardJob)
-    requireThat(saved.repair.logSha256 === proof.repair.logSha256, 'The repair evidence changed.');
+  verifyRetainedLogs(saved, proof);
+}
+
+function retainedShards(run) {
+  return run.shards ?? [run];
+}
+
+function verifyRetainedLogs(saved, proof) {
+  const original = new Map(retainedShards(saved.original).map((job) => [job.shard, job.logSha256]));
+  requireThat(original.size === proof.original.shards.length, 'The failed Factory shards changed.');
+  for (const { shard, logSha256 } of proof.original.shards)
+    requireThat(original.get(shard) === logSha256, 'The original failure evidence changed.');
+  for (const { shardJob, logSha256 } of retainedShards(saved.repair)) {
+    const current = proof.repair.shards.find((job) => job.shardJob === shardJob);
+    if (current) requireThat(logSha256 === current.logSha256, 'The repair evidence changed.');
+  }
 }
 
 function verifyReceipt(service, flow, merged, original) {

@@ -156,11 +156,11 @@ function requireExecution(original, repair, suite, test) {
   original.failed.delete(test);
 }
 
-export function compareCoverage(originalLog, repairLog, readSource) {
+export function compareCoverage(originalLog, repairLog, readSource, { shard, factoryShard }) {
   const original = shardLog(originalLog);
   const repair = shardLog(repairLog);
   requireThat(
-    original.shard === repair.shard && original.command === repair.command,
+    original.shard === factoryShard && repair.shard === factoryShard && original.command === repair.command,
     'Factory shard or test command changed.'
   );
   requireThat(!repair.failed.size, 'Repair shard still has failures.');
@@ -169,10 +169,10 @@ export function compareCoverage(originalLog, repairLog, readSource) {
   requireThat(mapping.length === original.failed.size, 'Missing or ambiguous original failure records.');
   for (const [name, count] of original.passed)
     requireThat(repair.passed.get(name) >= count, 'Lost passing coverage for ' + name);
-  return matchFailures(original, repair, mapping, readSource);
+  return matchFailures(original, repair, mapping, readSource, shard);
 }
 
-function matchFailures(original, repair, mapping, readSource) {
+function matchFailures(original, repair, mapping, readSource, shard) {
   const suites = new Map();
   for (const { suite, line, test } of mapping) {
     requireExecution(original, repair, suite, test);
@@ -183,5 +183,5 @@ function matchFailures(original, repair, mapping, readSource) {
       'Missing or ambiguous test declaration for ' + suite + ' ' + test
     );
   }
-  return mapping.map(({ suite, test }) => ({ suite, test }));
+  return mapping.map(({ suite, test }) => ({ suite, test, shard }));
 }

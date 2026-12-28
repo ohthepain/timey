@@ -26,6 +26,10 @@ function resources(items) {
     paths.set('actions/runs/' + run.id, run);
     paths.set('actions/runs/' + run.id + '/attempts/1/jobs?per_page=100', jobs);
     paths.set('actions/jobs/' + shard.id + '/logs', log);
+    if (item.secondLog) {
+      const second = jobs.jobs.find((job) => job.name === 'Non-browser tests 2');
+      paths.set('actions/jobs/' + second.id + '/logs', item.secondLog);
+    }
     paths.set('git/commits/' + checkout.sha, checkout);
   }
   return paths;
