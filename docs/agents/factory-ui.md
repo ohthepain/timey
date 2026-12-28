@@ -59,8 +59,11 @@ Codex proposes conflict resolutions in an isolated merge. If judgment is
 needed, resolve the merge in the installed checkout and retry. Review the listed
 local commits before choosing **Approve push**. A normal push runs alongside
 startup. A rejected push keeps work paused. After correcting permissions or
-reconciling the branch, choose **Retry restart**. A failed startup restores the
-previous revision and records diagnostics in `.issues/factory-ui/server-restart.log`.
+reconciling the branch, choose **Retry restart**. If the replacement fails, Factory tries
+the previous revision and logs both attempts in `.issues/factory-ui/server-restart.log`.
+If neither starts, Factory saves the startup errors separately from the push
+result. On the next start, Factory keeps dependents paused and recognizes a
+completed push without publishing it again.
 
 **Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
