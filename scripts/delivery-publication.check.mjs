@@ -2,6 +2,7 @@ import { createSourceCheckpoint } from './factory-ui/stores/source-checkpoints.m
 import { sharedReceipt } from './factory-ui/shared-delivery.mjs';
 import { digest } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -118,10 +119,12 @@ async function runner(t, shared, id) {
       events.push(['push', args[2]]);
     },
   };
-  const run = () =>
-    withDeliverySlot(service, ctx, workspace, options, (opts) =>
+  const run = () => {
+    ctx.attempt.id = randomUUID();
+    return withDeliverySlot(service, ctx, workspace, options, (opts) =>
       publishFlowPR(service, ctx, workspace, shared.root, opts)
     );
+  };
   const advance = () => {
     shared.git('commit', '--allow-empty', '-m', 'Advance');
     git('fetch', shared.root, 'HEAD');
@@ -182,7 +185,6 @@ test('one shared App PR includes exact queued commits against the latest destina
   replacement.git('checkout', '-b', b.branch, 'FETCH_HEAD');
   replacement.git('remote', 'add', 'origin', 'git@github.com:test/delivery.git');
   b.workspace.checkout = replacement.root;
-  b.ctx.attempt.id = 'retry';
   assert.equal((await b.run()).result.pr, leader.result.pr);
   assert.equal(replacement.git('rev-parse', 'HEAD'), leader.result.head);
   assert.equal(b.events.length, 2);
@@ -198,7 +200,6 @@ test('a destination merge invalidates manual approval before any delivery push',
   const updated = await issue.preview();
   assert.notEqual(updated.head, issue.head);
   issue.ctx.input.previewToken = updated.token;
-  issue.ctx.attempt.id = 'confirm-updated';
   assert.equal((await issue.run()).result.head, updated.head);
 });
 
@@ -222,7 +223,6 @@ test('cancellation and failed publication let waiting issues proceed', async (t)
   c.ctx.input = { confirmed: true, previewToken: 'stale' };
   await assert.rejects(pending, /Review the updated preview/);
   assert.ok((await a.boss.store.get(a.boss.key)).value.deliveries.every((entry) => entry.state === 'paused'));
-  b.ctx.attempt.id = 'retry-publish';
   b.ctx.signal = new AbortController().signal;
   assert.equal((await b.run()).result.pr, 6);
 });
@@ -342,11 +342,9 @@ test('Publish resolves the conflict and checks the latest destination before one
   await assert.rejects(run(), /Review the updated preview/);
   assert.deepEqual(events, []);
   ctx.input.previewToken = updated.token;
-  ctx.attempt.id = 'approved';
   assert.equal((await run()).result.head, updated.head);
   assert.deepEqual(pushes, [{ head: updated.head, target: latest }]);
   assert.equal(issue.shared.checks.get(8), updated.head);
-  ctx.attempt.id = 'again';
   ctx.input.previewToken = (await preview()).token;
   await run();
   assert.deepEqual(events, [

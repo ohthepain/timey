@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Publish conflict retries with fresh delivery attempts",
+  "expectedTests": [
+    "Publish resolves the conflict and checks the latest destination before one approved write",
+    "Publish retries an ambiguous conflict only with its saved decision",
+    "Publish preserves staged resolutions and rejects unrelated staged and untracked changes",
+    "Publish limits repair to three attempts and rejects staging outside the conflicts"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Publish (resolves|retries|preserves|limits)",
+    "scripts/delivery-publication.check.mjs"
+  ],
+  "source": {
+    "attemptId": "3ed86578-4a7a-4c7c-ba75-6ce67c32ab7b",
+    "checkout": "0899043115e01e3606baeffee53d2413bbb463e6",
+    "tree": "6de2899287d2db488f7cb086f4f55b4cbe8db692"
+  }
+}
