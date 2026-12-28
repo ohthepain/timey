@@ -1268,6 +1268,22 @@ async function stalledWork(t, initial = 'idle') {
   return { flows, stores, owner, command, assignment, turn, issue, checkout, retries, thread, resume };
 }
 
+for (const [conflict, id, status] of [
+  ['identity', 'different', 'failed'],
+  ['outcome', 'exec-final', 'completed'],
+]) {
+  test('Detached-Work keeps ownership on conflicting command ' + conflict, async (t) => {
+    const { flows, stores, owner, command, assignment, turn, issue, retries } = await stalledWork(t);
+    command('item/completed', 'failed');
+    turn.items.push({ type: 'commandExecution', id, status });
+    assert.equal((await flows.fixerState(assignment)).status, 'owned');
+    await flows.service.fixer.tick();
+    assert.equal((await flows.fixerState(assignment)).status, 'owned');
+    assert.equal((await savedAttempt(stores, issue, owner.attemptId)).status, 'running');
+    assert.deepEqual(retries, []);
+  });
+}
+
 for (const initial of ['idle', 'notLoaded']) {
   test('Detached-Work #448 retries interrupted Work once from ' + initial, async (t) => {
     const { flows, stores, owner, command, assignment, turn, issue, checkout, retries, resume } = await stalledWork(
@@ -1275,6 +1291,7 @@ for (const initial of ['idle', 'notLoaded']) {
       initial
     );
     const inspect = () => flows.fixerState(assignment);
+    if (initial === 'idle') turn.items.push({ type: 'commandExecution', id: 'exec-final', status: 'failed' });
     assert.equal((await inspect()).status, 'owned');
     command('item/completed', 'failed');
     const ready = await inspect();
