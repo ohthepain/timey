@@ -1,3 +1,4 @@
+import { networkReason } from './github-failure.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
 import { finishGitHubCall, startGitHubCall } from './github-call-history.mjs';
@@ -29,9 +30,9 @@ function routeLabel(part) {
   return routeParts.has(part) || /^\d{1,15}$/.test(part) ? part : '…';
 }
 
-export function networkFailure(code) {
-  if (/timeout|timed out|deadline exceeded|abort/i.test(code)) return 'Timed out';
-  if (/ENOTFOUND|EAI_AGAIN|no such host/i.test(code)) return 'DNS lookup failed';
+export function networkFailure(category) {
+  if (category === 'timeout') return 'Timed out';
+  if (category === 'dns') return 'DNS lookup failed';
   return 'Network error';
 }
 
@@ -67,4 +68,6 @@ function complete(request, failure) {
 }
 
 subscribe('undici:request:trailers', ({ request }) => complete(request));
-subscribe('undici:request:error', ({ request, error }) => complete(request, networkFailure(requestErrorCode(error))));
+subscribe('undici:request:error', ({ request, error }) =>
+  complete(request, networkFailure(networkReason(requestErrorCode(error)).category))
+);

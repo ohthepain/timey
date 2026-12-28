@@ -58,6 +58,7 @@ import {
   markBlockRetired,
   retainBlockingError,
   resolveBlockingErrors,
+  resolveMergeFailures,
   resolveAttemptErrors,
   resolveRetryErrors,
   retryingBlocker,
@@ -292,6 +293,30 @@ import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
 import { bossBatchPrerequisites, issueDependencyWait, scheduleDeliveryRestart } from './flow-issue-dependencies.mjs';
+
+function rejectMergeObservation(issueId, pr, failure) {
+  const label = pr ? `PR #${pr}` : 'The issue branch';
+  const message = `Cannot confirm whether this PR merged. ${label} · ${failure.diagnostic} ${failure.guidance} Then retry Merge or Resume.`;
+  throw Object.assign(Error(message), { mergeFailure: { issueId, pr, ...failure } });
+}
+
+function requireMergeObservation(issueId, linked, observed) {
+  if (observed.remoteFailure) rejectMergeObservation(issueId, linked, observed.remoteFailure);
+  if (observed.remoteError)
+    rejectMergeObservation(issueId, linked, {
+      category: 'unavailable',
+      diagnostic: 'GitHub status unavailable.',
+      guidance: 'Check the GitHub project connection.',
+      retry: 0,
+    });
+  if (linked && observed.pr?.number !== linked)
+    rejectMergeObservation(issueId, linked, {
+      category: observed.pr ? 'identity' : 'missing',
+      diagnostic: observed.pr ? 'GitHub returned a different PR.' : 'GitHub did not return the linked PR.',
+      guidance: 'Check the saved PR link and repository access.',
+      retry: 0,
+    });
+}
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -2109,6 +2134,14 @@ class IssueFlows {
     }
     if (await this.retainMerge(issue, flow, environment.pr)) return this.read(issue, catalog);
     if (mergedDelivery(flow)) return flow;
+    if (
+      environment.pr &&
+      !environment.remoteError &&
+      !environment.remotePending &&
+      environment.pr.branch === deliveryTarget(flow).branch &&
+      resolveMergeFailures(flow, environment.pr.number, environment.remoteObservedAt)
+    )
+      return this.store.save(flow, flow.revision);
     if (environment.pr && !flow.destination?.pr && !this.active.has(issue.id)) {
       const current = this.read(issue, catalog);
       if (current.revision === flow.revision) {
@@ -2128,6 +2161,7 @@ class IssueFlows {
     const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
     if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
+    resolveMergeFailures(current, receipt.pr, new Date().toISOString());
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
@@ -2139,7 +2173,7 @@ class IssueFlows {
     const flow = this.read(issue);
     if (issue.closed || mergedDelivery(flow)) return;
     const observed = await this.observer.observe(flow, { refresh: true });
-    if (!observed.remoteError && observed.pr?.mergedAt) await this.observedDelivery(issue, flow, observed);
+    if (!observed.remoteError && observed.pr) await this.observedDelivery(issue, flow, observed);
   }
   async refreshMergeState(issue, flow) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
@@ -2147,16 +2181,15 @@ class IssueFlows {
     const linked = flowPullRequestNumber(flow, workspace);
     if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true });
-    requireThat(
-      !observed.remoteError && (!linked || observed.pr?.number === linked),
-      'Cannot confirm whether this PR merged. ' +
-        (observed.remoteRetryAt ? observed.remoteError : 'Refresh its GitHub status before editing.')
-    );
+    requireMergeObservation(issue.id, linked, observed);
     if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
-    requireThat(
-      observed.pr.branch === deliveryTarget(flow).branch,
-      'The PR target changed. Reconcile the PR on GitHub.'
-    );
+    if (observed.pr.branch !== deliveryTarget(flow).branch)
+      rejectMergeObservation(issue.id, observed.pr.number, {
+        category: 'identity',
+        diagnostic: 'The PR target changed.',
+        guidance: 'Reconcile the PR on GitHub.',
+        retry: 0,
+      });
     if (
       this.service.projectStores &&
       readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id)

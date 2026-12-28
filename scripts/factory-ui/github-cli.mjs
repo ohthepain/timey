@@ -1,3 +1,4 @@
+import { githubFailure, networkReason } from './github-failure.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { open } from 'node:fs/promises';
@@ -36,6 +37,7 @@ function cliTrace(repository, args, pages, diagnosticLimit = Infinity) {
       endpoint: request.metadata.operation,
       headers: request.headers,
       status: request.status,
+      networkFailure: request.networkFailure,
       ok: !failure && request.status < 400,
     });
     finishGitHubCall(id, { durationMs, status: request.status, failure });
@@ -53,7 +55,7 @@ function cliTrace(repository, args, pages, diagnosticLimit = Infinity) {
       }
     },
     finish(killed) {
-      if (request) complete(Date.now() - request.startedAt, killed ? 'Timed out' : 'Network error');
+      if (request) complete(Date.now() - request.startedAt, killed ? 'Timed out' : request.failure || 'Network error');
       return diagnostic.trimEnd();
     },
   };
@@ -92,7 +94,8 @@ function cliTrace(repository, args, pages, diagnosticLimit = Infinity) {
       complete(durationMs(line.slice('* Request took '.length)), request.failure);
       request = undefined;
     } else if (reportsNetworkFailure(line, request.status)) {
-      request.failure = networkFailure(line);
+      request.networkFailure = networkReason(line);
+      request.failure = networkFailure(request.networkFailure.category);
     }
   }
 }
@@ -213,6 +216,8 @@ function cliResult(pages, stdout, error) {
   if (error) {
     const last = pages.at(-1);
     last.ok = false;
+    error[githubFailure] = last.networkFailure;
+    error.githubStatus = last.status;
     last.rateLimited = /rate limit|RATE_LIMITED|abuse detection/i.test(diagnostic);
   }
   return { pages, stdout, error };
