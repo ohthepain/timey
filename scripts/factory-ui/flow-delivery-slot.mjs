@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { flowDeliveryProvider, recordSharedMember } from './flow-delivery.mjs';
+import { reconcileDeliveryRetry } from './flow-merge.mjs';
 import { requireThat } from './common.mjs';
 import {
   restoreAssembly,
@@ -57,6 +58,7 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
     merging: ctx.block.kind === 'merge',
   };
   await protectMember(service, ctx.issue, request.candidate);
+  await reconcileDeliveryRetry(boss, ctx, provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
   try {

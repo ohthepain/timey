@@ -2965,8 +2965,7 @@ async function runMergeAttempt(service, ctx, workspace, folder, options) {
       ctx,
       provider,
       workspace,
-      connection,
-      timing,
+      { connection, timing, shared: options.shared },
       (deliveryCtx, effectiveProvider, contribution, finalBatch, preparedMerge) =>
         executeMergeFlow(
           service,
@@ -3375,7 +3374,25 @@ function mergeCoordinator(service, repository, flow) {
   return new BossDelivery(store, repository, deliveryTarget(flow).branch);
 }
 
-async function withBossAdmission(service, boss, ctx, source, workspace, connection, timing, execute, prepare) {
+export function reconcileDeliveryRetry(boss, ctx, source, workspace, mergeDelay) {
+  if (ctx.block.kind !== 'merge') return;
+  const connection = deliveryConnection(ctx, mergeDelay, boss);
+  const provider = mergeGitHubProvider(source, ctx, connection);
+  const lookup = mergePRLookup(provider, workspace, ctx.flow);
+  const reconcile = () => reconcileBossAdmission(boss, ctx, source, workspace, lookup);
+  return ctx.mergeTiming ? ctx.mergeTiming.measure('boss-reconciliation', undefined, reconcile) : reconcile();
+}
+
+async function withBossAdmission(
+  service,
+  boss,
+  ctx,
+  source,
+  workspace,
+  { connection, timing, shared },
+  execute,
+  prepare
+) {
   const provider = mergeGitHubProvider(source, ctx, connection);
   const lookup = mergePRLookup(provider, workspace, ctx.flow);
   const attempt = ctx.attempt.id;
@@ -3383,7 +3400,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
   let failure;
   try {
     await timing.measure('boss-reconciliation', undefined, async () => {
-      await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
+      if (!shared) await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
       await requireFinalBatch(boss, ctx, workspace, { beforeAdmission: true });
     });
     const request = {

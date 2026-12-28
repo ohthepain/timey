@@ -1,6 +1,6 @@
 import { expired } from './github-ownership.mjs';
 import { git, requireThat } from './common.mjs';
-import { latestCurrentAttempt, blockDefinitionId } from './flow-block-data.mjs';
+import { latestCurrentAttempt, blockDefinitionId, deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
 import { includesCommit, commitIdentity, mergedIdentity } from './flow-merge-identity.mjs';
 import { createSourceCheckpoint, importDeliveryCheckpoint } from './stores/source-checkpoints.mjs';
 
@@ -14,7 +14,7 @@ export function deliverySelection(ctx, workspace) {
   const { flow, issue, block } = ctx;
   const prior = priorCandidate(ctx);
   if (prior) return { candidate: { ...prior.candidate }, solo: true };
-  const candidate = selectedCandidate(flow, workspace);
+  const candidate = selectedCandidate(flow, workspace, block.kind);
   const solo = [
     issue.issue_group,
     block.kind !== 'publish',
@@ -32,8 +32,31 @@ function standardMerge(flow) {
   return merge && blockDefinitionId(merge) === 'merge';
 }
 
-function selectedCandidate(flow, workspace) {
-  const { commit, tree } = commitIdentity(workspace, 'HEAD');
+function selectionIdentity(flow, workspace, kind, work) {
+  const head = commitIdentity(workspace, 'HEAD');
+  const existingMerge = [
+    kind === 'merge',
+    head.parents.length === 2,
+    flowPullRequestNumber(flow, workspace),
+    head.commit !== work,
+    head.commit !== flow.sourceCheckpoint?.head,
+  ].every(Boolean);
+  if (!existingMerge) return head;
+  const [source, target] = head.parents;
+  const { branch, remote } = deliveryTarget(flow);
+  const refs = git(
+    workspace.checkout,
+    'for-each-ref',
+    '--format=%(objectname)',
+    'refs/heads/' + branch,
+    'refs/remotes/' + remote + '/' + branch
+  );
+  return refs.split('\n').includes(target) ? commitIdentity(workspace, source) : head;
+}
+
+function selectedCandidate(flow, workspace, kind) {
+  const work = workHead(flow.blocks.findLast((item) => item.kind === 'work'));
+  const { commit, tree } = selectionIdentity(flow, workspace, kind, work);
   const checkpoint = flow.sourceCheckpoint?.head === commit ? flow.sourceCheckpoint : undefined;
   const checks = flow.blocks
     .filter((item) => item.kind === 'work')
@@ -44,7 +67,7 @@ function selectedCandidate(flow, workspace) {
     branch: workspace.branch,
     checkpoint,
     checks,
-    workHead: workHead(flow.blocks.findLast((item) => item.kind === 'work')),
+    workHead: work,
   };
 }
 
