@@ -1881,7 +1881,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function layoutQueue() {
-    for (const item of queueStrip.children) item.style.translate = '';
+    for (const item of queueStrip.children) {
+      item.style.translate = '';
+      item.removeAttribute('data-queue-turn');
+    }
     if (queueCompact && queueStrip.childElementCount) wrapQueueRows(queueStrip);
     updateQueueTooltip();
   }
@@ -1891,15 +1894,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const items = Array.from(strip.children, (item) => ({ item, rect: item.getBoundingClientRect() }));
     const rows = Map.groupBy(items, ({ rect }) => rect.top);
     const right = bounds.right - (items[0].rect.left - bounds.left);
-    let reverse = false;
-    for (const row of rows.values()) {
+    for (const [rowIndex, row] of [...rows.values()].entries()) {
+      const reverse = rowIndex % 2 === 1;
       const last = row.at(-1);
-      const extra = last === items.at(-1) ? 0 : (right - last.rect.right) / Math.max(1, row.length - 1);
+      const final = last === items.at(-1);
+      if (row.length === 1 && !final) {
+        last.item.setAttribute('data-queue-turn', '');
+        continue;
+      }
+      const extra = final ? 0 : (right - last.rect.right) / (row.length - 1);
       row.forEach(({ item, rect }, index) => {
         const shift = reverse ? bounds.left + bounds.right - rect.right - rect.left - index * extra : index * extra;
         item.style.translate = shift + 'px';
       });
-      if (row.length > 1) reverse = !reverse;
     }
   }
 

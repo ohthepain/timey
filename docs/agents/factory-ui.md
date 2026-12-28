@@ -302,7 +302,8 @@ Stop the issue to withdraw its request.
 Select **Compact queue** beside **Queue** to show just the status or merge
 position, issue number and GitHub icon where applicable. Read the first row
 from left to right. Each following row starts below the last tile of the
-previous row and runs in the opposite direction. Tab follows queue order.
+previous row and runs in the opposite direction. A lone tile with another
+row below it spans the strip to connect both turns. Tab follows queue order.
 Hover over a tile or tab to its link to read the title and any dependency
 details. Select **Expand queue** to restore the scrolling row with titles
 and prerequisite links. The Queue starts expanded and remembers your choice

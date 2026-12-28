@@ -177,10 +177,11 @@ async function exerciseWrapping(page, screen, strip, service, entries) {
       const style = getComputedStyle(list);
       return list.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     }));
-  const turn = await resize(Math.ceil(inset + pairWidth), [2, 1, 2]);
+  const turnWidth = Math.ceil(inset + pairWidth);
+  const turn = await resize(turnWidth, [2, 1, 2]);
   await revealDetails(page, strip, entries);
   await page.keyboard.press('Escape');
-  const before = await resize(1220);
+  const before = await resize(1248);
   const queued = entries.find(([, , status, fields]) => status === 'Queued' && !fields.runWait);
   const status = strip.locator('[data-queue-issue="' + queued[0].id + '"] [data-queue-status]');
   const original = queued[3];
@@ -197,7 +198,7 @@ async function exerciseWrapping(page, screen, strip, service, entries) {
   service.flowChanges.notify('inbox');
   await status.filter({ hasText: 'Queued' }).waitFor();
   await page.setViewportSize({ width: 1040, height: 960 });
-  return { single, partial, narrow, turn, before, live };
+  return { single, partial, narrow, turn, turnWidth, before, live };
 }
 
 test('Queue remembers both layouts and reveals compact details by pointer and keyboard', async (t) => {
@@ -229,7 +230,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
       control,
       instruction: compact ? 'Select Compact queue beside Queue.' : 'Select Expand queue beside Queue.',
       expected: compact
-        ? 'Read left to right, then follow the next row back from the right.'
+        ? 'Follow the first row to the right. The lone tile spans the next row, so start the third row on the left.'
         : 'Titles and prerequisite links return.',
       async act() {
         await control.click();
@@ -249,6 +250,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
           await page.locator('#graph:not([inert])[data-issue="' + issue.id + '"]').waitFor();
         }
         await page.mouse.move(0, 0);
+        await page.setViewportSize({ width: layouts.turnWidth, height: 960 });
       },
     };
   });
