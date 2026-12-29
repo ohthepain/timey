@@ -2517,6 +2517,11 @@ hold the browser event source unopened and execute the real startup scheduler.
 
 ### Interrupted flow recovery and pending CI
 
+Run `node --test scripts/report-recovery.check.mjs` to reproduce a Generate Report
+revision conflict. Recovery checks the original claim and retained evidence, then
+confirms the completed attempt on the latest shared flow. Pause and Stop prevent
+confirmation. Recovery never runs the report publisher.
+
 Run the focused repair records in `.github/pr-repair-tests/` before full delivery
 checks. `flow-executor.check.mjs` covers pending checks without repeated source
 fetching, including the interval before GitHub registers required checks.

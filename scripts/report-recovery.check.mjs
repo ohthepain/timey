@@ -68,17 +68,31 @@ async function conflict(t, variant) {
     },
     isHeld: () => false,
   };
+  if (variant === 'legacy') delete service.fixer;
   await flows.finalizeAttempt(issue, owner, outcome, block);
   flows.active.delete(issueId);
   const claim = () => project.coordination.get('claims/' + issueId);
   const receipt = () => project.coordination.get('operations/' + operationId);
   assert.equal((await claim()).value.token, owner.token);
   assert.equal(await receipt(), null);
+  if (variant === 'legacy') {
+    const pending = flows.store.pendingFlow(issueId).flow.blocks.at(-1).attempts.at(-1);
+    assert.equal(pending.confirmationFailure.status, 'completed');
+    assignment = {
+      id: 'restart',
+      issueId,
+      blocker: { blockId: block.id, blockKind: block.kind, attemptId, code: 'FLOW_STALLED' },
+    };
+  }
   assert.ok(assignment, 'Generate Report conflict must reach recovery');
   return { flows, assignment, project, owner, issueId, claim, receipt };
 }
 test('#552 confirms the saved Generate Report once after a revision 13 conflict', async (t) => {
   const { flows, assignment, project, issueId, claim, receipt } = await conflict(t);
+  const evidence = () => project.coordination.get('evidence/' + issueId);
+  const original = await evidence();
+  assert.ok(original.value.files.some((file) => file.attemptIds.includes(attemptId)));
+  flows.fixerPlay = assert.fail;
   const before = await inspectFlowRecovery(flows, assignment);
   assert.equal(before.status, 'retryable');
   const recover = () => resumeFlowRecovery(flows, assignment, before);
@@ -97,13 +111,20 @@ test('#552 confirms the saved Generate Report once after a revision 13 conflict'
   assert.equal(result.endedAt, '2026-12-29T03:00:00Z');
   await recover();
   assert.deepEqual(await receipt(), saved);
+  assert.deepEqual(await evidence(), original);
   assert.deepEqual((await project.readIssue(issueId)).flow, flow);
+});
+test('#552 recovers a completed publication retained by the previous conflict handler', async (t) => {
+  const { flows, assignment, receipt } = await conflict(t, 'legacy');
+  const before = await inspectFlowRecovery(flows, assignment);
+  assert.equal((await resumeFlowRecovery(flows, assignment, before)).status, 'confirmed');
+  assert.equal((await receipt()).value.input.result.summary, 'Generated report');
 });
 for (const variant of ['changed owner', 'missing evidence', 'Pause', 'Stop']) {
   test('#552 refuses confirmation after ' + variant, async (t) => {
     const { flows, assignment, project, owner, issueId, claim, receipt } = await conflict(t, variant);
     const before = await inspectFlowRecovery(flows, assignment);
-    if (variant === 'changed owner') flows.store.pendingFlow(issueId).owner.token = 'different';
+    if (variant === 'changed owner') flows.store.pendingFlow(issueId).owner = { ...owner, token: 'different' };
     if (variant === 'Pause') flows.autoplay.set(issueId, { userPaused: true });
     if (variant === 'Stop')
       await project.requestStop({ issueId, attemptId, ownerToken: owner.token, operationId: 'stop-report' });

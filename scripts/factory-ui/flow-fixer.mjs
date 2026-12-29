@@ -536,8 +536,73 @@ function runningMerge(flow, blocker) {
   return saved;
 }
 
+async function retainedReportEvidence(stores, issue, result) {
+  const manifest = await stores.coordination.get('evidence/' + issue.id);
+  const response = result.evidence?.find((item) => item.label === 'Block response');
+  if (!response) return false;
+  const file = manifest?.value.files.find(
+    (file) => file.attemptIds?.includes(result.id) && file.path === response.path && file.sha256 === response.sha256
+  );
+  if (!file) return false;
+  const artifacts = await stores.issueArtifacts(issue.id);
+  return digest(await artifacts.get(file.ref)) === response.sha256;
+}
+
+function savedReportResult(store, localFlow, blocker, claim) {
+  const saved = currentRecoveryAttempt(localFlow, blocker.blockId);
+  if (saved?.status !== 'uncertain') return saved;
+  const { confirmationFailure = {} } = saved;
+  if (
+    ![
+      saved.id === claim.attemptId,
+      confirmationFailure.status === 'completed',
+      !saved.stopRequested,
+      !saved.pauseRequestedAt,
+    ].every(Boolean)
+  )
+    return;
+  return publishedReportResult(store, claim, blocker.blockId);
+}
+
+function publishedReportResult(store, claim, blockId) {
+  if (!existsSync(store.publicationPath(claim.issueId))) return;
+  const publication = store.flowPublication(claim.issueId);
+  if (sameOwner(publication.owner, claim)) return currentRecoveryAttempt(publication.flow, blockId);
+}
+
+function completedReportResult(result, attemptId) {
+  if (!result) return false;
+  return [
+    result.id === attemptId,
+    result.status === 'completed',
+    result.endedAt,
+    result.artifacts?.values?.reportId,
+    !result.evidenceGaps?.length,
+    !result.stopRequested,
+    !result.pauseRequestedAt,
+  ].every(Boolean);
+}
+
+async function reportConfirmation(flows, blocker, observed) {
+  const { flow, claim, stores, issue } = observed;
+  const localFlow = localClaimedFlow(flows.store, claim);
+  if ([!localFlow, claim.issueId !== issue.id, claim.stopRequested, issue.closed, mergedDelivery(flow)].some(Boolean))
+    return;
+  const current = runningAttempt(flow, blocker);
+  const result = savedReportResult(flows.store, localFlow, blocker, claim);
+  if (![current, !current?.attempt.pauseRequestedAt, completedReportResult(result, blocker.attemptId)].every(Boolean))
+    return;
+  if (await retainedReportEvidence(stores, issue, result))
+    return { block: current.block, result, recoveryRevision: flow.revision };
+}
+
+async function detachedResult(flows, blocker, observed) {
+  if (blocker.blockKind === 'generate-report' && !observed.receipt) return reportConfirmation(flows, blocker, observed);
+  return exactTerminalAttempt(flows.store, observed) ?? interruptedAttempt(flows, blocker, observed);
+}
+
 async function observeDetachedResult(flows, blocker, observed) {
-  const terminal = exactTerminalAttempt(flows.store, observed) ?? (await interruptedAttempt(flows, blocker, observed));
+  const terminal = await detachedResult(flows, blocker, observed);
   const { claim, basis, receipt } = observed;
   if (!terminal) {
     return {
@@ -600,14 +665,14 @@ function resumeConfirmedClosure(flows, issue) {
 async function confirmDetachedAttempt(
   flows,
   assignment,
-  { issue, claim, stores, block, receipt, result, localFlow, flow }
+  { issue, claim, stores, block, receipt, result, localFlow, flow, recoveryRevision }
 ) {
   const operationId = finishId(claim.attemptId);
   flows.service.ownServer();
   flows.service.serverControl.allow('/api/flow-action', { action: 'play', issueId: issue.id });
   if (receipt) await confirmAttemptFinish(stores, flows.store, claim, receipt);
   else if (!localFlow) {
-    await stores.finishAttempt(claim, { operationId, result });
+    await stores.finishAttempt(claim, { operationId, result, recoveryRevision });
     retireRecoveredPending(flows.store, claim, { operationId });
     await stores.refresh({ issueIds: [issue.id] });
   } else {
