@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { requireReviewTutorial } from './factory-ui/review-walkthrough.mjs';
 import { legacyBrowserProofRequirements, requestedBrowserVerdicts } from './factory-ui/boss-batch-proof.mjs';
 
 const requested503 =
@@ -68,3 +69,11 @@ for (const requested of [
     ]);
   });
 }
+
+test('#503 missing recordings block Daily review without adding execution checks', () => {
+  const issue = { id: '20261226T110000000-0000000000000503', title: 'Merge warning' };
+  const command = ['node', '--test', 'scripts/merge-warning-browser.check.mjs'];
+  const work = { attempts: [{ focusedTests: [command], tutorialRequirements: [{ id: issue.id, command }] }] };
+  assert.throws(() => requireReviewTutorial(issue, work, [], []), /Missing verified Daily tutorial/);
+  assert.deepEqual(legacyBrowserProofRequirements({ ...work, requested: requested503 }), []);
+});

@@ -2946,3 +2946,21 @@ Run `node --test scripts/branch-lookup.check.mjs` for Play before a PR is linked
 A fresh lookup of the same workspace branch marks the DNS failure fixed even
 when GitHub finds no PR. The check reopens Errors after restart and verifies
 that another branch's failure stays open and its merged PR is ignored.
+
+### Focused browser case evidence
+
+When a Node test launches Chrome, Work can link the requested behavior to
+the individual case regardless of the script name. Add a `browserCoverage`
+array to the Work flow-result. Each entry has the exact browser request
+sentence in `check`, the single-file `node --test` argument array from
+`focusedTests` in `command` and the exact case name in `test`. Repeat the
+link for each request the case covers.
+
+Delivery checks the retained log for the individual pass and verifies the
+candidate and evidence. A successful suite alone cannot satisfy a case link.
+Historical replay uses the receipt’s comparison commit. Keeping Daily review
+recordings creates no execution requirement. Asking to run both retained
+scripts requires proof for each one.
+
+Run `node --test scripts/browser-case-proof.check.mjs` and
+`node --test scripts/tutorial-retention-proof.check.mjs` to check these verdicts.

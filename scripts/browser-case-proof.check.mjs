@@ -9,6 +9,7 @@ import {
   legacyBrowserProofRequirements,
   requestedBrowserVerdicts,
 } from './factory-ui/boss-batch-proof.mjs';
+import { focusedBrowserCoverage } from './factory-ui/flow-focused-evidence.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 
 const check = '#490 — Add a browser regression with one available authentication method and one missing method.';
@@ -50,6 +51,7 @@ test('#490 exact mapped case satisfies delivery and the eligible identical tree'
   assert.deepEqual(deliveryFeatureProof(root, receipt).outstandingBrowser, []);
   assert.equal(verdicts(check)[0].relationship, 'same-tree');
   replay.candidate = delivered;
+  assert.deepEqual(deliveryFeatureProof(root, receipt).outstandingBrowser, []);
   assert.equal(verdicts(check)[0].relationship, 'exact-commit');
   const child = { id: 'settings', ...bossContributionProof(receipt) };
   const result = bossContributionClosureProof(root, child, receipt, { head: delivered.commit, tree: delivered.tree });
@@ -138,4 +140,24 @@ test('a passed child observation still matches only its own child', (t) => {
   assert.equal(evaluate(), 'satisfied');
   replay.childObservations[0].id = 'other';
   assert.equal(evaluate(), 'unresolved');
+});
+
+test('only declared single-file Node commands can link individual cases', () => {
+  const filtered = ['node', '--test', '--test-name-pattern=Settings', command[2]];
+  const links = [{ ...link, command: filtered }];
+  assert.deepEqual(focusedBrowserCoverage(links, [filtered]), links);
+  assert.throws(() => focusedBrowserCoverage(links, [command]), /single-file/);
+  const multiple = [...command, warning];
+  assert.throws(() => focusedBrowserCoverage([{ ...link, command: multiple }], [multiple]), /single-file/);
+});
+
+test('a declared command and recordings alone cannot prove a named run', (t) => {
+  const { receipt, attempt, replay, verdicts } = fixture(t, '✔ ' + warning + ' (10ms)');
+  replay.command = ['node', '--test', warning];
+  attempt.focusedTests = [replay.command];
+  const request = 'Daily review must retain both recordings and must run ' + warning + '.';
+  assert.equal(verdicts(request)[0].status, 'unresolved');
+  receipt.focusedReplays = [];
+  attempt.walkthroughs = [{ command: replay.command }];
+  assert.equal(verdicts(request)[0].status, 'unresolved');
 });
