@@ -12,17 +12,21 @@ const retry = 'retries.schedule(flow.issueId, cache.value.remoteRetryAt);';
 
 function greenTarget(t, transform) {
   const f = historyFixture(t);
-  const { root, git } = f.source;
-  git('read-tree', f.state.target);
-  const source = git('show', f.state.target + ':' + path);
+  const tree = observerTree(f.source, f.state.target, transform);
+  const later = advanceRepair(f.state, f.source.git, tree);
+  assert.equal(later.check.conclusion, 'SUCCESS');
+  return f;
+}
+
+function observerTree({ root, git }, revision, transform) {
+  git('read-tree', revision);
+  const source = git('show', revision + ':' + path);
   const changed = transform(source);
   assert.notEqual(changed, source);
   writeFileSync(join(root, 'observer.mjs'), changed + '\n');
   const blob = git('hash-object', '-w', 'observer.mjs');
   git('update-index', '--cacheinfo', '100644', blob, path);
-  const later = advanceRepair(f.state, git, git('write-tree'));
-  assert.equal(later.check.conclusion, 'SUCCESS');
-  return f;
+  return git('write-tree');
 }
 
 for (const [label, transform] of [
@@ -77,3 +81,60 @@ test('An unchanged line must remain in the same branch even when only the enclos
   const target = commit('paused', body);
   assert.throws(() => preserveChanges(root, repair, target, ['check.js']), /may have been reverted in check.js/);
 });
+
+function retryHistory(t, transform) {
+  const f = historyFixture(t);
+  const { state, source } = f;
+  const { git } = source;
+  const base = state.repair.pr.base.sha;
+  const setup = observerTree(
+    source,
+    base,
+    (text) =>
+      text +
+      `
+function watch(emitter, ready) {
+  if (ready) {
+    observe();
+  }
+  emitter.on('error', () => {
+    report();
+  });
+}`
+  );
+  state.target = git('commit-tree', setup, '-p', base, '-m', 'Watch errors');
+  const tree = observerTree(source, state.target, (text) =>
+    text
+      .replace('    observe();', '    observe();\n    retry(\n      emitter,\n      ready\n    );')
+      .replace('    report();', '    report();\n    retryError();')
+  );
+  const repair = advanceRepair(state, git, tree);
+  assert.equal(repair.check.conclusion, 'SUCCESS');
+  const target = transform ? observerTree(source, state.target, transform) : tree;
+  const later = advanceRepair(state, git, target);
+  assert.equal(later.check.conclusion, 'SUCCESS');
+  return { f, repair };
+}
+
+for (const [label, transform] of [
+  ['multiline retry condition', (text) => text.replace('if (ready)', 'if (!ready)')],
+  ['callback event', (text) => text.replace("emitter.on('error'", "emitter.on('ready'")],
+]) {
+  test('Fixed rejects green CI after changing only the ' + label, async (t) => {
+    const { f } = retryHistory(t, transform);
+    await assert.rejects(f.accept(), /may have been reverted in scripts\/factory-ui\/flow-observer\.mjs/);
+  });
+}
+
+for (const [label, transform] of [
+  ['unchanged', null],
+  ['with an unrelated edit', (text) => text.replace('    observe();', '    observeMore();')],
+]) {
+  test('Fixed accepts the multiline retry and error callback ' + label, async (t) => {
+    const { f, repair } = retryHistory(t, transform);
+    const artifact = await f.accept();
+    const { requiredRepair } = JSON.parse(readFileSync(artifact.deliveryRecord.path));
+    assert.equal(requiredRepair.targetRevision, f.state.target);
+    assert.equal(requiredRepair.repair.merge, repair.pr.merge_commit_sha);
+  });
+}
