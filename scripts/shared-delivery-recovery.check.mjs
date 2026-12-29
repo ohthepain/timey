@@ -10,6 +10,8 @@ import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { createFlowObserver } from './factory-ui/flow-observer.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { configureFixtureBranch } from './git-fixture.mjs';
@@ -18,11 +20,61 @@ const pause = 'The shared PR paused. Resume the lead issue before continuing.';
 const numbers = [549, 525, 531, 565, 566];
 const command = ['node', '--test', 'scripts/member.check.mjs'];
 
+const incident = {
+  525: ['20261227T194851824-67ac29e458c74946', ['b62c9cfb-331c-4e25-a1a0-dedc9ebd016d', '11:07:24.916']],
+  531: [
+    '20261227T233858932-58994fc13e686f7d',
+    ['8f454d21-bedd-4f8c-817d-b54afebe63f0', '11:07:30.340'],
+    ['c9cea9a4-2e52-4d84-a2ae-e631c47ed1e7', '12:26:16.691'],
+  ],
+  565: ['20261228T053930647-ed452e51ac285d0f', ['e8827ebb-a79b-4c75-b41f-0dfbc85f4d97', '11:07:37.477']],
+  566: [
+    '20261228T063232718-d19f1dbe91416069',
+    ['b3fabeb5-635b-4e9c-b467-c23f2243e200', '11:07:40.789'],
+    ['b774a7f1-dfa9-475d-8fda-14cda4edc912', '12:26:46.452'],
+  ],
+};
+
+async function resumeMembers(factory, lead, revision) {
+  const { flows } = factory;
+  const provider = lead.options.provider;
+  const pr = await provider.inspect(614);
+  Object.assign(pr, { state: 'closed', merged: true, merged_at: '2026-12-29T11:07:00Z', merge_commit_sha: revision });
+  const observer = flows.observer;
+  flows.observer = createFlowObserver(flows.service, { provider });
+  try {
+    const retries = Object.values(incident).flatMap(([issueId, ...errors]) =>
+      errors.map(([id, time]) => ({ issueId, id, time }))
+    );
+    for (const { issueId, id, time } of retries.sort((a, b) => a.time.localeCompare(b.time))) {
+      const issue = flows.selected(issueId);
+      await assert.rejects(
+        flows.action({ action: 'play', issueId, revision: flows.read(issue).revision }),
+        /Resume Merge to confirm the shared PR/
+      );
+      const flow = flows.read(issue);
+      const error = flow.blockingErrors.at(-1);
+      assert.equal(error.blockId, null);
+      assert.equal(error.operation, 'play');
+      assert.equal(error.github.issueId, issueId);
+      assert.equal(error.github.pr, 614);
+      Object.assign(error, { id, at: '2026-12-29T' + time + 'Z' });
+      await flows.store.save(flow, flow.revision);
+    }
+  } finally {
+    flows.observer.close();
+    flows.observer = observer;
+  }
+}
+
 async function publish(t, shared) {
   const actors = [];
   const pending = [];
   for (const number of numbers) {
     const actor = await runner(t, shared, number);
+    if (incident[number]) {
+      actor.branch = actor.ctx.issue.id = actor.ctx.flow.issueId = incident[number][0];
+    }
     actors.push(actor);
     actor.ctx.flow.blocks[0].attempts[0].result.focusedTests = [command];
     if (number !== 549) actors[0].git('fetch', actor.root, 'HEAD');
@@ -59,10 +111,10 @@ async function merge(actor, execute) {
 function excludeMember(id, flow) {
   const last = flow.blocks.at(-1).attempts.at(-1);
   const group = flow.blocks[2].attempts[0].result.sharedDelivery;
-  if (id === '614-issue-525') last.status = 'stopped';
-  if (id === '614-issue-531') last.summary = 'Required check failed.';
-  if (id === '614-issue-565') group.id = 'other-group';
-  if (id === '614-issue-566') group.selected.find((m) => m.issue === id).candidate.tree = '0'.repeat(40);
+  if (id === incident[525][0]) last.status = 'stopped';
+  if (id === incident[531][0]) last.summary = 'Required check failed.';
+  if (id === incident[565][0]) group.id = 'other-group';
+  if (id === incident[566][0]) group.selected.find((m) => m.issue === id).candidate.tree = '0'.repeat(40);
 }
 
 async function seed(stores, actor, scenario) {
@@ -219,7 +271,7 @@ for (const scenario of ['automatic', 'restart', 'failure', 'exclusions']) {
     git('add', 'scripts', '.gitignore', 'pnpm-lock.yaml');
     git('commit', '-m', 'Member check');
     shared.pr = 614;
-    const failed = scenario === 'failure' ? '614-issue-531' : undefined;
+    const failed = scenario === 'failure' ? incident[531][0] : undefined;
     const runners = [];
     let factory = await open(t, root, runners, failed);
     shared.coordination = factory.stores.coordination;
@@ -253,6 +305,8 @@ for (const scenario of ['automatic', 'restart', 'failure', 'exclusions']) {
     });
     const { revision } = outcome.result;
     t.diagnostic('Lead #549 merged PR #614 ' + revision);
+    if (scenario !== 'exclusions') await resumeMembers(factory, lead, revision);
+    const lookups = t.mock.method(BossDelivery.prototype, 'deliveryGroup');
     if (scenario === 'restart') {
       for (const actor of members.slice(1)) factory.flows.active.set(actor.branch, {});
       await tick(factory);
@@ -267,9 +321,20 @@ for (const scenario of ['automatic', 'restart', 'failure', 'exclusions']) {
     }
     await tick(factory);
     await tick(factory);
+    const errors = members.flatMap((a) => factory.flows.read(factory.flows.selected(a.branch)).blockingErrors ?? []);
+    t.diagnostic(
+      JSON.stringify({
+        lookups: lookups.mock.callCount(),
+        errors: errors.map((e) => [e.id, e.resolution?.status ?? 'unresolved']),
+      })
+    );
     if (scenario === 'exclusions') {
       for (const member of members) assert.equal((await attempts(factory, member)).length, 2);
-    } else await checkMembers(t, factory, members, revision, failed);
+    } else {
+      await checkMembers(t, factory, members, revision, failed);
+      assert.equal(errors.length, 6);
+      assert.equal(errors.filter((e) => e.resolution?.status === 'fixed').length, failed ? 4 : 6);
+    }
     assert.equal(merges, 1);
     t.diagnostic('One publication, one merge. All four member issues remain open.');
     assert.equal(factory.flows.issues().filter((issue) => !issue.closed).length, 4);
