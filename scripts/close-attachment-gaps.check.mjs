@@ -1,6 +1,6 @@
 import { gitFixture } from './git-fixture.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { exportCloseReplayAttachments, retainCloseDeliveryRecord } from './factory-ui/close-delivery-record.mjs';
@@ -73,3 +73,65 @@ test('Close replay merges a fresh missing reference with the same archived gap',
   );
   assert.deepEqual(JSON.parse(JSON.stringify(refreshed.gaps)), [gap]);
 });
+
+for (const scenario of ['valid', 'same name beside proof', 'missing', 'digest-mismatch', 'outside']) {
+  test(`Close and Retro archive embedded browser output: ${scenario}`, async (t) => {
+    const close = { id: 'close-attempt', evidence: [] };
+    const candidate = { revision: 'browser', tree: 'browser-tree' };
+    const expected = [];
+    const reasons = [];
+    const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
+      const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+      const checkout = join(root, 'checkout');
+      const output = join(checkout, 'browser');
+      const screen = retroFile(join(output, 'screen.png'), 'browser screenshot');
+      const log = retroFile(join(output, 'runner.log'), 'passed');
+      const index = retroFile(join(output, 'browser-attachments.json'), {
+        kind: 'proof-attachments',
+        version: 1,
+        attachments: [{ path: 'runner.log', sha256: log.sha256 }],
+        gaps: [],
+      });
+      const ordered = {
+        candidate,
+        output,
+        screenshot: 'screen.png',
+        log: { path: 'runner.log', sha256: log.sha256 },
+        attachmentIndex: { path: 'browser-attachments.json', sha256: index.sha256 },
+      };
+      if (scenario === 'same name beside proof') retroFile(join(checkout, 'screen.png'), 'unrelated');
+      if (scenario === 'missing') {
+        rmSync(screen.path);
+        reasons.push('missing');
+      } else if (scenario === 'outside') {
+        ordered.screenshot = retroFile(join(root, 'private.png'), 'private').path;
+        reasons.push('The attachment is outside issue storage.');
+      } else expected.push(screen);
+      if (scenario === 'digest-mismatch') {
+        ordered.attachmentIndex.sha256 = digest('wrong');
+        reasons.push('digest-mismatch');
+      } else expected.push(index);
+      expected.push(log);
+      const file = retroFile(join(checkout, 'grouping-proof.json'), { ordered });
+      const deliveryRecord = retroFile(join(directory, 'delivery.json'), { workProof: { attempts: [{ file }] } });
+      close.evidence.push(...retainCloseDeliveryRecord(root, directory, { checkout, deliveryRecord }));
+      rmSync(checkout, { recursive: true });
+    });
+    const { manifest, archive, attachmentGaps } = sections('closeDelivery');
+    const saved = JSON.parse(readFileSync(manifest.path));
+    for (const gaps of [saved.gaps, attachmentGaps])
+      assert.deepEqual(
+        gaps.map((gap) => gap.reason),
+        reasons
+      );
+    for (const { path, sha256 } of expected) {
+      const copy = saved.attachments.find((item) => item.source === path);
+      assert.ok(copy, path);
+      assert.equal(copy.revision, candidate.revision);
+      assert.equal(copy.tree, candidate.tree);
+      assert.equal(digest(readFileSync(join(dirname(close.evidence.at(-1).path), copy.path))), sha256);
+      const exported = archive.find((item) => item.source === path);
+      assert.equal(digest(readFileSync(exported.exported.path)), sha256);
+    }
+  });
+}
