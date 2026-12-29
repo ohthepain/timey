@@ -1198,6 +1198,7 @@
       status: byId('discuss-voice-status'),
       getConversationId: () => selectedId,
       changed: changedDraft,
+      projectChat,
       submit: () => form.requestSubmit(),
     });
     const polling = setInterval(() => {
