@@ -1,3 +1,4 @@
+import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { requirePR } from './github-failure.mjs';
 import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
@@ -241,7 +242,7 @@ async function publicationTargetBlocker(workspace, target, revision, repository,
       )
     );
   } catch (error) {
-    if (error.deliveryRecovery) throw error;
+    if (error.deliveryRecovery || transientDatabase(error)) throw error;
     return `Could not fetch ${target.remote}/${target.branch} for comparison. Check Git access to the destination, then retry Publish.`;
   }
   return publicationCommitAvailable(workspace, revision)
@@ -333,7 +334,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))
     .catch((error) => {
-      if (error.deliveryRecovery) throw error;
+      if (error.deliveryRecovery || transientDatabase(error)) throw error;
       throw Error('Couldn’t check branches. Retry Publish when GitHub is available.');
     });
   if (!branches.has(target)) return blocked('Branch unavailable. Choose another destination before publishing.');
@@ -395,15 +396,40 @@ function sharedMembers(group) {
   );
 }
 
+function pendingPublication(ctx) {
+  const attempts = ctx.block.attempts ?? [];
+  const last = attempts.findLastIndex((attempt) => attempt.invalidatedAt || attempt.status === 'completed');
+  return attempts.slice(last + 1).findLast((attempt) => !attempt.cancelledByEdit && attempt.publicationReceipt)
+    ?.publicationReceipt;
+}
+
+function confirmPublicationReceipt(receipt, { preview, provider, pr }) {
+  requireThat(
+    [
+      preview.status === 'current',
+      preview.head === receipt.head,
+      preview.branch === receipt.branch,
+      preview.target === receipt.target,
+      preview.title === receipt.title,
+      provider.config.repository === receipt.repository,
+      pr?.number === receipt.pr,
+    ].every(Boolean),
+    'Could not confirm the recorded publication on GitHub. Review the PR before publishing again.'
+  );
+}
+
 async function preparePublicationAttempt(service, ctx, workspace, options, updating = false) {
   const automatic = ctx.input?.automaticPublication === true;
   requireThat(
     automatic || ctx.input?.confirmed === true,
     'Confirm publication of this issue branch and PR explicitly.'
   );
-  const prepared = await prepareFlowPublication(service, ctx, workspace, options);
+  const receipt = automatic && pendingPublication(ctx);
+  const source = receipt && !workspace.pr ? { ...workspace, pr: receipt.pr } : workspace;
+  const prepared = await prepareFlowPublication(service, ctx, source, options);
   const { preview, provider, pr, connection } = prepared;
   requireThat(preview.status !== 'blocked', preview.message);
+  if (receipt) confirmPublicationReceipt(receipt, prepared);
   requireThat(
     updating || automatic || preview.token === ctx.input.previewToken,
     'Publish changed. Review the updated preview before publishing.'
@@ -640,7 +666,7 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
 async function handlePublicationFailure(error, workspace, prepared, evidence, completed) {
   const { candidate, provider, pr } = prepared;
   if (error.deliveryRecovery) return pausedPublication(error, workspace, evidence, { head: candidate.head, completed });
-  if (!completed.length) {
+  if (transientDatabase(error) || !completed.length) {
     error.evidence = [...evidence, ...(error.evidence ?? [])];
     throw error;
   }

@@ -385,14 +385,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function playbackAction(snapshot = state.view) {
-    const { issue, autoplay, runRequest, grouping, closurePreview, flow } = snapshot ?? {};
+    const { issue, autoplay, runRequest, grouping, closurePreview, flow, databaseWait } = snapshot ?? {};
     const blocks = flow?.blocks || [];
     const location = issue?.location;
     const closed = [location, issue?.status].includes('closed');
     const playing = ['playing', 'waiting'].includes(autoplay?.mode);
+    if (databaseWait) return 'pause';
     if (issue?.disconnected) return 'hidden';
     if (playing || runRequest?.state === 'queued') return 'pause';
-    if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
+    if ([!issue, location === 'archive', issue?.batchDeliveryPending, grouping?.master].some(Boolean)) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
     if (canPlay && needsBlockPause(snapshot)) return 'pause';
     if (!closed && issue.github && closurePreview?.resolved) return 'close';
@@ -476,6 +477,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     disconnected: { label: 'Interrupted · review ownership', icon: 'hourglass' },
     implemented: { label: 'Implemented', icon: 'check' },
     delivered: { label: 'Delivered', icon: 'ribbon' },
+    'waiting-database': { label: 'Waiting for database', icon: 'hourglass' },
     'waiting-dependency': { label: 'Queued', icon: 'hourglass' },
     'waiting-run': { label: 'Waiting for Run slot', icon: 'hourglass' },
     'waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
@@ -650,6 +652,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function localStoreControl(action) {
+    if (state.view?.databaseWait && action === 'pause') return true;
     return state.view?.issue?.localOwner && ['stop', 'pause'].includes(action);
   }
 
@@ -3848,7 +3851,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
     const description = blockDescription(block, style);
-    const timing = blockTiming(block, attempt, currentStatus);
+    const timing =
+      state.view?.databaseWait?.blockId === block.id
+        ? 'Waiting for database'
+        : blockTiming(block, attempt, currentStatus);
     const parts = {
       status: `<span class="block-topline"><span class="block-icon" aria-hidden="true">${style.icon}</span>${escape(words(block.kind))}<span class="block-status${isRunning(block) && !attempt?.inputRequestedAt ? ' running' : ''}">${timing || escape(statusText(currentStatus, attempt))}</span></span>`,
       title: `<span class="block-label">${escape(block.label || words(block.kind))}</span>`,
@@ -4889,6 +4895,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderBlockRunControl(block) {
     const runButton = $('run-block');
+    if (state.view?.databaseWait && !isRunning(block)) {
+      runButton.hidden = true;
+      return;
+    }
     const running = isRunning(block);
     const recovering = block?.attempts.some(
       (attempt) => !attempt.reconciledAt && ['running', 'stopping', 'uncertain'].includes(attempt.status)
@@ -5122,8 +5132,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return latest(current)?.pauseRequestedAt ? 'Pausing…' : 'Pausing after this block';
   }
 
+  function databaseWaitLabel({ databaseWait, issue }) {
+    if (databaseWait.warning || issue.executionStatus !== 'waiting-database') return databaseWait.message;
+    return 'Retrying automatically';
+  }
+
   function renderPlaybackStatus(blocks, playback) {
     const run = state.view?.runRequest;
+    if (state.view?.databaseWait) {
+      $('stop-queued-run').hidden = true;
+      $('playback-status').textContent = databaseWaitLabel(state.view);
+      return;
+    }
     if (state.view?.issue?.disconnected && !state.view.issue.activity) {
       $('stop-queued-run').hidden = true;
       $('playback-status').textContent = 'Interrupted. Review ownership before releasing the claim.';
@@ -5421,7 +5441,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { latest, latestStart } = state.view?.issueErrorHistory || {};
     const key = failureKey(latest);
     const recent = $('most-recent-error');
-    recent.hidden = archived || !latest || latestStart > latest.at || dismissedFailure(issue?.id) === key;
+    const recovering =
+      latest && state.view?.databaseWait?.attemptId && latest.attemptId === state.view.databaseWait.attemptId;
+    recent.hidden = recovering || archived || !latest || latestStart > latest.at || dismissedFailure(issue?.id) === key;
     recent.dataset.errorKey = key || '';
     $('recent-error-message').textContent = latest?.message || '';
   }
