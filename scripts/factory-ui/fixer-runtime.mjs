@@ -67,6 +67,15 @@ function operatingCondition(state) {
   return state.condition ?? state.fingerprint;
 }
 
+function rejectedResume(operation, rejectionId, runId) {
+  return [
+    operation.status === 'confirmed',
+    operation.receipt?.status === 'resumed',
+    operation.receipt?.runId === runId,
+    operation.rejectionId !== rejectionId,
+  ].every(Boolean);
+}
+
 function mergeFinishedSince(operation, state) {
   return [
     operation.receipt?.status === 'running',
@@ -378,6 +387,8 @@ class FixerRuntime {
     const prior = assignment.operations.filter(
       (operation) => operation.kind === 'resume' && operation.condition === condition && operation.status !== 'pending'
     );
+    if (state.rejectionId)
+      return prior.every((operation) => rejectedResume(operation, state.rejectionId, assignment.runId));
     return prior.every((operation) => assignment.blocker.blockKind === 'merge' && mergeFinishedSince(operation, state));
   }
 
@@ -394,6 +405,7 @@ class FixerRuntime {
       const receipt = await this.openFlows().fixerResume(assignment, state, signal);
       this.recordResume(assignment, operation, state, receipt);
     } catch (error) {
+      if (error.code === 'BOSS_RUN_REQUESTED') return;
       if (storeUnavailable(error)) throw error;
       this.failOperation(assignment, operation, signal, 'Flow recovery could not continue. ' + error.message);
     }
@@ -415,6 +427,7 @@ class FixerRuntime {
       this.begin(assignment, 'resume', state.fingerprint, {
         attemptId: state.attemptId,
         observedConfirmation: state.confirmation,
+        rejectionId: state.rejectionId,
         condition: operatingCondition(state),
       })
     );

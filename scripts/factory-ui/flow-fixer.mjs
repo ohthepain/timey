@@ -560,9 +560,16 @@ async function observeDetachedResult(flows, blocker, observed) {
   };
 }
 
+async function recoveryState(flows, assignment) {
+  const current = (await observeRecovery(flows, assignment)).state;
+  if (current.rejectionId && (await flows.runCapacity.queue()?.find(assignment.issueId)))
+    return state('waiting', 'Waiting for the previous Boss Run reservation to clear.');
+  return current;
+}
+
 export async function inspectFlowRecovery(flows, assignment) {
   try {
-    return (await observeRecovery(flows, assignment)).state;
+    return await recoveryState(flows, assignment);
   } catch (error) {
     const status = storeUnavailable(error) ? 'waiting' : 'blocked';
     return state(status, redactValue(error.message));

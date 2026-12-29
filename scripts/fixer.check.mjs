@@ -1807,13 +1807,16 @@ async function rejectedPublish(t, scenario) {
   assert.equal(saved.blockingErrors.at(-1).message, error.message);
   assert.equal(saved.blocks.at(-1).attempts.length, 0);
   const capacity = held.service.flows.runCapacity.queue();
+  const binding = await capacity.bind(slot, { issueId: issue.id, attemptId: state.attemptId, runnerId: slot.runnerId });
+  await held.stores.coordination.commit('stale-work-owner', [binding.expected], [binding.write]);
   const reservation = await capacity.find(issue.id);
   assert.equal(reservation?.id, slot.id);
   const heldPlayback = t.mock.method(held.service.flows, 'fixerPlay');
   await held.service.fixer.tick();
   assert.deepEqual(calls, []);
   assert.equal(heldPlayback.mock.callCount(), 0);
-  assert.equal(await capacity.transition(slot), true);
+  assert.equal((await capacity.find(issue.id)).owner.attemptId, 'work-585');
+  await capacity.reconcile('restarted', () => false);
   assert.equal(await capacity.find(issue.id), undefined);
   if (['pause', 'stop'].includes(scenario)) held.service.fixer.control(issue.id, scenario);
   await held.close();
@@ -1834,7 +1837,8 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     }
     const play = t.mock.method(flows, 'fixerPlay');
     await fixer.tick();
-    await waitFor(() => !flows.active.has(issue.id), 'Publish finish');
+    if (play.mock.callCount())
+      await waitFor(() => !flows.active.has(issue.id) && !flows.runCapacity.slots.has(issue.id), 'Publish finish');
     await fixer.tick();
     await fixer.tick();
     const { flow } = await factory.stores.readIssue(issue.id);
@@ -1843,6 +1847,12 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     assert.equal(play.mock.callCount(), expected.length);
     assert.deepEqual(flow.blocks[1].attempts, saved.blocks[1].attempts);
     assert.equal(flow.blocks.at(-1).attempts.length, expected.length);
+    if (scenario === 'resume') {
+      const [publish] = flow.blocks.at(-1).attempts;
+      assert.equal(publish.status, 'completed');
+      assert.equal(publish.fixerRunId, assignment.runId);
+      assert.equal(flow.blockingErrors.at(-1).resolution.status, 'fixed');
+    }
     saveProof('publish-585-' + scenario + '.json', {
       scenario,
       saved,
@@ -1855,3 +1865,32 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     });
   });
 }
+
+test('Publish recovery #585 remains pending if Boss reserves the issue during admission', async (t) => {
+  const { open, calls } = await rejectedPublish(t, 'resume');
+  const {
+    service: { flows, fixer },
+  } = await open();
+  const queue = flows.runCapacity.queue();
+  const play = flows.fixerPlay.bind(flows);
+  const issueId = publishIssue.id;
+  let slot;
+  t.mock.method(
+    flows,
+    'fixerPlay',
+    async (...args) => {
+      const ticket = await queue.request({ issueId, kind: 'route', blockId: 'work' });
+      slot = await queue.grant(ticket, 'late-runner');
+      return play(...args);
+    },
+    { times: 1 }
+  );
+  await fixer.tick();
+  assert.equal(fixer.assignments()[0].operations.at(-1).status, 'pending');
+  assert.deepEqual(calls, []);
+  assert.equal(await queue.transition(slot), true);
+  await fixer.tick();
+  await waitFor(() => calls.length && !flows.active.has(issueId), 'one Publish after late reservation');
+  await fixer.tick();
+  assert.deepEqual(calls, ['publish']);
+});
