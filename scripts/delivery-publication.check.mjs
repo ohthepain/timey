@@ -405,6 +405,79 @@ test('Publish leaves an unrelated merge of the same destination untouched', asyn
   assert.deepEqual(events, []);
 });
 
+function legacyFailure(issue, target) {
+  const args = ['merge', '--no-edit', '--no-overwrite-ignore', target];
+  assert.throws(() => issue.git(...args));
+  const files = issue.git('diff', '--name-only', '--diff-filter=U').split('\n');
+  issue.ctx.block.attempts.push({
+    status: 'blocked',
+    step: 'git ' + args.join(' '),
+    output: 'Updating the issue branch from dev at ' + target + '.\n',
+    summary: 'Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', '),
+  });
+  return files;
+}
+
+async function expectReview(issue, paths) {
+  const { git, root, options, run, events } = issue;
+  const snapshot = () => ({
+    target: git('rev-parse', 'MERGE_HEAD'),
+    head: git('rev-parse', 'HEAD'),
+    index: git('ls-files', '--stage'),
+    files: paths.map((path) => readFileSync(join(root, path), 'utf8')),
+  });
+  const before = snapshot();
+  let calls = 0;
+  options.resolveBranchConflicts = () => {
+    calls++;
+    throw Error('Unexpected resolver call');
+  };
+  await assert.rejects(run(), /does not match this Publish.*Review/);
+  assert.equal(calls, 0);
+  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(events, []);
+}
+
+for (const subset of [false, true]) {
+  test(
+    'Publish leaves a later independent merge untouched with ' +
+      (subset ? 'a subset of conflicts' : 'the same conflicts'),
+    async (t) => {
+      const issue = await conflict(t);
+      const { git, branch, shared, stage, advance, ctx } = issue;
+      stage('second', 'issue');
+      git('commit', '-m', 'Second issue change');
+      ctx.flow.blocks[0].attempts[0].result.head = git('rev-parse', 'HEAD');
+      writeFileSync(join(shared.root, 'second'), 'destination');
+      shared.git('add', 'second');
+      const original = advance();
+      const paths = legacyFailure(issue, original);
+      assert.deepEqual(paths, [branch, 'second']);
+      git('merge', '--abort');
+      if (subset) shared.git('rm', 'second');
+      const later = advance();
+      assert.notEqual(later, original);
+      assert.throws(() => git('merge', later));
+      assert.deepEqual(git('diff', '--name-only', '--diff-filter=U').split('\n'), subset ? [branch] : paths);
+      await expectReview(issue, paths);
+    }
+  );
+}
+
+test('Publish requires the complete recorded conflict list even at the same destination', async (t) => {
+  const issue = await conflict(t);
+  const paths = legacyFailure(issue, issue.target);
+  issue.ctx.block.attempts[0].summary += ', second';
+  await expectReview(issue, paths);
+});
+
+test('Publish recovers a matching legacy merge', async (t) => {
+  const issue = await conflict(t);
+  legacyFailure(issue, issue.target);
+  assert.equal((await issue.run()).result.pr, 8);
+  assert.equal(issue.git('show', '-s', '--format=%P', 'HEAD'), issue.head + ' ' + issue.target);
+});
+
 test('Publish limits repair to three attempts and rejects staging outside the conflicts', async (t) => {
   const { options, run, stage, events, git } = await conflict(t);
   const attempts = [];
