@@ -61,12 +61,22 @@ for (const code of ['EPIPE', 'ETIMEDOUT', 'RequestTimeout', 'AccessDenied']) {
     assert.match(attempt.summary, new RegExp('total retry delay: ' + delay + ' ms', 'i'));
     if (denied) assert.match(attempt.summary, /permission|authoriz/i);
     else {
-      assert.match(attempt.summary, /connection|timed out|timeout/i);
-      assert.match(attempt.summary, /retry\b/i);
+      assert.match(attempt.summary.replace(code, ''), /connection|timed out|timeout/i);
+      assert.match(attempt.summary, /retry\b(?! delay)/i);
       assert.doesNotMatch(attempt.summary, /permission/i);
     }
   });
 }
+
+test('Publish PR omits unsafe retry fields and keeps the available count', async (t) => {
+  const { attempt } = await publish(t, {
+    code: 'EPIPE',
+    $metadata: { attempts: 1, totalRetryDelay: 'private-credential' },
+  });
+  assert.equal(attempt.status, 'blocked');
+  assert.match(attempt.summary, /attempts: 1/i);
+  assert.doesNotMatch(JSON.stringify(attempt), /private-credential|total retry delay/i);
+});
 
 test('Publish PR completes with the uploaded artifact reference', async (t) => {
   const { attempt, ref } = await publish(t);
