@@ -3325,3 +3325,7 @@ li[data-github-issue-row] {
     flex-basis: 54px;
   }
 }
+
+.closure-fields > h2 {
+  overflow-wrap: anywhere;
+}

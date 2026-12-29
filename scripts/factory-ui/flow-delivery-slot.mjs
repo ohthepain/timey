@@ -1,7 +1,7 @@
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
+import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { confirmedWork, sharedPublish } from './shared-publish-admission.mjs';
-import { memberRecovery, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -163,6 +163,14 @@ function retainPublication(error, publication, workspace, provider) {
   error.evidence = [...(publication.evidence ?? []), ...(error.evidence ?? [])];
 }
 
+function requireRecoveryCheckout(workspace, archived, issueId, candidate) {
+  requireThat(
+    selectedCheckout(workspace, recoveryCandidate(archived, issueId, candidate)) ||
+      selectedCheckout(workspace, candidate),
+    'Restore the selected shared PR candidate before resuming.'
+  );
+}
+
 async function runDeliverySlot(service, ctx, workspace, options, execute, provider) {
   const boss = coordinator(service, provider, ctx.flow);
   const request = {
@@ -186,10 +194,7 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
   const archived = recoveryReceipt(ctx.input, provider);
   if (archived) {
     ctx.signal.throwIfAborted();
-    requireThat(
-      selectedCheckout(workspace, request.candidate),
-      'Restore the selected shared PR candidate before resuming.'
-    );
+    requireRecoveryCheckout(workspace, archived, ctx.issue.id, request.candidate);
     return recordSharedMember(service, ctx, workspace, archived, options);
   }
   return runDelivery(service, ctx, workspace, { ...options, provider }, execute, boss, request);

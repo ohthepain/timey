@@ -6,6 +6,7 @@ import { browserReplayCoverage, coversFocusedCommands, runFocusedBrowser } from 
 import {
   browserCommand,
   flowBrowserCommand,
+  focusedBrowserPasses,
   focusedTestEvidence,
   focusedTestOutput,
   workFocusedCommands,
@@ -149,25 +150,32 @@ export function legacyBrowserProofRequirements({ requested, attempts = [], openB
   const sentences = requested
     .split(classificationExample)
     .flatMap((instruction) => instruction.split(/(?<=[.!?])\s+/))
-    .flatMap(replayInstructions);
+    .flatMap(replayInstructions)
+    .map((row) => ({ ...row, prose: browserRequestProse(row.check, requested) }));
   const historical = sentences.filter(({ check }) =>
     /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
   );
   const commands = [...workFocusedCommands(attempts), ...openBrowserReplays.map((row) => row.command)].filter(
     browserCommand
   );
+  const links = attempts.flatMap(({ browserCoverage = [] }) => browserCoverage);
   const behavior = sentences
-    .filter((row) => /\bbrowser\b/i.test(row.check) && !historical.includes(row))
+    .filter((row) => /\bbrowser\b/i.test(row.prose) && !historical.includes(row))
     .filter(({ check }) => !browserReportingOnly(check))
     .filter(
-      ({ check, attached }) =>
-        !fixtureBrowserInput(requested, check, attached) &&
-        (deliveryBrowserRequest(check, attached) || !coversBrowserRequest(commands, check))
+      ({ check, prose, attached }) =>
+        !fixtureBrowserInput(requested, check, attached, prose) &&
+        (links.some((link) => link.check === check) ||
+          deliveryBrowserRequest(prose, attached) ||
+          !coversBrowserRequest(commands, prose))
     );
   return [
-    ...historical.map(({ check }) => ({ check, source: 'historical-browser' })),
-    ...behavior.map(({ check }) => ({ check, source: 'requested-browser' })),
-  ];
+    ...historical.flatMap((row) => browserRequirements(row, 'historical-browser')),
+    ...behavior.flatMap((row) => browserRequirements(row, 'requested-browser')),
+  ].map((row) => {
+    const cases = links.filter((link) => link.check === row.check);
+    return cases.length ? { ...row, cases } : row;
+  });
 }
 
 const classificationExample =
@@ -196,8 +204,11 @@ function replayClause(check, attached) {
 }
 
 function coversBrowserRequest(commands, check) {
-  const suites = check.match(/scripts\/[\w-]+-browser(?:\.check)?\.mjs\b/g) ?? [];
-  return commands.length > 0 && suites.every((suite) => commands.some((command) => command.includes(suite)));
+  if (!commands.length) return false;
+  const suites = check.match(scriptPath);
+  if (!suites) return true;
+  if (browserExecution.test(check)) return false;
+  return suites.every((suite) => commands.some((command) => command.includes(suite)));
 }
 
 function browserReportingOnly(check) {
@@ -213,28 +224,37 @@ function browserReportingOnly(check) {
 const browserExecution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture|confirm|demonstrate)\b/i;
 const dailyRetention = /\bdaily review (?:must |should )?retains?\b/i;
 const browserClause = new RegExp(
-  `(?:[,;:]|\\b(?:and|then))\\s+(?=${browserExecution.source}|${dailyRetention.source})`,
+  `(?:[,;:]|\\b(?:and|then))\\s+(?:\\w+\\s+)*?(?=${browserExecution.source}|${dailyRetention.source})`,
   'i'
 );
 const executeRetained = new RegExp(
-  `^${browserExecution.source}\\s+(?:it|them|both(?= on\\b)|(?:the|both) (?:retained )?(?:suites?|scripts?|checks?))\\b`,
+  `${browserExecution.source}\\s+(?:it|them|both(?= on\\b)|(?:the|both) (?:retained )?(?:suites?|scripts?|checks?))\\b`,
   'i'
 );
+const scriptPath = /scripts\/[\w-]+(?:\.check)?\.mjs\b/g;
 
-function browserRequestProse(check) {
-  const clauses = check.split(browserClause);
-  return clauses
-    .map((clause, index) => {
-      const retainedScripts = dailyRetention.test(clause) && !executeRetained.test(clauses[index + 1] ?? '');
-      return clause.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
-        !retainedScripts && browserCommand(['node', 'scripts/' + file]) ? file : ''
-      );
-    })
-    .join(' ');
+function browserRequirements({ check, prose }, source) {
+  const scripts = [...new Set(prose.match(scriptPath))];
+  if (!scripts.length || !browserExecution.test(prose)) return [{ check, source }];
+  return scripts.map((script) => ({ check: scripts.length === 1 ? check : `${check} (${script})`, source, script }));
 }
 
-function fixtureBrowserInput(requested, check, attached = false) {
-  const prose = browserRequestProse(check);
+function browserRequestProse(check, requested) {
+  const clauses = check.split(browserClause);
+  const prose = clauses.filter((clause) => !dailyRetention.test(clause)).join(' ');
+  const refers = executeRetained.exec(prose);
+  if (!refers) return prose;
+  const prior = requested.slice(0, requested.indexOf(check));
+  const retained = [...prior.split(/(?<=[.!?])\s+/), ...clauses].findLast((clause) => dailyRetention.test(clause));
+  const scripts = retained?.match(scriptPath) ?? [];
+  const named = /\bit$/i.test(refers[0]) ? scripts.filter((script) => browserCommand(['node', script])) : scripts;
+  return [prose, ...named].join(' ');
+}
+
+function fixtureBrowserInput(requested, check, attached = false, input = browserRequestProse(check, requested)) {
+  const prose = input.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
+    browserCommand(['node', 'scripts/' + file]) ? file : ''
+  );
   if (!/\bbrowser\b/i.test(prose)) return true;
   if (/^\s*simulate (?:a |the )?(?:browser )?request to\b/i.test(prose)) return true;
   return /\bfixture\b/i.test(requested) && !deliveryBrowserRequest(check, attached);
@@ -396,6 +416,7 @@ function browserRecord(root, replay) {
   );
   return {
     kind: 'browser',
+    log: replay.log,
     command,
     exit: replay.exit ?? Number(status === 'failed'),
     candidate: expected,
@@ -424,15 +445,22 @@ function repairRecord(root, repair) {
 }
 
 function retainedRecord(root, { evidence, requiredEvidence = [], valid, ...record }) {
-  const statuses = new Map(
-    [evidence[0], ...requiredEvidence, ...evidence.filter(Boolean)].map((file) => [
-      file,
-      readProofAttachment(root, file).status,
-    ])
-  );
+  const filesToCheck = new Set([evidence[0], ...requiredEvidence, ...evidence.filter(Boolean)]);
+  const { statuses, passes } = verifyAttachments(root, filesToCheck, record);
   const evidenceGap = record.evidenceGap ?? [...statuses.values()].find((status) => status !== 'verified');
   const files = evidence.filter((file) => statuses.get(file) === 'verified');
-  return { ...record, evidence: files, evidenceGap, valid: valid && !evidenceGap };
+  return { ...record, passes, evidence: files, evidenceGap, valid: valid && !evidenceGap };
+}
+
+function verifyAttachments(root, filesToCheck, record) {
+  const statuses = new Map();
+  let passes = new Set();
+  for (const file of filesToCheck) {
+    const { status, bytes } = readProofAttachment(root, file);
+    statuses.set(file, status);
+    if (file === record.log) passes = focusedBrowserPasses(record, bytes);
+  }
+  return { statuses, passes };
 }
 
 function recoveredAttachments(origin, files = []) {
@@ -481,13 +509,25 @@ function coveredBrowserScenarios(command, { observed, scenarios, coverage, exit 
   return Boolean(exit) && sameCommand(observed, command);
 }
 
-function matchesRequirement({ command, check, source }, record, childId) {
-  if (source === 'requested-browser') return matchesRequestedBrowser(record, childId, check);
+function matchesRequirement(requirement, record, childId) {
+  const { command, check, source } = requirement;
+  if (source === 'requested-browser' || source === 'historical-browser')
+    return matchesRequestedBrowser(record, childId, requirement);
   if (!command) return record.scenarios?.includes(check);
   return matchesCommand(command, record);
 }
 
-function matchesRequestedBrowser(record, childId, check) {
+function matchesFocusedCase({ command, passes }, { script, cases = [] }) {
+  if (!passes.size) return false;
+  if (!cases.length) return sameCommand(command, ['node', '--test', script]);
+  return cases.some(
+    (link) => sameCommand(link.command, command) && (!script || command.includes(script)) && passes.has(link.test)
+  );
+}
+
+function matchesRequestedBrowser(record, childId, requirement) {
+  const { check } = requirement;
+  if (matchesFocusedCase(record, requirement)) return true;
   return (
     record.scenarios?.includes(check) || record.childObservations?.some((entry) => coversChild(entry, childId, check))
   );
@@ -531,18 +571,31 @@ function proofResult(record) {
 }
 
 function requirementVerdict(requirement, records, candidate, childId) {
+  if (requirement.source === 'historical-browser') return historicalVerdict(requirement, records, candidate, childId);
   const pending = recordedRequirementGap(requirement);
   if (pending) return { ...requirement, status: 'unresolved', reason: pending };
   const matching = records.filter((record) => matchesRequirement(requirement, record, childId));
-  const current = matching.filter((record) => eligibleProof(record, candidate));
+  const current = matching.filter((record) => eligibleProof(record, candidate, requirement));
   const passed = current.findLast((record) => record.exit === 0 && record.valid);
   if (passed) return passingRequirement(requirement, passed, candidate);
   const last = current.at(-1);
   return unresolvedRequirement(requirement, last, matching, records, candidate);
 }
 
-function eligibleProof(record, candidate) {
-  return !(record.contributionOnly && candidate.deliveredReplayOnly) && matchesVerifiedCandidate(record, candidate);
+function historicalVerdict(requirement, records, candidate, childId) {
+  const head = candidate.comparisonTarget;
+  const missing = { ...requirement, status: 'unresolved', reason: pendingSources['historical-browser'] };
+  if (!head || [candidate.head, candidate.verificationCommit, candidate.deliveredCommit].includes(head)) return missing;
+  const baseline = records
+    .filter(({ candidate: source = {} }) => source.commit === head && source.tree)
+    .findLast((record) => record.valid && record.exit === 0 && matchesRequirement(requirement, record, childId));
+  return baseline ? passingRequirement(requirement, baseline, { head }) : missing;
+}
+
+function eligibleProof(record, candidate, requirement) {
+  if (record.contributionOnly && candidate.deliveredReplayOnly) return false;
+  const focused = requirement.source === 'requested-browser' && matchesFocusedCase(record, requirement);
+  return matchesVerifiedCandidate(record, candidate, focused);
 }
 
 function passingRequirement(requirement, passed, candidate) {
@@ -582,13 +635,13 @@ function recordedRequirementGap({ source, liveStatus, reason = hostedGap }) {
   return liveStatus ? reason : pendingSources[source];
 }
 
-function matchesVerifiedCandidate(record, candidate) {
+function matchesVerifiedCandidate(record, candidate, focused = false) {
   const { repairArtifact, recoveredFrom, candidate: observed } = record;
   if (recoveredFrom) return matchesRecoveredProof(record, candidate);
   const verified = { ...candidate, head: candidate.verificationCommit ?? candidate.head };
   return [
     matchesCandidate(observed, verified),
-    matchesBatchBrowser(record, candidate),
+    matchesBatchBrowser(record, candidate, focused),
     !repairArtifact && matchesCandidate(observed, candidate),
   ].some(Boolean);
 }
@@ -600,9 +653,9 @@ function matchesRecoveredProof(record, candidate) {
   );
 }
 
-function matchesBatchBrowser(record, { tree, browserSources = [] }) {
+function matchesBatchBrowser(record, { tree, browserSources = [] }, focused = false) {
   return [
-    record.kind === 'browser',
+    focused || record.kind === 'browser',
     !record.repairArtifact,
     record.candidate?.tree === tree,
     browserReplayBelongs(record, browserSources),
@@ -652,11 +705,14 @@ function contributionChecks(child, requirements) {
   });
   const sentences = new Set(child.requestedProof?.split(/(?<=[.!?])\s+/));
   const covered = focusedTests.filter(browserCommand);
-  const retained = requirements.filter(({ check, source, command }) => {
-    if ([source !== 'requested-browser', command, !sentences.has(check)].some(Boolean)) return true;
+  const retained = requirements.filter(({ check, source, command, cases }) => {
+    if ([source !== 'requested-browser', command, cases, !sentences.has(check)].some(Boolean)) return true;
     return !fixtureBrowserInput(child.requestedProof, check) && !coversBrowserRequest(covered, check);
   });
-  const rows = distinctRequirements([...retained, ...legacy]);
+  const rows = distinctRequirements([
+    ...retained,
+    ...legacy.filter((row) => !retained.some((saved) => saved.cases && saved.check === row.check)),
+  ]);
   if (!rows.length && child.requestedProof) return [{ check: child.requestedProof }];
   return rows;
 }
@@ -746,6 +802,8 @@ export function bossContributionClosureProof(root, child, receipt, candidate, ba
 function batchBrowserCandidate(candidate, receipt, delivered, repairs = []) {
   return {
     ...candidate,
+    comparisonTarget: receipt.comparisonTarget,
+    deliveredCommit: delivered?.commit,
     browserSources: [...receiptBrowserSources(receipt), delivered, ...repairs.map((repair) => repair.candidate)],
   };
 }

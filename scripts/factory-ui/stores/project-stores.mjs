@@ -55,9 +55,16 @@ async function recoverLegacyMergeSlot(coordination, flow, owner, checks, writes)
   }
 }
 
+function sharedMerge(flow) {
+  const publication = flow.blocks.find(({ kind }) => kind === 'publish');
+  if (!publication) return false;
+  const { result = {} } = publication.attempts.at(-1) ?? {};
+  return result.sharedDelivery?.members.length > 1;
+}
+
 function mergeRecoveryChecks(flow, claim, attemptId) {
-  if (!flow.bossBatch) return [];
   const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  if (![flow.bossBatch, sharedMerge(flow)].some(Boolean)) return [];
   if (merge?.attempts.at(-1)?.id !== attemptId) return [];
   assertStoreState(!claim.value.stopRequested, 'STORE_RECOVERY_HELD', 'Stop was requested for this Merge.');
   return [

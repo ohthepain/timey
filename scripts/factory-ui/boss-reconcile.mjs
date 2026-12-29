@@ -1,3 +1,4 @@
+import { legacyIntent, reconcileSharedMerge } from './shared-merge-observation.mjs';
 import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
@@ -214,10 +215,11 @@ async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, l
   }
 }
 
-export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive) {
+export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive, recovering) {
   await reconcileDeliveries(boss, target, stores, onError, localAttemptActive);
+  const pending = await reconcileGroups(boss, target, stores, provider, onError, localAttemptActive, recovering);
   prepareObservations(boss.store);
-  for (const entry of target.queue) {
+  for (const entry of target.queue.filter((row) => !pending.has(row.issue))) {
     try {
       const write = target.writes[entry.attempt];
       if (!(await reconcileDisconnectedMerge(boss, entry, write, localAttemptActive)))
@@ -226,4 +228,15 @@ export async function reconcileBossQueue(boss, target, stores, provider, onError
       onError(error);
     }
   }
+}
+
+async function reconcileGroups(boss, target, stores, provider, onError, active, recovering) {
+  const pending = new Set();
+  const { deliveryGroups = {} } = target;
+  for (const group of Object.values(deliveryGroups)) {
+    if (!group.mergeIntent && !legacyIntent(target, group)) continue;
+    pending.add(group.leader);
+    await reconcileSharedMerge(boss, group.id, stores, provider, active, recovering).catch(onError);
+  }
+  return pending;
 }

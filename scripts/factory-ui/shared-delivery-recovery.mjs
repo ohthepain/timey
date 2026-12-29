@@ -12,8 +12,14 @@ export const memberRecovery = Symbol('memberRecovery');
 
 export function pausedSharedMerge(block) {
   if (block?.kind !== 'merge') return false;
-  const last = block.attempts.at(-1) ?? {};
-  return [last.status === 'blocked', last.summary === sharedPause, last === latestCurrentAttempt(block)].every(Boolean);
+  const last = latestCurrentAttempt(block);
+  if ([!last, last !== block.attempts.at(-1)].some(Boolean)) return false;
+  return resumableAttempt(last);
+}
+
+function resumableAttempt(last) {
+  if (last.status === 'blocked') return last.summary === sharedPause;
+  return ['running', 'uncertain'].includes(last.status);
 }
 
 export function recoveryHeld(flows, issueId) {
@@ -27,7 +33,7 @@ export function recoveryHeld(flows, issueId) {
   ].some(Boolean);
 }
 
-function sharedPublication(flow) {
+export function sharedPublication(flow) {
   const publish = flow.blocks.find((block) => block.kind === 'publish');
   if (!publish) return;
   const saved = latestCurrentAttempt(publish);
@@ -41,7 +47,7 @@ function publicationForMember(flow) {
   if (!manifest) return;
   if (
     [
-      manifest.leader !== flow.issueId,
+      manifest.members.length > 1,
       manifest.members.includes(flow.issueId),
       deliveryTarget(flow).branch === manifest.branch,
       publication.pr === flowPullRequestNumber(flow, flow.workspace),
@@ -66,6 +72,11 @@ function matchesSource({ workspace, sourceCheckpoint }, candidate) {
   return [sourceCheckpoint.head === candidate.commit, sourceCheckpoint.tree === candidate.tree].every(Boolean);
 }
 
+export function recoveryCandidate(receipt, issueId, candidate) {
+  if (receipt.sharedDelivery.leader !== issueId) return candidate;
+  return { ...candidate, commit: receipt.head, tree: receipt.tree };
+}
+
 function currentSelection(flow, group) {
   const selected = group.selected.find((row) => row.issue === flow.issueId);
   if (!selected) return false;
@@ -73,7 +84,7 @@ function currentSelection(flow, group) {
   const { candidate } = selected;
   return [
     candidate.branch === flow.workspace.branch,
-    matchesSource(flow, candidate),
+    matchesSource(flow, recoveryCandidate(group.receipt, flow.issueId, candidate)) || matchesSource(flow, candidate),
     candidate.workHead === works.at(-1)?.result?.head,
     isDeepStrictEqual(candidate.checks, works.flatMap(workChecks)),
   ].every(Boolean);
@@ -100,6 +111,9 @@ function unrelatedBlocker(flow, block, publication = {}) {
   const last = latestCurrentAttempt(block);
   return [
     last.stopRequested,
+    last.result?.mergeConfirmation,
+    last.confirmationFailure,
+    last.operationalBlocker,
     last.pauseRequestedAt,
     last.factoryBlocker,
     flowHumanInput(flow),
@@ -115,12 +129,26 @@ function unrelatedBlocker(flow, block, publication = {}) {
   ].some(Boolean);
 }
 
+function interruptedMember(group, issueId, attempt) {
+  if (attempt.recoveringDelivery) return attempt.recoveringDelivery === group.id;
+  const { mergeIntent = {}, memberAttempts = {} } = group;
+  if (issueId === group.leader) return mergeIntent.attempt === attempt.id;
+  return [attempt.summary === sharedPause, memberAttempts[issueId] === attempt.id].some(Boolean);
+}
+
 export async function memberReceipt(stores, flow, block) {
   const publication = publicationForMember(flow);
   if ([!publication, unrelatedBlocker(flow, block, publication)].some(Boolean)) return;
   const group = await archivedGroup(stores, flow.issueId, latestCurrentAttempt(block).id, publication.sharedDelivery);
   if (!group) return;
-  if ([matchesReceipt(group, publication), currentSelection(flow, group)].every(Boolean)) return group.receipt;
+  if (
+    [
+      interruptedMember(group, flow.issueId, latestCurrentAttempt(block)),
+      matchesReceipt(group, publication),
+      currentSelection(flow, group),
+    ].every(Boolean)
+  )
+    return group.receipt;
 }
 
 async function archivedGroup(stores, issueId, attempt, { repository, branch, selected }) {
