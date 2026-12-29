@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, lstatSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -36,6 +37,15 @@ function releaseDeadWriter(lock) {
 
 function writerMarker(lock, file) {
   return existsSync(file) && lstatSync(lock).isDirectory() && lstatSync(file).isFile();
+}
+
+export function processStartedAt(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8',
+    env: { LC_ALL: 'C', TZ: 'UTC' },
+  });
+  return result.status === 0 ? Date.parse(result.stdout.trim() + ' UTC') : null;
 }
 
 export function processGone(pid) {
