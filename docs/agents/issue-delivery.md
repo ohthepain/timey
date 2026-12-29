@@ -42,6 +42,14 @@ its readiness. Boss checks eligibility at selection and again before publication
 Only the leader needs Run capacity to open the PR. Selected followers wait
 for that PR and use its saved result when their own blocks run.
 
+If Publish pauses after selection, resume the lead issue. Factory checks the
+original group and admits a fresh Publish attempt for each follower whose
+confirmed finish released its claim. Boss also checks for interrupted uploads
+and stale ownership failures after restart. A stopped issue, changed Work or
+another owner blocks the group. Review the named issue before retrying the
+lead. Factory checks an existing PR against the saved assembly before recording
+the result for every member.
+
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination. If a contribution conflicts with the assembled
 head, Factory gives Codex up to three attempts in a detached worktree. Codex
