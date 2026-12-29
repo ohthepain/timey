@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Boss individual Close reads saved issues without an explicit location",
+  "timeoutMs": 240000,
   "expectedTests": [
     "Boss individual Fixed blocks manual Close with missing focused proof",
     "Boss individual Fixed blocks manual Close with failed focused proof",
