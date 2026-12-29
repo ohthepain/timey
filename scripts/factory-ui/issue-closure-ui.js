@@ -25,11 +25,15 @@
       if (showing(session)) error.textContent = failure.message;
     };
 
-    async function open(getContext) {
+    function closeHeading({ issueNumber, title = 'this issue' } = {}) {
+      return issueNumber == null ? 'Close ' + title : `Close #${issueNumber} — ${title}`;
+    }
+
+    async function open(getContext, issue) {
       const session = { heading: document.createElement('h2'), resources: null };
       current = session;
       session.heading.id = 'issue-closure-heading';
-      session.heading.textContent = 'Close this issue';
+      session.heading.textContent = closeHeading(issue);
       const loading = document.createElement('p');
       loading.setAttribute('role', 'status');
       loading.textContent = 'Loading issue details…';

@@ -875,7 +875,7 @@ async function closeSequentialMaster({ page, flows, master, order, candidate, pr
     order.map((child) => 'Passed: Fixture check passed for ' + child + '.')
   );
   await page.locator('#issue-playback[data-playback-mode="close"]').click();
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   await dialog.getByText('Closing as Fixed also closes the attached sub-issues.').waitFor();
   await dialog.locator('#closure-reason').selectOption('fixed');
   const [response] = await Promise.all([

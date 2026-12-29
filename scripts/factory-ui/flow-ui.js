@@ -7474,7 +7474,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
         suggestedResolution,
       };
-    });
+    }, state.view.issue);
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
   $('kill-boss-batch').addEventListener('click', async () => {

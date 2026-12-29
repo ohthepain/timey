@@ -196,9 +196,6 @@
     flex: 1 1 80px;
     max-width: max-content;
   }
-  :where(#project-app-status):empty {
-    display: none;
-  }
 }
 @media (max-width: 1250px) {
   .factory-header {
@@ -411,4 +408,18 @@
 }
 [data-shared-group] summary {
   cursor: pointer;
+}
+
+.app-launchers {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+}
+.app-chat-feedback {
+  overflow-wrap: anywhere;
+}
+.app-chat-feedback:empty,
+:where(#project-app-status):empty {
+  display: none;
 }

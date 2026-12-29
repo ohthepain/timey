@@ -26,9 +26,23 @@ async function observeLayout(page, selector) {
   return observation;
 }
 
+async function checkAppButtons(page, id) {
+  const launch = page.getByRole('button', { name: 'Open app with chat', exact: true, includeHidden: true });
+  assert.equal(await launch.count(), 1, id);
+  const app = page.locator('.factory-header').getByRole('button', { name: 'App', exact: true });
+  const left = await app.boundingBox();
+  const right = await launch.boundingBox();
+  assert.ok(right.x >= left.x + left.width && right.y < left.y + left.height && right.y + right.height > left.y, id);
+  assert.equal(await app.evaluate((node) => node.nextElementSibling.textContent.trim()), 'Open app with chat');
+}
+
 async function observeTabs(page, capture) {
   await page.goto('/');
-  const tabs = page.getByRole('tablist', { name: 'Project workspace' }).getByRole('tab');
+  const devMode = page.getByRole('switch', { name: 'Dev mode' });
+  const wasEnabled = await devMode.isChecked();
+  await devMode.check();
+  await page.locator('#project-tab-publish').waitFor();
+  const tabs = page.locator('.factory-header').getByRole('tab');
   const controls = await tabs.evaluateAll((elements) =>
     elements.map((tab) => ({ id: tab.id, panel: tab.getAttribute('aria-controls') }))
   );
@@ -39,8 +53,10 @@ async function observeTabs(page, capture) {
       await page.frameLocator('#project-issues iframe').locator('[data-project-issue-mode="open"]').waitFor();
     }
     await page.locator('#' + panel).waitFor();
+    await checkAppButtons(page, id);
     await capture(id, panel === 'app' ? '#project-investigate' : '#project-home');
   }
+  await devMode.setChecked(wasEnabled);
 }
 
 async function observeAutomaticRefresh(page, capture) {
