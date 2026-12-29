@@ -41,6 +41,7 @@
     "factory:restart:fargate": "node scripts/factory-rollout.mjs restart",
     "test:factory:required-repair": "node --test --test-name-pattern='Required repair|Close blocks on a required|Close accepts a merged PR|Boss individual Fixed still requires manual confirmation|flow closure needs explicit' scripts/flow-delivery.check.mjs",
     "test:factory:retro-recovery": "node --test --test-name-pattern='a saved Retro #523' scripts/fixer.check.mjs",
+    "test:factory:merge-checkpoints": "node --test --test-name-pattern='^Merge (local checkpoint|repairs a failed local Fallow|Fallow audit handles)' scripts/flow-executor.check.mjs scripts/boss-batch.check.mjs",
     "test:factory:merge-tutorials": "node --test --test-name-pattern='^Merge (reports a focused timeout|checks grouped Daily recordings)' scripts/flow-executor.check.mjs",
     "test:factory:merge-resume": "node --test --test-name-pattern='^Paused Merge refresh|^Resumed Merge repairs|^Merge stops on Boss ownership loss during target refresh|^Merge stops after three changed candidates fail the same blocker' scripts/flow-executor.check.mjs",
     "test:factory:merge-recovery": "node --test --test-name-pattern='Merge recovery #447|Boss batch #526|Work, Merge, approval' scripts/fixer.check.mjs",
