@@ -20,7 +20,7 @@ function operationIssues(record) {
 export function retainedIssueIds(record) {
   const [prefix, id, ...suffix] = record.key.split('/');
   if (!id) return [];
-  if (['flows', 'evidence', 'classic', 'catalog'].includes(prefix) && !suffix.length) return [id];
+  if (['route-handoffs', 'flows', 'evidence', 'classic', 'catalog'].includes(prefix) && !suffix.length) return [id];
   if (
     [
       'issues',

@@ -1,3 +1,4 @@
+import { savedRoutes, restoreRoutes, currentRoute, retireRoute } from './route-handoff.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -274,9 +275,9 @@ function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }
   ].every(Boolean);
 }
 
-export async function pumpRunCapacity(capacity, startingSnapshot) {
+export async function pumpRunCapacity(capacity, startingSnapshot, routes) {
   const queue = capacity.queue();
-  if (!queue || capacity.closed) return;
+  if ([!queue, capacity.closed].some(Boolean)) return;
   const { entries } = await queue.reconcile(
     capacity.session,
     (entry) => capacity.slots.get(entry.issueId)?.id === entry.id,
@@ -285,6 +286,7 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
   for (const ticket of entries.filter((entry) => runnableTicket(capacity, entry, queue.store.runnerId))) {
     await dispatchTicket(queue, capacity, ticket);
   }
+  restoreRoutes(capacity.flows, routes ?? (await savedRoutes(queue.store)));
   await recoverPending(capacity, queue, entries);
 }
 
@@ -300,28 +302,33 @@ async function recoverPending(capacity, queue, entries) {
       ].some(Boolean)
     )
       continue;
-    await recoverWork(capacity, queue, id, handoff).catch((error) => {
+    await recoverRoute(capacity, queue, id, handoff).catch((error) => {
       if (capacity.flows.pendingRoutes.get(id) === handoff)
-        capacity.flows.deferWorkHandoff(id, 'Cannot check admission. ' + error.message);
+        capacity.flows.deferRouteHandoff(id, 'Cannot check admission. ' + error.message);
     });
   }
 }
-async function recoverWork(capacity, queue, id, handoff) {
+async function recoverRoute(capacity, queue, id, handoff) {
   const { flows } = capacity;
   await flows.service.projectStores.refresh({ issueIds: [id] });
   const claim = await queue.store.get('claims/' + id);
   if ([flows.pendingRoutes.get(id) !== handoff, handoff.starting, flows.active.has(id), capacity.closed].some(Boolean))
     return;
-  if (claim?.value) return flows.pause(id, 'Review the existing issue claim before resuming the route.');
-  return resumeConfirmedWork(flows, id, handoff);
+  if (claim) return flows.pause(id, 'Review the existing issue claim before resuming the route.');
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  const valid = await currentRoute(queue.store, flow, handoff);
+  if ([flows.pendingRoutes.get(id) !== handoff, handoff.starting, capacity.closed].some(Boolean)) return;
+  return resumeConfirmedRoute(flows, id, handoff, flow, [valid, !issue.closed].every(Boolean));
 }
-function resumeConfirmedWork(flows, id, handoff) {
-  const flow = flows.read(flows.selected(id));
-  const work = flow.blocks.find((block) => block.id === handoff.blockId);
-  const attempt = work?.attempts.at(-1) ?? {};
-  if ([attempt.id !== handoff.attemptId, attempt.invalidatedAt, attempt.status !== 'completed'].some(Boolean))
-    return flows.pause(id, 'Work changed. Review the saved attempt before resuming the route.');
-  return flows.continueWork(id, handoff);
+function resumeConfirmedRoute(flows, id, handoff, flow, valid) {
+  const source = flow.blocks.find((block) => block.id === handoff.blockId);
+  const attempt = source?.attempts.at(-1) ?? {};
+  if ([!valid, attempt.id !== handoff.attemptId, attempt.invalidatedAt, attempt.status !== 'completed'].some(Boolean)) {
+    flows.pause(id, 'Work changed. Review the saved attempt before resuming the route.');
+    return retireRoute(flows.runCapacity.queue().store, id, handoff.attemptId, flows.autoplay.get(id));
+  }
+  return flows.continueRoute(id, handoff);
 }
 
 async function dispatchTicket(queue, capacity, ticket) {

@@ -6,6 +6,7 @@ import { fixtureProject } from './fixer-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 
@@ -83,10 +84,16 @@ for (const [stage, count, retro] of [
     const saved = await settle(before.flows);
     assert.equal(calls, count, JSON.stringify(saved.closing));
     assert.ok(!saved.closing.complete);
+    if (stage === 'Retro') {
+      const [attempt] = saved.blocks.find((block) => block.kind === 'retro').attempts;
+      const filed = await before.flows.fileRetroItems(attempt.result.recommendations, id);
+      assert.equal(filed.length, 1);
+      assert.ok(!saved.closing.filedRetro);
+    }
     await before.close();
 
     const { flows } = await open(t, root, effects);
-    const recover = () => flows.recoverClosures?.();
+    const recover = () => flows.recoverClosures();
     await Promise.all([recover(), recover()]);
     const result = await settle(flows);
     await recover();
@@ -98,3 +105,39 @@ for (const [stage, count, retro] of [
     assert.equal(flows.issues().filter((issue) => issue.title === 'One follow-up').length, Number(retro));
   });
 }
+
+test('interruption after completion reconciles restart dependencies without repeating release or deletion', async (t) => {
+  const { root } = fixtureProject(t, [{ id, title: 'Closure fixture', number: 20 }]);
+  configureFixtureBranch(root);
+  const effects = [];
+  const before = await open(t, root, effects);
+  const { flows } = before;
+  flows.service.autoRestart = { requireDelivery() {} };
+  const save = flows.store.save.bind(flows.store);
+  const committed = Promise.withResolvers();
+  t.mock.method(flows.githubClaims, 'release', async () => effects.push('release'));
+  t.mock.method(flows.store, 'save', async (...args) => {
+    const saved = await save(...args);
+    if (!saved.closing?.complete) return saved;
+    committed.resolve();
+    return new Promise(() => {});
+  });
+  await decide(flows, false);
+  await committed.promise;
+  await before.close();
+
+  const after = await open(t, root, effects);
+  const resumed = after.flows;
+  resumed.service.autoRestart = { requireDelivery() {} };
+  t.mock.method(resumed.githubClaims, 'release', async () => effects.push('release'));
+  const restartCheck = t.mock.method(issueAnnotations(resumed.service), 'view');
+  await resumed.recoverClosures();
+  const result = await settle(resumed);
+  assert.equal(result.closing.complete, true);
+  assert.equal(result.closing.runnerId, undefined);
+  assert.deepEqual(
+    restartCheck.mock.calls.map((call) => call.arguments[0]),
+    [[id]]
+  );
+  assert.deepEqual(effects, ['decision', 'cleanup', 'release']);
+});
