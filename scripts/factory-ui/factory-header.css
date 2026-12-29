@@ -371,3 +371,44 @@
 :where(#delivery-history) article {
   border-top: 1px solid var(--line);
 }
+
+:where(#factory-queue-strip) > [data-shared-group] {
+  border: 1px solid var(--queue-focus);
+  padding: 4px 7px;
+  border-radius: 7px;
+  gap: 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+[data-shared-group] > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+[data-shared-group] [data-queue-issue] {
+  border: 0;
+  min-width: 0;
+  width: auto;
+  gap: 4px;
+  padding: 1px;
+  text-decoration: underline;
+}
+[data-shared-group] b {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--queue-focus);
+  color: var(--queue-surface);
+  font-size: 11px;
+}
+[data-shared-group] [data-queue-status] {
+  max-width: 100%;
+}
+[data-shared-group] button {
+  font-size: inherit;
+  padding: 2px 5px;
+  min-height: 0;
+}
+[data-shared-group] summary {
+  cursor: pointer;
+}

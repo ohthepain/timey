@@ -720,6 +720,7 @@ function deliveryEntry(
     entry = { issue, queuedAt: now, state: 'waiting' };
     entries.push(entry);
   }
+  requireSettledMerge(target, entry);
   adoptTicket(target, entry, candidate);
   handoffDelivery(entry, attempt);
   Object.assign(entry, { attempt, blockId, title, runner, claim });
@@ -728,6 +729,12 @@ function deliveryEntry(
     noteRegistration(target, entry, soloReason);
   }
   return entry;
+}
+
+function requireSettledMerge({ deliveryGroups = {} }, entry) {
+  const group = deliveryGroups[entry.groupId];
+  if (group?.mergeIntent && group.leader === entry.issue)
+    throw storeFailure('BOSS_UNCERTAIN_MERGE', 'Wait for confirmation of the original shared merge.');
 }
 
 function adoptTicket(target, entry, candidate) {
@@ -825,7 +832,7 @@ function waitingClaims(target = {}, request) {
   );
 }
 
-function orderDeliveryEntries(entries, tickets) {
+export function orderDeliveryEntries(entries, tickets) {
   const order = new Map(tickets.map(({ issueId, requestedAt }, index) => [issueId, { requestedAt, index }]));
   for (const entry of entries) {
     if (entry.state === 'waiting' && order.has(entry.issue)) entry.queuedAt = order.get(entry.issue).requestedAt;
@@ -834,7 +841,7 @@ function orderDeliveryEntries(entries, tickets) {
   entries.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || position(a) - position(b));
 }
 
-function readyMembers(waiting, limit, deadline = Infinity) {
+export function readyMembers(waiting, limit, deadline = Infinity) {
   const group = [waiting[0]];
   // A queued member fences the Run queue plus its claim, flow and catalog entry.
   let remaining = claimLimit - 1 - Number(waiting.some((item) => item.ticketId));
@@ -957,11 +964,13 @@ function applyDeliveryUpdate(group, patch) {
 
 function completeDelivery(target, group, now) {
   group.finishedAt = now;
+  group.memberAttempts = {};
   group.metrics = deliveryMetrics(group, now);
   const archive = (target.deliveryArchive ??= {});
   const { conflicts = {} } = group;
   target.deliveries = target.deliveries.filter((entry) => {
     if (entry.groupId !== group.id) return true;
+    group.memberAttempts[entry.issue] = entry.attempt;
     const conflict = conflicts[entry.issue];
     if ([group.receipt, conflict].some(Boolean)) {
       const key = inputDigest([entry.issue, conflict ? entry.attempt : entry.candidate.commit]);
@@ -1465,9 +1474,18 @@ export class BossDelivery {
     });
   }
 
-  markWrite(attempt, identity) {
+  markWrite(attempt, identity, selection) {
     return this.protectedChange(attempt, 'merge', identity, (target) => {
       requireGrant(target, attempt, identity);
+      if (selection) {
+        const group = target.deliveryGroups[selection.sharedDelivery.id] ?? {};
+        assertStoreState(
+          [group.leader === target.owner.issue, group.pr?.pr === identity.pr, !group.mergeIntent].every(Boolean),
+          'BOSS_STALE_GRANT',
+          'Shared merge selection changed.'
+        );
+        group.mergeIntent = { attempt, ...identity, ...selection };
+      }
       target.writes[attempt] = identity;
       target.owner.write = inputDigest(identity);
     });
@@ -1507,6 +1525,8 @@ export class BossDelivery {
           'BOSS_STALE_GRANT',
           'Merge write changed.'
         );
+        const group = pendingMerge(target, attempt);
+        if (group) delete group.mergeIntent;
         delete target.writes[attempt];
       },
       undefined,
@@ -1531,6 +1551,7 @@ export class BossDelivery {
   async recover(attempt, observe) {
     const target = (await this.store.get(this.key))?.value;
     if (!target) return;
+    assertStoreState(!pendingMerge(target, attempt), 'BOSS_UNCERTAIN_MERGE', 'Wait for shared merge confirmation.');
     const write = target.writes[attempt];
     const result = write ? await observe(write) : undefined;
     const outcome = recoveryStatus(result);
@@ -1553,6 +1574,38 @@ export class BossDelivery {
       { attempt, path: 'recovery', details: write }
     );
   }
+}
+
+function pendingMerge(target, attempt) {
+  return Object.values(target.deliveryGroups ?? {}).find((group) => group.mergeIntent?.attempt === attempt);
+}
+
+export async function saveSharedObservation(boss, read, group, claim, observation) {
+  const { value: target, revision } = read;
+  if (isDeepStrictEqual(observation, { recovery: group.recovery })) return;
+  const before = snapshot(target);
+  const { attempt } = group.mergeIntent;
+  const checks = [{ key: 'claims/' + group.leader, revision: readRevision(claim) }];
+  const effects = [];
+  if (observation.receipt) {
+    delete group.recovery;
+    Object.assign(group, observation, { activity: 'Delivered', failingChecks: [] });
+    const now = boss.store.now();
+    finishAttempt(target, attempt, { result: group.receipt }, now);
+    completeDelivery(target, group, now);
+    archiveReceipt({ recordDelivery: true }, group, checks, effects);
+    refreshBossWaits(target, now);
+    refreshFillDeadline(target, now);
+  } else group.recovery = observation.recovery;
+  effects.push(
+    history(boss, target, before, {
+      attempt,
+      path: 'shared-recovery',
+      issue: group.leader,
+      details: observation.receipt ?? group.mergeIntent,
+    })
+  );
+  return boss.save(revision, target, checks, effects);
 }
 
 function unreconciledWrite(target, attempt, result) {

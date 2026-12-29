@@ -1,4 +1,4 @@
-import { memberRecovery, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
+import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -192,7 +192,8 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
   if (archived) {
     ctx.signal.throwIfAborted();
     requireThat(
-      selectedCheckout(workspace, request.candidate),
+      selectedCheckout(workspace, recoveryCandidate(archived, ctx.issue.id, request.candidate)) ||
+        selectedCheckout(workspace, request.candidate),
       'Restore the selected shared PR candidate before resuming.'
     );
     return recordSharedMember(service, ctx, workspace, archived, options);

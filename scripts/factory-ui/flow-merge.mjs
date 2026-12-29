@@ -1,5 +1,5 @@
 import { timingBranch } from './boss-repair-destination.mjs';
-import { requireSelectedCommits } from './shared-delivery.mjs';
+import { deliveryManifest, requireSelectedCommits } from './shared-delivery.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport, confirmProjectMerge } from './import-delivery.mjs';
 import { isAncestor } from './project-branch-resources.mjs';
@@ -800,7 +800,14 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
     if (state.batchFinal) await requireApprovalFreeBatchTarget(provider, pr);
     await state.authorizeDelivery();
     ctx.onMergeWrite?.();
-    await state.boss.markWrite(attempt, identity);
+    const selection = combinedDelivery(state)
+      ? {
+          sharedDelivery: deliveryManifest(state.shared.group),
+          tree: commitIdentity(workspace, head).tree,
+          checks: readiness.checks,
+        }
+      : undefined;
+    await state.boss.markWrite(attempt, identity, selection);
     marked = true;
     ctx.signal.throwIfAborted();
     ctx.onPhase('merging', { pr: pr.number });

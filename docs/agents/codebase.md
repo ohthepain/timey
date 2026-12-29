@@ -61,7 +61,10 @@ and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR update
 `flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
 records the selected group, branch limit, active owner and delivery metrics.
 `shared-delivery.mjs` assembles selected Work commits and verifies the landed
-merge against the group manifest. `assembly-repair.mjs` isolates each conflict
+merge against the group manifest. `shared-merge-observation.mjs` reconciles
+interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
+the archive. `shared-queue.mjs` projects those groups into Queue and
+`shared-delivery-resume.mjs` guards lead actions. `assembly-repair.mjs` isolates each conflict
 and uses the guarded attempts in `flow-update-branch.mjs`. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
 
 For retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution

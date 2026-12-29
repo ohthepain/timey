@@ -76,7 +76,20 @@ and outstanding proof but blocks shared confirmation until reconciliation. Each
 issue retains its own evidence and verdicts. A shared receipt alone cannot
 satisfy missing proof or authorize another member's closure.
 
-When the lead saves a shared receipt, Boss automatically retries members
+Queue marks a waiting selection as provisional. After selection, the **Lead**
+badge identifies the issue responsible for the PR. Focus or hover over a
+number for the issue name. Open the linked PR or affected issue for approval,
+conflict or verification details. **Resume** on the lead rechecks the saved
+group, flow revision, ownership and Merge eligibility before admission.
+
+Boss records the selected commits and expected tree with the merge request.
+If Factory restarts before saving the shared receipt, the owning runner checks
+the original GitHub PR and merge commit again on Boss checkpoints. An outage
+or a mismatch leaves delivery unconfirmed. Inspect the original PR, its
+destination, head, parents and tree before intervening. A verified receipt
+allows a disconnected lead to replay its checks without a second merge.
+
+When Boss saves a shared receipt, it automatically retries members
 blocked at Merge by that lead's pause. It checks again on startup. The saved
 group, PR, selected candidate and delivered merge must match. Each member
 runs its own checks against the delivered tree before saving its receipt.
