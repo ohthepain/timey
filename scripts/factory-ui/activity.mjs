@@ -14,7 +14,14 @@ function redactText(text, secrets = environmentSecrets()) {
   return result
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '[redacted]')
     .replace(/(Bearer\s+)\S+/gi, '$1[redacted]')
-    .replace(/((?:password|secret_access_key|access_token|api_key)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]');
+    .replace(
+      /([?&](?:sig|jwt|token|AWSAccessKeyId|GoogleAccessId|(?:X-Amz-|X-Goog-)?(?:signature|credential|security-token))=)[^&#\s"'\\]+/gi,
+      '$1[redacted]'
+    )
+    .replace(
+      /([?&]access_token=)[^&#\s"'\\]+|((?:password|secret_access_key|access_token|api_key)\s*[=:]\s*)[^\s,;]+/gi,
+      '$1$2[redacted]'
+    );
 }
 export function redactValue(value) {
   return redactTree(value, environmentSecrets());

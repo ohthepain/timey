@@ -24,7 +24,10 @@ test('GitHub download timeouts keep the host and TLS diagnostic without signed c
   process.env.PATH = root + ':' + path;
   const provider = new StrategyProvider(root, { repository: 'test/example' });
   provider.credentials = { session: async () => ({ token: 'ghs_example' }) };
-  const error = await provider.gh(['api', 'repos/test/example/actions/jobs/89/logs']).catch((e) => e);
+  const args = ['api', 'repos/test/example/actions/jobs/89/logs'];
+  const error = await provider.gh(args).catch((e) => e);
+  provider.credentials = null;
+  const cliError = await provider.gh(args, join(root, 'job.log')).catch((e) => e);
   assert.ok(error instanceof Error);
 
   const store = new FlowStore(root);
@@ -47,6 +50,8 @@ test('GitHub download timeouts keep the host and TLS diagnostic without signed c
   const repair = retainMergeRepairEvidence(root, root, 'download', { evidence: [{ path: source }] }, 1, directory);
   for (const [label, text] of Object.entries({
     exception: error.message,
+    cli: cliError.message,
+    stderr: cliError.stderr,
     summary,
     activity: run.output[0].text,
     worker: readFileSync(repair.evidence[0].path, 'utf8'),
@@ -57,4 +62,17 @@ test('GitHub download timeouts keep the host and TLS diagnostic without signed c
     assert.doesNotMatch(text, /fixture|%2B%3D|%2Fscope/, label);
     t.diagnostic(label + ' ' + text.trim());
   }
+});
+
+test('activity redacts signed values split across command output updates', () => {
+  const run = {};
+  for (const delta of [
+    'https://logs.example.test/job?SiG=first',
+    'second&access_token=third',
+    'fourth": TLS handshake timeout',
+  ]) {
+    recordActivity(run, { method: 'item/commandExecution/outputDelta', params: { itemId: 'download', delta } });
+    assert.doesNotMatch(run.output[0].text, /first|second|third|fourth/);
+  }
+  assert.match(run.output[0].text, /logs\.example\.test.*TLS handshake timeout/);
 });
