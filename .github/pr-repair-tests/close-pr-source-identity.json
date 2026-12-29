@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Close verifies PR identity before evaluating external delivery, Boss proof and required checks",
+  "timeoutMs": 240000,
   "command": [
     "node",
     "--test",
