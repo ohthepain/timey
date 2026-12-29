@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { processGone } from '../../project-writer.mjs';
+import { processGone, processStartedAt } from '../../project-writer.mjs';
 import { constants } from 'node:fs';
 import { mkdir, open, rename, rm, lstat, readdir, rmdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
@@ -53,29 +53,48 @@ async function replaceState(directory, path, state) {
 }
 
 const writerPrefix = hash(hostname()) + '-';
-const ownerPattern = new RegExp('^' + writerPrefix + '([0-9]+)_[a-f0-9-]{36}$');
-const ownerPid = (name) => Number(name.match(ownerPattern)?.[1]);
+const ownerPattern = new RegExp('^' + writerPrefix + '([1-9][0-9]*)_(?:([1-9][0-9]*)_)?[a-f0-9-]{36}$');
+let writerStartedAt;
 
-async function recoverWriter(path) {
+function writerMarker() {
+  writerStartedAt ??= processStartedAt(process.pid);
+  const start = Number.isFinite(writerStartedAt) ? writerStartedAt + '_' : '';
+  return writerPrefix + process.pid + '_' + start + randomUUID();
+}
+
+async function localWriter(path) {
   if (!(await lstat(path)).isDirectory()) return;
   const entries = await readdir(path);
   if (entries.length !== 1) return;
-  const [name] = entries;
-  if (processGone(ownerPid(name))) {
-    await rmdir(join(path, name));
-    await rmdir(path);
-  }
+  return entries[0].match(ownerPattern);
+}
+
+function staleWriter([name, pid, startedAt], checked) {
+  if (processGone(Number(pid))) return true;
+  if (checked === name || !startedAt) return false;
+  return processStartedAt(Number(pid)) > Number(startedAt);
+}
+
+async function recoverWriter(path, checked) {
+  const owner = await localWriter(path);
+  if (!owner) return;
+  const [name] = owner;
+  if (!staleWriter(owner, checked)) return name;
+  await rmdir(join(path, name));
+  await rmdir(path);
 }
 
 async function lock(path) {
+  const marker = writerMarker();
+  let checked;
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       await mkdir(path);
-      await mkdir(join(path, writerPrefix + process.pid + '_' + randomUUID()));
+      await mkdir(join(path, marker));
       return;
     } catch (error) {
       if (error.code !== 'EEXIST') throw storeError('STORE_UNAVAILABLE', 'The local store could not be locked.');
-      await recoverWriter(path).catch(() => {});
+      checked = await recoverWriter(path, checked).catch(() => {});
       await delay(10);
     }
   }
