@@ -173,6 +173,7 @@ test('concurrent Resume joins a failed passive observation and shares one recove
 
 test('exhausted Merge Resume reports how to retry and a later Resume reads again', async (t) => {
   const f = await mergeResume(t);
+  const initial = f.read().revision;
   f.world.inspect = async () => {
     throw offline();
   };
@@ -181,8 +182,28 @@ test('exhausted Merge Resume reports how to retry and a later Resume reads again
   assert.equal(f.world.requests.length, 4);
   assert.deepEqual(f.calls, []);
   delete f.world.inspect;
+  const failed = f.read();
+  assert.equal(failed.blockingErrors.at(-1).github.pr, 42);
+  t.diagnostic(`rememberBlockingFailure ${initial} -> ${failed.revision}`);
+  const viewed = Promise.withResolvers();
+  const next = f.flows.nextAutoplayBlock.bind(f.flows);
+  t.mock.method(f.flows, 'nextAutoplayBlock', async (...args) => {
+    const block = await next(...args);
+    await viewed.promise;
+    return block;
+  });
+  const persist = f.flows.persistAttempt.bind(f.flows);
+  t.mock.method(f.flows, 'persistAttempt', async (issue, flow, ...args) => {
+    t.diagnostic(`advanceAutoplay persists Merge from ${flow.revision} against ${f.read().revision}`);
+    const saved = await persist(issue, flow, ...args);
+    t.diagnostic(`Merge admitted at ${saved.revision}`);
+    return saved;
+  });
   await f.play();
+  t.diagnostic(`observedDelivery during view ${failed.revision} -> ${f.read().revision}`);
+  viewed.resolve();
   await expectMerge(t, f);
+  assert.ok(f.read().blockingErrors.at(-1).resolvedAt);
   assert.equal(f.world.requests.length, 6);
 });
 
