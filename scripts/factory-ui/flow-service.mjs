@@ -4134,9 +4134,11 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
     await requireOpenGitHubWorkflow(this.service, issue);
+    const playbackGeneration = await this.manualGeneration(flow, input);
+    const { [playbackBasis]: _basis, ...ticketInput } = input;
     const ticket = {
       kind: 'action',
-      playbackGeneration: await this.manualGeneration(flow, input),
+      playbackGeneration,
       playbackChecks: await ticketDecisions(this.service.projectStores, flow, input.blockId),
       approvalBasis: issue[manualStart],
       ...this.connectionForTicket(issue, flow, input.blockId),
@@ -4146,7 +4148,7 @@ class IssueFlows {
       blockId: input.blockId,
       batchTarget: this.batchRunTarget(issue, flow, input.blockId),
       revision: flow.revision,
-      input,
+      input: ticketInput,
     };
     return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
   }
