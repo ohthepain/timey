@@ -47,6 +47,7 @@ async function checkedEntry(boss, ticket) {
       queuedAt,
       candidate,
       ticketId,
+      playbackGeneration: ticket.playbackGeneration,
       attempt: candidate.workAttempt,
       state: 'waiting',
     },

@@ -83,6 +83,14 @@ directly from the matching records. The Boss panel waits for its current refresh
 before polling again. `boss-policy.mjs` uses the Destination and automatic asset
 cleanup operations. See [Boss coordination](../plans/boss-coordination.md).
 
+`route-handoff.mjs` records authorized automatic playback in the same Coordination
+store transaction as the source attempt's finish receipt and claim release.
+`flow-run-capacity.mjs` checks the saved route and candidate on the original runner.
+`boss-run-queue.mjs` consumes the handoff when it creates the next Run request.
+Reads only display the wait. The Boss checkpoint also checks unfinished closures
+on that runner. `flow-service.mjs` resumes the saved closure and Cleanup generation
+and checks restart dependencies after release.
+
 The Flow sidebar's In progress and Blocked pseudo-folders derive membership from
 its project index in `scripts/factory-ui/flow-ui.js`. In progress contains running
 issues. Blocked contains blocked, interrupted and confirmation-waiting issues,

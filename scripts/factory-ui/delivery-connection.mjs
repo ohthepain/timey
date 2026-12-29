@@ -64,9 +64,14 @@ function protectUpdate(boss, attempt, operation, request) {
     },
     async write() {
       if (!request.beforeMerge) await begin();
-      const result = await request.write(begin);
-      await end();
-      return result;
+      try {
+        const result = await request.write(begin);
+        await end();
+        return result;
+      } catch (error) {
+        if (error.deliveryNotDispatched) await end();
+        throw error;
+      }
     },
   };
 }

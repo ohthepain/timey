@@ -126,6 +126,7 @@ export async function assembleDelivery(service, ctx, workspace, options, folder)
     ctx.signal.throwIfAborted();
     const selected = group.selected.filter((entry) => members.includes(entry.issue) || entry === item);
     const reason = await assembleMember({ service, ctx, options, workspace, selected, folder }, group, item);
+    group.localHead = git(workspace.checkout, 'rev-parse', 'HEAD');
     if (reason) {
       conflicts[item.issue] = reason;
       await update({ conflicts: { ...conflicts }, members: group.members.filter((id) => !conflicts[id]) });
@@ -360,4 +361,22 @@ function requireCurrentWork(flow, id, head) {
     status === 'completed' && result?.head === head,
     'Work changed for ' + id + '. Reconcile before delivering.'
   );
+}
+
+export function restoreRegroupCandidate(workspace, { candidate, regroup }, localHead) {
+  const { checkout, branch } = workspace;
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  if (head === candidate.commit) return;
+  requireThat(
+    [
+      [regroup.assembly?.commit, localHead].includes(head),
+      branch === candidate.branch,
+      git(checkout, 'branch', '--show-current') === branch,
+      !git(checkout, 'status', '--porcelain'),
+      includesCommit(workspace, head, candidate.commit),
+    ].every(Boolean),
+    'Restore the selected Work checkout before regrouping Publish.'
+  );
+  git(checkout, 'update-ref', 'refs/factory/assemblies/' + regroup.id, head);
+  git(checkout, 'reset', '--keep', candidate.commit);
 }

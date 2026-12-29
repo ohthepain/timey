@@ -1,3 +1,5 @@
+import { currentTicketChecks } from './route-playback.mjs';
+import { matchesRoute } from './route-handoff.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { deliveryGrantChecks } from './boss-ready-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -12,11 +14,22 @@ const isRetro = ({ kind, blockId }) => kind === 'internal' && blockId === 'closu
 const waitingRetro = (row) => row.state === 'queued' && isRetro(row) && !row.dependencies;
 const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner);
 
+export function transferableRoute(entry) {
+  return [
+    entry.kind === 'route',
+    entry.playbackGeneration,
+    !entry.owner,
+    !entry.session,
+    entry.state === 'queued',
+  ].every(Boolean);
+}
+
 export function implicitRunRequest({ kind, state, owner }) {
   return kind === 'factory' && state === 'queued' && !owner;
 }
 
 function sameSubmission(entry, intent, runnerId) {
+  if (intent.handoffAttemptId && entry.handoffAttemptId !== intent.handoffAttemptId) return false;
   return [
     !intent.resumeGuard,
     entry.runnerId === runnerId,
@@ -24,11 +37,16 @@ function sameSubmission(entry, intent, runnerId) {
     !entry.owner,
     ['action', 'route'].includes(intent.kind),
     entry.kind === intent.kind,
+    entry.playbackGeneration === intent.playbackGeneration,
     entry.blockId === intent.blockId,
     entry.revision === intent.revision,
     isDeepStrictEqual(entry.input, intent.input),
     isDeepStrictEqual(entry.executionConnection, intent.executionConnection),
   ].every(Boolean);
+}
+
+function clearHandoff({ key, revision }) {
+  return { expected: [{ key, revision }], writes: [{ key, value: null }] };
 }
 
 export function bossRunQueue(store) {
@@ -81,6 +99,30 @@ export function bossRunQueue(store) {
     });
   }
 
+  function matchesPlayback(entry, value) {
+    const route = entry.kind === 'route';
+    return [
+      value.issueId === entry.issueId,
+      value.generation === entry.playbackGeneration,
+      value.action === (route ? 'play' : 'manual'),
+      !route || value.runId === entry.runId,
+    ].every(Boolean);
+  }
+
+  function playbackChecks(entry, decision) {
+    if (!matchesPlayback(entry, decision.value)) return;
+    if (entry.playbackChecks) return currentTicketChecks(store, entry.playbackChecks);
+    return [{ key: decision.key, revision: decision.revision }];
+  }
+
+  async function checkPlayback(entry) {
+    if ([!['route', 'action'].includes(entry.kind), entry.owner].some(Boolean)) return [];
+    const key = 'route-playback/' + entry.issueId;
+    const decision = await store.get(key);
+    if (!decision) return entry.playbackGeneration ? undefined : [{ key, revision: null }];
+    return playbackChecks(entry, decision);
+  }
+
   async function sharedChecks({ resumeGuard, issueId, revision }) {
     if (!resumeGuard) return [];
     const record = await store.get(resumeGuard.key);
@@ -94,9 +136,35 @@ export function bossRunQueue(store) {
     return [resumeGuard, { key: claim.key, revision: claim.revision }, { key: flow.key, revision: flow.revision }];
   }
 
+  async function consumeHandoff(intent) {
+    if (!['route', 'action'].includes(intent.kind)) return { expected: [], writes: [] };
+    const record = await store.get('route-handoffs/' + intent.issueId);
+    if (!intent.handoffAttemptId) return record ? clearHandoff(record) : { expected: [], writes: [] };
+    return consumeRoute(record, intent);
+  }
+  async function consumeRoute(record, intent) {
+    const [flow, claim] = await Promise.all([store.get('flows/' + intent.issueId), claimFor(intent.issueId)]);
+    assertStoreState(
+      [
+        record?.value.attemptId === intent.handoffAttemptId,
+        record?.value.runnerId === store.runnerId,
+        record?.value.playbackGeneration === intent.playbackGeneration,
+        !claim.value,
+        flow?.value.revision === intent.revision,
+      ].every(Boolean) && matchesRoute(flow.value, record.value),
+      'BOSS_RUN_CANCELLED',
+      'This route changed or was already resumed.'
+    );
+    const effect = clearHandoff(record);
+    effect.expected.push({ key: flow.key, revision: flow.revision }, { key: claim.key, revision: null });
+    return effect;
+  }
+
   function request(intent, previous) {
     validIdentity(intent.issueId);
     return update(async (state) => {
+      const playback = await checkPlayback(intent);
+      assertStoreState(playback, 'BOSS_RUN_CANCELLED', 'Playback changed before the Run request.');
       const checks = await sharedChecks(intent);
       state.entries = state.entries.filter(
         (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
@@ -104,6 +172,7 @@ export function bossRunQueue(store) {
       const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
       if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
       assertStoreState(!existing, 'BOSS_RUN_REQUESTED', 'This issue already has a Boss Run request.');
+      const { expected, writes } = await consumeHandoff(intent);
       const requestedAt = store.now();
       const ticket = {
         ...intent,
@@ -116,7 +185,11 @@ export function bossRunQueue(store) {
       };
       state.entries.push(ticket);
       const message = runRequestMessage(ticket, requestedAt);
-      return { result: ticket, expected: [...checks, { key: message.key, revision: null }], writes: [message] };
+      return {
+        result: ticket,
+        expected: [...playback, ...checks, { key: message.key, revision: null }, ...expected],
+        writes: [message, ...writes],
+      };
     });
   }
 
@@ -127,7 +200,7 @@ export function bossRunQueue(store) {
   function canGrant(entry, session) {
     return [
       entry.state === 'queued',
-      entry.runnerId === store.runnerId,
+      entry.runnerId === store.runnerId || transferableRoute(entry),
       !entry.owner || entry.session === session,
     ].every(Boolean);
   }
@@ -152,17 +225,22 @@ export function bossRunQueue(store) {
     return update(async (state) => {
       const entry = state.entries.find((row) => row.id === ticket.id && canGrant(row, session));
       if (!entry) return;
+      const playback = await checkPlayback(entry);
+      if (!playback) {
+        state.entries = state.entries.filter((row) => row !== entry);
+        return {};
+      }
       if (wait) return observeDependencyWait(entry, wait);
-      const skipped = await admissionConditions(state, entry);
-      if (!skipped) return observeDispatchWait(entry);
-      return grantDelivery(entry, session, skipped);
+      return grantDelivery(state, entry, session, playback);
     });
   }
 
-  async function grantDelivery(entry, session, skipped) {
+  async function grantDelivery(state, entry, session, playback) {
+    const skipped = await admissionConditions(state, entry);
+    if (!skipped) return observeDispatchWait(entry);
     const checks = entry.delivery ? await deliveryGrantChecks(store, entry) : [];
     if (!checks) return observeDispatchWait(entry);
-    return reserveWithClaim(entry, session, [...skipped, ...checks]);
+    return reserveWithClaim(entry, session, [...skipped, ...playback, ...checks]);
   }
 
   function admissionConditions(state, entry) {
@@ -185,16 +263,29 @@ export function bossRunQueue(store) {
     return skipped;
   }
 
+  function currentMerge(flow, entry) {
+    return (
+      flow?.revision === entry.revision &&
+      flow?.blocks.some((block) => block.id === entry.blockId && block.kind === 'merge')
+    );
+  }
+
   async function reserveWithClaim(entry, session, skipped) {
     const { key: claimKey, value, revision } = await claimFor(entry.issueId);
     if (!matchesClaim(value, entry.owner)) return;
     const { expected, writes } = await grantReply(entry);
+    if (!(await transfer(entry, skipped))) return;
     reserve(entry, session);
-    return {
-      result: entry,
-      expected: [{ key: claimKey, revision }, ...skipped, ...expected],
-      writes,
-    };
+    return { result: entry, expected: [{ key: claimKey, revision }, ...skipped, ...expected], writes };
+  }
+  async function transfer(entry, skipped) {
+    if (entry.runnerId !== store.runnerId) {
+      const { value: flow, key, revision } = (await store.get('flows/' + entry.issueId)) ?? {};
+      if (!currentMerge(flow, entry)) return;
+      skipped.push({ key, revision });
+      entry.runnerId = store.runnerId;
+    }
+    return true;
   }
 
   function observeDependencyWait(entry, wait) {
@@ -316,11 +407,12 @@ export function bossRunQueue(store) {
   }
 
   function cancel(issueId, ticketId) {
-    return update((state) => {
+    return update(async (state) => {
       const entry = state.entries.find((row) => cancellable(row, issueId, ticketId));
-      if (!entry) return;
-      state.entries = state.entries.filter(({ id }) => id !== entry.id);
-      return { result: true };
+      const handoff = !ticketId && (await store.get('route-handoffs/' + issueId));
+      if (![entry, handoff].some(Boolean)) return;
+      state.entries = state.entries.filter((row) => row !== entry);
+      return { result: true, ...(handoff && clearHandoff(handoff)) };
     });
   }
 
@@ -350,7 +442,8 @@ export function bossRunQueue(store) {
     const localRunner = entry.runnerId === store.runnerId;
     if ([localRunner, entry.createdBy, entry.createdBy !== session].every(Boolean)) return false;
     if (!entry.session) return true;
-    return retainReservation(entry, localRunner && entry.session !== session, isActive);
+    if ([!localRunner, !entry.owner, entry.playbackGeneration].every(Boolean)) return true;
+    return retainReservation(entry, [localRunner, entry.session !== session].every(Boolean), isActive);
   }
 
   function retainReservation(entry, restarted, isActive) {

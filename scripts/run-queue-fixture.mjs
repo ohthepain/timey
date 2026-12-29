@@ -17,6 +17,13 @@ export async function fixture(t, run) {
   git('commit', '-qm', 'Fixture');
   git('branch', 'dev');
   configureFixtureBranch(root);
+  const context = await openRunFixture(t, root, run);
+  const state = await changeProjectSettings(context.service, { action: 'save-run-capacity', limit: 1 });
+  assert.equal(state.runCapacity.limit, 1);
+  return context;
+}
+
+export async function openRunFixture(t, root, run) {
   const service = {
     root,
     lifecycleRuns: {},
@@ -36,8 +43,6 @@ export async function fixture(t, run) {
     service.flows?.close();
     await closeProjectStores(service);
   });
-  const state = await changeProjectSettings(service, { action: 'save-run-capacity', limit: 1 });
-  assert.equal(state.runCapacity.limit, 1);
   const seed = async (
     id,
     status = 'backlog',
