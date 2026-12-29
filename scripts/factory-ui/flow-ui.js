@@ -4895,7 +4895,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderBlockRunControl(block) {
     const runButton = $('run-block');
-    if (state.view.databaseWait && !isRunning(block)) {
+    if (state.view?.databaseWait && !isRunning(block)) {
       runButton.hidden = true;
       return;
     }
