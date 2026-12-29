@@ -195,13 +195,20 @@ function relativeReference(path) {
 function attachmentSources(storage, entry, context, key) {
   const { reference } = entry;
   const { roots } = storage;
-  const { output, checkout = storage.checkout } = context;
+  const { checkout = storage.checkout } = context;
   const sources = [{ source: entry.source, roots }];
   if (!relativeReference(reference)) return sources;
-  if (output) sources.push({ source: resolve(output, reference), roots });
+  addBrowserSource(sources, context, reference, roots);
   const workSource = checkoutSource(checkout, roots, entry, checkoutScope(entry, context, key));
   if (workSource) sources.push(workSource);
   return sources;
+}
+
+function addBrowserSource(sources, { output, preferOutput }, reference, roots) {
+  if (!output) return;
+  const browser = { source: resolve(output, reference), roots };
+  if (preferOutput) sources.unshift(browser);
+  else sources.push(browser);
 }
 
 function checkoutScope(entry, { workProof }, key) {
@@ -265,7 +272,7 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
   const base = identity(record.testedIssueCandidate ?? record, {});
   function collect(reference, context, key) {
     const entry = attachmentEntry(root, reference, context);
-    const id = JSON.stringify([entry, key === 'results', context.output]);
+    const id = JSON.stringify([entry, key === 'results', context.output, context.preferOutput]);
     if (visited.has(id)) return;
     visited.add(id);
     const found = attachmentBytes(storage, entry, context, key);
@@ -336,13 +343,13 @@ function nestedContext(context, expected, parent, data, workProof) {
     expected,
     parent,
     output: browserOutput(data, context.output),
+    preferOutput: false,
     workProof: context.workProof || workProof,
   };
 }
 
 function childContext(value, context, key) {
-  const child = { ...context, expected: identity(value, context.expected) };
-  child.output = embeddedOutput(value, context.output);
+  const child = { ...context, ...embeddedOutput(value, key), expected: identity(value, context.expected) };
   if (context.workProof || key === 'attempts') child.checkout = value.checkout ?? context.checkout;
   return child;
 }
@@ -404,8 +411,8 @@ export function retainBrowserResultAttachments(result, original) {
   return attachments.map(({ path, sha256 }) => ({ path: join(directory, path), sha256, archived: true }));
 }
 
-function embeddedOutput(value, fallback) {
-  return value.candidate ? browserOutput(value, fallback) : fallback;
+function embeddedOutput(value, key) {
+  if (value.candidate && typeof value.output === 'string') return { output: value.output, preferOutput: key !== '' };
 }
 
 function browserOutput(data, fallback) {

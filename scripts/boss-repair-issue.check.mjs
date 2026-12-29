@@ -8,6 +8,9 @@ import {
   authorizeBossRepairBase,
   authorizeBossRepairMerge,
 } from './factory-ui/boss-repair-issue.mjs';
+import { flowDeliveryProvider } from './factory-ui/flow-delivery.mjs';
+import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { invalidateBlocks } from './factory-ui/flow-block-data.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { factoryRecoveryKind, factoryRestartRequest } from './factory-ui/flow-factory-blocker.mjs';
@@ -474,4 +477,90 @@ test('a PR waiting on review allows the next recovery to advance', async (t) => 
     },
   });
   assert.deepEqual(visited, [f.request.id, next.id]);
+});
+
+async function recordedMerge(t, f) {
+  const { controller, flow, merge, workspace, provider } = f;
+  const issue = controller.selected(flow.issueId);
+  const service = { root: workspace.checkout, lifecycleRuns: {}, store: { runs: [], connected: new Set() } };
+  const folder = join(service.root, '.issues', 'merge-evidence');
+  const flows = createIssueFlows(service, {
+    executor: {
+      run: (ctx) => mergeFlowPR(service, ctx, workspace, folder, { provider }),
+      close() {},
+    },
+  });
+  t.after(() => flows.close());
+  const current = { id: 'merge-test', status: 'running', details: [], executionConnection: 'fixture' };
+  merge.attempts.push(current);
+  const saved = await flows.store.save(flow, 0);
+  await flows.executeBlock(
+    issue,
+    saved,
+    merge,
+    current.id,
+    new AbortController(),
+    { action: 'play' },
+    { mergeWorkflow: { policy: 'automatic' } }
+  );
+  const record = flows.store
+    .read(issue)
+    .blocks.find((b) => b.kind === 'merge')
+    .attempts.at(-1);
+  assert.equal(record.status, 'blocked');
+  assert.deepEqual(f.providerCalls, []);
+  assert.equal(f.pr.merged_at, null);
+  const evidence = record.evidence.map((file) => readFileSync(file.path, 'utf8'));
+  assert.doesNotMatch(JSON.stringify([record, evidence]), /sensitiveFixture|ghp_|github_pat_/);
+  t.diagnostic(record.summary);
+  return record.summary;
+}
+
+for (const [setting, saved, observed, expected = saved] of [
+  ['branch', target, null],
+  ['branch', 'release/next', target],
+  ['remote', 'upstream', 'origin'],
+  ['repository', 'other/project', repository],
+  ['branch', 'ghp_sensitiveFixture', target, '[redacted]'],
+  ['remote', 'https://user:sensitiveFixture@github.com/example/project', 'origin', '[redacted]'],
+  ['repository', 'example/github_pat_sensitiveFixture', repository, '[redacted]'],
+]) {
+  const condition = observed === null ? 'missing' : expected === saved ? 'changed' : 'redacted';
+  test(`Merge records the blocked Boss repair ${setting} (${condition})`, async (t) => {
+    const f = await reviewFixture(t);
+    const { flow, workspace } = f;
+    if (observed === null) {
+      const path = join(workspace.checkout, 'folder.md');
+      writeFileSync(path, readFileSync(path, 'utf8').replace(/^branch:.*$/m, 'branch: null'));
+    } else {
+      const fields = { branch: flow.destination, remote: flow.target, repository: flow.bossRepair };
+      fields[setting][setting] = saved;
+    }
+    const summary = await recordedMerge(t, f);
+    assert.ok(summary.includes(observed === null ? 'configured branch is missing' : setting + ' differs'), summary);
+    assert.ok(summary.includes('Expected (saved) ' + expected));
+    assert.ok(summary.includes('observed (configured) ' + (observed ?? '(missing)')));
+    await assert.rejects(f.authorize(), { message: summary });
+  });
+}
+
+test('Merge hides credentials in the configured remote', async (t) => {
+  const f = await reviewFixture(t);
+  const remote = 'https://user:sensitiveFixture@github.com/example/project';
+  writeFileSync(
+    join(f.workspace.checkout, '.issues/git-settings.json'),
+    JSON.stringify({ provider: 'github', repository, remote })
+  );
+  const summary = await recordedMerge(t, f);
+  assert.match(summary, /remote differs.*Expected \(saved\) origin, observed \(configured\) \[redacted\]/);
+  await assert.rejects(f.authorize(), { message: summary });
+});
+
+test('matching Boss repair destinations pass authorization and allow approved delivery', async (t) => {
+  const f = await reviewFixture(t);
+  const { controller, flow, merge, workspace, provider } = f;
+  assert.equal(flowDeliveryProvider(controller.service, { flow, block: merge }, workspace, { provider }), provider);
+  assert.equal(await f.authorize(), true);
+  assert.equal(await retryMerge(f, f.head), 'merged');
+  assert.deepEqual(f.effects, ['merge']);
 });
