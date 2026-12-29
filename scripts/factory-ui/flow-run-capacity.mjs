@@ -285,6 +285,43 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
   for (const ticket of entries.filter((entry) => runnableTicket(capacity, entry, queue.store.runnerId))) {
     await dispatchTicket(queue, capacity, ticket);
   }
+  await recoverPending(capacity, queue, entries);
+}
+
+async function recoverPending(capacity, queue, entries) {
+  for (const [id, handoff] of [...(capacity.flows.pendingRoutes ?? [])]) {
+    if (
+      [
+        handoff.starting,
+        capacity.paused(),
+        capacity.slots.has(id),
+        capacity.flows.overnight.owns(id),
+        entries.some((entry) => entry.issueId === id),
+      ].some(Boolean)
+    )
+      continue;
+    await recoverWork(capacity, queue, id, handoff).catch((error) => {
+      if (capacity.flows.pendingRoutes.get(id) === handoff)
+        capacity.flows.deferWorkHandoff(id, 'Cannot check admission. ' + error.message);
+    });
+  }
+}
+async function recoverWork(capacity, queue, id, handoff) {
+  const { flows } = capacity;
+  await flows.service.projectStores.refresh({ issueIds: [id] });
+  const claim = await queue.store.get('claims/' + id);
+  if ([flows.pendingRoutes.get(id) !== handoff, handoff.starting, flows.active.has(id), capacity.closed].some(Boolean))
+    return;
+  if (claim?.value) return flows.pause(id, 'Review the existing issue claim before resuming the route.');
+  return resumeConfirmedWork(flows, id, handoff);
+}
+function resumeConfirmedWork(flows, id, handoff) {
+  const flow = flows.read(flows.selected(id));
+  const work = flow.blocks.find((block) => block.id === handoff.blockId);
+  const attempt = work?.attempts.at(-1) ?? {};
+  if ([attempt.id !== handoff.attemptId, attempt.invalidatedAt, attempt.status !== 'completed'].some(Boolean))
+    return flows.pause(id, 'Work changed. Review the saved attempt before resuming the route.');
+  return flows.continueWork(id, handoff);
 }
 
 async function dispatchTicket(queue, capacity, ticket) {

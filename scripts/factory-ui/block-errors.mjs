@@ -59,11 +59,22 @@ export function retainBlockingError(flow, { action, blockId, error, model, at = 
     blockLabel: block?.label || null,
     model: model || null,
     message: redactValue(error.message),
+    github: error.mergeFailure,
     at,
   };
   flow.blockingErrors = [...(flow.blockingErrors || []), record];
   return record;
 }
+export function resolveMergeFailures(flow, pr, at) {
+  const matching = flow.blockingErrors?.filter(
+    (error) => error.github?.pr === pr && !errorResolution(error) && error.at <= at
+  );
+  if (!matching?.length) return false;
+  const resolution = { status: 'fixed', at, method: 'GitHub confirmed the linked PR' };
+  for (const error of matching) resolveError(error, resolution);
+  return true;
+}
+
 export function resolveBlockingErrors(
   flow,
   blockId,

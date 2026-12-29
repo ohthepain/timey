@@ -1,3 +1,4 @@
+import { githubFailureDetails } from './github-failure.mjs';
 import { randomUUID } from 'node:crypto';
 import { localQuota, recordGitHubUsage } from './github-call-history.mjs';
 
@@ -10,10 +11,10 @@ export function registerGitHubCoordination(root, coordination) {
   else projects.set(root, coordination);
 }
 
-function quotaError(resource, retryAt) {
+function quotaError(resource, retryAt, retry) {
   return Object.assign(
     Error(`GitHub ${resource} rate limit. Waiting until ${new Date(retryAt).toISOString()} to retry.`),
-    { code: 'GITHUB_QUOTA', retryAt }
+    { code: 'GITHUB_QUOTA', retryAt, retry }
   );
 }
 
@@ -105,7 +106,7 @@ async function admission(ctx) {
     if (state.retryAt > now()) {
       const retryAt = state.probe ? Math.min(now() + 1000, state.retryAt) : state.retryAt;
       account(ctx, 'suppressed', { retryAt });
-      throw quotaError(resource, retryAt);
+      throw quotaError(resource, retryAt, ctx.retry);
     }
     return { ...state, probe: randomUUID(), retryAt: now() + 150000 };
   });
@@ -126,7 +127,11 @@ function outcome(response, rejected) {
   return response.ok && !rejected ? 'success' : 'rejected';
 }
 
-async function observe(ctx, response) {
+function transportDetails(status, error) {
+  if (!status && error) return githubFailureDetails(error);
+}
+
+async function observe(ctx, response, error) {
   const { status, endpoint = ctx.endpoint } = response;
   const info = quotaHeaders(response.headers, ctx.resource);
   const rejected = await limited(response, info);
@@ -139,21 +144,27 @@ async function observe(ctx, response) {
     resetAt,
     retryAt,
     endpoint,
+    ...transportDetails(status, error),
   });
-  if (rejected) throw quotaError(resource, retryAt);
+  if (rejected) throw quotaError(resource, retryAt, ctx.retry);
 }
 
+function trackRetry(ctx, error) {
+  if (Object.isExtensible(error)) error.retry = ctx.retry;
+}
 async function execute(ctx, send) {
   const lease = await admission(ctx);
   let response;
   try {
     response = await send();
   } catch (error) {
-    account(ctx, 'failed');
+    trackRetry(ctx, error);
+    account(ctx, 'failed', githubFailureDetails(error));
     throw error;
   }
   const { pages = [response] } = response;
-  for (const page of pages) await observe(ctx, page);
+  trackRetry(ctx, response.error);
+  for (const page of pages) await observe(ctx, page, response.error);
   if (lease) await change(ctx.store, ctx.key, (state) => (state?.probe === lease.probe ? { retry: 0 } : undefined));
   return response;
 }

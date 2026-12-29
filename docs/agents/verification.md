@@ -2917,3 +2917,11 @@ The fixture restarts Factory with the original claim and running pending Flow.
 Fixer checks the repair request, provider turn and command statuses before
 recording an interruption as blocked. The ordinary Merge route owns the retry,
 approval and any later verification failure.
+
+Run `node --test scripts/github-quota-guard.check.mjs` to check a blocked
+Merge or Resume. The fixture simulates GitHub failures before a block starts,
+refreshes the linked PR, rotates the recent calls and reopens the issue.
+Errors keeps the reason and retry details for each operation. A successful
+check of the same PR marks those entries fixed. Run
+`node --test scripts/merge-errors-browser.check.mjs` to verify the DNS
+diagnostic in the Errors tab.

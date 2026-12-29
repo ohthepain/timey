@@ -1,3 +1,4 @@
+import { githubFailureDetails, githubFailure } from './github-failure.mjs';
 import { redactValue } from './activity.mjs';
 import { infrastructureFailure } from './strategy-repair.mjs';
 
@@ -48,6 +49,9 @@ function transientFailure(error, status) {
   return infrastructureFailure(error) || error.killed === true || reportableQueryFailure;
 }
 
+function numericStatus(status, error) {
+  return Number(status) || error.githubStatus || null;
+}
 export function safeGitHubFailure(error, status, session) {
   const response = responseDetails(error, session.token);
   const transport = transportReason(error, session.token);
@@ -61,7 +65,8 @@ export function safeGitHubFailure(error, status, session) {
       (reason ? ': ' + reason : '.') +
       instruction
   );
-  safe.githubStatus = Number(status) || null;
+  safe.githubStatus = numericStatus(status, error);
+  safe[githubFailure] = githubFailureDetails(error, safe.githubStatus);
   safe.githubResponse = response;
   safe.transient = transientFailure(error, status);
   return safe;
