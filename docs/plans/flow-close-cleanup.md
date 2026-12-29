@@ -57,8 +57,10 @@ Agreed design for the Factory issue flow.
   You can change it for this closure.
 - You can use **Worktree → Delete** while the issue is idle, even if a saved
   closure step is incomplete. Active work, Retro, or Cleanup still blocks
-  deletion. The confirmation asks you to discard uncommitted changes. Timey
-  preserves the branch and recreates the checkout from it when needed.
+  deletion. Both this control and the Delete worktree block show the checkout
+  and retained branch before confirmation. Protected files block removal,
+  including ignored files. Timey recreates a clean checkout from the branch
+  when needed.
 
 ## Prior decisions affected
 
@@ -80,7 +82,7 @@ placement, an open issue after Merge, the existing confirmation and cancellation
 and automatic Fixed closure without a prompt. It uses a fixture executor for
 external Merge and Cleanup operations.
 
-- Confirm manual Close with a non-Fixed reason while cleanup discovery is unavailable.
+- Confirm manual Close with a non-Fixed reason after reviewing a clean checkout.
   Check that the issue closes, Cleanup removes the eligible worktree, and
   both branches remain.
 - Select an unmerged local or remote branch. Check that the dialog identifies

@@ -326,13 +326,12 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   assert.equal(readFileSync(draft, 'utf8'), 'Unfinished repair.\n');
   assert.equal(git(root, 'rev-parse', finalBranch), tip);
 
+  unlinkSync(draft);
   git(root, 'worktree', 'lock', finalCheckout);
   await cleanup.click();
   await dialog.locator('#folder-delete-blocked summary').click();
   await dialog.getByText(/shared, locked, or checked out at a different path/).waitFor();
   await dialog.locator('#folder-delete-dismiss').click();
-  assert.equal(readFileSync(draft, 'utf8'), 'Unfinished repair.\n');
-  unlinkSync(draft);
   assert.ok(await stores.readIssue(batch.id));
   assert.equal(existsSync(finalCheckout), true);
   git(root, 'worktree', 'unlock', finalCheckout);

@@ -158,8 +158,8 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     await checkEstimate(page, dialog, service.projectStores, child);
     const mixedAction = await permanentDeleteAction(page, confirmed.title, 'completed');
     const result = await mixedAction.card.innerText();
-    for (const text of ['Deleted 3 issues.', changed.id, busy.reason, withWorkspace.title, withWorkspace.reason])
-      assert.ok(result.includes(text), result);
+    for (const text of ['Deleted 3 issues.', changed.id, busy.reason]) assert.ok(result.includes(text), result);
+    assert.ok(!result.includes(withWorkspace.id));
     assert.ok(existsSync(checkout));
     await page.screenshot({ path: join(output, 'folder-delete-selection-result.png') });
     await mixedAction.close();
