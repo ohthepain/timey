@@ -1,3 +1,4 @@
+import { selectionRecord, noteRegistration, observeSelection, recordPublication } from './delivery-explanation.mjs';
 import {
   checkOwner,
   coordinationFailure,
@@ -708,7 +709,7 @@ function resumeHolder(target, entry, now) {
 
 function deliveryEntry(
   target,
-  { issueId: issue, attempt, blockId, title = issue, candidate, solo, runner, claim },
+  { issueId: issue, attempt, blockId, title = issue, candidate, solo, soloReason, runner, claim },
   now
 ) {
   const entries = (target.deliveries ??= []);
@@ -720,7 +721,10 @@ function deliveryEntry(
   }
   handoffDelivery(entry, attempt);
   Object.assign(entry, { attempt, blockId, title, runner, claim });
-  if (candidate) registerCandidate(entry, candidate, solo);
+  if (candidate) {
+    registerCandidate(entry, candidate, solo);
+    noteRegistration(target, entry, soloReason);
+  }
   return entry;
 }
 
@@ -830,6 +834,7 @@ function selectGroup(target, waiting, now) {
     selected,
     members: selected.map((item) => item.issue),
     admittedAt: now,
+    selection: selectionRecord(target, first, selected, claimLimit),
     retries: 0,
     repairs: 0,
   };
@@ -881,7 +886,10 @@ function recordDelivery(target, request, patch, now) {
   );
   const group = target.deliveryGroups[entry.groupId];
   if (patch.members) requireMembership(group, patch);
-  if (patch.pr) confirmPublication(group, patch.pr, now);
+  if (patch.pr) {
+    confirmPublication(group, patch.pr, now);
+    recordPublication(group, patch.beforePublish);
+  }
   applyDeliveryUpdate(group, patch);
   if ([group.receipt, !group.members.length].some(Boolean)) completeDelivery(target, group, now);
   return group;
@@ -951,7 +959,8 @@ function archiveReceipt(event, result, checks, effects) {
 }
 
 export class BossDelivery {
-  constructor(coordination, repository, branch) {
+  constructor(coordination, repository, branch, observeCandidates) {
+    this.observeCandidates = observeCandidates;
     this.store = coordination;
     this.scope = { repository: repository.toLowerCase(), branch };
     this.key = 'boss/targets/' + inputDigest(this.scope);
@@ -965,6 +974,7 @@ export class BossDelivery {
     const mutation = await this.authorizeClaim(previous, audit, expected, change);
     const { target, result, changed, revision } = changeTarget(read, this.scope, mutation, this.store, runs);
     if (![changed, audit.always].some(Boolean)) return result;
+    await observeSelection(this, target, audit.request, result);
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if ([event, before.warnings.length].some(Boolean))
       effects.push(
@@ -1002,6 +1012,9 @@ export class BossDelivery {
     const stale = await this.staleDeliveryClaims(others, expected);
     if (!stale.length) return change;
     return (current) => {
+      current.staleDeliveries = [
+        ...new Set([...(current.staleDeliveries ?? []), ...stale.map((entry) => entry.issue)]),
+      ];
       current.deliveries = current.deliveries.filter((entry) => !stale.includes(entry));
       const now = this.store.now();
       refreshFillDeadline(current, now);

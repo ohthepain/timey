@@ -497,6 +497,7 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
     requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
+    await options.shared?.observe?.();
     const authorize = () => authorizePublication(service, ctx, options, prepared);
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });

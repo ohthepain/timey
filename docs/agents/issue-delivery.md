@@ -42,6 +42,18 @@ dependents still need the prerequisite delivery. The Factory GitHub App
 publishes one PR from the leading issue's branch. Later arrivals and changes
 to the limit leave the published membership intact.
 
+In **Boss**, open **PR delivery history** to compare the selected issues with
+the final members. Boss saves the limit and queue decision with the group.
+It also checks open issues for completed Work on the same repository and
+destination at selection and before Publish. These reads are separate from
+the queue transaction. An issue first seen before Publish counts as a later
+completion only when its recorded Work time establishes that. Registration
+after selection alone says nothing about when Work finished.
+
+The report links PRs and issues and shows exclusions, later arrivals, and
+assembly conflicts separately. Missing evidence stays unknown. Restart and
+issue cleanup leave the archived group intact.
+
 Keep repairs on that PR. After a pause, reacquire ownership and check the
 current target before resuming. A changed candidate must meet the required
 checks and review rules again. Confirmed delivery requires the selected commits

@@ -569,6 +569,76 @@
     return { warnings: healthy ? ['Merge coordination unavailable. Cannot verify ownership.'] : [] };
   }
 
+  function deliveryLink(href, label) {
+    const link = document.createElement('a');
+    link.href = href;
+    link.textContent = label;
+    return link;
+  }
+
+  function historyIssue(id) {
+    const ref = window.issueLinks.reference(id);
+    const link = deliveryLink('/?issue=' + encodeURIComponent(id), typeof ref === 'number' ? '#' + ref : id);
+    link.title = id;
+    return link;
+  }
+
+  function deliveryIssues(label, ids) {
+    const line = document.createElement('p');
+    line.append(label);
+    for (const id of ids) line.append(' · ', historyIssue(id));
+    if (!ids.length) line.append(' · None');
+    return line;
+  }
+
+  function deliveryHeading({ repository, branch, pr, metrics = {}, members, limit }) {
+    const heading = document.createElement('h3');
+    heading.append(pr ? deliveryLink('https://github.com/' + repository + '/pull/' + pr, 'PR #' + pr) : 'PR unknown');
+    heading.append(
+      ' · ' +
+        repository +
+        ' → ' +
+        branch +
+        ' · ' +
+        (metrics.batchSize ?? members.length) +
+        ' of ' +
+        (limit ?? 'unknown')
+    );
+    return heading;
+  }
+  function deliveryReport(record) {
+    const { members, selected, omissions } = record;
+    const article = document.createElement('article');
+    const heading = deliveryHeading(record);
+    const decision = document.createElement('p');
+    decision.textContent = [record.admittedAt ?? 'Time unknown', record.trigger, record.summary]
+      .filter(Boolean)
+      .join(' · ');
+    article.append(heading, decision, deliveryIssues('Selected', selected), deliveryIssues('Final members', members));
+    const list = document.createElement('ul');
+    for (const { issue, phase, reason } of omissions) {
+      const row = document.createElement('li');
+      row.append(historyIssue(issue), ' · ' + phase + ' · ' + reason);
+      list.append(row);
+    }
+    if (omissions.length) article.append(list);
+    return article;
+  }
+
+  function setupDeliveryHistory(request) {
+    const link = byId('delivery-history-link');
+    const reports = byId('delivery-reports');
+    link.onclick = async (event) => {
+      event.preventDefault();
+      reports.textContent = 'Loading delivery history…';
+      byId('delivery-history').showModal();
+      const report = await request(link.getAttribute('href')).catch(() => null);
+      if (!report?.deliveries) reports.textContent = 'Delivery history unavailable. Selection evidence unknown.';
+      else if (!report.deliveries.length) reports.textContent = 'No saved deliveries. Selection evidence unknown.';
+      else reports.replaceChildren(...report.deliveries.map(deliveryReport));
+    };
+  }
+
   function monitorMerge(request) {
     const warning = byId('merge-warning');
     const reasons = byId('merge-reasons');
@@ -612,6 +682,7 @@
 
   window.createBossChatUI = ({ request, post }) => {
     monitorMerge(request);
+    setupDeliveryHistory(request);
     showChats(request, post);
     const panel = byId('project-boss');
     const scroll = scrollAfterRender(panel);

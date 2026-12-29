@@ -1265,7 +1265,7 @@ async function read(service, request, response, owner) {
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
-    '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams.has('history')),
+    '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams),
     '/api/boss-chat': () => bossView(service),
     '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => issueDiscussView(service, issue(selectedIssue), conversation),
