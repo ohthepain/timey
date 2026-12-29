@@ -423,10 +423,11 @@ Factory collected their evidence, and when it handed off to the repair worker.
 When the job completion time is unavailable, the record shows an unknown
 interval. Retry timing covers only the period within that attempt.
 
-Run `node --test scripts/checkpoint-close.check.mjs` to check manual Close
-after restoring an earlier Work checkpoint. Close uses the saved issue branch
-to identify the merged PR. The restored checkout supplies Git objects. Only
-proof for the delivered tree counts as current.
+Run `node --test scripts/checkpoint-close.check.mjs` to check review and
+manual Close before and after restoring a Work checkpoint. Both require GitHub
+to return the requested PR number, the configured source repository and the
+saved issue branch. The restored checkout supplies Git objects and may use a
+different branch. Only proof for the delivered tree counts as current.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture

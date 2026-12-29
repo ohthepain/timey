@@ -1,5 +1,6 @@
 import { requireDeletionGate } from './stores/deletion-gate.mjs';
 import { processGone } from './project-writer.mjs';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { setImmediate as yieldTurn, setTimeout as delay } from 'node:timers/promises';
@@ -13,6 +14,7 @@ const terminal = (job) => ['completed', 'cancelled'].includes(job.status);
 const schedulers = new WeakMap();
 const leaseMs = 15000;
 const runningTokens = new Set();
+let runnerStartedAt;
 
 async function recordsFor(service) {
   return (service.projectStores?.coordination ?? (await ensureProjectCoordination(service)))?.records;
@@ -199,11 +201,33 @@ export async function controlBackgroundJob(service, { id, action }) {
   return { id, status: job?.status ?? 'cleared' };
 }
 
+function processStartedAt(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8',
+    env: { LC_ALL: 'C', TZ: 'UTC' },
+  });
+  return result.status === 0 ? Date.parse(result.stdout.trim() + ' UTC') : null;
+}
+
+function sameProcess(owner) {
+  if (processGone(owner.pid)) return false;
+  if (owner.until > Date.now()) return true;
+  return matchesStart(owner);
+}
+
+function matchesStart(owner) {
+  const start = processStartedAt(owner.pid);
+  if (!Number.isFinite(start)) return true;
+  if (owner.processStartedAt != null) return start === owner.processStartedAt;
+  return start <= owner.until - leaseMs;
+}
+
 function live(owner) {
   if (!owner) return false;
   if (owner.host !== hostname()) return owner.until > Date.now();
   if (owner.pid === process.pid) return runningTokens.has(owner.token);
-  return !processGone(owner.pid);
+  return sameProcess(owner);
 }
 
 function checkOwner(job, token) {
@@ -226,7 +250,15 @@ function eligible(job) {
 
 function claim(job, token) {
   requireThat(eligible(job), 'Background job was claimed or stopped.');
-  return { ...job, owner: { token, pid: process.pid, host: hostname(), until: Date.now() + leaseMs } };
+  runnerStartedAt ??= processStartedAt(process.pid);
+  const owner = {
+    token,
+    pid: process.pid,
+    host: hostname(),
+    processStartedAt: runnerStartedAt,
+    until: Date.now() + leaseMs,
+  };
+  return { ...job, owner };
 }
 
 function jobContext(service, records, id, token, closed) {

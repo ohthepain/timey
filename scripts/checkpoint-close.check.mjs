@@ -128,6 +128,7 @@ test('Close validates the published source and delivered tree through checkpoint
   const fresh = await accept();
   assert.notEqual(fresh.checkout, original.checkout);
   assert.equal(git(fresh.checkout, 'rev-parse', 'HEAD'), flow.sourceCheckpoint.head);
+  assert.notEqual(git(fresh.checkout, 'branch', '--show-current'), flow.workspace.branch);
   const reused = await accept();
   assert.equal(reused.checkout, fresh.checkout);
   for (const artifact of [original, fresh, reused]) {
@@ -161,6 +162,9 @@ async function rejectMismatches(t, service, { flow, issue, pr, check, ancestry, 
     ['repository', pr.base.repo, 'full_name', 'other/project', /different repository/],
     ['source repository', pr.head.repo, 'full_name', 'other/project', /different repository/],
     ['PR', pr, 'number', 500, /requested PR/],
+    ['omitted PR number', pr, 'number', undefined, /requested PR/],
+    ['omitted source repository', pr.head, 'repo', undefined, /source repository/],
+    ['null source repository', pr.head, 'repo', null, /source repository/],
     ['receipt PR', flow.merged, 'pr', 500, /linked issue PR/],
     ['source at identical head', pr.head, 'ref', workspace.branch, mismatch],
     ['missing saved source', flow.workspace, 'branch', null, /recorded source branch/],
@@ -172,12 +176,13 @@ async function rejectMismatches(t, service, { flow, issue, pr, check, ancestry, 
     ['ancestry', ancestry, 'behind_by', 1, /no longer contains/],
     ['required CI', check, 'conclusion', 'FAILURE', /Failed checks/],
   ]) {
-    await t.test(name, async () => {
+    await t.test(name, async (scenario) => {
       const saved = object[key];
-      object[key] = value;
+      if (value === undefined) delete object[key];
+      else object[key] = value;
       try {
-        await assert.rejects(review, error);
-        await assert.rejects(accept, error);
+        await scenario.test('review', () => assert.rejects(review, error));
+        await scenario.test('manual Close', () => assert.rejects(accept, error));
       } finally {
         object[key] = saved;
       }
