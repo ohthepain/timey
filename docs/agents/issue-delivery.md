@@ -35,6 +35,13 @@ An empty queue cancels it. Issues arriving after expiry wait for the next
 group. A limit of one, mandatory solo publication (including individual
 approval), existing PRs and resumed groups skip the wait.
 
+When confirmed Work advances to automatic Publish, its Run request saves
+the Work attempt, commit, tree, destination and owner. Boss can select that
+issue while Publish still awaits Run capacity. Cancelling the request removes
+its readiness. Boss checks eligibility at selection and again before publication.
+Only the leader needs Run capacity to open the PR. Selected followers wait
+for that PR and use its saved result when their own blocks run.
+
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination and records conflicts before publication.
 Resolve a deferred issue's reported conflict before retrying Publish. Its
