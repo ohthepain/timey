@@ -286,18 +286,11 @@ function flowSaveReceiptInput({ flow, ...input }) {
   };
 }
 
-function flowSaveTransaction(
-  { catalog, record, claim, gate, unchanged, key, claimKey, operationId },
-  input,
-  inputHash,
-  runnerId
-) {
-  const at = now();
-  const flow = unchanged ? record.value : updatedFlow(record, input.flow, at);
-  const value = {
+function confirmedReceipt(operationId, kind, input, inputHash, runnerId, at) {
+  return {
     id: operationId,
-    kind: 'save-flow',
-    input: flowSaveReceiptInput(input),
+    kind,
+    input,
     inputHash,
     status: 'confirmed',
     createdAt: at,
@@ -306,6 +299,60 @@ function flowSaveTransaction(
     token: randomUUID(),
     result: {},
   };
+}
+
+async function finishRecoveredAttempt(project, owner, { result, operationId, recoveryRevision }) {
+  const { coordination } = project;
+  const { key } = flowSaveKeys(owner.issueId, operationId);
+  const input = { owner, result };
+  const kind = 'finish-attempt';
+  const hash = inputDigest({ kind, input });
+  const previous = await coordination.get(key);
+  if (previous) {
+    coordination.matchOperation(previous, hash);
+    assertStoreState(
+      previous.value.status === 'confirmed',
+      'STORE_RECOVERY_HELD',
+      'Reconcile the pending finish first.'
+    );
+    return (await project.readIssue(owner.issueId)).flow;
+  }
+  const claim = await coordination.owned(owner);
+  assertStoreState(!claim.value.stopRequested, 'STORE_RECOVERY_HELD', 'Stop was requested for this attempt.');
+  const record = await coordination.get(flowKey(owner.issueId));
+  assertFlowVersion(record, recoveryRevision);
+  const at = now();
+  const flow = updatedFlow(record, record.value, at);
+  const attempt = flow.blocks.map((block) => block.attempts.at(-1)).find((entry) => entry?.id === owner.attemptId);
+  assertStoreState(Boolean(attempt), 'STORE_ATTEMPT_MISSING', 'The original attempt is no longer current.');
+  Object.assign(attempt, cloneRecord(result));
+  const receipt = confirmedReceipt(operationId, kind, input, hash, project.runnerId, at);
+  await coordination.commit(
+    operationId + '/atomic',
+    [
+      { key, revision: null },
+      { key: record.key, revision: record.revision },
+      { key: claim.key, revision: claim.revision },
+    ],
+    [
+      { key, value: receipt },
+      { key: record.key, value: flow },
+      { key: claim.key, value: null },
+    ]
+  );
+  project.journals.delete(owner.token);
+  return flow;
+}
+
+function flowSaveTransaction(
+  { catalog, record, claim, gate, unchanged, key, claimKey, operationId },
+  input,
+  inputHash,
+  runnerId
+) {
+  const at = now();
+  const flow = unchanged ? record.value : updatedFlow(record, input.flow, at);
+  const value = confirmedReceipt(operationId, 'save-flow', flowSaveReceiptInput(input), inputHash, runnerId, at);
   return {
     flow,
     transaction: {
@@ -1263,6 +1310,7 @@ export function createProjectStores({
         return value;
       },
       async finishAttempt(owner, options) {
+        if (options.recoveryRevision !== undefined) return finishRecoveredAttempt(this, owner, options);
         return this.retryMergeWrite(owner, () => this.finishOwnedAttempt(owner, options));
       },
       async finishOwnedAttempt(owner, { result, operationId, mergeTimingTail }) {

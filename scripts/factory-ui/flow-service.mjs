@@ -651,6 +651,17 @@ function retryChanged(retry, block, attempt) {
   return retry.blockId !== block.id || retry.attemptId !== attempt?.id || !needsRetry(attempt);
 }
 
+function rejectedPublish(flow, block, attempt) {
+  if (block.kind !== 'publish' || attempt) return;
+  const error = lastBlockingError(flow);
+  if (
+    error?.operation === 'play' &&
+    error.blockId === block.id &&
+    error.message === 'This issue already has a Boss Run request.'
+  )
+    return error.id;
+}
+
 function delegatedBatchPublish(flow, block) {
   return Boolean(flow.bossContribution && block.kind === 'publish' && !latestCurrentAttempt(block));
 }
@@ -3021,7 +3032,7 @@ class IssueFlows {
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }
   }
-  async advanceAutoplay(issueId, admitted = false, approvalBasis) {
+  async advanceAutoplay(issueId, admitted = false, approvalBasis, recovery) {
     let blockedBlock;
     const playback = this.autoplay.get(issueId);
     if (playback?.mode !== 'playing' || this.active.has(issueId)) return;
@@ -3057,6 +3068,10 @@ class IssueFlows {
       if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
+      if (recovery && error.code === 'BOSS_RUN_REQUESTED') {
+        this.pauseAutoplay(issueId, redactValue(error.message));
+        throw error;
+      }
       await this.handleAutoplayFailure(issueId, blockedBlock, admitted, error);
       if (approvalBasis) throw error;
     }
@@ -3214,7 +3229,11 @@ class IssueFlows {
     if (['blocked', 'failed'].includes(attempt?.status) && !attempt.operationalBlocker)
       return state('waiting', attempt.summary, context);
     const condition = this.fixerRouteCondition(flow, next, attempt, blocker);
-    return state('retryable', 'The saved route is eligible to resume.', { ...context, condition });
+    return state('retryable', 'The saved route is eligible to resume.', {
+      ...context,
+      condition,
+      rejectionId: rejectedPublish(flow, next, attempt),
+    });
   }
   fixerRouteCondition(flow, block, attempt, blocker) {
     return digest(
@@ -3718,7 +3737,7 @@ class IssueFlows {
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
       if (this.runCapacity.queue() || issue[manualStart])
-        await this.advanceAutoplay(issue.id, false, issue[manualStart]);
+        await this.advanceAutoplay(issue.id, false, issue[manualStart], assignment);
       else void this.advanceAutoplay(issue.id);
     }
     return this.view(issue.id);
@@ -6195,6 +6214,12 @@ class IssueFlows {
         await this.store.flush(issue.id);
       } else return await this.confirmAttempt(issue, owner, outcome, block);
     } catch (error) {
+      if (block.kind === 'generate-report' && outcome.status === 'completed' && error.code === 'STORE_CONFLICT') {
+        if (reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'FLOW_STALLED')) {
+          this.pause(issue.id, 'Report saved. Waiting for confirmation against the latest flow.');
+          return 'deferred';
+        }
+      }
       timing?.storeFailure('result-confirmation', error);
       reportFlowBlocker(
         this,
