@@ -1649,6 +1649,13 @@ tracking ref and fall back to the root commit. The hook ignores tags and
 deletions. The verifier keeps full Fallow JSON in the evidence directory and
 prints a short failure summary.
 
+For a pending merge without a Publish marker, retry checks the issue head
+and requires one blocked Publish attempt to identify the destination commit
+and the full conflict list. If the evidence is missing or inconsistent,
+Publish leaves the merge untouched for review in the issue checkout.
+Run `node --test scripts/delivery-publication.check.mjs` to verify recovery
+and rejection of independent merges after an earlier conflict.
+
 When the local pre-push Fallow audit fails, Publish PR retries once with
 the same commit. It checks the remote branch again and repeats the publication
 checks before another push. The hook runs in full. A second failure blocks

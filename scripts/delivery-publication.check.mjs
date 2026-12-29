@@ -471,6 +471,17 @@ test('Publish requires the complete recorded conflict list even at the same dest
   await expectReview(issue, paths);
 });
 
+test('Publish cannot combine destination and conflict evidence from separate attempts', async (t) => {
+  const issue = await conflict(t);
+  const paths = legacyFailure(issue, issue.target);
+  const attempts = issue.ctx.block.attempts;
+  const [failure] = attempts;
+  attempts.push({ ...failure, summary: 'A different failure' });
+  delete failure.output;
+  delete failure.step;
+  await expectReview(issue, paths);
+});
+
 test('Publish recovers a matching legacy merge', async (t) => {
   const issue = await conflict(t);
   legacyFailure(issue, issue.target);

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { digest, git, requireThat } from './common.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
@@ -14,20 +15,33 @@ function publicationMessage(ctx, workspace, head, target) {
 function legacyPublication(ctx, pending, branch, lines) {
   const title = "Merge commit '" + pending.target + "'";
   if (![title, title + ' into ' + branch].includes(lines[0])) return false;
-  const files = lines.filter((line) => line.startsWith('#\t')).map((line) => line.slice(2));
-  if (!files.length) return false;
-  return recordedConflict(ctx, pending.head, files);
+  if (!matchesConflictList(lines, pending.conflicts)) return false;
+  return recordedConflict(ctx, pending);
 }
 
-function recordedConflict(ctx, head, files) {
+function matchesConflictList(lines, conflicts) {
+  const files = lines.filter((line) => line.startsWith('#\t')).map((line) => line.slice(2));
+  if (!files.length || files.some((file) => file.includes(', '))) return false;
+  return isDeepStrictEqual(files, conflicts);
+}
+
+function recordedConflict(ctx, { head, target, conflicts }) {
   const previous = ctx.flow.blocks
     .filter(({ kind }) => ['work', 'update-branch'].includes(kind))
     .map(latestCurrentAttempt)
     .findLast((attempt) => attempt?.status === 'completed');
-  const failure = 'Resolve the destination conflicts with Update Branch before publishing. Files: ' + files.join(', ');
+  const failure =
+    'Resolve the destination conflicts with Update Branch before publishing. Files: ' + conflicts.join(', ');
+  const update = 'Updating the issue branch from ' + deliveryTarget(ctx.flow).branch + ' at ' + target + '.';
   return (
     previous?.result?.head === head &&
-    ctx.block.attempts.some((attempt) => !attempt.invalidatedAt && attempt.summary?.includes(failure))
+    ctx.block.attempts.some(
+      (attempt) =>
+        !attempt.invalidatedAt &&
+        attempt.status === 'blocked' &&
+        attempt.summary === failure &&
+        attempt.output?.split('\n').includes(update)
+    )
   );
 }
 
