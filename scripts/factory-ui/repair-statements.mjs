@@ -4,23 +4,27 @@ import { git, requireThat } from './common.mjs';
 function parse(path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const statements = new Map();
+  const containers = new Set();
   const calls = [];
   function visit(node) {
     if (ts.isCallExpression(node)) calls.push(node);
-    if (ts.isStatement(node)) record(node);
+    if (ts.isStatement(node) && !ts.isBlock(node)) record(node);
     ts.forEachChild(node, visit);
   }
   function record(node) {
     const start = node.getStart(file);
     const { line } = file.getLineAndCharacterOfPosition(start);
-    if (
-      source.slice(file.getPositionOfLineAndCharacter(line, 0), start).trim() === '' &&
-      file.getLineAndCharacterOfPosition(node.end).line === line
-    )
-      statements.set(line + 1, node);
+    const end = file.getLineAndCharacterOfPosition(node.end).line;
+    if (end === line && source.slice(file.getPositionOfLineAndCharacter(line, 0), start).trim()) return;
+    indexSpan(node, line + 1, end + 1);
+  }
+  function indexSpan(node, first, last) {
+    const enclosing = statements.get(first);
+    if (enclosing) containers.add(enclosing);
+    for (let line = first; line <= last; line++) statements.set(line, node);
   }
   visit(file);
-  return { file, statements, calls };
+  return { file, statements, containers, calls };
 }
 
 function resolve(target, identifier) {
@@ -45,7 +49,8 @@ function bindingName(parent) {
 }
 
 function callbackIdentity(parent, node) {
-  return [callChain(parent.expression), parent.arguments.indexOf(node)];
+  const registration = parent.arguments.map((arg) => (arg === node ? null : arg.getText()));
+  return [callChain(parent.expression), parent.arguments.indexOf(node), registration];
 }
 
 function callChain(node) {
@@ -254,16 +259,23 @@ function retainedInPlace(original, target, unchangedLines) {
     const statement = original.statements.get(from);
     if (!statement) continue;
     const candidate = target.statements.get(to);
-    if (!matches(target, statement, candidate)) return false;
+    if (!retainedStatement(original, target, statement, candidate)) return false;
   }
   return true;
 }
 
+function retainedStatement(original, target, statement, candidate) {
+  if (!original.containers.has(statement)) return matches(target, statement, candidate);
+  return (
+    candidate?.kind === statement.kind && JSON.stringify(context(statement)) === JSON.stringify(context(candidate))
+  );
+}
+
 function retainedMoves(original, target, lines) {
+  const candidates = [...new Set(target.statements.values())];
   for (const line of lines) {
     const statement = original.statements.get(line);
-    if (!statement || [...target.statements.values()].filter((s) => matches(target, statement, s)).length !== 1)
-      return false;
+    if (!statement || candidates.filter((s) => matches(target, statement, s)).length !== 1) return false;
   }
   return true;
 }

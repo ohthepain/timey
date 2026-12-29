@@ -118,6 +118,8 @@ function watch(emitter, ready) {
 
 for (const [label, transform] of [
   ['multiline retry condition', (text) => text.replace('if (ready)', 'if (!ready)')],
+  ['multiline retry guard', (text) => text.replace('    retry(\n', '    false &&\n    retry(\n')],
+  ['callback options', (text) => text.replace('retryError();\n  });', 'retryError();\n  }, { once: true });')],
   ['callback event', (text) => text.replace("emitter.on('error'", "emitter.on('ready'")],
 ]) {
   test('Fixed rejects green CI after changing only the ' + label, async (t) => {
@@ -128,6 +130,7 @@ for (const [label, transform] of [
 
 for (const [label, transform] of [
   ['unchanged', null],
+  ['with an unrelated callback edit', (text) => text.replace('    report();', '    reportMore();')],
   ['with an unrelated edit', (text) => text.replace('    observe();', '    observeMore();')],
 ]) {
   test('Fixed accepts the multiline retry and error callback ' + label, async (t) => {
