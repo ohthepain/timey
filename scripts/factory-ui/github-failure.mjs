@@ -1,4 +1,5 @@
 export const githubFailure = Symbol('GitHub failure');
+export const missingSharedReceipt = 'Resume Merge to confirm the shared PR and save this issue’s delivery receipt.';
 class PRIdentityError extends Error {}
 export function requirePR(condition, message, category = 'identity') {
   if (!condition) throw Object.assign(new PRIdentityError(message), { category });

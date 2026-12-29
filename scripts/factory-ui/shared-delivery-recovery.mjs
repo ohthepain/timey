@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { memberReceiptError } from './block-errors.mjs';
 import { commitIdentity } from './flow-merge-identity.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget, flowPullRequestNumber, latestCurrentAttempt } from './flow-block-data.mjs';
@@ -95,7 +96,7 @@ function matchesReceipt(group, publication) {
   ].every(Boolean);
 }
 
-function unrelatedBlocker(flow, block) {
+function unrelatedBlocker(flow, block, publication = {}) {
   const last = latestCurrentAttempt(block);
   return [
     last.stopRequested,
@@ -108,13 +109,15 @@ function unrelatedBlocker(flow, block) {
     flow.bossContribution,
     flow.bossRepair,
     flow.reopen?.deferredBatch,
-    flow.blockingErrors?.some((error) => !error.resolvedAt && !error.resolution),
+    flow.blockingErrors?.some(
+      (error) => !error.resolvedAt && !error.resolution && !memberReceiptError(error, flow.issueId, publication.pr)
+    ),
   ].some(Boolean);
 }
 
 export async function memberReceipt(stores, flow, block) {
   const publication = publicationForMember(flow);
-  if ([!publication, unrelatedBlocker(flow, block)].some(Boolean)) return;
+  if ([!publication, unrelatedBlocker(flow, block, publication)].some(Boolean)) return;
   const group = await archivedGroup(stores, flow.issueId, latestCurrentAttempt(block).id, publication.sharedDelivery);
   if (!group) return;
   if ([matchesReceipt(group, publication), currentSelection(flow, group)].every(Boolean)) return group.receipt;

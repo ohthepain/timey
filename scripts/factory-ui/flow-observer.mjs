@@ -1,5 +1,5 @@
 import { deliveryConnection } from './delivery-connection.mjs';
-import { githubFailureDetails, githubFailure, requirePR } from './github-failure.mjs';
+import { githubFailureDetails, githubFailure, missingSharedReceipt, requirePR } from './github-failure.mjs';
 import { publicationBranch } from './shared-delivery.mjs';
 import { savedGitConnection } from './git-connection.mjs';
 import { observePRReview } from './flow-human-input.mjs';
@@ -485,6 +485,5 @@ function observePendingMerge(checkout, result) {
 }
 
 function requireSharedReceipt(flow, candidate) {
-  if (candidate.sharedDelivery?.members.length > 1)
-    requirePR(mergedDelivery(flow), 'Resume Merge to confirm the shared PR and save this issue’s delivery receipt.');
+  if (candidate.sharedDelivery?.members.length > 1) requirePR(mergedDelivery(flow), missingSharedReceipt);
 }
