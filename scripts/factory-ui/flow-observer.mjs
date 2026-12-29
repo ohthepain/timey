@@ -398,6 +398,7 @@ export function createFlowObserver(service, options = {}) {
           ? await verifyPublishedPR(provider, flow, candidate, branch)
           : await lookupFlowPR(provider, branch, number, { metadataOnly: true });
         cache.value = observedPRValue(service.root, config.repository, pr, number);
+        if (!Number.isSafeInteger(number)) cache.value.remoteBranch = branch;
       })
       .catch((error) => {
         cache.failure = error;

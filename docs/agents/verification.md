@@ -1477,7 +1477,11 @@ digest-checked proof. The passing check and recording must agree, and the
 tracked test must be unchanged from Work through the PR to delivery. Close
 keeps the attempt invalidated. It saves the subject and command in
 `.issues/tutorial-reviews` only after verifying a fresh recording on the
-delivered revision. Restore missing or damaged evidence before retrying.
+delivered revision. Each step must match the original captions. If the original
+step recorded a live control, the replay must also match its name, tag, ID,
+page, closure context, event and any recorded key. Older steps without live
+metadata can still pass when the replay adds it. Restore missing or damaged
+evidence before retrying.
 `node --test scripts/standalone-close.check.mjs` covers recovery and retry.
 
 Work runs `verify -- --work-checks --write-format --base REF` to format
@@ -2937,3 +2941,8 @@ Errors keeps the reason and retry details for each operation. A successful
 check of the same PR marks those entries fixed. Run
 `node --test scripts/merge-errors-browser.check.mjs` to verify the DNS
 diagnostic in the Errors tab.
+
+Run `node --test scripts/branch-lookup.check.mjs` for Play before a PR is linked.
+A fresh lookup of the same workspace branch marks the DNS failure fixed even
+when GitHub finds no PR. The check reopens Errors after restart and verifies
+that another branch's failure stays open and its merged PR is ignored.

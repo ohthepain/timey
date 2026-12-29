@@ -113,6 +113,11 @@ Storage → Artifacts** and save the storage settings.
 Factory uses the AWS SDK credential chain. Use the existing AWS role, SSO session,
 or profile; no Factory-specific AWS access-key secret is required.
 
+For a blocked artifact upload, check the attempt summary for the provider code,
+SDK attempt count and total retry delay when available. For `EPIPE`, `ETIMEDOUT`
+or `RequestTimeout`, check connectivity to S3 before retrying. For `AccessDenied`,
+check the runner’s write permissions for the bucket and prefix.
+
 Open **Diagnostics → S3 requests and bytes** for cumulative counts by
 project, Artifact store, and S3 command. Totals persist on the Factory runner
 across restarts. Counts include failed calls and SDK attempts. Byte totals

@@ -1,155 +1,20 @@
 import { FlowRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { createSourceCheckpoint } from './factory-ui/stores/source-checkpoints.mjs';
 import { sharedReceipt } from './factory-ui/shared-delivery.mjs';
-import { digest, git as runGit } from './factory-ui/common.mjs';
+import { git as runGit } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { gitFixture } from './git-fixture.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import {
-  flowClosureArtifact,
-  requireBossFocusedProof,
-  prepareFlowPublication,
-  publishFlowPR,
-} from './factory-ui/flow-delivery.mjs';
-import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
-import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
+import { flowClosureArtifact, requireBossFocusedProof } from './factory-ui/flow-delivery.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { attachReadyDelivery, checkReadyDelivery, withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
-
-const config = { provider: 'github', repository: 'test/delivery', target: 'dev', remote: 'origin' };
-
-function destination(t) {
-  const shared = gitFixture(t, 'slot-target-');
-  writeProjectGitSettings(shared.root, config);
-  shared.git('commit', '--allow-empty', '-m', 'Base');
-  shared.checks = new Map();
-  const bodies = new Map();
-  shared.artifacts = {
-    put({ body }) {
-      const sha256 = digest(body);
-      bodies.set(sha256, body);
-      return { sha256 };
-    },
-    get(ref) {
-      return bodies.get(ref.sha256);
-    },
-  };
-  return shared;
-}
-
-async function runner(t, shared, id) {
-  const records = await openFilesRecords({ id: 'coordination' }, { root: shared.root, projectId: 'delivery' });
-  const coordination = createCoordination(recordStore(records, null));
-  const boss = new BossDelivery(coordination, config.repository, config.target);
-  const service = {
-    root: shared.root,
-    projectStores: { coordination, projectId: 'fixture', issueArtifacts: () => shared.artifacts },
-    guard() {},
-  };
-  const { root, git } = gitFixture(t, 'slot-issue-');
-  const branch = 'issue-' + id;
-  git('fetch', shared.root, 'HEAD');
-  git('checkout', '-b', branch, 'FETCH_HEAD');
-  git('remote', 'add', 'origin', 'git@github.com:test/delivery.git');
-  const workspace = { checkout: root, base: git('rev-parse', 'HEAD'), branch };
-  writeFileSync(join(root, branch), branch);
-  git('add', branch);
-  git('commit', '-m', branch);
-  const head = git('rev-parse', 'HEAD');
-  const waiting = Promise.withResolvers();
-  const block = { kind: 'publish', id: 'publish', attempts: [] };
-  const ctx = {
-    block,
-    issue: { id: branch, title: branch },
-    attempt: { id: 'publish-' + id },
-    input: { automaticPublication: true },
-    signal: new AbortController().signal,
-    flow: {
-      issueId: branch,
-      workspace,
-      target: { branch: config.target, remote: config.remote },
-      blocks: [
-        { kind: 'work', attempts: [{ status: 'completed', result: { head } }] },
-        block,
-        { kind: 'merge', attempts: [] },
-      ],
-    },
-    onProgress() {},
-    waitAtCheckpoint(reason, wait) {
-      waiting.resolve(reason);
-      return wait();
-    },
-  };
-  const events = [];
-  const pushes = [];
-  let pr;
-  const repo = { full_name: config.repository };
-  const provider = {
-    config,
-    credentials: { session: async () => ({ slug: 'factory' }) },
-    gh: async () => 'dev\t' + shared.git('rev-parse', 'HEAD'),
-    findIssueBranchPR: async () => pr,
-    inspect: async () => pr,
-    async publish(work, sha, { title }) {
-      events.push(['publish', sha]);
-      shared.checks.set(id, sha);
-      pr = {
-        number: id,
-        html_url: 'https://github.com/test/delivery/pull/' + id,
-        title,
-        user: { login: 'factory[bot]' },
-        state: 'open',
-        head: { ref: branch, sha, repo },
-        base: { ref: 'dev', repo },
-      };
-      return pr;
-    },
-  };
-  const options = {
-    provider,
-    async execute({ command, args, environment }) {
-      assert.equal(command, 'git');
-      if (['merge', 'commit'].includes(args[0])) return git(...args);
-      assert.equal(args[0], 'push');
-      pushes.push({ head: git('rev-parse', 'HEAD'), target: environment.TIMEY_FACTORY_DESTINATION });
-      events.push(['push', args[2]]);
-    },
-  };
-  const run = () => {
-    ctx.attempt.id = randomUUID();
-    return withDeliverySlot(service, ctx, workspace, options, (opts) =>
-      publishFlowPR(service, ctx, workspace, shared.root, opts)
-    );
-  };
-  const advance = () => {
-    shared.git('commit', '--allow-empty', '-m', 'Advance');
-    git('fetch', shared.root, 'HEAD');
-    return git('rev-parse', 'FETCH_HEAD');
-  };
-  const preview = async () => (await prepareFlowPublication(service, ctx, workspace, options)).preview;
-  return {
-    root,
-    service,
-    workspace,
-    options,
-    pushes,
-    boss,
-    ctx,
-    run,
-    advance,
-    preview,
-    events,
-    git,
-    head,
-    branch,
-    waiting: waiting.promise,
-  };
-}
+import { config, destination, runner } from './delivery-fixture.mjs';
 
 test('one shared App PR includes exact queued commits against the latest destination', async (t) => {
   const shared = destination(t);
@@ -542,6 +407,211 @@ test('Publish limits repair to three attempts and rejects staging outside the co
   await assert.rejects(run(), /staged changes outside/);
   assert.equal(git('show', ':outside'), 'preserve');
   assert.deepEqual(events, []);
+});
+
+async function queuedWork(t, early = true) {
+  const shared = destination(t);
+  const actors = await Promise.all([11, 12, 13, 14].map((id) => runner(t, shared, id)));
+  const [a, b] = actors;
+  const stores = [a.boss.store, b.boss.store];
+  let tick = 0;
+  let seconds = 0;
+  const now = () => new Date(Date.UTC(2026, 11, 29, 0, tick, seconds)).toISOString();
+  const lookup = (id) => actors.find((actor) => actor.branch === id).ctx;
+  for (const store of stores) store.now = now;
+  const queue = bossRunQueue(stores[1]);
+  await queue.configure(1);
+  const busy = await queue.grant(await queue.request({ issueId: 'busy', kind: 'action' }), 'busy');
+  await a.boss.setMaxIssuesPerPr(2);
+  assert.ok(await a.boss.admission('previous', 'merging'));
+  for (const [index, actor] of actors.entries()) {
+    const { service, ctx, workspace, branch, git, head } = actor;
+    const { flow, issue, block } = ctx;
+    const store = stores[index % 2];
+    actor.queue = bossRunQueue(store);
+    ctx.waitAtCheckpoint = (_reason, wait) => {
+      seconds += 30;
+      return wait();
+    };
+    Object.assign(service.projectStores, { coordination: store, refresh: async () => {} });
+    service.flows = {
+      service,
+      selected: (id) => lookup(id).issue,
+      issues: (id) => [lookup(id).issue],
+      read: (item) => lookup(item.id).flow,
+      autoplay: new Map(),
+      requireAvailableAction() {},
+      requireBlockAdmission() {},
+      requireWorkDependencies(item) {
+        assert.ok(!item.blocked);
+      },
+      deliveryProvider: () => ({ config, findIssueBranchPR: async () => null }),
+    };
+    flow.revision = 1;
+    flow.sourceCheckpoint = await createSourceCheckpoint({
+      checkout: actor.root,
+      artifacts: shared.artifacts,
+      projectId: 'fixture',
+      base: workspace.base,
+    });
+    const work = flow.blocks[0].attempts[0];
+    work.id = 'work-' + branch;
+    work.result = { head, tree: git('rev-parse', 'HEAD^{tree}'), uncommitted: false };
+    tick++;
+    work.completedAt = now();
+    const intent = {
+      kind: 'route',
+      issueId: branch,
+      title: branch,
+      blockId: block.id,
+      revision: flow.revision,
+      runId: 'run-' + branch,
+    };
+    if (early) {
+      await attachReadyDelivery(service.flows, intent, issue, flow, block);
+      assert.equal(intent.delivery?.candidate.workAttempt, work.id);
+    }
+    actor.ticket = await actor.queue.request(intent);
+    assert.equal((await actor.queue.request(intent)).id, actor.ticket.id);
+    assert.equal(await actor.queue.grant(actor.ticket, 'waiting'), undefined);
+    assert.deepEqual(block.attempts, []);
+  }
+  const records = await openFilesRecords({ id: 'coordination' }, { root: shared.root, projectId: 'delivery' });
+  const store = createCoordination(recordStore(records, null), { runnerId: stores[0].runnerId, now });
+  await bossRunQueue(store).reconcile('restart', () => false);
+  const boss = new BossDelivery(store, config.repository, config.target, undefined, (ticket) =>
+    checkReadyDelivery(a.service, ticket)
+  );
+  const visible = async () => (await boss.readyDeliveries()).map((item) => item.issue);
+  const release = async () => {
+    tick = 10;
+    await boss.finish('merging');
+    assert.equal(shared.checks.size, 0);
+    assert.equal(await a.queue.grant(a.ticket, 'leader'), undefined);
+    await queue.transition(busy);
+    const slot = await a.queue.grant(a.ticket, 'leader');
+    assert.ok(slot);
+    return slot;
+  };
+  return {
+    actors,
+    boss,
+    visible,
+    release,
+    advance: () => {
+      tick += 10;
+    },
+  };
+}
+
+test('two runners select queued Work in order with one Run slot and retain overflow across restart', async (t) => {
+  const { actors, visible, release, boss } = await queuedWork(t);
+  const [a, b, c, d] = actors;
+  assert.deepEqual(
+    await visible(),
+    actors.map((item) => item.branch)
+  );
+  const slot = await release();
+  const published = await a.run();
+  const group = await boss.deliveryGroup({ issueId: a.branch, attempt: a.ctx.attempt.id });
+  assert.deepEqual(group.members, [a.branch, b.branch]);
+  assert.deepEqual(await visible(), [c.branch, d.branch]);
+  assert.equal(a.git('merge-base', published.result.head, b.head), b.head);
+  assert.deepEqual(b.ctx.block.attempts, []);
+  assert.equal(a.events.length, 2);
+  await a.queue.transition(slot);
+  assert.ok(await b.queue.grant(b.ticket, 'member'));
+  const member = await b.run();
+  assert.deepEqual(member.result, published.result);
+  assert.deepEqual(b.events, []);
+  await verifyReceipt(a, b, published.result, a.workspace.base);
+  for (const actor of actors) assert.equal(actor.ctx.flow.blocks[0].attempts.length, 1);
+  assert.equal(group.admittedAt, group.publishedAt);
+  assert.equal(timeline(b, group).eligible, b.ticket.requestedAt);
+  t.diagnostic('early readiness ' + JSON.stringify(timeline(b, group)));
+});
+
+function timeline(actor, group) {
+  return {
+    work: actor.ctx.flow.blocks[0].attempts[0].completedAt,
+    eligible: group.selected.find((item) => item.issue === actor.branch).queuedAt,
+    selected: group.admittedAt,
+    opened: group.publishedAt,
+  };
+}
+
+test('Publish-only registration delays the same follower until its own Run grant', async (t) => {
+  const {
+    actors: [a, b],
+    visible,
+    release,
+    boss,
+    advance,
+  } = await queuedWork(t, false);
+  assert.deepEqual(await visible(), []);
+  const slot = await release();
+  await a.run();
+  await boss.releaseDelivery(a.ctx.attempt.id);
+  await a.queue.transition(slot);
+  advance();
+  assert.ok(await b.queue.grant(b.ticket, 'member'));
+  await b.run();
+  const group = await boss.deliveryGroup({ issueId: b.branch, attempt: b.ctx.attempt.id });
+  assert.deepEqual(group.members, [b.branch]);
+  assert.equal(Date.parse(group.admittedAt) - Date.parse(timeline(b, group).eligible), 30_000);
+  t.diagnostic('Publish-only registration ' + JSON.stringify(timeline(b, group)));
+});
+
+test('stale Work, dependencies, approval, cancellation and foreign claims withdraw queued members', async (t) => {
+  const {
+    actors: [a, b, c, d],
+    boss,
+    visible,
+    release,
+  } = await queuedWork(t);
+  b.ctx.flow.workspace.pr = 23;
+  c.ctx.flow.destination = { branch: 'release' };
+  d.ctx.issue.issue_group = {};
+  assert.deepEqual(await visible(), [a.branch]);
+  delete b.ctx.flow.workspace.pr;
+  delete c.ctx.flow.destination;
+  delete d.ctx.issue.issue_group;
+  b.ctx.flow.blocks[0].attempts[0].invalidatedAt = 'changed';
+  c.ctx.issue.state = 'needs-approval';
+  d.ctx.issue.blocked = true;
+  assert.deepEqual(await visible(), [a.branch]);
+  delete d.ctx.issue.blocked;
+  assert.ok(await c.queue.cancel(c.branch));
+  delete c.ctx.issue.state;
+  const owner = { issueId: d.branch, runnerId: 'other', attemptId: 'foreign', token: 'other' };
+  await boss.store.acquire(owner, 'competing');
+  assert.deepEqual(await visible(), [a.branch]);
+  await release();
+  assert.deepEqual((await a.run()).result.sharedDelivery.members, [a.branch]);
+});
+
+test('a selected member cannot take a Run grant or be published after cancellation', async (t) => {
+  const {
+    actors: [a, b],
+    release,
+  } = await queuedWork(t);
+  await release();
+  const execute = a.options.execute;
+  a.options.execute = async (input) => {
+    if (input.args[0] === 'push') {
+      await b.queue.configure(2);
+      assert.equal(await b.queue.grant(b.ticket, 'competing'), undefined);
+      assert.ok(await b.queue.cancel(b.branch));
+    }
+    return execute(input);
+  };
+  const result = await a.run();
+  assert.equal(result.status, 'blocked');
+  assert.match(result.summary, /eligibility changed/);
+  assert.equal(
+    a.events.some(([kind]) => kind === 'publish'),
+    false
+  );
 });
 
 test('automatic fill releases the only Run worker and publishes once across two runners', async (t) => {

@@ -1686,6 +1686,16 @@ export async function recordSharedMember(service, ctx, workspace, result, option
     : [];
   const focusedReplays = records.flatMap((record) => record.check ?? []);
   const browserReplays = records.flatMap((record) => record.browser ?? []);
+  const replays = [...focusedReplays, ...browserReplays];
+  const logs = replays.flatMap((row) => [row.log, row.results, ...row.files]).filter(Boolean);
+  const required = new Set(requirements.map(({ command }) => JSON.stringify(command)));
+  if (replays.some((row) => row.exit !== 0) || records.length !== required.size)
+    return {
+      status: 'blocked',
+      summary: 'Shared PR verification failed. Review this issue’s focused checks before retrying Merge.',
+      result: { focusedReplays, browserReplays },
+      evidence: logs,
+    };
   const receipt = {
     candidate,
     delivered,
@@ -1705,10 +1715,7 @@ export async function recordSharedMember(service, ctx, workspace, result, option
     path,
     sha256: digest(readFileSync(path)),
   };
-  const evidence = [
-    deliveryReceipt,
-    ...[...focusedReplays, ...browserReplays].flatMap((row) => [row.log, row.results, ...row.files]).filter(Boolean),
-  ];
+  const evidence = [deliveryReceipt, ...logs];
   return {
     summary: 'Shared PR #' + result.pr + ' merged. Review this issue independently.',
     result: { ...result, deliveryReceipt },

@@ -60,7 +60,8 @@ function selectionIdentity(flow, workspace, kind, work) {
 }
 
 function selectedCandidate(flow, workspace, kind) {
-  const work = workHead(flow.blocks.findLast((item) => item.kind === 'work'));
+  const block = flow.blocks.findLast((item) => item.kind === 'work');
+  const work = workHead(block);
   const { commit, tree } = selectionIdentity(flow, workspace, kind, work);
   const checkpoint = flow.sourceCheckpoint?.head === commit ? flow.sourceCheckpoint : undefined;
   const checks = flow.blocks
@@ -73,7 +74,12 @@ function selectedCandidate(flow, workspace, kind) {
     checkpoint,
     checks,
     workHead: work,
+    workAttempt: workAttemptId(block),
   };
+}
+
+function workAttemptId(block) {
+  return block && latestCurrentAttempt(block)?.id;
 }
 
 function workHead(work) {
@@ -319,7 +325,7 @@ export async function protectMember(service, issue, candidate) {
   candidate.owner = { runner, runId };
 }
 
-async function requireMemberOwner(flows, issue, owner) {
+export async function requireMemberOwner(flows, issue, owner) {
   if (!owner) return;
   const { claim } = await flows.githubClaims.inspect(issue);
   requireThat(claim, 'Restore the GitHub issue claim before delivery.');
