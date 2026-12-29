@@ -1891,7 +1891,12 @@ class IssueFlows {
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
-    const { runId: _fixerRunId, retry: _retry, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
+    const {
+      runId: _fixerRunId,
+      retry: _retry,
+      playbackGeneration: _generation,
+      ...autoplay
+    } = this.autoplay.get(id) ?? { mode: 'paused' };
     const result = {
       ...data,
       issue: {
@@ -5726,6 +5731,8 @@ class IssueFlows {
     if (input[routePlayback]) return input[routePlayback].playbackGeneration;
     if (input[sharedPublish] || input[memberRecovery] || input[recoveryPlayback])
       return latestCurrentAttempt(block)?.playbackGeneration;
+    const publish = publishedAttempt(flow);
+    if (publish?.nightRunId && this.overnight.owns(flow.issueId, publish.nightRunId)) return publish.playbackGeneration;
     return this.manualGeneration(flow, input);
   }
   async requireEditableStart(issue, flow, input) {
@@ -6516,7 +6523,7 @@ class IssueFlows {
     if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
       await this.closureTasks.get(issue.id);
       this.resumeClosure(issue.id);
-    } else if (outcome?.pauseRequestedAt) {
+    } else if (outcome?.pauseRequestedAt || outcome?.confirmationFailure) {
       return;
     } else if (
       ['publish', 'merge'].includes(block.kind) &&

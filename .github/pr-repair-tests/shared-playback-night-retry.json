@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "name": "Shared playback night-retry",
+  "expectedTests": [
+    "Work All Night verifies an attributable reversion and withholds a stack that cannot pass",
+    "Typed Night Run dependencies order Stacked Work and check the current destination before acceptance",
+    "Typed Night Run dependencies wait after stack detachment until independent delivery",
+    "Typed Night Run dependencies identify cycles before affected Work starts",
+    "Stacked Work detaches a child with its own checkout and preserves its committed work",
+    "Night Run leaves child input for separate work and retries a temporary focused check",
+    "Retry resumes a partially integrated stack without repeating completed child work"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Work All Night verifies an attributable reversion and withholds a stack that cannot pass|Typed Night Run dependencies order Stacked Work and check the current destination before acceptance|Typed Night Run dependencies wait after stack detachment until independent delivery|Typed Night Run dependencies identify cycles before affected Work starts|Stacked Work detaches a child with its own checkout and preserves its committed work|Night Run leaves child input for separate work and retries a temporary focused check|Retry resumes a partially integrated stack without repeating completed child work)$",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "212e14dc-1ae9-4494-afc7-f22791562530",
+    "checkout": "ab68acb5d0404dd6a9ca97624b336c7168af97bb",
+    "tree": "65636b02a4666af522de0933691c56d49e53686d"
+  }
+}

@@ -82,7 +82,8 @@ async function verifyManagedProject({ root, remote, ref, checkout, directory, co
 }
 
 function shouldRecoverFlows(service, periodic) {
-  return periodic || Boolean(service.flows?.pendingRoutes?.size) || existsSync(join(service.root, '.issues/flows'));
+  if (periodic || service.flows?.pendingRoutes?.size) return true;
+  return ['flows', 'store-runtime/runner.json'].every((path) => existsSync(join(service.root, '.issues', path)));
 }
 
 async function tick(service, { signal, runner, dispatch, openFlows, periodic }) {

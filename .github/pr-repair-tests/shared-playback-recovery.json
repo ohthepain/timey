@@ -1,0 +1,36 @@
+{
+  "version": 2,
+  "name": "Shared playback recovery",
+  "expectedTests": [
+    "local pause and restart controls do not import or bootstrap legacy issue storage",
+    "Merge recovery #447 reconciles failed slot release after 0 Fixer ticks",
+    "Merge recovery #447 reconciles failed slot release after 1 Fixer ticks",
+    "Merge recovery #447 reconciles failed slot release after 2 Fixer ticks",
+    "Merge recovery #447 after a running receipt respects resume",
+    "Merge recovery #447 after a running receipt respects pause",
+    "Merge recovery #447 after a running receipt respects stop",
+    "Merge recovery #447 after a running receipt respects approval",
+    "Publish recovery #585 after false confirmation respects resume",
+    "Publish recovery #585 after false confirmation respects pause",
+    "Publish recovery #585 after false confirmation respects stop",
+    "Publish recovery #585 after false confirmation respects approval",
+    "Publish recovery #585 remains pending if Boss reserves the issue during admission",
+    "issue route Start runs Update Branch without confirmation and Pause lets the active block finish",
+    "Flow notifies watchers when No new actions pauses a route after Work",
+    "issue route Resume pauses on failure and Stop, retries once, and does not recover after restart"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(local pause and restart controls do not import or bootstrap legacy issue storage|Merge recovery #447 reconciles failed slot release after 0 Fixer ticks|Merge recovery #447 reconciles failed slot release after 1 Fixer ticks|Merge recovery #447 reconciles failed slot release after 2 Fixer ticks|Merge recovery #447 after a running receipt respects resume|Merge recovery #447 after a running receipt respects pause|Merge recovery #447 after a running receipt respects stop|Merge recovery #447 after a running receipt respects approval|Publish recovery #585 after false confirmation respects resume|Publish recovery #585 after false confirmation respects pause|Publish recovery #585 after false confirmation respects stop|Publish recovery #585 after false confirmation respects approval|Publish recovery #585 remains pending if Boss reserves the issue during admission|issue route Start runs Update Branch without confirmation and Pause lets the active block finish|Flow notifies watchers when No new actions pauses a route after Work|issue route Resume pauses on failure and Stop, retries once, and does not recover after restart)$",
+    "scripts/factory-server-control.check.mjs",
+    "scripts/fixer.check.mjs",
+    "scripts/flow.check.mjs"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "212e14dc-1ae9-4494-afc7-f22791562530",
+    "checkout": "ab68acb5d0404dd6a9ca97624b336c7168af97bb",
+    "tree": "65636b02a4666af522de0933691c56d49e53686d"
+  }
+}
