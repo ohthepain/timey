@@ -47,10 +47,11 @@ async function setup(t) {
   const url = 'http://127.0.0.1:' + server.address().port;
   await page.goto(url + '/?issue=20261226-slots-alpha');
   const header = page.locator('#factory-queue-strip [data-queue-status]');
-  await header.nth(2).waitFor();
+  await header.nth(1).waitFor();
+  assert.equal(await page.locator('[data-shared-group] [data-queue-issue]').count(), 2);
   assert.deepEqual(await page.locator('#factory-queue-strip [data-queue-position]').allTextContents(), ['M1']);
   const labels = await header.allTextContents();
-  assert.equal(labels[0], 'Waiting to merge');
+  assert.equal(labels[0], 'Repairing tests');
   for (const label of labels) assert.doesNotMatch(label, /Slot held|Merging|M1/);
   const queueHeader = await page.locator('#factory-queue-strip').screenshot({ type: 'jpeg' });
   await page.goto(url + '/?projectTab=boss');

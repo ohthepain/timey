@@ -356,7 +356,8 @@ build metadata for the deployment label and revision. The build falls back to
 `GITHUB_SHA` or the current Git commit. Open **Connection details** to inspect
 the masked page path, environment and build revision.
 
-In an active Project Chat, choose **Open app with chat**. For a local app with
+Select a conversation in **Discuss**. On any Factory tab, choose **Open app with chat**
+next to **App** in the header. The header shows the connection status. For a local app with
 a configured command, Factory checks readiness, starts the app if needed and
 waits for it before opening the page. Concurrent opens share a startup. Hosted
 apps and URL-only integrations open directly. Reconnecting to an existing tab
@@ -475,7 +476,7 @@ node scripts/design-integration.mjs https://factory.example.org https://staging.
 
 Load the generated script with a deferred script tag in the app. Build a separate
 copy with the production origin, `production` and the production revision for a
-production deployment. Select **Open app with chat** from a Factory conversation.
+production deployment. Select a Factory conversation and choose **Open app with chat** in the header.
 The script waits for a probe from the configured Factory opener. Factory displays
 the connected origin and environment or offers setup instructions if detection fails.
 Keep the opener relationship intact. Browsers that isolate the two windows cannot connect.

@@ -164,7 +164,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   });
   await page.goto('/?issue=' + id);
   await page.locator('#close-with-reason').click();
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   await dialog.locator('#closure-reason').selectOption('duplicate');
   await submitClose(dialog);
   await poll(() => flows.selected(id).closed, Boolean, 'Merged issue did not close.');
@@ -220,7 +220,7 @@ function importResolutionIssue(project, id, title, metadata = {}) {
 }
 
 async function requireExistingProof({ page, proof, proofText, id, flows }) {
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   for (const error of [/evidence.*(?:missing|unavailable)/i, /required manual check.*actual observation/i]) {
     await page.locator('#close-with-reason').click();
     await dialog.locator('#closure-reason').selectOption('fixed');
@@ -375,7 +375,7 @@ async function checkResolvedList(page, included, excluded) {
 
 async function expectFixedBlocked(page, id, screenshot) {
   await page.locator('#issue-playback[data-playback-mode="close"]').click();
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   await dialog.getByText('Fixed becomes available after this issue is Resolved.').waitFor();
   await dialog.locator('option[value="fixed"]:disabled').waitFor({ state: 'attached' });
   assert.equal(await dialog.getByRole('button', { name: 'Close issue', exact: true }).isDisabled(), true);
@@ -394,7 +394,7 @@ async function closeDirectly({ page, flows, poll }, id, reason) {
   await page.goto('/?issue=' + id);
   const control = reason === 'wont-do' ? '#issue-playback[data-playback-mode="close"]' : '#close-with-reason';
   await page.locator(control).click();
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   await dialog.locator('#closure-reason').selectOption(reason);
   await submitClose(dialog);
   await poll(() => flows.selected(id).closed, Boolean, 'Direct closure did not finish.');

@@ -46,8 +46,12 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
     'value'
   );
   const closeSteps = (key, reason, label, closeWithOutstandingProof = false) => [
-    action(key + '-open', 'Select Close.', '#close-with-reason', 'The Close this issue dialog opens.', (root) =>
-      Boolean(root.querySelector('#issue-closure-dialog[open] #closure-reason'))
+    action(
+      key + '-open',
+      'Select Close.',
+      '#close-with-reason',
+      'The Close dialog shows the issue number and title.',
+      (root) => Boolean(root.querySelector('#issue-closure-dialog[open] #closure-reason'))
     ),
     action(
       key + '-reason',

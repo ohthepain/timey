@@ -1,3 +1,5 @@
+import { guardSharedResume } from './shared-delivery-resume.mjs';
+import { sharedQueue } from './shared-queue.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
@@ -1615,8 +1617,10 @@ class IssueFlows {
   indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     const target = queues.mergeTargets.get(bossBatchTarget);
     const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
+    queues.headerFlows = new Map();
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
+      queues.headerFlows.set(issue.id, flow);
       const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
       const batch = queues.headerBatches.get(issue.id);
       if (batch) row.queueBatch = batch;
@@ -1809,6 +1813,7 @@ class IssueFlows {
       ...this.issueFolderIndex(folderSettings),
       issues: index,
       queueEntries: [...queued],
+      sharedGroups: await sharedQueue(this, queues, index, [selectedOnly, requestOnly].some(Boolean)),
       runCapacity: queues.runCapacity,
     };
     if (sidebarOnly) return sidebar;
@@ -2816,6 +2821,30 @@ class IssueFlows {
       }
     }
   }
+  async reconcileMemberClaim(flow, block) {
+    const stores = this.service.projectStores;
+    const { issueId } = flow;
+    const owner = (await stores.coordination.get('claims/' + issueId))?.value;
+    if (!owner) return false;
+    if (!this.disconnectedAttempt(issueId, block, owner)) return true;
+    if (owner.stopRequested || (await stores.commands(owner)).length) return true;
+    this.service.ownServer();
+    const finish = await readAttemptFinish(stores, owner);
+    if (finish) await confirmAttemptFinish(stores, this.store, owner, finish);
+    else if (!recoveryHeld(this, issueId)) {
+      await stores.recoverAttempt({
+        issueId,
+        attemptId: owner.attemptId,
+        runnerId: owner.runnerId,
+        ownerToken: owner.token,
+        operationId: 'shared-recovery-' + owner.attemptId,
+        confirmed: true,
+        reason: 'The local Merge disconnected. Boss verified the shared delivery. Replay this issue’s checks.',
+      });
+      await stores.refresh({ issueIds: [issueId] });
+    }
+    return true;
+  }
   async resumeSharedMember(issueId, signal) {
     if (recoveryHeld(this, issueId)) return;
     const issue = this.selected(issueId);
@@ -2827,6 +2856,7 @@ class IssueFlows {
     if (definition?.mergeWorkflow?.policy !== 'automatic') return;
     const receipt = await memberReceipt(this.service.projectStores, flow, block);
     if (!receipt || signal.aborted || recoveryHeld(this, issueId)) return;
+    if (await this.reconcileMemberClaim(flow, block)) return;
     const input = {
       action: 'continue',
       issueId,
@@ -3203,7 +3233,7 @@ class IssueFlows {
       if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
-      if (recovery && error.code === 'BOSS_RUN_REQUESTED') {
+      if ((recovery && error.code === 'BOSS_RUN_REQUESTED') || this.mergeResumes.get(issueId)?.guard) {
         this.pauseAutoplay(issueId, redactValue(error.message));
         throw error;
       }
@@ -3242,6 +3272,11 @@ class IssueFlows {
       if (next.kind === 'publish') {
         await attachReadyDelivery(this, ticket, issue, flow, next);
         if (this.autoplay.get(issueId) !== playback) return;
+      }
+      const guard = this.mergeResumes.get(issueId)?.guard;
+      if (guard) {
+        assertStoreState(next.kind === 'merge', 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
+        ticket.resumeGuard = guard;
       }
       await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
       return;
@@ -3615,7 +3650,9 @@ class IssueFlows {
       if (
         !(input.action === 'play' && error.name === 'AbortError') &&
         !error.dependencyWait &&
-        !['BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code)
+        !['SHARED_RESUME_CHANGED', 'BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(
+          error.code
+        )
       )
         await this.rememberBlockingFailure(input, error);
       throw error;
@@ -3938,12 +3975,31 @@ class IssueFlows {
       )
         return this.resumeMerge(issue, flow, input, deletionOptions);
     }
+    assertStoreState(!input.sharedResume, 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
     const flow = await this.actionFlow(issue, input, catalog);
     return this.dispatchFlow(issue, flow, input, catalog, deletionOptions);
+  }
+  sharedRetry(issue, flow) {
+    const block = nextRouteBlock(issue, flow);
+    if (block?.kind !== 'merge') return;
+    const catalog = this.catalog.read().entries;
+    if (mergeApprovalRequired(block, catalog)) return;
+    this.requireAvailableAction(issue, flow, 'play', false);
+    this.requireOpenRoute(issue);
+    this.requireBlockAdmission(issue, flow, block, { action: 'play' });
+    this.overnight.requireManualAction(issue.id, 'play');
+    this.groups.requireChildren(issue);
+    this.groups.requireScopeStable(issue.id);
+    return latestCurrentAttempt(block);
   }
   async resumeMerge(issue, flow, input, deletionOptions) {
     const id = issue.id;
     const pending = this.mergeResumes.get(id);
+    assertStoreState(
+      !pending || !(input.sharedResume || pending.shared),
+      'SHARED_RESUME_CHANGED',
+      'Shared delivery changed. Resume is already running.'
+    );
     const revision = input.revision ?? flow.revision;
     this.requireActionRevision({ revision }, flow);
     if (
@@ -3955,7 +4011,13 @@ class IssueFlows {
       return pending.task;
     pending?.controller.abort();
     const controller = new AbortController();
-    const resume = { controller, revision, manual: input[manualStart], assignment: input[recoveryPlayback] };
+    const resume = {
+      controller,
+      revision,
+      shared: Boolean(input.sharedResume),
+      manual: input[manualStart],
+      assignment: input[recoveryPlayback],
+    };
     this.mergeResumes.set(id, resume);
     try {
       resume.task = this.prepareMergeResume(issue, { ...input, revision }, controller.signal, deletionOptions);
@@ -3967,6 +4029,7 @@ class IssueFlows {
   async prepareMergeResume(issue, input, signal, deletionOptions) {
     const id = issue.id;
     const playback = this.autoplay.get(id);
+    await guardSharedResume(this, this.read(issue), input);
     this.requireAvailableAction(issue, this.read(issue), 'play');
     this.requireOpenRoute(issue);
     await this.requireEditableIssue(id, undefined, {
@@ -3990,6 +4053,9 @@ class IssueFlows {
       this.autoplay.get(id) === playback && nextRouteBlock(selected, current)?.kind === 'merge',
       'Playback changed. Resume again.'
     );
+    const guard = await guardSharedResume(this, current, input);
+    if (guard) this.mergeResumes.get(id).guard = guard;
+    signal.throwIfAborted();
     return this.dispatchFlow(selected, current, input, catalog, deletionOptions);
   }
   async dispatchFlow(issue, flow, input, catalog, deletionOptions) {
@@ -5551,6 +5617,7 @@ class IssueFlows {
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     await this.addGitHubAttemptContext(issue, attempt, input);
+    if (input[memberRecovery]) attempt.recoveringDelivery = input[memberRecovery].sharedDelivery.id;
     if (input[sharedPublish]?.leader) attempt.sharedPublishRetry = input[sharedPublish].groupId;
     if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
     this.inheritFixerRun(attempt, block, input.action);

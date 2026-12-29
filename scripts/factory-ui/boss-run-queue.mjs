@@ -18,6 +18,7 @@ export function implicitRunRequest({ kind, state, owner }) {
 
 function sameSubmission(entry, intent, runnerId) {
   return [
+    !intent.resumeGuard,
     entry.runnerId === runnerId,
     entry.state === 'queued',
     !entry.owner,
@@ -80,9 +81,23 @@ export function bossRunQueue(store) {
     });
   }
 
+  async function sharedChecks({ resumeGuard, issueId, revision }) {
+    if (!resumeGuard) return [];
+    const record = await store.get(resumeGuard.key);
+    const claim = await claimFor(issueId);
+    const flow = await store.get('flows/' + issueId);
+    assertStoreState(
+      [record?.revision === resumeGuard.revision, !claim.value, flow?.value.revision === revision].every(Boolean),
+      'SHARED_RESUME_CHANGED',
+      'Shared delivery changed. Refresh Queue.'
+    );
+    return [resumeGuard, { key: claim.key, revision: claim.revision }, { key: flow.key, revision: flow.revision }];
+  }
+
   function request(intent, previous) {
     validIdentity(intent.issueId);
-    return update((state) => {
+    return update(async (state) => {
+      const checks = await sharedChecks(intent);
       state.entries = state.entries.filter(
         (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
       );
@@ -101,7 +116,7 @@ export function bossRunQueue(store) {
       };
       state.entries.push(ticket);
       const message = runRequestMessage(ticket, requestedAt);
-      return { result: ticket, expected: [{ key: message.key, revision: null }], writes: [message] };
+      return { result: ticket, expected: [...checks, { key: message.key, revision: null }], writes: [message] };
     });
   }
 

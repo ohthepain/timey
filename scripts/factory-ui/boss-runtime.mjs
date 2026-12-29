@@ -135,10 +135,18 @@ function dispatchTarget(service, config, boss, target, { dispatch, signal, runne
 
 function reconcileTarget(service, config, boss, target) {
   const provider = new StrategyProvider(service.root, config);
-  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError, (entry) => {
-    service.ownServer();
-    return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
-  });
+  return reconcileBossQueue(
+    boss,
+    target,
+    service.projectStores,
+    provider,
+    reportBossError,
+    (entry) => {
+      service.ownServer();
+      return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
+    },
+    service.recoveringSharedMerges
+  );
 }
 
 async function tickTarget(service, config, boss, target, signal, runner, openFlows) {
@@ -247,6 +255,12 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Map();
+  service.recoveringSharedMerges = new Set();
+  service.sharedRecoveryActive = (id) => service.recoveringSharedMerges.has(id);
+  service.sharedRecoveryScheduled = () =>
+    !controller.signal.aborted &&
+    service.serverControl.status().phase === 'idle' &&
+    Boolean(bossDeliveryConfig(service.root));
   service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
