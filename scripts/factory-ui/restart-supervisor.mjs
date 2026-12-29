@@ -58,28 +58,38 @@ async function listening(job, child, revision) {
   throw Error('Factory did not start on the expected clean revision in time.');
 }
 
-async function startListener(job) {
-  const child = launch(job, job.target);
+async function startListener(job, checkout, revision) {
+  const child = launch(job, checkout);
   try {
-    await listening(job, child, job.replacementRevision);
+    await listening(job, child, revision);
     child.unref();
     return { pid: child.pid };
   } catch (error) {
     console.error(error);
     await stopFailedListener(child);
-    const fallback = launch(job, job.fallback);
-    fallback.unref();
-    const reason = error.message + ' Restored previous Factory. Check ' + job.log + ' and retry.';
-    await listening(job, fallback, job.previousRevision);
-    return { pid: fallback.pid, reason };
+    return { pid: null, reason: error.message };
   }
 }
 
-async function supervise(job) {
-  const publish = job.push?.status === 'running' ? publishResolution(job.installed, job.push) : job.push;
-  const result = await startListener(job);
+async function startFactory(job) {
+  const replacement = await startListener(job, job.target, job.replacementRevision);
+  if (replacement.pid) return replacement;
+  const fallback = await startListener(job, job.fallback, job.previousRevision);
+  const outcome = fallback.pid ? 'Restored previous Factory.' : 'Fallback: ' + fallback.reason;
+  const reason = `Replacement: ${replacement.reason} ${outcome} Check ${job.log} and retry.`;
+  return { pid: fallback.pid, reason };
+}
+
+async function recordPublication(job) {
+  if (!job.push) return;
+  const push = job.push.status === 'running' ? await publishResolution(job.installed, job.push) : job.push;
+  writeJson(job.receipt + '.push', push);
+}
+
+async function recordStartup(job) {
+  const result = await startFactory(job);
   writeJson(job.receipt, result);
-  if (publish) writeJson(job.receipt + '.push', await publish);
+  if (result.pid === null) process.exitCode = 1;
 }
 
 export async function awaitRestartReceipt(path) {
@@ -92,7 +102,11 @@ export async function awaitRestartReceipt(path) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await supervise(readJson(process.argv[2]));
+  const job = readJson(process.argv[2]);
+  const results = await Promise.allSettled([recordPublication(job), recordStartup(job)]);
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
 }
 
 async function matchesListener(job, child, revision) {
