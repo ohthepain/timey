@@ -210,13 +210,27 @@ function browserReportingOnly(check) {
   );
 }
 
+const browserExecution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture|confirm|demonstrate)\b/i;
+const dailyRetention = /\bdaily review (?:must |should )?retains?\b/i;
+const browserClause = new RegExp(
+  `(?:[,;:]|\\b(?:and|then))\\s+(?=${browserExecution.source}|${dailyRetention.source})`,
+  'i'
+);
+const executeRetained = new RegExp(
+  `^${browserExecution.source}\\s+(?:it|them|both(?= on\\b)|(?:the|both) (?:retained )?(?:suites?|scripts?|checks?))\\b`,
+  'i'
+);
+
 function browserRequestProse(check) {
-  const retainedScripts =
-    /\bdaily review (?:must |should )?retains?\b/i.test(check) &&
-    !/\b(?:run|rerun|replay|execute|exercise)\b/i.test(check);
-  return check.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
-    !retainedScripts && browserCommand(['node', 'scripts/' + file]) ? file : ''
-  );
+  const clauses = check.split(browserClause);
+  return clauses
+    .map((clause, index) => {
+      const retainedScripts = dailyRetention.test(clause) && !executeRetained.test(clauses[index + 1] ?? '');
+      return clause.replace(/[\w-]+(?:\.check)?\.mjs\b/g, (file) =>
+        !retainedScripts && browserCommand(['node', 'scripts/' + file]) ? file : ''
+      );
+    })
+    .join(' ');
 }
 
 function fixtureBrowserInput(requested, check, attached = false) {
@@ -227,9 +241,7 @@ function fixtureBrowserInput(requested, check, attached = false) {
 }
 
 function deliveryBrowserRequest(check, attached = false) {
-  const execution = /\b(?:run|rerun|replay|execute|exercise|verify|test|observe|capture|confirm|demonstrate)\b/i.test(
-    check
-  );
+  const execution = browserExecution.test(check);
   const delivery =
     /\b(?:delivered|deployed|final)\s+(?:candidate|commit|revision|tree|pr|host)\b|\b(?:after (?:delivery|merge|deployment)|post[- ](?:merge|delivery|deployment))\b/i.test(
       check
