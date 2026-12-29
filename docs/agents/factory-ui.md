@@ -1873,7 +1873,8 @@ group uses the saved limit. The current PR keeps its members.
 The **Merge queue** shows each issue, its activity, the shared PR link and
 any failing checks. Waiting issues keep their order while Work continues.
 Only one group at a time can publish and merge for a repository and branch.
-Factory starts as soon as an eligible issue is ready. Single-run masters
+For new automatic groups, Factory waits up to 30 seconds for more eligible
+issues and starts sooner when the group fills. Single-run masters
 deliver alone. If a destination update changes a manually reviewed commit,
 review the new preview before publishing.
 

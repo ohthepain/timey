@@ -24,10 +24,16 @@ the issue never starts a block.
 
 For automatic Publish and Merge, Boss admits one group per repository and
 destination branch across all runners. Work runs independently. When the
-slot opens, Boss selects the oldest eligible issues up to the
-[branch limit](factory-ui.md#issue-relationships-and-pull-requests).
-The default is five. A single ready issue can start immediately. Existing
-PRs and issues requiring individual publication approval deliver separately.
+slot is free and the first eligible automatic issue is ready, Boss allows
+up to 30 seconds to fill the PR in queue order. Selection starts at the
+[branch limit](factory-ui.md#issue-relationships-and-pull-requests)
+(default five) or at the deadline, even for one issue. Waiting frees Run capacity.
+
+The repository and destination share one deadline. Arrivals, polls, retries,
+a change of leader and restarts keep it while the queue remains nonempty.
+An empty queue cancels it. Issues arriving after expiry wait for the next
+group. A limit of one, mandatory solo publication (including individual
+approval), existing PRs and resumed groups skip the wait.
 
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination and records conflicts before publication.

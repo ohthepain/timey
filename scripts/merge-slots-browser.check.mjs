@@ -32,8 +32,10 @@ async function setup(t) {
   await boss.requestDelivery({ issueId: 'prior', attempt: 'prior-publish', blockId: 'publish' });
   await boss.requestDelivery(leader);
   await boss.requestDelivery(member);
+  await boss.setMaxIssuesPerPr(2);
   await boss.releaseDelivery('prior-publish');
   await boss.requestDelivery(leader);
+  await boss.setMaxIssuesPerPr(5);
   await boss.requestDelivery(waiting);
   await boss.updateDelivery(leader, {
     pr: { pr: 42, url: 'https://github.com/example/demo/pull/42' },

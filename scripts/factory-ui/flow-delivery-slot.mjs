@@ -28,17 +28,19 @@ async function acquire(boss, ctx, request, notify) {
   const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
   const ready = () => {
     signal.throwIfAborted();
-    return boss.requestDelivery(request);
+    return boss.pollDelivery(request);
   };
-  if (await ready()) return;
+  let poll = await ready();
+  if (poll.admitted) return;
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
   onPhase('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
   const wait = async () => {
-    do {
-      await delay(1000, undefined, { signal });
-    } while (!(await ready()));
+    while (!poll.admitted) {
+      await delay(poll.retryMs, undefined, { signal });
+      poll = await ready();
+    }
   };
   if (waitAtCheckpoint) await waitAtCheckpoint(reason, wait);
   else await wait();

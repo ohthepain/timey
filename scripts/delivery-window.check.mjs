@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+
+async function fixture(t) {
+  const evidence = join(process.cwd(), '.issues/evidence');
+  await mkdir(evidence, { recursive: true });
+  const root = await mkdtemp(join(evidence, 'fill-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let elapsed = 0;
+  const now = () => new Date(Date.UTC(2026, 11, 28) + elapsed).toISOString();
+  async function restart() {
+    const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'fill' });
+    return new BossDelivery(createCoordination(recordStore(records, null), { now }), 'example/project', 'dev');
+  }
+  return { boss: await restart(), restart, at: (ms) => (elapsed = ms), now };
+}
+
+function publish(issueId) {
+  return {
+    issueId,
+    attempt: issueId,
+    blockId: 'publish',
+    candidate: { branch: issueId, commit: issueId, tree: issueId },
+  };
+}
+
+test('arrival, leader exit, retry, restart and polls preserve the first deadline', async (t) => {
+  const { boss, restart, at, now } = await fixture(t);
+  const [a, b, c] = Array.from('ABC', publish);
+  assert.equal(await boss.requestDelivery(a), false);
+  at(4100);
+  assert.equal(await boss.requestDelivery(b), false);
+  at(9000);
+  await boss.releaseDelivery(a.attempt);
+  at(13000);
+  const next = await restart();
+  b.attempt = 'retry';
+  assert.equal(await next.requestDelivery(b), false);
+  at(20000);
+  assert.equal(await next.requestDelivery(c), false);
+  at(29999);
+  assert.deepEqual(await next.pollDelivery(b), { admitted: false, retryMs: 1 });
+  at(30000);
+  assert.ok(await next.requestDelivery(b));
+  const group = await next.deliveryGroup(b);
+  assert.deepEqual(group.members, ['B', 'C']);
+  assert.equal(group.admittedAt, now());
+});
+
+test('empty queue cancels the wait and a post-expiry arrival misses the singleton even before a poll', async (t) => {
+  const { boss, at } = await fixture(t);
+  const [a, b, c] = Array.from('ABC', publish);
+  await boss.requestDelivery(a);
+  at(19000);
+  await boss.releaseDelivery(a.attempt);
+  at(20000);
+  await boss.requestDelivery(b);
+  at(49999);
+  assert.equal(await boss.requestDelivery(b), false);
+  at(50001);
+  assert.equal(await boss.requestDelivery(c), false);
+  assert.deepEqual((await boss.deliveryGroup(b)).members, ['B']);
+  assert.equal(await boss.deliveryGroup(c), undefined);
+  await boss.updateDelivery(b, { receipt: { revision: 'done' } });
+  at(80001);
+  assert.ok(await boss.requestDelivery(c));
+});
+
+test('two runners filling the last place freeze one group under its oldest owner', async (t) => {
+  const { boss, at, restart, now } = await fixture(t);
+  const other = await restart();
+  await boss.setMaxIssuesPerPr(2);
+  const [a, b, c] = Array.from('ABC', publish);
+  assert.equal(await boss.requestDelivery(a), false);
+  at(4000);
+  const results = await Promise.all([boss.requestDelivery(b), other.requestDelivery(c)]);
+  assert.equal(results.filter(Boolean).length, 1);
+  const group = await boss.deliveryGroup(a);
+  assert.equal(group.admittedAt, now());
+  assert.deepEqual(group.members, ['A', results[0] ? 'B' : 'C']);
+  await boss.assertDelivery(a);
+  for (const request of [b, c]) await assert.rejects(other.assertDelivery(request), { code: 'BOSS_NOT_OWNER' });
+});
+
+const arrivals = [
+  ['564', 0],
+  ['578', 4000],
+  ['580', 9000],
+  ['579', 14000],
+];
+
+async function replay(t, immediate, excluded, conflict) {
+  const { boss, at } = await fixture(t);
+  const eligible = arrivals.filter(([id]) => id !== excluded).map(([id, ms]) => ({ request: publish(id), ms }));
+  const first = eligible[0].request;
+  if (immediate) first.solo = true;
+  for (const { request, ms } of eligible) {
+    at(ms);
+    await boss.requestDelivery(request);
+  }
+  const groups = [];
+  const firstDelayMs = async () => Date.parse((await boss.deliveryGroup(first)).admittedAt) - Date.UTC(2026, 11, 28);
+  if (immediate) {
+    groups.push((await boss.deliveryGroup(first)).members);
+    at(60000);
+    await boss.updateDelivery(first, { receipt: { revision: 'first' } });
+    await boss.setMaxIssuesPerPr(eligible.length - 1);
+  } else at(30000);
+  const leader = eligible[Number(immediate)].request;
+  assert.ok(await boss.requestDelivery(leader));
+  const group = await boss.deliveryGroup(leader);
+  const members = group.members.filter((id) => id !== conflict);
+  if (conflict) await boss.updateDelivery(leader, { members, conflicts: { [conflict]: 'fixture conflict' } });
+  groups.push((await boss.deliveryGroup(leader)).members);
+  assert.equal(await firstDelayMs(), immediate ? 0 : 30000);
+  return groups;
+}
+
+test('December 28 replay compares immediate and default admission under explicit assembly assumptions', async (t) => {
+  for (const [excluded, conflict, joined] of [
+    [null, null, ['578', '580', '579']],
+    ['580', null, ['578', '579']],
+    [null, '579', ['578', '580']],
+  ]) {
+    const immediate = await replay(t, true, excluded, conflict);
+    const fill = await replay(t, false, excluded, conflict);
+    assert.deepEqual(immediate, [['564'], joined]);
+    assert.deepEqual(fill, [['564', ...joined]]);
+    t.diagnostic(JSON.stringify({ arrivals, excluded, conflict, immediate, fill }));
+  }
+});
+
+test('a last-second arrival retains its place while stale claims are discarded', async (t) => {
+  const { boss, at } = await fixture(t);
+  const [a, b, c] = Array.from('ABC', publish);
+  const owner = { runnerId: boss.store.runnerId, issueId: a.issueId, attemptId: a.attempt, token: 'fixture' };
+  await boss.store.acquire(owner, 'claim');
+  await boss.requestDelivery({ ...a, claim: inputDigest(owner.token) });
+  at(9000);
+  await boss.requestDelivery(b);
+  await boss.store.release(owner, 'stop');
+  at(29999);
+  assert.equal(await boss.requestDelivery(c), false);
+  at(30000);
+  assert.ok(await boss.requestDelivery(b));
+  assert.deepEqual((await boss.deliveryGroup(b)).members, ['B', 'C']);
+});
