@@ -1,3 +1,4 @@
+import { FlowRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { createSourceCheckpoint } from './factory-ui/stores/source-checkpoints.mjs';
 import { sharedReceipt } from './factory-ui/shared-delivery.mjs';
 import { digest } from './factory-ui/common.mjs';
@@ -156,7 +157,9 @@ test('one shared App PR includes exact queued commits against the latest destina
   const a = await runner(t, shared, 1);
   const b = await runner(t, shared, 2);
   const c = await runner(t, shared, 3);
+  await a.boss.setMaxIssuesPerPr(1);
   const first = await a.run();
+  await a.boss.setMaxIssuesPerPr(2);
   assert.deepEqual(first.result.sharedDelivery.members, [a.branch]);
   const second = b.run();
   await b.waiting;
@@ -256,7 +259,9 @@ test('conflicting member is isolated without dropping later eligible issues', as
   c.git('add', b.branch);
   c.git('commit', '-m', 'conflicting edit');
   for (const member of [c, d]) b.git('fetch', member.root, 'HEAD');
+  await a.boss.setMaxIssuesPerPr(1);
   await a.run();
+  await a.boss.setMaxIssuesPerPr(3);
   const lead = b.run();
   await b.waiting;
   const conflict = assert.rejects(c.run(), /Resolve assembly conflicts.*issue-12/);
@@ -307,6 +312,7 @@ async function verifyMemberProof({ service, workspace, options, ctx }, result, b
 async function conflict(t) {
   const shared = destination(t);
   const issue = await runner(t, shared, 8);
+  await issue.boss.setMaxIssuesPerPr(1);
   const file = issue.branch;
   writeFileSync(join(issue.root, '.git/info/exclude'), '.issues/\n');
   writeFileSync(join(shared.root, file), 'destination');
@@ -514,7 +520,8 @@ async function queuedWork(t, early = true) {
   const [a, b] = actors;
   const stores = [a.boss.store, b.boss.store];
   let tick = 0;
-  const now = () => new Date(Date.UTC(2026, 11, 29, 0, tick)).toISOString();
+  let seconds = 0;
+  const now = () => new Date(Date.UTC(2026, 11, 29, 0, tick, seconds)).toISOString();
   const lookup = (id) => actors.find((actor) => actor.branch === id).ctx;
   for (const store of stores) store.now = now;
   const queue = bossRunQueue(stores[1]);
@@ -527,6 +534,10 @@ async function queuedWork(t, early = true) {
     const { flow, issue, block } = ctx;
     const store = stores[index % 2];
     actor.queue = bossRunQueue(store);
+    ctx.waitAtCheckpoint = (_reason, wait) => {
+      seconds += 30;
+      return wait();
+    };
     Object.assign(service.projectStores, { coordination: store, refresh: async () => {} });
     service.flows = {
       service,
@@ -574,7 +585,9 @@ async function queuedWork(t, early = true) {
     const records = await openFilesRecords({ id: 'coordination' }, { root: shared.root, projectId: 'delivery' });
     const store = createCoordination(recordStore(records, null), { runnerId: stores[0].runnerId, now });
     await bossRunQueue(store).reconcile('restart', () => false);
-    return new BossDelivery(store, config.repository, config.target, (ticket) => checkReadyDelivery(a.service, ticket));
+    return new BossDelivery(store, config.repository, config.target, undefined, (ticket) =>
+      checkReadyDelivery(a.service, ticket)
+    );
   };
   const boss = await restart();
   const visible = async () => (await boss.readyDeliveries()).map((item) => item.issue);
@@ -653,7 +666,7 @@ test('Publish-only registration delays the same follower until its own Run grant
   await b.run();
   const group = await boss.deliveryGroup({ issueId: b.branch, attempt: b.ctx.attempt.id });
   assert.deepEqual(group.members, [b.branch]);
-  assert.equal(timeline(b, group).eligible, group.admittedAt);
+  assert.equal(Date.parse(group.admittedAt) - Date.parse(timeline(b, group).eligible), 30_000);
   t.diagnostic('Publish-only registration ' + JSON.stringify(timeline(b, group)));
 });
 
@@ -707,4 +720,53 @@ test('a selected member cannot take a Run grant or be published after cancellati
     a.events.some(([kind]) => kind === 'publish'),
     false
   );
+});
+
+test('automatic fill releases the only Run worker and publishes once across two runners', async (t) => {
+  const shared = destination(t);
+  const a = await runner(t, shared, 21);
+  const b = await runner(t, shared, 22);
+  a.git('fetch', b.root, 'HEAD');
+  await a.boss.setMaxIssuesPerPr(2);
+  a.service.projectStores.flushProgress = () => {};
+  const capacity = new FlowRunCapacity({ service: a.service, active: new Map(), store: { flush() {} } });
+  const queue = capacity.queue();
+  await queue.configure(1);
+  const ticket = await queue.request({ issueId: a.branch, blockId: 'publish' });
+  const slot = await queue.grant(ticket, capacity.session);
+  assert.ok(slot);
+  const waiting = Promise.withResolvers();
+  a.ctx.waitAtCheckpoint = (reason, wait) =>
+    capacity.checkpoint(slot, a.ctx.signal, reason, async () => {
+      waiting.resolve();
+      await wait();
+    });
+  const lead = a.run();
+  await Promise.race([waiting.promise, lead]);
+  const work = await queue.request({ issueId: 'other', blockId: 'work' });
+  const granted = await queue.grant(work, 'another-runner');
+  assert.ok(granted);
+  assert.deepEqual(a.events, []);
+  await queue.transition(granted);
+  const [first, second] = await Promise.all([lead, b.run()]);
+  assert.deepEqual(first.result.sharedDelivery.members, [a.branch, b.branch]);
+  assert.equal(first.result.pr, second.result.pr);
+  assert.deepEqual(
+    [...a.events, ...b.events].map(([event]) => event),
+    ['push', 'publish']
+  );
+});
+
+test('existing PRs and mandatory solo publications bypass the fill checkpoint', async (t) => {
+  for (const id of [31, 32]) {
+    const actor = await runner(t, destination(t), id);
+    if (id === 31) actor.workspace.pr = id;
+    else actor.ctx.issue.issue_group = true;
+    actor.ctx.waitAtCheckpoint = () => assert.fail('unexpected fill wait');
+    const result = await withDeliverySlot(actor.service, actor.ctx, actor.workspace, actor.options, async () => ({
+      summary: 'admitted',
+      result: {},
+    }));
+    assert.equal(result.summary, 'admitted');
+  }
 });

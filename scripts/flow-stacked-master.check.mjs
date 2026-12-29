@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { flowPullRequestNumber, latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { flowPRLink } from './factory-ui/flow-delivery.mjs';
 import { fixtureFlowExecutor } from './project-flow-fixture.mjs';
@@ -229,6 +230,8 @@ async function project(
   const stackRepair = workExecutor('stack-repair', commands, work, events);
   await ensureProjectStores(service, { fresh: true });
   t.after(() => closeProjectStores(service));
+  const { repository, target } = remote.provider.config;
+  await new BossDelivery(service.projectStores.coordination, repository, target).setMaxIssuesPerPr(1);
   const flows = createIssueFlows(service, {
     deliveryOptions: options,
     observer: {

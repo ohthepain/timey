@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Work All Night verifies an attributable reversion and withholds a stack that cannot pass",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Work All Night verifies an attributable reversion and withholds a stack that cannot pass$",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": ["Work All Night verifies an attributable reversion and withholds a stack that cannot pass"],
+  "source": {
+    "attemptId": "e8b0ed6f-1e5a-4529-8e61-2f84addce313",
+    "checkout": "3512a7c3e79c725911ae20956f38049623f72804",
+    "tree": "a0f340f7a977f243edd93e6363b48603e3ff9753"
+  }
+}

@@ -1086,7 +1086,7 @@ export function verificationFailureKey(error) {
 }
 
 export function verificationFailureMessage(error) {
-  if (!error.verificationFailure) return error.message;
+  if (!error.verificationFailure || error.blockerKey === 'merge-candidate-audit') return error.message;
   const names = failedVerificationNames(error.verificationFailure);
   return 'Tests or verification checks failed' + (names.length ? ` (${names.join(', ')})` : '') + '. ' + error.message;
 }

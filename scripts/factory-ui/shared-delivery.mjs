@@ -11,20 +11,24 @@ function priorCandidate({ flow, issue }) {
 }
 
 export function deliverySelection(ctx, workspace) {
-  const { flow, issue, block } = ctx;
+  const { flow, block } = ctx;
   const prior = priorCandidate(ctx);
-  if (prior) return { candidate: { ...prior.candidate }, solo: true };
+  if (prior) return { candidate: { ...prior.candidate }, solo: true, soloReason: 'existing' };
   const candidate = selectedCandidate(flow, workspace, block.kind);
-  const solo = [
-    issue.issue_group,
-    block.kind !== 'publish',
-    !ctx.input?.automaticPublication,
-    workspace.pr,
-    flow.destination?.pr,
-    !standardMerge(flow),
-    flow.sourceUnavailable,
-  ].some(Boolean);
-  return { candidate, solo };
+  const soloReason = individualReason(ctx, workspace);
+  return { candidate, solo: Boolean(soloReason), soloReason };
+}
+function individualReason(ctx, workspace) {
+  const { flow, issue, block } = ctx;
+  return [
+    [workspace.pr, 'existing'],
+    [flow.destination?.pr, 'existing'],
+    [issue.issue_group, 'solo'],
+    [block.kind !== 'publish', 'solo'],
+    [!ctx.input?.automaticPublication, 'approval'],
+    [!standardMerge(flow), 'solo'],
+    [flow.sourceUnavailable, 'solo'],
+  ].find(([required]) => required)?.[1];
 }
 
 function standardMerge(flow) {

@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "name": "Boss delivery history distinguishes exclusions, assembly conflicts, late arrivals and unknown history",
+  "command": ["node", "--test", "scripts/delivery-history-browser.check.mjs"],
+  "expectedTests": [
+    "Boss delivery history distinguishes exclusions, assembly conflicts, late arrivals and unknown history"
+  ],
+  "source": {
+    "attemptId": "e8b0ed6f-1e5a-4529-8e61-2f84addce313",
+    "checkout": "e12e439e16165d567bb2638fefc8fa17e63e28e4",
+    "tree": "2c49552b3322de4608c3bd901ed36a7a0a5cfa9f"
+  }
+}

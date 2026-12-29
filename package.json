@@ -41,6 +41,7 @@
     "factory:restart:fargate": "node scripts/factory-rollout.mjs restart",
     "test:factory:required-repair": "node --test --test-name-pattern='Required repair|Close blocks on a required|Close accepts a merged PR|Boss individual Fixed still requires manual confirmation|flow closure needs explicit' scripts/flow-delivery.check.mjs",
     "test:factory:retro-recovery": "node --test --test-name-pattern='a saved Retro #523' scripts/fixer.check.mjs",
+    "test:factory:merge-checkpoints": "node --test --test-name-pattern='^Merge (local checkpoint|repairs a failed local Fallow|Fallow audit handles)' scripts/flow-executor.check.mjs scripts/boss-batch.check.mjs",
     "test:factory:merge-tutorials": "node --test --test-name-pattern='^Merge (reports a focused timeout|checks grouped Daily recordings)' scripts/flow-executor.check.mjs",
     "test:factory:merge-resume": "node --test --test-name-pattern='^Paused Merge refresh|^Resumed Merge repairs|^Merge stops on Boss ownership loss during target refresh|^Merge stops after three changed candidates fail the same blocker' scripts/flow-executor.check.mjs",
     "test:factory:merge-recovery": "node --test --test-name-pattern='Merge recovery #447|Boss batch #526|Work, Merge, approval' scripts/fixer.check.mjs",
@@ -72,7 +73,8 @@
     "update:playwright": "pnpm exec playwright-cli install-browser chromium",
     "test:stores": "node --test scripts/store-records.check.mjs scripts/store-snapshot-scope.check.mjs scripts/store-atomic-publication.check.mjs scripts/store-atomic-flow.check.mjs scripts/flow-save-git.check.mjs scripts/approval-refresh.check.mjs scripts/idle-view-work.check.mjs scripts/artifact-working-set.check.mjs scripts/folder-view-snapshot.check.mjs scripts/clean-environment.check.mjs scripts/store-artifacts.check.mjs scripts/store-settings.check.mjs scripts/store-runtime.check.mjs scripts/project-stores.check.mjs scripts/store-discard-work.check.mjs scripts/store-deletion.check.mjs scripts/store-deletion-files.check.mjs scripts/store-deletion-retention.check.mjs scripts/store-deletion-cache.check.mjs scripts/store-artifact-retirement.check.mjs scripts/project-stores-flow.check.mjs scripts/store-evidence.check.mjs scripts/store-report-access.check.mjs scripts/store-recovery.check.mjs scripts/store-evidence-recursion.check.mjs scripts/store-git-http.check.mjs scripts/storage-profiles-config.check.mjs scripts/storage-profiles-capture.check.mjs scripts/issue-creation.check.mjs scripts/factory-issue-create.check.mjs scripts/storage-profiles-runtime.check.mjs scripts/storage-profiles-ui.check.mjs scripts/project-settings-save.check.mjs scripts/store-git-transaction.check.mjs scripts/store-git-github.check.mjs",
     "test:pr-repair": "node scripts/pr-repair-tests.mjs",
-    "test:pr-repair:control": "node --test scripts/pr-repair-tests.check.mjs"
+    "test:pr-repair:control": "node --test scripts/pr-repair-tests.check.mjs",
+    "test:factory:publish-recovery": "node --test --test-name-pattern='Publish recovery #585' scripts/fixer.check.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1175.0",

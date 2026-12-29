@@ -335,7 +335,7 @@ confirmed delivery. All runners share one slot per repository and destination
 branch. Work can continue while the slot is occupied.
 
 **Delivery group**:
-The eligible issues that Boss selects together when the Merge slot opens.
+The eligible issues that Boss selects together for one turn in the Merge slot.
 The group delivers through one Factory GitHub App PR, even for a single issue.
 Each issue keeps its own Work evidence, Retro, acceptance and closure.
 

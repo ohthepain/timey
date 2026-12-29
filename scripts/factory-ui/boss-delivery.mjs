@@ -1,3 +1,4 @@
+import { selectionRecord, noteRegistration, observeSelection, recordPublication } from './delivery-explanation.mjs';
 import {
   checkOwner,
   coordinationFailure,
@@ -226,7 +227,9 @@ function changeTarget(read, scope, change, store, runs) {
   target.managed = true;
   const result = change(target, runs);
   noteCarryoverWork(target, runs);
-  refreshBossWaits(target, store.now(), runs);
+  const now = store.now();
+  refreshBossWaits(target, now, runs);
+  refreshFillDeadline(target, now);
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
 
@@ -707,7 +710,7 @@ function resumeHolder(target, entry, now) {
 
 function deliveryEntry(
   target,
-  { issueId: issue, attempt, blockId, title = issue, candidate, solo, runner, claim },
+  { issueId: issue, attempt, blockId, title = issue, candidate, solo, soloReason, runner, claim },
   now
 ) {
   const entries = (target.deliveries ??= []);
@@ -720,7 +723,10 @@ function deliveryEntry(
   adoptTicket(target, entry, candidate);
   handoffDelivery(entry, attempt);
   Object.assign(entry, { attempt, blockId, title, runner, claim });
-  if (candidate) registerCandidate(entry, candidate, solo);
+  if (candidate) {
+    registerCandidate(entry, candidate, solo);
+    noteRegistration(target, entry, soloReason);
+  }
   return entry;
 }
 
@@ -763,32 +769,60 @@ function deliveryOpen(target, now) {
   return !tooLateForDelivery(target, now);
 }
 
+function batchable(entry) {
+  return entry?.candidate && !entry.solo && !entry.groupId;
+}
+
+function waitingDeliveries({ deliveries = [] }) {
+  if (deliveries.some((item) => item.state === 'held')) return [];
+  return deliveries.filter((item) => item.state === 'waiting');
+}
+
+function refreshFillDeadline(target, now) {
+  if (!batchable(waitingDeliveries(target)[0])) {
+    delete target.fillDeadline;
+    return;
+  }
+  if ([target.fillDeadline, target.cutoff, atMorningCutoff(target, now)].some(Boolean)) return;
+  if (deliveryOpen(target, now)) target.fillDeadline = Date.parse(now) + 30_000;
+}
+
+function admitGroup(target, waiting, entry, now) {
+  if (waiting[0].ticketId) return false;
+  const { maxIssuesPerPr = 5, fillDeadline = Infinity } = target;
+  const limit = Math.min(maxIssuesPerPr, claimLimit);
+  const members = readyMembers(waiting, limit, fillDeadline);
+  if (members.length < limit && Date.parse(now) < fillDeadline) return false;
+  waiting[0].state = 'held';
+  selectGroup(target, members, now);
+  return members.includes(entry);
+}
+
 function admitDelivery(target, entry, now) {
-  const entries = target.deliveries;
-  if (entries.some((item) => item.state === 'held')) return false;
-  const waiting = entries.filter((item) => item.state === 'waiting');
-  if (waiting[0] !== entry) return false;
+  const waiting = waitingDeliveries(target);
+  const leader = waiting[0];
+  if (batchable(leader)) return admitGroup(target, waiting, entry, now);
+  if (leader !== entry) return false;
   entry.state = 'held';
-  if (entry.groupId) {
+  if (!entry.groupId) selectGroup(target, [entry], now);
+  else {
     const group = target.deliveryGroups[entry.groupId];
     group.resumedAt = now;
     group.retries++;
-    return true;
   }
-  selectGroup(target, waiting, now);
   return true;
 }
 
 // The transaction's 99 keys also cover the target, history and project migration gate.
 const claimLimit = 96;
 
-function waitingClaims({ deliveries = [], maxIssuesPerPr = 5 } = {}, request) {
-  if (deliveries.some((entry) => entry.state === 'held')) return [];
-  const waiting = deliveries.filter((entry) => entry.state === 'waiting');
-  if (waiting[0]?.issue !== request.issueId) return [];
-  return readyMembers(waiting, maxIssuesPerPr)
-    .slice(1)
-    .filter((entry) => entry.claim);
+function waitingClaims(target = {}, request) {
+  const { maxIssuesPerPr = 5, fillDeadline } = target;
+  const waiting = waitingDeliveries(target);
+  if (!batchable(waiting[0])) return [];
+  return readyMembers(waiting, maxIssuesPerPr, fillDeadline).filter(
+    (entry) => entry.issue !== request.issueId && entry.claim
+  );
 }
 
 function orderDeliveryEntries(entries, tickets) {
@@ -800,16 +834,14 @@ function orderDeliveryEntries(entries, tickets) {
   entries.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || position(a) - position(b));
 }
 
-function readyMembers(waiting, limit = 5) {
+function readyMembers(waiting, limit, deadline = Infinity) {
   const group = [waiting[0]];
   // A queued member fences the Run queue plus its claim, flow and catalog entry.
   let remaining = claimLimit - 1 - Number(waiting.some((item) => item.ticketId));
-  if (!group[0].solo) {
-    for (const entry of waiting.slice(1, limit)) {
-      remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
-      if ([remaining < 0, entry.solo, entry.groupId, !entry.candidate].some(Boolean)) break;
-      group.push(entry);
-    }
+  for (const entry of waiting.slice(1, limit)) {
+    remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
+    if ([remaining < 0, !batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
+    group.push(entry);
   }
   return group;
 }
@@ -818,7 +850,7 @@ function selectGroup(target, waiting, now) {
   if (!waiting[0].candidate) return;
   const id = randomUUID();
   const first = waiting[0];
-  const selected = readyMembers(waiting, target.maxIssuesPerPr).map((entry) => {
+  const selected = waiting.map((entry) => {
     const { issue, title, queuedAt, candidate } = entry;
     entry.groupId = id;
     if (entry !== first) entry.state = 'member';
@@ -832,6 +864,7 @@ function selectGroup(target, waiting, now) {
     selected,
     members: selected.map((item) => item.issue),
     admittedAt: now,
+    selection: selectionRecord(target, first, selected, claimLimit),
     retries: 0,
     repairs: 0,
   };
@@ -883,7 +916,10 @@ function recordDelivery(target, request, patch, now) {
   );
   const group = target.deliveryGroups[entry.groupId];
   if (patch.members) requireMembership(group, patch);
-  if (patch.pr) confirmPublication(group, patch.pr, now);
+  if (patch.pr) {
+    confirmPublication(group, patch.pr, now);
+    recordPublication(group, patch.beforePublish);
+  }
   applyDeliveryUpdate(group, patch);
   if ([group.receipt, !group.members.length].some(Boolean)) completeDelivery(target, group, now);
   return group;
@@ -953,7 +989,8 @@ function archiveReceipt(event, result, checks, effects) {
 }
 
 export class BossDelivery {
-  constructor(coordination, repository, branch, checkReady) {
+  constructor(coordination, repository, branch, observeCandidates, checkReady) {
+    this.observeCandidates = observeCandidates;
     this.checkReady = checkReady;
     this.store = coordination;
     this.scope = { repository: repository.toLowerCase(), branch };
@@ -968,6 +1005,7 @@ export class BossDelivery {
     const mutation = await this.authorizeClaim(previous, audit, expected, change);
     const { target, result, changed, revision } = changeTarget(read, this.scope, mutation, this.store, runs);
     if (![changed, audit.always].some(Boolean)) return result;
+    await observeSelection(this, target, audit.request, result);
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if ([event, before.warnings.length].some(Boolean))
       effects.push(
@@ -998,18 +1036,33 @@ export class BossDelivery {
     if (archivedGroup(target, request)) return () => true;
     const selection = await this.prepareSelection(target, request, expected, change);
     const others = waitingClaims(selection.target, request);
-    if (!others.length) return selection.change;
+    if (others.length === claimLimit)
+      return (current) => {
+        deliveryEntry(current, request, this.store.now());
+        return false;
+      };
+    const stale = await this.staleDeliveryClaims(others, expected);
+    if (!stale.length) return selection.change;
+    return (current) => {
+      current.staleDeliveries = [
+        ...new Set([...(current.staleDeliveries ?? []), ...stale.map((entry) => entry.issue)]),
+      ];
+      current.deliveries = current.deliveries.filter((entry) => !stale.some((item) => item.issue === entry.issue));
+      const now = this.store.now();
+      refreshFillDeadline(current, now);
+      deliveryEntry(current, request, now);
+      return false;
+    };
+  }
+
+  async staleDeliveryClaims(others, expected) {
+    if (!others.length) return [];
     const keys = others.map((entry) => 'claims/' + entry.issue);
     const claims = await this.store.getMany(keys);
-    const stale = others.filter((entry, i) => {
+    return others.filter((entry, i) => {
       expected.push({ key: keys[i], revision: readRevision(claims[i]) });
       return !matchesClaim(entry, claims[i]);
     });
-    if (!stale.length) return selection.change;
-    return (current) => {
-      current.deliveries = current.deliveries.filter((entry) => !stale.some((item) => item.issue === entry.issue));
-      return false;
-    };
   }
 
   async readyDeliveries() {
@@ -1128,12 +1181,23 @@ export class BossDelivery {
     return { path: 'delivery', claim, attempt, issue };
   }
 
-  requestDelivery(request) {
+  async requestDelivery(request) {
+    return (await this.pollDelivery(request)).admitted;
+  }
+
+  async pollDelivery(request) {
     const owned = { ...request, runner: this.store.runnerId };
-    return this.update((target) => reserveDelivery(target, owned, this.store.now()), undefined, false, {
+    let state;
+    const reserve = (target) => {
+      state = target;
+      return reserveDelivery(target, owned, this.store.now());
+    };
+    const admitted = await this.update(reserve, undefined, false, {
       ...this.deliveryEvent(request),
-      request,
+      request: owned,
     });
+    const remaining = state?.fillDeadline - Date.parse(this.store.now());
+    return { admitted, retryMs: remaining > 0 ? Math.min(remaining, 1000) : 1000 };
   }
 
   updateDelivery(request, patch) {
