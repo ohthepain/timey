@@ -43,7 +43,7 @@ export async function runner(t, shared, id) {
     guard() {},
   };
   const { root, git } = gitFixture(t, 'slot-issue-');
-  const branch = 'issue-' + id;
+  const branch = shared.pr ? shared.pr + '-issue-' + id : 'issue-' + id;
   git('fetch', shared.root, 'HEAD');
   git('checkout', '-b', branch, 'FETCH_HEAD');
   git('remote', 'add', 'origin', 'git@github.com:test/delivery.git');

@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { config, destination, runner } from './delivery-fixture.mjs';
+import { destination, runner } from './delivery-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
+import { evidencePath } from './factory-ui/stores/evidence.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
@@ -55,7 +56,16 @@ async function merge(actor, execute) {
   }
 }
 
-async function seed(stores, actor) {
+function excludeMember(id, flow) {
+  const last = flow.blocks.at(-1).attempts.at(-1);
+  const group = flow.blocks[2].attempts[0].result.sharedDelivery;
+  if (id === '614-issue-525') last.status = 'stopped';
+  if (id === '614-issue-531') last.summary = 'Required check failed.';
+  if (id === '614-issue-565') group.id = 'other-group';
+  if (id === '614-issue-566') group.selected.find((m) => m.issue === id).candidate.tree = '0'.repeat(40);
+}
+
+async function seed(stores, actor, scenario) {
   const id = actor.branch;
   const report = `---\nid: ${id}\ntitle: ${id}\nstate: backlog\ncreated: 2026-12-29T00:00:00Z\nrequest_type: bug\n---\n\n## Original request\n\nVerify shared delivery.\n`;
   const flow = newFlow({ id, title: id, content: report, request_type: 'bug' }, actor.ctx.flow.target);
@@ -65,10 +75,11 @@ async function seed(stores, actor) {
   flow.blocks[0].data.fields = { type: 'bug', goal: id };
   for (const [i, b] of actor.ctx.flow.blocks.entries()) {
     flow.blocks[i + 1].after = [flow.blocks[i].id];
-    flow.blocks[i + 1].attempts = b.attempts;
+    flow.blocks[i + 1].attempts = structuredClone(b.attempts);
   }
   Object.assign(flow.blocks[1].attempts[0], { id: 'work' });
   flow.blocks[1].attempts[0].result.tree = actor.git('rev-parse', actor.head + '^{tree}');
+  if (scenario === 'exclusions') excludeMember(id, flow);
   await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
 }
 
@@ -97,7 +108,10 @@ async function open(t, root, actors, failed) {
         writeFileSync(join(options.cwd, 'node_modules/.pnpm/lock.yaml'), 'fixture');
         return;
       }
-      return executeCommand({ ...options, environment: { FAIL_MEMBER: String(actor.branch === failed) } });
+      return executeCommand({
+        ...options,
+        environment: { ...options.environment, FAIL_MEMBER: String(actor.branch === failed) },
+      });
     };
     return withDeliverySlot(
       service,
@@ -152,13 +166,37 @@ async function checkMembers(t, factory, members, revision, failed) {
     assert.equal(history.length, 3, actor.branch);
     if (actor.branch === failed) {
       assert.equal(successful.length, 0);
-      assert.equal(history.at(-1).status, 'blocked');
+      const last = history.at(-1);
+      assert.equal(last.status, 'blocked');
+      assert.equal(last.result.focusedReplays[0].exit, 1);
+      assert.equal(last.result.deliveryReceipt, undefined);
+      t.diagnostic(
+        JSON.stringify({
+          member: actor.branch,
+          command: last.result.focusedReplays[0].command,
+          exit: last.result.focusedReplays[0].exit,
+        })
+      );
       continue;
     }
     assert.equal(successful.length, 1, actor.branch);
     const { result } = successful[0];
     assert.equal(result.revision, revision);
-    const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path));
+    const { path, sha256 } = result.deliveryReceipt;
+    const receipt = JSON.parse(readFileSync(evidencePath(factory.flows.service.root, path, sha256)));
+    assert.equal(receipt.sharedDelivery.id, result.sharedDelivery.id);
+    assert.deepEqual(receipt.focusedReplays[0].command, command);
+    assert.deepEqual(receipt.focusedReplays[0].candidate, receipt.candidate);
+    t.diagnostic(
+      JSON.stringify({
+        member: actor.branch,
+        sha256,
+        revision,
+        tree: receipt.candidate.tree,
+        command,
+        exit: receipt.focusedReplays[0].exit,
+      })
+    );
     assert.equal(receipt.delivered.commit, revision);
     assert.equal(receipt.delivered.tree, receipt.candidate.tree);
     assert.equal(receipt.focusedReplays.length, 1);
@@ -166,7 +204,7 @@ async function checkMembers(t, factory, members, revision, failed) {
   }
 }
 
-for (const scenario of ['automatic', 'restart', 'failure']) {
+for (const scenario of ['automatic', 'restart', 'failure', 'exclusions']) {
   test('PR #614 shared delivery ' + scenario, { timeout: 60000 }, async (t) => {
     const shared = destination(t);
     const { root, git } = shared;
@@ -181,7 +219,7 @@ for (const scenario of ['automatic', 'restart', 'failure']) {
     git('add', 'scripts', '.gitignore', 'pnpm-lock.yaml');
     git('commit', '-m', 'Member check');
     shared.pr = 614;
-    const failed = scenario === 'failure' ? 'issue-531' : undefined;
+    const failed = scenario === 'failure' ? '614-issue-531' : undefined;
     const runners = [];
     let factory = await open(t, root, runners, failed);
     shared.coordination = factory.stores.coordination;
@@ -204,9 +242,10 @@ for (const scenario of ['automatic', 'restart', 'failure']) {
     }
     for (const member of members) {
       member.git('fetch', lead.root, 'HEAD');
-      await seed(factory.stores, member);
+      await seed(factory.stores, member, scenario);
     }
     await factory.stores.refresh();
+    assert.equal(factory.flows.issues().length, 4);
     let merges = 0;
     const outcome = await merge(lead, () => {
       merges++;
@@ -218,13 +257,21 @@ for (const scenario of ['automatic', 'restart', 'failure']) {
       for (const actor of members.slice(1)) factory.flows.active.set(actor.branch, {});
       await tick(factory);
       for (const actor of members.slice(1)) factory.flows.active.delete(actor.branch);
-      assert.equal((await attempts(factory, members[0])).at(-1).status, 'completed');
+      const completed = (await attempts(factory, members[0])).at(-1);
+      assert.equal(completed.status, 'completed');
+      for (const member of members.slice(1)) assert.equal((await attempts(factory, member)).length, 2);
+      t.diagnostic('Restart after #525 completed, with three paused members');
       await factory.close();
       factory = await open(t, root, runners, failed);
+      assert.deepEqual((await attempts(factory, members[0])).at(-1), completed);
     }
     await tick(factory);
     await tick(factory);
-    await checkMembers(t, factory, members, revision, failed);
+    if (scenario === 'exclusions') {
+      for (const member of members) assert.equal((await attempts(factory, member)).length, 2);
+    } else await checkMembers(t, factory, members, revision, failed);
     assert.equal(merges, 1);
+    t.diagnostic('One publication, one merge. All four member issues remain open.');
+    assert.equal(factory.flows.issues().filter((issue) => !issue.closed).length, 4);
   });
 }

@@ -63,6 +63,14 @@ and outstanding proof but blocks shared confirmation until reconciliation. Each
 issue retains its own evidence and verdicts. A shared receipt alone cannot
 satisfy missing proof or authorize another member's closure.
 
+When the lead saves a shared receipt, Boss automatically retries members
+blocked at Merge by that lead's pause. It checks again on startup. The saved
+group, PR, selected candidate and delivered merge must match. Each member
+runs its own checks against the delivered tree before saving its receipt.
+A failed check blocks only that member. Stops, other blockers and required
+approvals still need separate action. Recovery never merges the PR again
+or closes an issue.
+
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
 destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still

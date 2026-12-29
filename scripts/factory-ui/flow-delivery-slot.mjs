@@ -1,3 +1,4 @@
+import { memberRecovery, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -62,7 +63,20 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
     merging: ctx.block.kind === 'merge',
   };
   await protectMember(service, ctx.issue, request.candidate);
-  await reconcileDeliveryRetry(boss, ctx, provider, workspace, options.mergeDelay);
+  const archived = recoveryReceipt(ctx.input, provider);
+  if (archived) {
+    ctx.signal.throwIfAborted();
+    requireThat(
+      selectedCheckout(workspace, request.candidate),
+      'Restore the selected shared PR candidate before resuming.'
+    );
+    return recordSharedMember(service, ctx, workspace, archived, options);
+  }
+  return runDelivery(service, ctx, workspace, { ...options, provider }, execute, boss, request);
+}
+
+async function runDelivery(service, ctx, workspace, options, execute, boss, request) {
+  await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
   try {
@@ -72,7 +86,6 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
     const group = await awaitGroup(boss, request, ctx);
     const execution = {
       ...options,
-      provider,
       deliverySlot: () => boss.assertDelivery(request),
       authorizeMembers: () => checkDeliveryMembers(service, group),
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
@@ -86,6 +99,16 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
     if (!retain) await boss.releaseDelivery(request.attempt);
     notify();
   }
+}
+
+function recoveryReceipt(input, provider) {
+  const receipt = input?.[memberRecovery];
+  if (receipt)
+    requireThat(
+      receipt.sharedDelivery.repository === provider.config.repository,
+      'The shared delivery repository changed.'
+    );
+  return receipt;
 }
 
 function coordinator(service, provider, flow) {
@@ -111,7 +134,7 @@ function readyGroup(group, request) {
   if (!group) return false;
   const reason = group.conflicts?.[request.issueId];
   requireThat(!reason, reason);
-  requireThat(group.state !== 'paused', 'The shared PR paused. Resume the lead issue before continuing.');
+  requireThat(group.state !== 'paused', sharedPause);
   return [group.leader === request.issueId, request.merging ? group.receipt : group.pr].some(Boolean);
 }
 
