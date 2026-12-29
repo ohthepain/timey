@@ -38,7 +38,7 @@ async function checkAppButtons(page, id) {
 
 async function observeTabs(page, capture) {
   await page.goto('/');
-  const tabs = page.getByRole('tablist', { name: 'Project workspace' }).getByRole('tab');
+  const tabs = page.locator('.factory-header').getByRole('tab');
   const controls = await tabs.evaluateAll((elements) =>
     elements.map((tab) => ({ id: tab.id, panel: tab.getAttribute('aria-controls') }))
   );
