@@ -266,11 +266,13 @@ for (const [field, replacement] of Object.entries({
   tag: 'a',
   closure: true,
   event: 'contextmenu',
-  missing: null,
+  key: 'Escape',
+  metadata: null,
 })) {
   test('Fixed saves no tutorial decision when replay changes live ' + field, async (t) => {
-    const { root, close, calls } = standalone(t, 0, true, restartControl);
-    const changed = replacement === null ? null : { ...restartControl, [field]: replacement };
+    const original = field === 'key' ? { ...restartControl, event: 'keydown', key: 'Enter' } : restartControl;
+    const { root, close, calls } = standalone(t, 0, true, original);
+    const changed = replacement === null ? null : { ...original, [field]: replacement };
     await assert.rejects(close('pass', changed), /tutorial controls/);
     assert.equal(calls.length, 1);
     assert.equal(existsSync(join(root, '.issues/tutorial-reviews')), false);
