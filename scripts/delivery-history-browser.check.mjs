@@ -31,17 +31,21 @@ async function examples(service) {
   const boss = new BossDelivery(store, repository, branch, async () => [
     { issue: pending.issueId, reason: 'registration' },
   ]);
-  await boss.requestDelivery({ issueId: 'prior', attempt: 'prior', blockId: 'publish' });
+  let time = Date.parse(store.now());
+  store.now = () => new Date(time).toISOString();
+  assert.ok(await boss.requestDelivery({ issueId: 'prior', attempt: 'prior', blockId: 'publish' }));
   for (const item of [leader, deferred, solo]) await boss.requestDelivery(item);
   await boss.releaseDelivery('prior');
-  await boss.requestDelivery(leader);
-  await boss.requestDelivery(late);
+  assert.equal(await boss.requestDelivery(leader), false);
+  time += 30_000;
+  assert.ok(await boss.requestDelivery(leader));
+  assert.equal(await boss.requestDelivery(late), false);
   await boss.updateDelivery(leader, {
     members: [leader.issueId],
     conflicts: { [deferred.issueId]: 'private-conflict' },
   });
   await boss.updateDelivery(leader, { beforePublish: [], pr: { pr: 611 }, receipt: { revision: 'private-revision' } });
-  await boss.requestDelivery(solo);
+  assert.ok(await boss.requestDelivery(solo));
   await boss.updateDelivery(solo, { beforePublish: [], pr: { pr: 612 }, receipt: { revision: 'private-revision' } });
   const key = 'boss/deliveries/' + randomUUID();
   const value = { repository, branch, pr: { pr: 610 }, selected: [{ issue: late.issueId }], members: [late.issueId] };
