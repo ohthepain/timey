@@ -156,8 +156,13 @@ function tutorialSource(ctx, checkout, candidate, delivered, attempt) {
   };
 }
 
-function interaction({ surface, steps }) {
-  return { surface, steps: steps.map(({ instruction, expected }) => ({ instruction, expected })) };
+function interaction({ surface, steps }, originalSteps = steps) {
+  return {
+    surface,
+    steps: steps.map(({ instruction, expected, live }, index) =>
+      originalSteps[index]?.live ? { instruction, expected, live } : { instruction, expected }
+    ),
+  };
 }
 
 function frameDigest({ steps }) {
@@ -197,7 +202,7 @@ export function verifyRecoveredCapture(root, issueId, recovery, replay) {
     'Capture fresh tutorial images on the delivered checkout. The recording repeats the invalidated Work images.'
   );
   requireThat(
-    isDeepStrictEqual(interaction(data), recovery.interaction),
+    isDeepStrictEqual(interaction(data, recovery.interaction.steps), recovery.interaction),
     'The delivered tutorial controls or expected outcome changed. Verify the delivered check before closing.'
   );
 }
