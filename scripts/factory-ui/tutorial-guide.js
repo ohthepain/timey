@@ -72,10 +72,14 @@
     return { panel, arrow, move: movable(panel) };
   }
 
+  function matchesKey(step, event) {
+    return event.type !== 'keydown' || [undefined, event.key].includes(step.key);
+  }
+
   function requested(step, event) {
     if (!event.isTrusted && event.type !== 'design-saved') return false;
     if (step.away()) return false;
-    return [undefined, event.key].includes(step.key);
+    return matchesKey(step, event);
   }
 
   function hasInput(event, target) {

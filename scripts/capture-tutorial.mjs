@@ -35,6 +35,7 @@ function describeControl(node) {
     if (event.type === 'keydown' && !['Enter', 'Tab', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     live.event = event.type;
     if (event.type === 'keydown') live.key = event.key;
+    else delete live.key;
   }
   for (const type of ['input', 'change', 'contextmenu', 'dragstart', 'keydown']) node.addEventListener(type, observe);
   return () => live;
