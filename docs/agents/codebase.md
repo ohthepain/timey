@@ -1104,8 +1104,10 @@ preserves an existing caret or appends at the end. A recognition failure restore
 the draft if the user has not edited it during dictation.
 Editable AI drafts use their existing field and save controls. The shared
 `chatMessageMarkup` envelope accepts AI source text and a stable key, so project
-and report conversations retain these controls. Shared chat dictation uses the
-same caret tracking as keyboard dictation.
+and report conversations retain these controls. Chat dictation reads the textarea selection at the start of each session and
+places the caret after each recognition result. Project Discuss compares the
+conversation and draft with the last dictation to keep a standalone “go” as
+text on restart.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,

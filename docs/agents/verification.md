@@ -807,6 +807,9 @@ interim result restores the draft. It also
 checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
 `project-discuss-dictation.json` retains the observations and provider submissions.
+`node --test scripts/discuss-dictation-restart.check.mjs` checks the draft and
+caret when a final result arrives during Stop. It restarts immediately and after
+the draft saves, then repeats dictation and moves the caret deliberately.
 Real dictation requires browser speech recognition and microphone permission.
 On-device recognition also needs a browser language pack. Timey saves no audio.
 The Discuss scenario also opens enough conversations to overflow at desktop and
