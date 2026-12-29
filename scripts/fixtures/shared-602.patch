@@ -1,0 +1,24 @@
+--- a/scripts/factory-ui/boss-delivery.mjs
++++ b/scripts/factory-ui/boss-delivery.mjs
+@@ -991 +991 @@
+-  constructor(coordination, repository, branch, checkReady) {
++  constructor(coordination, repository, branch, checkReady, observeCandidates) {
+@@ -993 +992,0 @@
+-  constructor(coordination, repository, branch, observeCandidates) {
+@@ -1046,0 +1046,3 @@
++      current.staleDeliveries = [
++        ...new Set([...(current.staleDeliveries ?? []), ...stale.map((entry) => entry.issue)]),
++      ];
+@@ -1100,7 +1101,0 @@
+-    if (!stale.length) return change;
+-    return (current) => {
+-      current.staleDeliveries = [
+-        ...new Set([...(current.staleDeliveries ?? []), ...stale.map((entry) => entry.issue)]),
+-      ];
+-      current.deliveries = current.deliveries.filter((entry) => !stale.includes(entry));
+-      return false;
+--- a/scripts/factory-ui/flow-delivery-slot.mjs
++++ b/scripts/factory-ui/flow-delivery-slot.mjs
+@@ -195 +195 @@
+-    (ticket) => checkReadyDelivery(service, ticket)
++    (ticket) => checkReadyDelivery(service, ticket),
