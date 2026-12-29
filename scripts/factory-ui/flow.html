@@ -710,6 +710,11 @@
         <h2 id="merge-report-title">Merge diagnostic report</h2>
         <pre id="merge-events"></pre>
       </dialog>
+      <dialog id="delivery-history" aria-labelledby="delivery-history-title">
+        <form method="dialog"><button class="small-button">Close</button></form>
+        <h2 id="delivery-history-title">PR delivery history</h2>
+        <div id="delivery-reports"></div>
+      </dialog>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <div class="factory-queue-heading">
           <strong id="factory-queue-label">Queue</strong>
@@ -2044,6 +2049,7 @@
             <div id="boss-run-queue"></div>
             <p><a href="/?projectTab=boss&amp;settings=run-capacity">Run capacity settings</a></p>
             <h3>Merge queue</h3>
+            <a href="/api/merge-diagnostics?deliveries" id="delivery-history-link">PR delivery history</a>
             <div id="boss-targets"></div>
             <p id="boss-read-error" role="alert" hidden></p>
             <p><a href="/?projectTab=admin#boss-settings">Merge coordination settings</a></p>

@@ -1,3 +1,4 @@
+import { deliveryExplanation } from './delivery-explanation.mjs';
 import { coordinationFailure, mergeWarnings } from './merge-ownership.mjs';
 import { ensureProjectCoordination } from './stores/runtime.mjs';
 
@@ -16,13 +17,17 @@ function failure(reason) {
   return { warnings: ['Merge coordination ' + reason + '. Admissions and writes suspended.'] };
 }
 
-export async function mergeDiagnostics(service, history) {
+export async function mergeDiagnostics(service, params) {
   try {
     const store = await ensureProjectCoordination(service);
     const reason = coordinationFailure(store);
     if (reason) return failure(reason);
+    if (params.has('deliveries')) {
+      const deliveries = await store.list('boss/deliveries/', ({ value }) => deliveryExplanation(value));
+      return { deliveries: deliveries.sort((a, b) => String(b.admittedAt ?? '').localeCompare(a.admittedAt ?? '')) };
+    }
     const warnings = await store.list('boss/targets/', targetWarnings);
-    return await report(store, warnings, history);
+    return await report(store, warnings, params.has('history'));
   } catch {
     return failure('unavailable');
   }

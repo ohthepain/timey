@@ -353,13 +353,21 @@
   margin-left: 1rem;
   text-decoration: underline;
 }
-:where(#merge-report) {
+:where(#merge-report, #delivery-history) {
   max-width: min(54rem, 95vw);
 }
 :where(#merge-report) pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-:where(#merge-report) form {
+:where(#merge-report) form,
+:where(#delivery-history) form {
   float: right;
+}
+
+:where(#delivery-history) {
+  overflow-wrap: anywhere;
+}
+:where(#delivery-history) article {
+  border-top: 1px solid var(--line);
 }
