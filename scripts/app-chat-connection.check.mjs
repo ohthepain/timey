@@ -13,7 +13,13 @@ const existingUrl = 'http://localhost/?projectTab=discuss&timeySource=' + encode
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function fixture(t, { url = existingUrl, configured = origin } = {}) {
-  const { window } = new JSDOM('<div id="project-discuss"></div>', { url, runScripts: 'outside-only' });
+  const { window } = new JSDOM(
+    '<button id="project-app-chat"></button><span id="app-chat-status"></span><details id="app-chat-setup" hidden><p></p></details>',
+    {
+      url,
+      runScripts: 'outside-only',
+    }
+  );
   t.after(() => window.close());
   const sent = [];
   const tab = { postMessage: (message, target) => sent.push({ message, target }) };
@@ -34,7 +40,7 @@ function fixture(t, { url = existingUrl, configured = origin } = {}) {
   };
   window.timeyChatBridge = (...args) => requests.push(args.slice(2));
   window.bindAppChatConnection({ post, discuss: { composer: { conversation: () => ({ conversationId: 'one' }) } } });
-  const button = window.document.querySelector('button');
+  const button = window.document.querySelector('#project-app-chat');
   async function message(data, from = origin, source = tab) {
     window.dispatchEvent(new window.MessageEvent('message', { data, source, origin: from }));
     await tick();

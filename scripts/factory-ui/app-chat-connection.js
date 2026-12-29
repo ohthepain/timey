@@ -2,21 +2,15 @@ window.bindAppChatConnection = ({ request, post, discuss }) => {
   const peers = new Map();
   const existing = new URL(location.href).searchParams.get('timeySource');
   const launchAction = existing ? 'connect' : 'open-chat';
-  const controls = document.createElement('div');
-  controls.innerHTML = '<button type="button" class="small-button"></button> <span role="status"></span>';
-  const button = controls.querySelector('button');
-  const status = controls.querySelector('span');
-  const setup = document.createElement('details');
-  setup.innerHTML = '<summary>Configure web app integration</summary><p></p>';
+  const button = document.getElementById('project-app-chat');
+  const status = document.getElementById('app-chat-status');
+  const setup = document.getElementById('app-chat-setup');
   setup.querySelector('p').textContent =
     'In Factory Settings → App, set the App URL to the trusted operator app. For Timey, sign in with a Factory-enabled Timey account and check the Factory link in the account menu. ' +
     'For another web app, load the script generated with node scripts/design-integration.mjs ' +
     location.origin +
     ' APP_ORIGIN staging REVISION factory-chat.js. Use production for production builds.';
-  setup.hidden = true;
-  controls.append(setup);
   button.textContent = existing ? 'Connect existing Timey tab' : 'Open app with chat';
-  document.getElementById('project-discuss').prepend(controls);
 
   function send(peer, message) {
     peer.tab.postMessage(message, peer.origin);

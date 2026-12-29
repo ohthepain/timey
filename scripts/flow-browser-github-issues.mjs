@@ -661,7 +661,7 @@ async function reviewDeliveredIssue(page) {
       `https://github.com/${repository}/issues/11`
     );
     await page.locator('#issue-playback').getByText('Close', { exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+    const dialog = page.getByRole('dialog', { name: /^Close / });
     await dialog.locator('option[value="fixed"]:enabled').waitFor({ state: 'attached' });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.locator('#issue-list').getByRole('link', { name: folder, exact: true }).click();

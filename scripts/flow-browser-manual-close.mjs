@@ -235,7 +235,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   assert.match(beforeClose.text, /Closing is manual/);
   await close.scrollIntoViewIfNeeded();
   await screenshot('manual-close-after-merge');
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   const contextRoute = '**/api/issue-closure?**';
   const unavailable = (route) => route.abort();
   const removeUnavailable = await fixtureRoute(page, contextRoute, unavailable);

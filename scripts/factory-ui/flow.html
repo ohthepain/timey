@@ -445,7 +445,15 @@
           <span class="brand-mark" aria-hidden="true">⌘</span>
           <span id="project-name">Factory</span>
         </a>
-        <button type="button" class="small-button" id="project-app">App</button>
+        <span class="app-launchers">
+          <button type="button" class="small-button" id="project-app">App</button>
+          <button type="button" class="small-button" id="project-app-chat"></button>
+        </span>
+        <span class="app-chat-feedback" id="app-chat-status" role="status"></span>
+        <details class="app-chat-feedback" id="app-chat-setup" hidden>
+          <summary>Configure web app integration</summary>
+          <p></p>
+        </details>
         <button type="button" class="small-button" id="project-app-stop" hidden>Stop app</button>
         <span id="project-app-status" role="status"></span>
         <div class="project-actions-row">
