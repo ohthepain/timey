@@ -61,7 +61,10 @@ and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR update
 `flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
 records the selected group, branch limit, active owner and delivery metrics.
 `shared-delivery.mjs` assembles selected Work commits and verifies the landed
-merge against the group manifest. `assembly-repair.mjs` isolates each conflict
+merge against the group manifest. `shared-merge-observation.mjs` reconciles
+interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
+the archive. `shared-queue.mjs` projects those groups into Queue and
+`shared-delivery-resume.mjs` guards lead actions. `assembly-repair.mjs` isolates each conflict
 and uses the guarded attempts in `flow-update-branch.mjs`. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
 
 For retained batches on `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
@@ -79,6 +82,14 @@ the saved chats. Postgres reads pending status requests and addressed replies
 directly from the matching records. The Boss panel waits for its current refresh
 before polling again. `boss-policy.mjs` uses the Destination and automatic asset
 cleanup operations. See [Boss coordination](../plans/boss-coordination.md).
+
+`route-handoff.mjs` records authorized automatic playback in the same Coordination
+store transaction as the source attempt's finish receipt and claim release.
+`flow-run-capacity.mjs` checks the saved route and candidate on the original runner.
+`boss-run-queue.mjs` consumes the handoff when it creates the next Run request.
+Reads only display the wait. The Boss checkpoint also checks unfinished closures
+on that runner. `flow-service.mjs` resumes the saved closure and Cleanup generation
+and checks restart dependencies after release.
 
 The Flow sidebar's In progress and Blocked pseudo-folders derive membership from
 its project index in `scripts/factory-ui/flow-ui.js`. In progress contains running
@@ -1104,8 +1115,10 @@ preserves an existing caret or appends at the end. A recognition failure restore
 the draft if the user has not edited it during dictation.
 Editable AI drafts use their existing field and save controls. The shared
 `chatMessageMarkup` envelope accepts AI source text and a stable key, so project
-and report conversations retain these controls. Shared chat dictation uses the
-same caret tracking as keyboard dictation.
+and report conversations retain these controls. Chat dictation reads the textarea selection at the start of each session and
+places the caret after each recognition result. Project Discuss compares the
+conversation and draft with the last dictation to keep a standalone “go” as
+text on restart.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,

@@ -126,7 +126,7 @@ async function closeInBrowser({ browser, server, service }, id) {
   await page.goto('http://127.0.0.1:' + server.address().port + '/?issue=' + id);
   const control = page.locator('[data-close-issue]');
   const screen = page.locator('body');
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   const confirm = dialog.locator('#confirm-issue-closure');
   await control.scrollIntoViewIfNeeded();
   return captureTutorial(

@@ -49,7 +49,14 @@ export function mergeGitHubProvider(provider, ctx, connection) {
       async validate(replaying) {
         if (replaying) await settings.authorize();
       },
-      write: () => provider.merge(number, head, settings),
+      async write() {
+        try {
+          return await provider.merge(number, head, settings);
+        } catch (error) {
+          if (error.deliveryNotDispatched) await settings.rejected();
+          throw error;
+        }
+      },
     });
   return observed;
 }

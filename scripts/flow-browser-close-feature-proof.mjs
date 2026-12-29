@@ -283,7 +283,7 @@ async function openClose(page, service, flow) {
   await service.flows.store.save(flow, flow.revision);
   await page.goto('/?issue=' + flow.issueId);
   await page.locator('[data-close-issue]').click();
-  return page.getByRole('dialog', { name: 'Close this issue' });
+  return page.getByRole('dialog', { name: /^Close / });
 }
 
 function portableAttachment(output, file, transform = (body) => body) {

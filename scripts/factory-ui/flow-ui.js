@@ -1257,10 +1257,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries } = await waitForFlowResponse(
-        (signal) => json('/api/flow?view=sidebar', { signal }),
-        15_000
-      );
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries, sharedGroups } =
+        await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1273,6 +1271,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
       state.index.queueEntries = queueEntries;
+      state.index.sharedGroups = sharedGroups;
       render();
     } catch {
       return;
@@ -1857,15 +1856,68 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </a>${blocker}${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${details ? `<span id="${description}" hidden>${escape(details)}${activity ? activityTime(activity) : ''}</span>` : ''}</li>`;
   }
 
+  function groupNumber(issue) {
+    return issue?.issueNumber == null ? (issue?.nickname ?? '—') : '#' + issue.issueNumber;
+  }
+
+  function sharedMember(group, issue) {
+    const lead = issue.id === group.leader;
+    const number = escape(groupNumber(issue));
+    const description = 'shared-member-' + escape(group.id) + '-' + escape(issue.id);
+    const badge = lead ? '<b>Lead</b>' : '';
+    const resume =
+      lead && group.resume
+        ? `<button type="button" data-shared-resume="${escape(group.id)}">Resume ${number}</button>`
+        : '';
+    return `<a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}" aria-describedby="${description}">${badge}<span data-queue-number>${number}</span></a><span id="${description}" hidden>${escape(issue.title)}</span>${resume}`;
+  }
+
+  function groupAction(group, rows) {
+    if (!group.affected) return '';
+    const block = group.block ? '&block=' + encodeURIComponent(group.block) : '';
+    const issue = '/?issue=' + encodeURIComponent(group.affected) + block;
+    const url = (group.label === 'Review PR' && group.pr?.url) || issue;
+    const reason = group.reason ? `<details><summary>Why?</summary>${escape(group.reason)}</details>` : '';
+    return `<a href="${escape(url)}">${escape(group.label)} ${escape(groupNumber(rows.get(group.affected)))}</a>${reason}`;
+  }
+
+  function sharedTile(group, rows) {
+    const members = group.members.map((id) => rows.get(id)).filter(Boolean);
+    if (!members.length) return '';
+    const links = members.map((issue) => sharedMember(group, issue)).join('');
+    const pr = group.pr ? `<a href="${escape(group.pr.url)}">PR #${escape(group.pr.pr)}</a>` : '';
+    const excluded = (group.excluded ?? [])
+      .map(
+        (id) =>
+          `<a href="/?issue=${encodeURIComponent(id)}">Conflict · ${escape(groupNumber(rows.get(id)))} excluded</a>`
+      )
+      .join('');
+    return `<li data-view-key="shared-${escape(group.id)}" data-shared-group="${escape(group.id)}"><div>${links}${pr}</div><div><span data-queue-status>${escape(group.status)}</span>${groupAction(group, rows)}${excluded}</div></li>`;
+  }
+
+  async function resumeShared(event) {
+    const button = event.target.closest('[data-shared-resume]');
+    if (!button) return;
+    const group = state.index.sharedGroups.find((item) => item.id === button.dataset.sharedResume);
+    if (!group?.resume) return;
+    await action('play', group.resume, { global: true });
+    await refreshSidebar(true);
+  }
+
   function renderQueueHeader() {
     const queued = state.index.queueEntries ?? [];
     const visible = new Map(state.index.issues.filter(({ status }) => status !== 'closed').map((row) => [row.id, row]));
     const groups = { merging: [], holding: [], 'waiting-merge': [], running: [], queued: [], paused: [] };
+    const shared = state.index.sharedGroups ?? [];
+    const grouped = new Set(shared.flatMap((group) => group.members));
+    const rows = new Map(state.index.issues.map((row) => [row.id, row]));
     for (const [id, group] of queued) {
+      if (grouped.has(id)) continue;
       const issue = visible.get(id);
       if (issue) groups[group].push(issue);
     }
     const tiles = [
+      ...shared.map((group) => sharedTile(group, rows)).filter(Boolean),
       ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
       ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Waiting to merge')),
       ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
@@ -1974,6 +2026,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   const queueStrip = $('factory-queue-strip');
+  queueStrip.addEventListener('click', resumeShared);
   const updateQueueTooltip = bindQueueHeader(queueStrip, $('factory-queue-tooltip'));
   new ResizeObserver(layoutQueue).observe(queueStrip);
 
@@ -7432,7 +7485,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
         suggestedResolution,
       };
-    });
+    }, state.view.issue);
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
   $('kill-boss-batch').addEventListener('click', async () => {

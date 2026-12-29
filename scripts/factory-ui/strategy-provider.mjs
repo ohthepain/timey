@@ -41,6 +41,7 @@ export class StrategyProvider {
         {
           root: this.reviewRoot,
           installationId: session?.installationId,
+          dispatchWrite: this.dispatchWrite,
           issueId: this.config.issueId,
           operation: this.config.operation,
         }
@@ -419,7 +420,7 @@ function githubStatus(error) {
 }
 
 function githubFailure(error, session) {
-  if (error.code === 'GITHUB_QUOTA') return error;
+  if ([error.deliveryNotDispatched, error.code === 'GITHUB_QUOTA'].some(Boolean)) return error;
   const status = githubStatus(error);
   if (status === '409')
     return repairableBlocker(

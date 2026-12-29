@@ -3787,7 +3787,7 @@ try {
     assert.equal(await page.locator('#issue-playback[data-playback-mode="close"]').textContent(), 'Close');
     assert.equal(await page.locator('#close-with-reason').isVisible(), false);
     await page.locator('#issue-playback[data-playback-mode="close"]').click();
-    const closeDialog = page.getByRole('dialog', { name: 'Close this issue' });
+    const closeDialog = page.getByRole('dialog', { name: /^Close / });
     await closeDialog.waitFor();
     await closeDialog.locator('#cancel-issue-closure').click();
     assert.equal(await page.locator('#issue-results').isVisible(), true);
@@ -3824,7 +3824,7 @@ try {
       view: 'Flow issue header',
       record: closureIssueId,
     });
-    const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+    const dialog = page.getByRole('dialog', { name: /^Close / });
     const executionCount = logs.execution.length;
     const decisions = () => inScenario(logs.requests).filter(({ path }) => path === '/api/issue-decision').length;
     const decisionCount = decisions();

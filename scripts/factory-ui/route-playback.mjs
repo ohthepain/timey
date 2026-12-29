@@ -1,0 +1,260 @@
+import { holdMember } from './delivery-playback.mjs';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
+import { assertStoreState, inputDigest } from './stores/coordination.mjs';
+
+const keyFor = (id) => 'route-playback/' + id;
+const condition = (key, record) => ({ key, revision: record?.revision ?? null });
+const enabled = (value) => !value || ['play', 'manual'].includes(value.action);
+const requireCurrent = (valid) =>
+  assertStoreState(valid, 'BOSS_RUN_CANCELLED', 'Playback changed. Resume the current route.');
+export const playbackBasis = Symbol('playbackBasis');
+export const admittedGeneration = Symbol('admittedGeneration');
+
+function route(flow) {
+  const { branch, remote } = deliveryTarget(flow);
+  return inputDigest({ branch, remote, blocks: flow.blocks.map(({ id, kind, after }) => ({ id, kind, after })) });
+}
+
+export async function readPlayback(stores, id) {
+  return stores?.coordination.get(keyFor(id));
+}
+
+export async function decidePlayback(stores, flow, action, previous, runId, targetKey) {
+  if (!stores) return;
+  const { issueId } = flow;
+  const key = keyFor(issueId);
+  const generation = randomUUID();
+  const value = { issueId, action, generation, runId, runnerId: stores.runnerId, route: route(flow) };
+  if (action === 'play') resumePublication(value, flow);
+  await saveDecision(stores.coordination, key, previous, value, targetKey);
+  return generation;
+}
+
+async function saveDecision(store, key, previous, value, targetKey) {
+  const expected = [condition(key, previous)];
+  const writes = [{ key, value }];
+  if (targetKey) await regroup(store, targetKey, value.issueId, expected, writes);
+  try {
+    await store.commit(value.generation, expected, writes);
+  } catch (error) {
+    if ([!targetKey, error.code !== 'STORE_CONFLICT'].some(Boolean)) throw error;
+    return retryHold(store, key, previous, value, targetKey, error);
+  }
+}
+async function regroup(store, targetKey, issueId, expected, writes) {
+  const target = await store.get(targetKey);
+  expected.push(condition(targetKey, target));
+  if (target) {
+    holdMember(target.value, issueId);
+    writes.push({ key: targetKey, value: target.value });
+  }
+}
+
+async function retryHold(store, key, previous, value, targetKey, error) {
+  const current = await store.get(key);
+  if (current?.value.generation !== previous?.value.generation) throw error;
+  return saveDecision(store, key, current, value, targetKey);
+}
+
+function resumePublication(value, flow) {
+  const publish = publishedAttempt(flow);
+  if (publish?.status !== 'completed' || !publicationGroup(flow)) return;
+  value.pendingPublish = true;
+  value.publishAttempt = publish.id;
+  value.publishGeneration = publish.playbackGeneration;
+}
+
+export function publishedAttempt(flow) {
+  const block = flow.blocks.findLast((b) => b.kind === 'publish');
+  return block && latestCurrentAttempt(block);
+}
+
+export async function playbackCurrent(stores, flow, generation) {
+  const decision = await readPlayback(stores, flow.issueId);
+  const value = decision?.value;
+  if (!value) return !generation;
+  return [
+    enabled(value),
+    value.issueId === flow.issueId,
+    value.generation === generation,
+    value.route === route(flow),
+  ].every(Boolean);
+}
+
+export async function restartCurrent(stores, flow, playback) {
+  if (!playback.userPaused) return playbackCurrent(stores, flow, playback.playbackGeneration);
+  const saved = await readPlayback(stores, flow.issueId);
+  return !saved || !enabled(saved.value);
+}
+
+export async function completionCurrent(stores, flow, attempt) {
+  if (!(await playbackCurrent(stores, flow, attempt.playbackGeneration))) return false;
+  if (!attempt.playbackChecks) return true;
+  const rows = await stores.coordination.getMany(attempt.playbackChecks.map((c) => c.key));
+  return matchingDecisions(attempt.playbackChecks, rows);
+}
+
+function matchingDecisions(checks, rows) {
+  return checks.every((c, i) => c.generation === (rows[i]?.value.generation ?? null));
+}
+
+async function memberDecisions(store, members) {
+  const keys = members.map(keyFor);
+  const rows = await store.getMany(keys);
+  return rows.map((row, i) => {
+    if (!row) return { key: keys[i], generation: null };
+    const { value } = row;
+    requireCurrent(enabled(value) && value.issueId === members[i]);
+    return { key: keys[i], generation: value.generation };
+  });
+}
+
+function publicationGroup(flow) {
+  return publishedAttempt(flow)?.result?.sharedDelivery;
+}
+
+export async function ticketDecisions(stores, flow, blockId) {
+  if (flow.blocks.find((b) => b.id === blockId)?.kind !== 'merge') return;
+  const group = publicationGroup(flow);
+  if (group) return memberDecisions(stores.coordination, group.members);
+}
+
+function requireTicketGroup(slot, group) {
+  if (slot?.playbackChecks) requireCurrent(isDeepStrictEqual(slot.playbackChecks, group));
+}
+
+export async function bindPlayback(stores, flow, block, attempt, generation, slot) {
+  if (!stores) return;
+  requireCurrent(await playbackCurrent(stores, flow, generation));
+  attempt.playbackGeneration = generation;
+  const group = await ticketDecisions(stores, flow, block.id);
+  requireTicketGroup(slot, group);
+  attempt.playbackChecks = group ?? (await memberDecisions(stores.coordination, [flow.issueId]));
+  requireCurrent(attempt.playbackChecks.some((c) => c.key === keyFor(flow.issueId)));
+}
+
+export async function fenceAdmission(store, { attempt, issueId, blockId }, flow, expected, writes) {
+  if (!attempt.playbackChecks) return;
+  const checks = attempt.playbackChecks;
+  const rows = await expectDecisions(store, checks, expected);
+  const row = rows.find((r) => r?.value.issueId === issueId);
+  if (!row) return;
+  requireCurrent(row.value.generation === attempt.playbackGeneration);
+  if (row.value.action !== 'play') return;
+  writes.push(publicationIntent(flow, blockId, row, attempt));
+}
+function publicationIntent(flow, blockId, row, attempt) {
+  const pendingPublish = flow.blocks.find((b) => b.id === blockId).kind === 'publish';
+  return {
+    key: row.key,
+    value: {
+      ...row.value,
+      pendingPublish,
+      publishAttempt: pendingPublish ? attempt.id : undefined,
+      publishGeneration: attempt.playbackGeneration,
+    },
+  };
+}
+
+export async function currentTicketChecks(store, checks) {
+  const rows = await store.getMany(checks.map((c) => c.key));
+  if (matchingDecisions(checks, rows)) return checks.map((c, i) => condition(c.key, rows[i]));
+}
+
+async function expectDecisions(store, checks, expected) {
+  const rows = await store.getMany(checks.map((c) => c.key));
+  requireCurrent(matchingDecisions(checks, rows));
+  expected.push(...checks.map((c, i) => condition(c.key, rows[i])));
+  return rows;
+}
+
+function requireMergeOwner(target, request) {
+  if (!request.merging || !target.owner) return;
+  requireCurrent(
+    [
+      target.owner.issue === request.issueId,
+      target.owner.attempt === request.attempt,
+      target.owner.claim === (request.claim ?? null),
+    ].every(Boolean)
+  );
+}
+
+function requireGroup(target, group, request) {
+  requireCurrent(target);
+  const current = target.deliveryGroups[group.id];
+  requireMergeOwner(target, request);
+  const owner = target.deliveries.find((entry) => entry.issue === request.issueId);
+  requireCurrent(current && owner);
+  requireCurrent(
+    [
+      current.leader === request.issueId,
+      owner.attempt === request.attempt,
+      owner.groupId === group.id,
+      owner.state === 'held',
+      isDeepStrictEqual(current.members, group.members),
+      isDeepStrictEqual(current.selected, group.selected),
+      isDeepStrictEqual(current.pr, group.pr),
+      isDeepStrictEqual(current.assembly, group.assembly),
+      !target.hold,
+      !target.incident,
+    ].every(Boolean)
+  );
+  return current;
+}
+
+async function fenceMembers(boss, target, group, checks, expected) {
+  await expectDecisions(boss.store, checks, expected);
+  if (group.pr) return;
+  const entries = target.deliveries.filter((e) => e.groupId === group.id && group.members.includes(e.issue));
+  for (const entry of entries) {
+    const check = checks.find((c) => c.key === keyFor(entry.issue));
+    requireCurrent(check.generation === (entry.playbackGeneration ?? null));
+  }
+  const others = entries.filter((e) => e.issue !== group.leader && e.claim);
+  requireCurrent(!(await boss.staleDeliveryClaims(others, expected)).length);
+}
+
+function requirePublication(ctx, group) {
+  const publication = publishedAttempt(ctx.flow)?.result;
+  if (!publication?.sharedDelivery) return;
+  requireCurrent(group.pr);
+  requireCurrent(
+    [
+      publication.sharedDelivery.id === group.id,
+      publication.pr === group.pr.pr,
+      isDeepStrictEqual(publication.sharedDelivery, group.pr.sharedDelivery),
+    ].every(Boolean)
+  );
+}
+
+export async function deliveryDispatch(ctx, group, request, boss) {
+  if (request.merging) requirePublication(ctx, group);
+  const store = boss.store;
+  const checks = await memberDecisions(store, group.members);
+  const admitted = ctx.attempt.playbackChecks;
+  requireCurrent(
+    checks.find((c) => c.key === keyFor(request.issueId)).generation === (request.playbackGeneration ?? null)
+  );
+  if ([request.merging, admitted].every(Boolean)) requireCurrent(isDeepStrictEqual(admitted, checks));
+  const keys = [boss.key, 'claims/' + request.issueId];
+  return async (write, operation) => {
+    const [target, claim] = await store.getMany(keys);
+    const current = requireGroup(target?.value, group, request);
+    boss.checkDeliveryClaim(claim, request);
+    const expected = [condition(boss.key, target), condition(keys[1], claim)];
+    await fenceMembers(boss, target.value, group, checks, expected);
+    const id = randomUUID();
+    const receipt = { id, operation, groupId: group.id, attempt: request.attempt, claim: request.claim, checks };
+    const writes = [{ key: 'delivery-dispatch/' + id, value: receipt }];
+    expected.push({ key: writes[0].key, revision: null });
+    if (operation === 'GitHub PR creation') {
+      current.publicationPending = true;
+      writes.push({ key: boss.key, value: target.value });
+    }
+    ctx.signal.throwIfAborted();
+    await store.commit(id, expected, writes);
+    return write();
+  };
+}

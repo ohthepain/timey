@@ -53,7 +53,8 @@ allowance is unknown. Confirmed exhaustion still blocks affected work.
 The person's explicit choice to send a dictated prompt by saying “go” as its
 final word. Every chat excludes the command word from the submitted prompt.
 An empty or whitespace-only prompt sends nothing. A "go" in the middle of the
-dictation is ordinary prompt text.
+dictation is ordinary prompt text. In Project Discuss, saying only “go” after
+restarting dictation on the unchanged dictated draft also inserts ordinary text.
 
 **Local note**:
 A quick project-owned thought or todo saved outside version control. It can be

@@ -47,6 +47,7 @@ async function checkedEntry(boss, ticket) {
       queuedAt,
       candidate,
       ticketId,
+      playbackGeneration: ticket.playbackGeneration,
       attempt: candidate.workAttempt,
       state: 'waiting',
     },
@@ -54,18 +55,19 @@ async function checkedEntry(boss, ticket) {
   };
 }
 
-export async function readyEntries(boss, target, tickets, limit) {
-  const ready = [];
-
+export function eligibleTickets(boss, target, tickets) {
   const { deliveries = [], deliveryArchive = {} } = target;
   const known = new Set(deliveries.map((entry) => entry.issue));
-  const eligible = tickets.filter(
+  return tickets.filter(
     (ticket) =>
       !known.has(ticket.issueId) &&
       available(ticket, boss) &&
       !deliveryArchive[inputDigest([ticket.issueId, ticket.delivery.candidate.commit])]
   );
-  for (const ticket of eligible) {
+}
+export async function readyEntries(boss, target, tickets, limit) {
+  const ready = [];
+  for (const ticket of eligibleTickets(boss, target, tickets)) {
     if (ready.length >= limit) break;
 
     const item = await checkedEntry(boss, ticket).catch(() => undefined);

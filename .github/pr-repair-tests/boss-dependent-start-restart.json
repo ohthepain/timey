@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Dependent start keeps its queued request across restart at both Run limits",
+  "expectedTests": [
+    "Dependent start survives restart and dispatches once with Run limit 1",
+    "Dependent start survives restart and dispatches once with Run limit unlimited"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Dependent start survives restart and dispatches once with Run limit (1|unlimited)$",
+    "scripts/boss-run-queue.check.mjs"
+  ],
+  "source": {
+    "attemptId": "212e14dc-1ae9-4494-afc7-f22791562530",
+    "checkout": "01d9cb875a68b2b07aded8185894443ea6c2072f",
+    "tree": "c906c20d394b2e906daca918bb7f910f11fc2076"
+  }
+}

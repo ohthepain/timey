@@ -148,7 +148,7 @@ async function rejectDeploymentAfterObservations(t, fixture, options, expected, 
   const ownerPath = join(fixture.queue.root, '.issues/factory-deploy.lock/owner.json');
   const now = Date.now;
   const start = now();
-  const watchdog = performance.now() + 60_000;
+  let observationStart = performance.now();
   const pending = Object.entries(expected);
   let offset = 0;
   const clock = t.mock.method(Date, 'now', () => {
@@ -160,13 +160,14 @@ async function rejectDeploymentAfterObservations(t, fixture, options, expected, 
         const { waits } = JSON.parse(readFileSync(path, 'utf8'));
         if (waits[phase]?.failures[failure]) {
           pending.shift();
+          observationStart = performance.now();
           // Expire the 20s wait only after the expected failure is recorded.
           offset += 20_001;
         }
       }
     }
     // Slow fixture boots must not consume the wait. Restore real time if an observation never arrives.
-    return (pending.length && performance.now() < watchdog ? start : now()) + offset;
+    return (pending.length && performance.now() - observationStart < 60_000 ? start : now()) + offset;
   });
   try {
     await assert.rejects(deployFactory(options), message);

@@ -1,3 +1,4 @@
+import { checkRegistration, holdMember } from './delivery-playback.mjs';
 import { selectionRecord, noteRegistration, observeSelection, recordPublication } from './delivery-explanation.mjs';
 import {
   checkOwner,
@@ -738,7 +739,19 @@ function requireRecoveryEntry(target, entry = {}, recovery, attempt, issue) {
 
 function deliveryEntry(
   target,
-  { issueId: issue, attempt, blockId, title = issue, candidate, solo, soloReason, runner, claim, recovery },
+  {
+    issueId: issue,
+    attempt,
+    blockId,
+    title = issue,
+    candidate,
+    solo,
+    soloReason,
+    runner,
+    claim,
+    recovery,
+    playbackGeneration,
+  },
   now
 ) {
   const entries = (target.deliveries ??= []);
@@ -749,14 +762,21 @@ function deliveryEntry(
     entry = { issue, queuedAt: now, state: 'waiting' };
     entries.push(entry);
   }
+  requireSettledMerge(target, entry);
   adoptTicket(target, entry, candidate);
   handoffDelivery(entry, attempt);
-  Object.assign(entry, { attempt, blockId, title, runner, claim });
+  Object.assign(entry, { attempt, blockId, title, runner, claim, playbackGeneration });
   if (candidate) {
     registerCandidate(entry, candidate, solo);
     noteRegistration(target, entry, soloReason);
   }
   return entry;
+}
+
+function requireSettledMerge({ deliveryGroups = {} }, entry) {
+  const group = deliveryGroups[entry.groupId];
+  if (group?.mergeIntent && group.leader === entry.issue)
+    throw storeFailure('BOSS_UNCERTAIN_MERGE', 'Wait for confirmation of the original shared merge.');
 }
 
 function adoptTicket(target, entry, candidate) {
@@ -842,19 +862,17 @@ function admitDelivery(target, entry, now) {
   return true;
 }
 
-// The transaction's 99 keys also cover the target, history and project migration gate.
-const claimLimit = 96;
+// Reserve one playback decision and one claim per member, plus target, history and migration gate.
+const claimLimit = 48;
 
-function waitingClaims(target = {}, request) {
+function waitingMembers(target) {
   const { maxIssuesPerPr = 5, fillDeadline } = target;
   const waiting = waitingDeliveries(target);
   if (!batchable(waiting[0])) return [];
-  return readyMembers(waiting, maxIssuesPerPr, fillDeadline).filter(
-    (entry) => entry.issue !== request.issueId && entry.claim
-  );
+  return readyMembers(waiting, Math.min(maxIssuesPerPr, claimLimit), fillDeadline);
 }
 
-function orderDeliveryEntries(entries, tickets) {
+export function orderDeliveryEntries(entries, tickets) {
   const order = new Map(tickets.map(({ issueId, requestedAt }, index) => [issueId, { requestedAt, index }]));
   for (const entry of entries) {
     if (entry.state === 'waiting' && order.has(entry.issue)) entry.queuedAt = order.get(entry.issue).requestedAt;
@@ -863,12 +881,12 @@ function orderDeliveryEntries(entries, tickets) {
   entries.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || position(a) - position(b));
 }
 
-function readyMembers(waiting, limit, deadline = Infinity) {
+export function readyMembers(waiting, limit, deadline = Infinity) {
   const group = [waiting[0]];
   // A queued member fences the Run queue plus its claim, flow and catalog entry.
-  let remaining = claimLimit - 1 - Number(waiting.some((item) => item.ticketId));
+  let remaining = claimLimit * 2 - 2 - Number(waiting.some((item) => item.ticketId));
   for (const entry of waiting.slice(1, limit)) {
-    remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
+    remaining -= 2 + 2 * Number(Boolean(entry.ticketId));
     if ([remaining < 0, !batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
     group.push(entry);
   }
@@ -916,6 +934,7 @@ function pauseGroup(group, entry) {
 function releaseReservation(target, attempt) {
   const entry = target.deliveries?.find((item) => item.attempt === attempt);
   if (!entry) return;
+  if ([entry.regroup, !entry.groupId].every(Boolean)) return;
   if (!entry.groupId) target.deliveries = target.deliveries.filter((item) => item !== entry);
   else pauseGroup(target.deliveryGroups[entry.groupId], entry);
 }
@@ -936,13 +955,13 @@ function deliveryMetrics(group, now) {
   };
 }
 
+function ownsGroup(entry, request, target) {
+  return deliveryOwned(entry, request.attempt, target) && (!request.groupId || entry.groupId === request.groupId);
+}
+
 function recordDelivery(target, request, patch, now) {
   const entry = target.deliveries?.find((item) => item.issue === request.issueId);
-  assertStoreState(
-    deliveryOwned(entry, request.attempt, target),
-    'BOSS_NOT_OWNER',
-    'Delivery group ownership changed.'
-  );
+  assertStoreState(ownsGroup(entry, request, target), 'BOSS_NOT_OWNER', 'Delivery group ownership changed.');
   const group = target.deliveryGroups[entry.groupId];
   if (patch.members) requireMembership(group, patch);
   if (patch.pr) {
@@ -968,6 +987,7 @@ function confirmPublication(group, pr, now) {
 function applyDeliveryUpdate(group, patch) {
   for (const key of [
     'pr',
+    'publicationPending',
     'draft',
     'assembly',
     'assemblyRepairs',
@@ -986,11 +1006,13 @@ function applyDeliveryUpdate(group, patch) {
 
 function completeDelivery(target, group, now) {
   group.finishedAt = now;
+  group.memberAttempts = {};
   group.metrics = deliveryMetrics(group, now);
   const archive = (target.deliveryArchive ??= {});
   const { conflicts = {} } = group;
   target.deliveries = target.deliveries.filter((entry) => {
     if (entry.groupId !== group.id) return true;
+    group.memberAttempts[entry.issue] = entry.attempt;
     const conflict = conflicts[entry.issue];
     if ([group.receipt, conflict].some(Boolean)) {
       const key = inputDigest([entry.issue, conflict ? entry.attempt : entry.candidate.commit]);
@@ -1065,14 +1087,25 @@ export class BossDelivery {
   async authorizeGroup(target, request, expected, change) {
     if (archivedGroup(target, request)) return () => true;
     const selection = await this.prepareSelection(target, request, expected, change);
-    const others = waitingClaims(selection.target, request);
-    if (others.length === claimLimit)
+    const waiting = waitingMembers(selection.target);
+    const held = await checkRegistration(this.store, request, waiting, expected);
+    if (held.length)
+      return (current) => {
+        for (const id of held) holdMember(current, id);
+        return false;
+      };
+    return this.selectClaimed(waiting, request, expected, selection.change);
+  }
+
+  async selectClaimed(waiting, request, expected, change) {
+    const others = waiting.filter((entry) => entry.issue !== request.issueId && entry.claim);
+    if ([waiting.length === claimLimit, !waiting.some((entry) => entry.issue === request.issueId)].every(Boolean))
       return (current) => {
         deliveryEntry(current, request, this.store.now());
         return false;
       };
     const stale = await this.staleDeliveryClaims(others, expected);
-    if (!stale.length) return selection.change;
+    if (!stale.length) return change;
     return (current) => {
       current.staleDeliveries = [
         ...new Set([...(current.staleDeliveries ?? []), ...stale.map((entry) => entry.issue)]),
@@ -1237,6 +1270,24 @@ export class BossDelivery {
     });
   }
 
+  async regroupEntry(request) {
+    const read = await this.store.get(this.key);
+    const entry = read?.value.deliveries?.find((row) => row.issue === request.issueId);
+    if (entry?.regroup) return entry;
+  }
+
+  finishRegroup(issueId, id) {
+    return this.update((target) => {
+      const entry = target.deliveries?.find((row) => row.issue === issueId);
+      assertStoreState(entry?.regroup?.id === id, 'BOSS_MEMBERSHIP', 'The delivery group changed again.');
+      delete entry.regroup;
+    });
+  }
+
+  holdMember(issueId) {
+    return this.update((target) => holdMember(target, issueId));
+  }
+
   pauseDelivery(request) {
     return this.update(
       (target) => releaseReservation(target, request.attempt),
@@ -1286,12 +1337,12 @@ export class BossDelivery {
   }
 
   async assertDelivery(request) {
-    const { issueId, attempt } = request;
+    const { issueId } = request;
     const [read, claim] = await this.store.getMany([this.key, 'claims/' + issueId]);
     const { value: target } = read ?? {};
     const entry = target?.deliveries?.find((item) => item.issue === issueId);
     assertStoreState(
-      deliveryOwned(entry, attempt, target),
+      ownsGroup(entry, request, target),
       'BOSS_NOT_OWNER',
       'Publication was suspended or lost its merge slot.'
     );
@@ -1520,9 +1571,18 @@ export class BossDelivery {
     });
   }
 
-  markWrite(attempt, identity) {
+  markWrite(attempt, identity, selection) {
     return this.protectedChange(attempt, 'merge', identity, (target) => {
       requireGrant(target, attempt, identity);
+      if (selection) {
+        const group = target.deliveryGroups[selection.sharedDelivery.id] ?? {};
+        assertStoreState(
+          [group.leader === target.owner.issue, group.pr?.pr === identity.pr, !group.mergeIntent].every(Boolean),
+          'BOSS_STALE_GRANT',
+          'Shared merge selection changed.'
+        );
+        group.mergeIntent = { attempt, ...identity, ...selection };
+      }
       target.writes[attempt] = identity;
       target.owner.write = inputDigest(identity);
     });
@@ -1562,6 +1622,8 @@ export class BossDelivery {
           'BOSS_STALE_GRANT',
           'Merge write changed.'
         );
+        const group = pendingMerge(target, attempt);
+        if (group) delete group.mergeIntent;
         delete target.writes[attempt];
       },
       undefined,
@@ -1586,6 +1648,7 @@ export class BossDelivery {
   async recover(attempt, observe) {
     const target = (await this.store.get(this.key))?.value;
     if (!target) return;
+    assertStoreState(!pendingMerge(target, attempt), 'BOSS_UNCERTAIN_MERGE', 'Wait for shared merge confirmation.');
     const write = target.writes[attempt];
     const result = write ? await observe(write) : undefined;
     const outcome = recoveryStatus(result);
@@ -1608,6 +1671,38 @@ export class BossDelivery {
       { attempt, path: 'recovery', details: write }
     );
   }
+}
+
+function pendingMerge(target, attempt) {
+  return Object.values(target.deliveryGroups ?? {}).find((group) => group.mergeIntent?.attempt === attempt);
+}
+
+export async function saveSharedObservation(boss, read, group, claim, observation) {
+  const { value: target, revision } = read;
+  if (isDeepStrictEqual(observation, { recovery: group.recovery })) return;
+  const before = snapshot(target);
+  const { attempt } = group.mergeIntent;
+  const checks = [{ key: 'claims/' + group.leader, revision: readRevision(claim) }];
+  const effects = [];
+  if (observation.receipt) {
+    delete group.recovery;
+    Object.assign(group, observation, { activity: 'Delivered', failingChecks: [] });
+    const now = boss.store.now();
+    finishAttempt(target, attempt, { result: group.receipt }, now);
+    completeDelivery(target, group, now);
+    archiveReceipt({ recordDelivery: true }, group, checks, effects);
+    refreshBossWaits(target, now);
+    refreshFillDeadline(target, now);
+  } else group.recovery = observation.recovery;
+  effects.push(
+    history(boss, target, before, {
+      attempt,
+      path: 'shared-recovery',
+      issue: group.leader,
+      details: observation.receipt ?? group.mergeIntent,
+    })
+  );
+  return boss.save(revision, target, checks, effects);
 }
 
 function unreconciledWrite(target, attempt, result) {

@@ -452,7 +452,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseDictation();
   });
-  window.FactoryTextControls = { refresh, selection, preserve, registerDictation };
+  window.FactoryTextControls = { refresh, preserve, registerDictation };
   const observer = new MutationObserver(() => refresh());
   observer.observe(document.body, {
     childList: true,

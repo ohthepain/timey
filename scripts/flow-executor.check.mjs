@@ -3375,6 +3375,8 @@ for (const { id, source, wording, goal, commands } of [
       respond(prompt, checkout) {
         const input = JSON.parse(prompt);
         assert.deepEqual(input.details, details);
+        assert.deepEqual(input.workExecution.tutorialSubjectIds, [id]);
+        assert.match(input.workExecution.browserCoverage, /individual test name/);
         assert.match(
           input.workExecution.tutorialRequirements,
           /source references and tracking instructions.*without adding tutorial subjects/i

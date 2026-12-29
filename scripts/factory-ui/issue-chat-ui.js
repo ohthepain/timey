@@ -10,11 +10,6 @@ function spokenInsertion(before, text, after) {
   if (/\s$/.test(before)) return before + text;
   return before + ' ' + text;
 }
-function dictationParts(draft) {
-  const original = draft.value;
-  const caret = window.FactoryTextControls?.selection(draft) || { start: original.length, end: original.length };
-  return [original.slice(0, caret.start), original.slice(caret.end)];
-}
 async function prepareLocalSpeech(SpeechRecognition, options) {
   try {
     const availability = await SpeechRecognition.available(options);
@@ -45,8 +40,11 @@ function paintDictationButton(button, paintTooltip, active) {
   button.setAttribute('aria-label', active ? 'Stop dictation' : 'Start dictation');
   paintTooltip();
 }
-function applySpokenSend(draft, transcript, changed, submit, status) {
-  if (!/(?:^|\s)go[.!?]*\s*$/i.test(transcript)) return;
+function isSpokenSend(transcript, restart) {
+  if (restart && /^go[.!?]*$/i.test(transcript.trim())) return false;
+  return /(?:^|\s)go[.!?]*\s*$/i.test(transcript);
+}
+function applySpokenSend(draft, changed, submit, status) {
   draft.value = draft.value.replace(/(?:^|\s)go[.!?]*\s*$/i, '').trimEnd();
   changed();
   status.textContent = 'Dictation finished. There is no prompt to send.';
@@ -54,18 +52,24 @@ function applySpokenSend(draft, transcript, changed, submit, status) {
   status.textContent = 'Dictation finished. Sending your prompt.';
   submit();
 }
-function createChatSpeech({ recognition, draft, getConversationId, changed, submit, status, finish }) {
+function createChatSpeech({ recognition, draft, getConversationId, changed, submit, status, finish, previous }) {
   const original = draft.value;
-  const [before, after] = dictationParts(draft);
+  const before = original.slice(0, draft.selectionStart);
+  const after = original.slice(draft.selectionEnd);
   const dictation = { conversationId: getConversationId(), draft: original, finalTranscript: '', failed: false };
+  const restart = previous?.draft === original && previous.conversationId === dictation.conversationId;
   const ownsDraft = () => getConversationId() === dictation.conversationId && draft.value === dictation.draft;
+  let completed;
   recognition.onresult = (event) => {
     if (dictation.failed || !ownsDraft()) return;
     const results = [...event.results];
     const text = results.map((result) => result[0].transcript).join(' ');
     dictation.finalTranscript = results.every((result) => result.isFinal) ? text : '';
     dictation.draft = spokenInsertion(before, text, after);
+    completed = dictation;
     draft.value = dictation.draft;
+    const caret = draft.value.length - after.length;
+    draft.setSelectionRange(caret, caret);
     changed();
   };
   recognition.onerror = (event) => {
@@ -78,8 +82,9 @@ function createChatSpeech({ recognition, draft, getConversationId, changed, subm
     status.textContent = 'Dictation failed: ' + event.error + '. Your draft is preserved; retry or type.';
   };
   recognition.onend = () => {
-    if (!dictation.failed && ownsDraft()) applySpokenSend(draft, dictation.finalTranscript, changed, submit, status);
-    finish();
+    if (dictation.failed || !ownsDraft()) return finish();
+    if (isSpokenSend(dictation.finalTranscript, restart)) applySpokenSend(draft, changed, submit, status);
+    finish(completed);
   };
   return () => {
     dictation.failed = true;
@@ -104,7 +109,8 @@ async function prepareChatSpeech(SpeechRecognition, recognition, options) {
   }
   return prepareLocalSpeech(SpeechRecognition, options);
 }
-window.createChatDictation = ({ button, tooltip, draft, status, getConversationId, changed, submit }) => {
+window.createChatDictation = ({ button, tooltip, draft, status, getConversationId, changed, submit, projectChat }) => {
+  let previous;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const paintTooltip = dictationTooltip(button, tooltip, Boolean(SpeechRecognition));
   const listeners = new AbortController();
@@ -120,14 +126,24 @@ window.createChatDictation = ({ button, tooltip, draft, status, getConversationI
     recognition.interimResults = true;
     let started = false;
     let ended = false;
-    function finish() {
+    function finish(completed) {
+      if (projectChat) previous = completed;
       ended = true;
       disposeSession = null;
       paintDictationButton(button, paintTooltip, false);
       if (status.textContent === 'Listening…') status.textContent = 'Dictation finished. Edit the text before sending.';
       finished();
     }
-    const discard = createChatSpeech({ recognition, draft, getConversationId, changed, submit, status, finish });
+    const discard = createChatSpeech({
+      recognition,
+      draft,
+      getConversationId,
+      changed,
+      submit,
+      status,
+      finish,
+      previous,
+    });
     const session = {
       stop() {
         if (ended) return;

@@ -1,3 +1,20 @@
+import { readProjectGitSettings } from './project-git-settings.mjs';
+import { deliveryTargetKey } from './boss-ready-delivery.mjs';
+import {
+  readPlayback,
+  decidePlayback,
+  playbackBasis,
+  admittedGeneration,
+  playbackCurrent,
+  restartCurrent,
+  bindPlayback,
+  ticketDecisions,
+  completionCurrent,
+  publishedAttempt,
+} from './route-playback.mjs';
+import { guardSharedResume } from './shared-delivery-resume.mjs';
+import { sharedQueue } from './shared-queue.mjs';
+import { routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
@@ -746,12 +763,6 @@ function proposedDestination(flow, environment, batch) {
   if (flow.destination?.pr && branch !== flow.destination.branch && !batch?.branches?.includes(branch)) return branch;
 }
 
-function autoCloseMerge(block, outcome, flow) {
-  if (block.kind !== 'merge' || outcome?.status !== 'completed') return false;
-  const { batch, batchDelivery, mergeOrigin } = outcome.result ?? {};
-  return (batchDelivery || (!batch && mergeOrigin === 'factory-confirmed')) && flow().autoClose;
-}
-
 function capturedFolderMetadata(root, folder) {
   return { folder_id: requireLocalIssueFolder(root, folder).id };
 }
@@ -1394,12 +1405,13 @@ class IssueFlows {
       return {
         unavailable: Boolean(this.service.storeStatus?.unavailable),
         runCapacity: null,
+        handoffs: this.pendingRoutes,
         runRequests: new Map(),
         mergeTargets: new Map(),
       };
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
     let unavailable = false;
-    const [{ run, remote, remoteClaims }, targets] = await Promise.all([
+    const [{ run, remote, remoteClaims, routes = [] }, targets] = await Promise.all([
       readActivityQueue(this.service, queue, claims).catch(() => ({ run: undefined })),
       repository &&
         queue.store
@@ -1417,6 +1429,7 @@ class IssueFlows {
       unavailable: unavailable || !run,
       remote,
       remoteClaims,
+      handoffs: visibleHandoffs(this, routes),
       runCapacity: runCapacityUsage(run),
       batchRuns:
         waitingFinal && run
@@ -1484,7 +1497,7 @@ class IssueFlows {
       integrated,
       implemented,
       active: this.active.get(issue.id),
-      handoff: this.pendingRoutes.get(issue.id),
+      handoff: queues.handoffs?.get(issue.id),
       retrying: retryPending(this.autoplay.get(issue.id)),
       merge: queues.mergeTargets.get(deliveryTarget(flow)?.branch),
     });
@@ -1621,8 +1634,10 @@ class IssueFlows {
   indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     const target = queues.mergeTargets.get(bossBatchTarget);
     const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
+    queues.headerFlows = new Map();
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
+      queues.headerFlows.set(issue.id, flow);
       const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
       const batch = queues.headerBatches.get(issue.id);
       if (batch) row.queueBatch = batch;
@@ -1785,7 +1800,7 @@ class IssueFlows {
       this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
     ]);
     activityContext(queues, issues, context.snapshot);
-    const queued = bossQueuedIssues(queues, this.pendingRoutes);
+    const queued = bossQueuedIssues(queues, queues.handoffs);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
       visibleIssues.filter(({ id }) => queued.has(id)),
@@ -1815,6 +1830,7 @@ class IssueFlows {
       ...this.issueFolderIndex(folderSettings),
       issues: index,
       queueEntries: [...queued],
+      sharedGroups: await sharedQueue(this, queues, index, [selectedOnly, requestOnly].some(Boolean)),
       runCapacity: queues.runCapacity,
     };
     if (sidebarOnly) return sidebar;
@@ -1881,7 +1897,12 @@ class IssueFlows {
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
-    const { runId: _fixerRunId, retry: _retry, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
+    const {
+      runId: _fixerRunId,
+      retry: _retry,
+      playbackGeneration: _generation,
+      ...autoplay
+    } = this.autoplay.get(id) ?? { mode: 'paused' };
     const result = {
       ...data,
       issue: {
@@ -2639,6 +2660,7 @@ class IssueFlows {
       ['local-branch', 'remote-branch', 'workspace'].includes(item.kind)
     );
     flow.closing = {
+      runnerId: this.service.projectStores?.runnerId,
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
@@ -2822,6 +2844,30 @@ class IssueFlows {
       }
     }
   }
+  async reconcileMemberClaim(flow, block) {
+    const stores = this.service.projectStores;
+    const { issueId } = flow;
+    const owner = (await stores.coordination.get('claims/' + issueId))?.value;
+    if (!owner) return false;
+    if (!this.disconnectedAttempt(issueId, block, owner)) return true;
+    if (owner.stopRequested || (await stores.commands(owner)).length) return true;
+    this.service.ownServer();
+    const finish = await readAttemptFinish(stores, owner);
+    if (finish) await confirmAttemptFinish(stores, this.store, owner, finish);
+    else if (!recoveryHeld(this, issueId)) {
+      await stores.recoverAttempt({
+        issueId,
+        attemptId: owner.attemptId,
+        runnerId: owner.runnerId,
+        ownerToken: owner.token,
+        operationId: 'shared-recovery-' + owner.attemptId,
+        confirmed: true,
+        reason: 'The local Merge disconnected. Boss verified the shared delivery. Replay this issue’s checks.',
+      });
+      await stores.refresh({ issueIds: [issueId] });
+    }
+    return true;
+  }
   async resumeSharedMember(issueId, signal) {
     if (recoveryHeld(this, issueId)) return;
     const issue = this.selected(issueId);
@@ -2833,6 +2879,7 @@ class IssueFlows {
     if (definition?.mergeWorkflow?.policy !== 'automatic') return;
     const receipt = await memberReceipt(this.service.projectStores, flow, block);
     if (!receipt || signal.aborted || recoveryHeld(this, issueId)) return;
+    if (await this.reconcileMemberClaim(flow, block)) return;
     const input = {
       action: 'continue',
       issueId,
@@ -2945,7 +2992,7 @@ class IssueFlows {
       block.kind === 'publish' ? 'play' : null
     );
   }
-  async autoClose(id) {
+  async autoClose(id, attempt) {
     const issue = this.selected(id);
     const flow = this.read(issue);
     if (!flow.autoClose) return;
@@ -2958,6 +3005,8 @@ class IssueFlows {
       const queue = readQueue(this.service.root, { issueId: id });
       const saved = queue.issues.find((entry) => entry.id === id);
       if (!saved || !this.read(this.selected(id)).autoClose) return;
+      if (attempt && !(await completionCurrent(this.service.projectStores, this.read(this.selected(id)), attempt)))
+        return;
       await this.closeWithReason(
         {
           issueId: id,
@@ -2994,13 +3043,75 @@ class IssueFlows {
     await this.store.save(current, current.revision);
     return this.advanceClosure(id, retry, resourceId);
   }
+  async recoverClosures(signal) {
+    const stores = await ensureProjectStores(this.service);
+    const target = flowTarget(this.service.root);
+    for (const issue of this.issues()) {
+      if (!issue.closed || this.closureBusy(issue.id)) continue;
+      const runner = this.store.readForIssueList(issue, target)?.closureRunner;
+      if (runner !== stores.runnerId) continue;
+      if (this.closureRecoveryHeld(issue.id)) continue;
+      await stores.refresh({ issueIds: [issue.id] });
+      signal?.throwIfAborted();
+      const current = this.selected(issue.id);
+      const flow = this.read(current);
+      if ([!current.closed, !this.canResumeClosure(flow, runner), this.closureBusy(issue.id)].some(Boolean)) continue;
+      this.service.serverControl?.allow('/api/flow-action', { action: 'continue', issueId: issue.id });
+      this.service.ownServer();
+      this.resumeClosure(issue.id);
+    }
+  }
+  closureRecoveryHeld(id) {
+    const assignments = this.service.fixer?.assignments?.() ?? [];
+    return assignments.some((row) => row.issueId === id && row.status === 'active');
+  }
+  canResumeClosure(flow, runner) {
+    const { closing, issueId } = flow;
+    if (closing?.runnerId !== runner || closing.error || recoveryHeld(this, issueId)) return false;
+    return !flow.blocks.some((block) => {
+      if (!['retro', 'cleanup'].includes(block.kind)) return false;
+      if (block.kind === 'retro' && closing.skipRetro) return false;
+      const attempt = block.attempts.findLast(
+        (entry) =>
+          entry.closureId === closing.id &&
+          (block.kind === 'retro' || entry.cleanupGeneration === closing.cleanupGeneration)
+      );
+      return attempt && (attempt.status !== 'completed' || attempt.stopRequested);
+    });
+  }
+  async completeClosure(issue, flow) {
+    const { closing } = flow;
+    closing.complete = true;
+    resolveBlockingErrors(flow, null, ['close', 'retry-closure', 'continue-closure', 'skip-retro'], {
+      status: 'fixed',
+      at: new Date().toISOString(),
+      method: 'Closure completed',
+    });
+    await this.githubClaims.release(issue);
+    if (!this.service.autoRestart?.requireDelivery) delete closing.runnerId;
+    const saved = await this.store.save(flow, flow.revision);
+    return this.finishClosureRestart(issue, saved);
+  }
+
+  async finishClosureRestart(issue, flow) {
+    try {
+      await scheduleDeliveryRestart(this, issue);
+    } catch (error) {
+      console.warn('Could not check restart dependencies for ' + issue.id + '. ' + redactValue(error.message));
+      return;
+    }
+    if (!flow.closing.runnerId) return;
+    delete flow.closing.runnerId;
+    await this.store.save(flow, flow.revision);
+  }
   async advanceClosure(id, retry = false, resourceId) {
     const issue = this.selected(id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
     const closing = flow.closing;
-    if (!issue.closed || !closing || closing.complete || this.active.has(id)) return;
+    if (!issue.closed || !closing || this.active.has(id)) return;
     if (await this.service.projectStores?.coordination.get('claims/' + id)) return;
+    if (closing.complete) return closing.runnerId && this.finishClosureRestart(issue, flow);
     if (this.service.sharedIssues && issue.location === 'open') {
       if (!retry || !groupChildren(issue).length) return;
       const publication = this.service.sharedIssues.publishGroupClosure(issue, 'Issue closed');
@@ -3045,20 +3156,7 @@ class IssueFlows {
     const cleanupAttempt = cleanup.attempts.findLast(
       (attempt) => attempt.closureId === closing.id && attempt.cleanupGeneration === closing.cleanupGeneration
     );
-    if (cleanupAttempt?.status === 'completed') {
-      closing.complete = true;
-      resolveBlockingErrors(flow, null, ['close', 'retry-closure', 'continue-closure', 'skip-retro'], {
-        status: 'fixed',
-        at: new Date().toISOString(),
-        method: 'Closure completed',
-      });
-      await this.store.save(flow, flow.revision);
-      await this.githubClaims.release(issue);
-      await scheduleDeliveryRestart(this, issue).catch((error) =>
-        console.warn('Could not check restart dependencies for ' + id + '. ' + redactValue(error.message))
-      );
-      return;
-    }
+    if (cleanupAttempt?.status === 'completed') return this.completeClosure(issue, flow);
     if (cleanupAttempt && !retry) return;
     if (cleanupAttempt && unresolvedAttempt(cleanupAttempt)) {
       cleanupAttempt.status = 'stopped';
@@ -3157,6 +3255,45 @@ class IssueFlows {
     );
     return routes.concat(this.overnight.restartPlaybacks());
   }
+  restoringRoutes = new Set();
+  async restoreRoute({ issueId, generation, publishAttempt, publishGeneration, runId }) {
+    if (this.restoringRoutes.has(issueId)) return;
+    this.restoringRoutes.add(issueId);
+    try {
+      const stores = this.service.projectStores;
+      await stores.refresh({ issueIds: [issueId] });
+      const issue = this.selected(issueId);
+      const flow = this.read(issue);
+      const publish = publishedAttempt(flow);
+      const next = nextRouteBlock(issue, flow);
+      if (
+        [
+          issue.closed,
+          issue.state === 'needs-approval',
+          this.active.has(issueId),
+          this.autoplay.get(issueId)?.userPaused,
+          this.service.fixer?.isIssueHeld?.(issueId),
+          flowHumanInput(flow),
+          next?.kind !== 'merge',
+          next?.attempts.length,
+          publish?.status !== 'completed',
+          publish?.id !== publishAttempt,
+          publish?.playbackGeneration !== publishGeneration,
+          !publish?.result?.sharedDelivery?.members.includes(issueId),
+          publish?.pauseRequestedAt,
+          publish?.stopRequested,
+        ].some(Boolean)
+      )
+        return;
+      if (!(await playbackCurrent(stores, flow, generation))) return;
+      await requireOpenGitHubWorkflow(this.service, issue);
+      if (await this.runCapacity.queue().find(issueId)) return;
+      this.autoplay.set(issueId, { mode: 'playing', runId, playbackGeneration: generation });
+      await this.advanceAutoplay(issueId);
+    } finally {
+      this.restoringRoutes.delete(issueId);
+    }
+  }
   async resumeRestartPlaybacks(playbacks) {
     await ensureProjectStores(this.service);
     const queue = this.runCapacity.queue();
@@ -3168,7 +3305,9 @@ class IssueFlows {
         continue;
       }
       if (this.autoplay.get(issueId)?.userPaused) continue;
+      if (!(await restartCurrent(this.service.projectStores, this.read(this.selected(issueId)), playback))) continue;
       if (!playback.userPaused && (await queue?.find(issueId))) continue;
+      if (playback.mode === 'playing' && (await queue?.store.get('route-handoffs/' + issueId))) continue;
       this.autoplay.set(issueId, playback);
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }
@@ -3209,7 +3348,7 @@ class IssueFlows {
       if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
-      if (recovery && error.code === 'BOSS_RUN_REQUESTED') {
+      if ((recovery && error.code === 'BOSS_RUN_REQUESTED') || this.mergeResumes.get(issueId)?.guard) {
         this.pauseAutoplay(issueId, redactValue(error.message));
         throw error;
       }
@@ -3234,6 +3373,9 @@ class IssueFlows {
       const { runId } = this.autoplay.get(issueId);
       const ticket = {
         kind: 'route',
+        playbackGeneration: playback.playbackGeneration,
+        playbackChecks: await ticketDecisions(this.service.projectStores, flow, next.id),
+        handoffAttemptId: this.pendingRoutes.get(issueId)?.attemptId,
         approvalBasis: issue[manualStart],
         ...this.connectionForTicket(issue, flow, next.id),
         issueId,
@@ -3248,6 +3390,11 @@ class IssueFlows {
       if (next.kind === 'publish') {
         await attachReadyDelivery(this, ticket, issue, flow, next);
         if (this.autoplay.get(issueId) !== playback) return;
+      }
+      const guard = this.mergeResumes.get(issueId)?.guard;
+      if (guard) {
+        assertStoreState(next.kind === 'merge', 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
+        ticket.resumeGuard = guard;
       }
       await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
       return;
@@ -3274,11 +3421,15 @@ class IssueFlows {
     );
   }
   async handleAutoplayFailure(issueId, blockedBlock, admitted, error) {
+    if (error.code === 'BOSS_RUN_CANCELLED') return;
+    if (transientDatabase(error) && this.pendingRoutes.has(issueId))
+      return this.deferRouteHandoff(issueId, 'Waiting for database');
     if (error.dependencyWait) throw error;
+    if (error.code === 'BOSS_RUN_CANCELLED') return this.pauseAutoplay(issueId, error.message);
     if (error.code === 'FACTORY_ADMISSION_PAUSED') {
       if (admitted) throw error;
       if (error.manualPause) this.pauseAutoplay(issueId, error.message);
-      else this.deferWorkHandoff(issueId, error.message);
+      else this.deferRouteHandoff(issueId, error.message);
       return;
     }
     await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
@@ -3289,6 +3440,11 @@ class IssueFlows {
     if (held && held.scope !== 'closure') {
       await this.githubClaims.release(issue, held);
       delete this.autoplay.get(issue.id)?.runId;
+    }
+    const pending = this.pendingRoutes.get(issue.id);
+    if (pending) {
+      await retireRoute(this.runCapacity.queue()?.store, issue.id, pending.attemptId, { mode: 'paused', reason });
+      pending.settled = true;
     }
     this.pause(issue.id, reason);
   }
@@ -3482,6 +3638,8 @@ class IssueFlows {
     );
   }
   async action(input, { storesReady = false, deletionOptions, manual = false } = {}) {
+    if (input.issueId && ['play', ...runActions].includes(input.action) && !input[admittedRunAction])
+      input = { ...input, [playbackBasis]: await readPlayback(this.service.projectStores, input.issueId) };
     if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: true };
     return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
@@ -3627,7 +3785,9 @@ class IssueFlows {
       if (
         !(input.action === 'play' && error.name === 'AbortError') &&
         !error.dependencyWait &&
-        !['BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code)
+        !['SHARED_RESUME_CHANGED', 'BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(
+          error.code
+        )
       )
         await this.rememberBlockingFailure(input, error);
       throw error;
@@ -3771,6 +3931,7 @@ class IssueFlows {
           retro.reconciledAt = new Date().toISOString();
         }
       }
+      flow.closing.runnerId = this.service.projectStores?.runnerId;
       delete flow.closing.error;
       await this.store.save(flow, flow.revision);
       this.resumeClosure(issue.id, true, input.resourceId);
@@ -3787,6 +3948,7 @@ class IssueFlows {
         startedAt: issue.closure?.at ?? new Date().toISOString(),
         resolution: issue.closure?.reason,
       };
+      flow.closing.runnerId = this.service.projectStores?.runnerId;
       flow.closing.complete = false;
       flow.closing.cleanupGeneration = randomUUID();
       flow.closing.branches = (input.cleanup?.selectedResources || []).filter((item) =>
@@ -3806,12 +3968,22 @@ class IssueFlows {
     await requireOpenGitHubWorkflow(this.service, issue);
     const flow = this.read(issue);
     this.requireActionRevision(ticket, flow);
+    if (
+      ticket.kind !== 'night' &&
+      !(await playbackCurrent(this.service.projectStores, flow, ticket.playbackGeneration))
+    )
+      return;
     this.requireAvailableAction(issue, flow, action);
     if (ticket.kind === 'night') return this.overnight.resumeRunRequest(ticket);
     this.overnight.requireManualAction(issue.id, action);
     if (ticket.kind === 'action')
       return this.action(
-        { ...ticket.input, [manualStart]: ticket.approvalBasis, [admittedRunAction]: true },
+        {
+          ...ticket.input,
+          [admittedGeneration]: ticket.playbackGeneration,
+          [manualStart]: ticket.approvalBasis,
+          [admittedRunAction]: true,
+        },
         { storesReady: true }
       );
     const playback = this.autoplay.get(issue.id);
@@ -3822,8 +3994,41 @@ class IssueFlows {
       if (interrupted.stopRequested) await this.githubClaims.release(issue, claim);
       return;
     }
-    this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId, retry: ticket.retry });
+    if (!(await playbackCurrent(this.service.projectStores, flow, ticket.playbackGeneration))) return;
+    this.autoplay.set(issue.id, {
+      mode: 'playing',
+      playbackGeneration: ticket.playbackGeneration,
+      runId: claim?.runId ?? ticket.runId,
+      retry: ticket.retry,
+    });
     return this.advanceAutoplay(issue.id, true, ticket.approvalBasis);
+  }
+  async holdPlayback(flow, input) {
+    const stores = this.service.projectStores;
+    if (!stores || !flow.blocks.some((b) => b.kind === 'publish')) return;
+    const { issueId } = flow;
+    const action = input.pauseAttemptId ? 'pause' : input.action;
+    if (input.action === 'stop' && this.active.has(issueId))
+      requireThat(this.active.get(issueId).blockId === input.blockId, 'This block is no longer running.');
+    if (input.pauseAttemptId)
+      requireThat(this.active.get(issueId)?.attemptId === input.pauseAttemptId, 'This attempt changed.');
+    const previous = await readPlayback(stores, issueId);
+    const target =
+      flow.workspace && !publishedAttempt(flow)?.result?.sharedDelivery ? this.playbackTarget(flow) : undefined;
+    await decidePlayback(stores, flow, action, previous, undefined, target);
+    const group = publishedAttempt(flow)?.result?.sharedDelivery;
+    for (const id of group?.members ?? [issueId]) {
+      const active = this.active.get(id);
+      if (!active || (id === issueId && input.action === 'stop')) continue;
+      const current = this.read(this.selected(id));
+      const block = current.blocks.find((b) => b.id === active.blockId);
+      if (block?.kind === 'merge' && !active.confirmingMerge) active.controller.abort(Error('Shared delivery paused.'));
+    }
+  }
+  playbackTarget(flow) {
+    const config = readProjectGitSettings(this.service.root);
+    if (config?.repository)
+      return deliveryTargetKey({ repository: config.repository, branch: deliveryTarget(flow).branch });
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
@@ -3831,10 +4036,11 @@ class IssueFlows {
       this.mergeResumes.get(issueId)?.controller.abort();
       this.pendingRoutes.delete(issueId);
     }
-    if (action === 'pause' && !offline && !this.active.has(issueId)) await this.runCapacity.cancel(issueId);
+
     if (action === 'pause' || (waiting?.mode === 'waiting' && waiting.blockId === blockId)) {
       this.autoplay.set(issueId, { ...waiting, mode: 'paused', userPaused: action === 'pause' });
       if (action === 'pause') this.service.fixer?.control(issueId, 'pause');
+      if (action === 'pause' && !offline) await this.runCapacity.cancel(issueId);
       this.service.flowChanges?.notify('flow', issueId);
     }
     return this.view(issueId);
@@ -3902,13 +4108,35 @@ class IssueFlows {
         signal.throwIfAborted();
       }
       if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
+      const playbackGeneration = await this.playGeneration(flow, input, claim?.runId ?? runId);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
-      this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
+      this.autoplay.set(issue.id, {
+        mode: 'playing',
+        playbackGeneration,
+        runId: claim?.runId ?? runId,
+        retry: playRetry(issue, flow),
+      });
       if (this.runCapacity.queue() || issue[manualStart])
         await this.advanceAutoplay(issue.id, false, issue[manualStart], assignment);
       else void this.advanceAutoplay(issue.id);
     }
     return this.view(issue.id);
+  }
+  async playGeneration(flow, input, runId) {
+    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
+    const stores = this.service.projectStores;
+    if (input[recoveryPlayback]) {
+      const value = (await readPlayback(stores, flow.issueId))?.value;
+      requireThat(!value || (value.action === 'play' && value.runId === runId), 'Playback changed before recovery.');
+      return value?.generation;
+    }
+    return decidePlayback(stores, flow, 'play', input[playbackBasis], runId);
+  }
+  async manualGeneration(flow, input) {
+    if (input[admittedRunAction]) return input[admittedGeneration];
+    if (!runActions.has(input.action)) return;
+    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
+    return decidePlayback(this.service.projectStores, flow, 'manual', input[playbackBasis]);
   }
   async dispatchRunAction(input) {
     this.service.ownServer();
@@ -3918,8 +4146,12 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
     await requireOpenGitHubWorkflow(this.service, issue);
+    const playbackGeneration = await this.manualGeneration(flow, input);
+    const { [playbackBasis]: _basis, ...ticketInput } = input;
     const ticket = {
       kind: 'action',
+      playbackGeneration,
+      playbackChecks: await ticketDecisions(this.service.projectStores, flow, input.blockId),
       approvalBasis: issue[manualStart],
       ...this.connectionForTicket(issue, flow, input.blockId),
       issueId: issue.id,
@@ -3928,7 +4160,7 @@ class IssueFlows {
       blockId: input.blockId,
       batchTarget: this.batchRunTarget(issue, flow, input.blockId),
       revision: flow.revision,
-      input,
+      input: ticketInput,
     };
     return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
   }
@@ -3950,12 +4182,31 @@ class IssueFlows {
       )
         return this.resumeMerge(issue, flow, input, deletionOptions);
     }
+    assertStoreState(!input.sharedResume, 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
     const flow = await this.actionFlow(issue, input, catalog);
     return this.dispatchFlow(issue, flow, input, catalog, deletionOptions);
+  }
+  sharedRetry(issue, flow) {
+    const block = nextRouteBlock(issue, flow);
+    if (block?.kind !== 'merge') return;
+    const catalog = this.catalog.read().entries;
+    if (mergeApprovalRequired(block, catalog)) return;
+    this.requireAvailableAction(issue, flow, 'play', false);
+    this.requireOpenRoute(issue);
+    this.requireBlockAdmission(issue, flow, block, { action: 'play' });
+    this.overnight.requireManualAction(issue.id, 'play');
+    this.groups.requireChildren(issue);
+    this.groups.requireScopeStable(issue.id);
+    return latestCurrentAttempt(block);
   }
   async resumeMerge(issue, flow, input, deletionOptions) {
     const id = issue.id;
     const pending = this.mergeResumes.get(id);
+    assertStoreState(
+      !pending || !(input.sharedResume || pending.shared),
+      'SHARED_RESUME_CHANGED',
+      'Shared delivery changed. Resume is already running.'
+    );
     const revision = input.revision ?? flow.revision;
     this.requireActionRevision({ revision }, flow);
     if (
@@ -3967,7 +4218,13 @@ class IssueFlows {
       return pending.task;
     pending?.controller.abort();
     const controller = new AbortController();
-    const resume = { controller, revision, manual: input[manualStart], assignment: input[recoveryPlayback] };
+    const resume = {
+      controller,
+      revision,
+      shared: Boolean(input.sharedResume),
+      manual: input[manualStart],
+      assignment: input[recoveryPlayback],
+    };
     this.mergeResumes.set(id, resume);
     try {
       resume.task = this.prepareMergeResume(issue, { ...input, revision }, controller.signal, deletionOptions);
@@ -3979,6 +4236,7 @@ class IssueFlows {
   async prepareMergeResume(issue, input, signal, deletionOptions) {
     const id = issue.id;
     const playback = this.autoplay.get(id);
+    await guardSharedResume(this, this.read(issue), input);
     this.requireAvailableAction(issue, this.read(issue), 'play');
     this.requireOpenRoute(issue);
     await this.requireEditableIssue(id, undefined, {
@@ -4002,6 +4260,9 @@ class IssueFlows {
       this.autoplay.get(id) === playback && nextRouteBlock(selected, current)?.kind === 'merge',
       'Playback changed. Resume again.'
     );
+    const guard = await guardSharedResume(this, current, input);
+    if (guard) this.mergeResumes.get(id).guard = guard;
+    signal.throwIfAborted();
     return this.dispatchFlow(selected, current, input, catalog, deletionOptions);
   }
   async dispatchFlow(issue, flow, input, catalog, deletionOptions) {
@@ -4018,6 +4279,7 @@ class IssueFlows {
       return await this.decidePendingIssue(issue, flow, input, deletionOptions);
     }
     this.requireAvailableAction(issue, flow, input.action);
+    if (['pause', 'stop'].includes(input.action) && !input[offlineFixerControl]) await this.holdPlayback(flow, input);
     if (['pause', 'cancel-confirmation'].includes(input.action)) return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
@@ -4590,6 +4852,8 @@ class IssueFlows {
     try {
       const nodes = await this.flowNodes(issue, type, definition, catalog, requestData(flow));
       rebuildRoute(flow, type, definition, nodes, catalog);
+      if (input.afterClarification)
+        flow.routeRebuild = { attemptId: latestCurrentAttempt(requestBlock(flow))?.id, revision: flow.revision + 1 };
       await this.store.save(flow, flow.revision);
     } finally {
       this.flowBuilds.delete(issue.id);
@@ -5003,14 +5267,9 @@ class IssueFlows {
     owned.task = this.execute(issue, flow, current.id, attempt.id, controller, {}, definition);
     const finish = async () => {
       await owned.task;
-      const saved = this.read(issue, catalog);
-      const type = requestData(saved).fields?.type;
+      if (owned.routeHandoff) return this.view(issue.id);
       try {
-        if (type && type !== saved.routeType)
-          await this.applyFlowDefinition(issue, saved, catalog, {
-            action: 'rebuild-flow',
-            afterClarification: true,
-          });
+        await this.rebuildClarifiedRoute(issue, this.read(issue, catalog));
         this.autoplayFinished(issue.id, current, latestCurrentAttempt(requestBlock(this.read(issue, catalog))));
         return this.view(issue.id);
       } catch (error) {
@@ -5479,6 +5738,19 @@ class IssueFlows {
         'Playback paused before dispatch.'
       );
   }
+  markDeliveryAttempt(attempt, input) {
+    if (input[memberRecovery]) attempt.recoveringDelivery = input[memberRecovery].sharedDelivery.id;
+    if (input[sharedPublish]?.leader) attempt.sharedPublishRetry = input[sharedPublish].groupId;
+    if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
+  }
+  async attemptGeneration(flow, block, input) {
+    if (input[routePlayback]) return input[routePlayback].playbackGeneration;
+    if (input[sharedPublish] || input[memberRecovery] || input[recoveryPlayback])
+      return latestCurrentAttempt(block)?.playbackGeneration;
+    const publish = publishedAttempt(flow);
+    if (publish?.nightRunId && this.overnight.owns(flow.issueId, publish.nightRunId)) return publish.playbackGeneration;
+    return this.manualGeneration(flow, input);
+  }
   async requireEditableStart(issue, flow, input) {
     if (input.closureId) return;
     this.groups.requireChildren(issue);
@@ -5565,8 +5837,7 @@ class IssueFlows {
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     await this.addGitHubAttemptContext(issue, attempt, input);
-    if (input[sharedPublish]?.leader) attempt.sharedPublishRetry = input[sharedPublish].groupId;
-    if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
+    this.markDeliveryAttempt(attempt, input);
     this.inheritFixerRun(attempt, block, input.action);
     if (attempt.nightRunId && (input.action === 'continue' || stacked?.failure)) attempt.nightRetry = true;
     this.markSequentialAttempt(attempt, sequential);
@@ -5577,6 +5848,17 @@ class IssueFlows {
       attempt.cleanupGeneration = flow.closing.cleanupGeneration;
     if (requiresIssueDependencies(block) && !stacked) await this.requireWorkDependencies(issue, flow);
     this.requirePlayback(issue.id, input[routePlayback]);
+    if (['publish', 'merge'].includes(block.kind)) {
+      const generation = await this.attemptGeneration(flow, block, input);
+      await bindPlayback(
+        this.service.projectStores,
+        flow,
+        block,
+        attempt,
+        generation,
+        this.runCapacity.slots.get(issue.id)
+      );
+    }
     block.suggested = false;
     const controller = new AbortController();
     const admitted = await this.admitAttempt(
@@ -5739,6 +6021,9 @@ class IssueFlows {
         (issue[wordingEdit] && block.kind === 'request' && !route),
       'Approve this issue before starting work.'
     );
+    const playback = this.autoplay.get(issue.id);
+    if (playback?.mode === 'playing' && !attempt.playbackChecks)
+      attempt.playbackGeneration = playback.playbackGeneration;
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
@@ -6247,46 +6532,128 @@ class IssueFlows {
     if (outcome?.pauseRequestedAt && this.autoplay.get(issue.id)?.userPaused)
       this.pause(issue.id, blockPauseResult(block, outcome));
     await this.finishGitHubAttempt(issue, block, outcome);
-    const handoff = this.prepareWorkHandoff(issue.id, block, outcome, attempt);
+    const handoff = this.prepareRouteHandoff(issue.id, block, outcome);
     this.releaseActiveBlock(issue.id, attemptId);
     await this.syncGitHubAttempt(issue, input);
-    if (handoff) return this.continueWork(issue.id, handoff);
+    if (handoff) return this.continueRoute(issue.id, handoff);
     if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
       await this.closureTasks.get(issue.id);
       this.resumeClosure(issue.id);
     } else if (outcome?.pauseRequestedAt) {
       return;
-    } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
-      await this.autoClose(issue.id);
+    } else if (
+      ['publish', 'merge'].includes(block.kind) &&
+      !(await completionCurrent(this.service.projectStores, this.read(issue), attempt))
+    ) {
+      return;
     } else {
       const playing = this.autoplay.get(issue.id)?.mode === 'playing';
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
       if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
     }
   }
-  prepareWorkHandoff(issueId, block, outcome, attempt) {
+  prepareRouteHandoff(issueId, block, outcome) {
+    const route = routeDecision(this, issueId, block, outcome);
+    if (!route) return;
     const playback = this.autoplay.get(issueId);
-    if (block.kind !== 'work' || playback?.mode !== 'playing' || outcome?.status !== 'completed') return;
-    if (outcome.invalidatedAt || outcome.pauseRequestedAt || attempt.verificationOrigin) return;
-    const handoff = { playback, blockId: block.id, attemptId: outcome.id };
+    const handoff = {
+      playback,
+      playbackGeneration: outcome.playbackGeneration,
+      blockId: block.id,
+      attemptId: outcome.id,
+      close: route.mode === 'close',
+    };
     this.pendingRoutes.set(issueId, handoff);
+    if (block.kind === 'request') this.active.get(issueId).routeHandoff = true;
     return handoff;
   }
-  deferWorkHandoff(issueId, reason) {
+  async rebuildClarifiedRoute(issue, flow) {
+    const type = requestData(flow).fields?.type;
+    if (type && type !== flow.routeType)
+      await this.applyFlowDefinition(issue, flow, this.catalog.read().entries, {
+        action: 'rebuild-flow',
+        afterClarification: true,
+      });
+  }
+  deferRouteHandoff(issueId, reason) {
     const handoff = this.pendingRoutes.get(issueId);
     if (!handoff) return;
     this.pendingRoutes.set(issueId, { ...handoff, starting: false, reason: redactValue(reason) });
     this.service.flowChanges?.notify('flow', issueId);
   }
-  async continueWork(issueId, handoff) {
+  async bindClarifiedPlayback(flow, handoff) {
+    const { issueId, routeRebuild } = flow;
+    const stores = this.service.projectStores;
+    if (!handoff.playbackGeneration || routeRebuild?.attemptId !== handoff.attemptId) return;
+    if (routeRebuild.revision !== flow.revision) return;
+    const decision = await readPlayback(stores, issueId);
+    if (decision?.value.generation !== handoff.playbackGeneration || decision.value.action !== 'play') return;
+    const { branch, remote } = deliveryTarget(flow);
+    const route = inputDigest({
+      branch,
+      remote,
+      blocks: flow.blocks.map(({ id, kind, after }) => ({ id, kind, after })),
+    });
+    if (decision.value.route === route) return;
+    const [saved, pending] = await stores.coordination.getMany(['flows/' + issueId, 'route-handoffs/' + issueId]);
+    requireThat(
+      saved?.value.revision === flow.revision && pending?.value.attemptId === handoff.attemptId,
+      'The clarified route changed before admission.'
+    );
+    await stores.coordination.commit(
+      'clarified-route/' + randomUUID(),
+      [decision, saved, pending].map(({ key, revision }) => ({ key, revision })),
+      [{ key: decision.key, value: { ...decision.value, route } }]
+    );
+  }
+  async authorizeHandoff(flow, handoff, source, attempt) {
+    const stores = this.service.projectStores;
+    if (['publish', 'merge'].includes(source?.kind)) {
+      if (!attempt || !(await completionCurrent(stores, flow, attempt))) return false;
+    }
+    if (handoff.close) return true;
+    if (source?.kind === 'request') await this.bindClarifiedPlayback(flow, handoff);
+    const generation = handoff.playbackGeneration;
+    if (!(await playbackCurrent(stores, flow, generation))) return false;
+    handoff.playback.playbackGeneration = generation;
+    return true;
+  }
+  async continueRoute(issueId, handoff) {
     if (this.pendingRoutes.get(issueId) !== handoff || handoff.starting) return;
     handoff.starting = true;
     try {
       if (this.autoplay.get(issueId) !== handoff.playback) return;
-      await this.advanceAutoplay(issueId);
+      const issue = this.selected(issueId);
+      const flow = this.read(issue);
+      const source = flow.blocks.find((block) => block.id === handoff.blockId);
+      const attempt = source?.attempts.find((entry) => entry.id === handoff.attemptId);
+      const authorized = await this.authorizeHandoff(flow, handoff, source, attempt);
+      if (this.autoplay.get(issueId) !== handoff.playback) return;
+      if (!authorized) {
+        this.pause(issueId, 'Playback changed. Review the route before continuing.');
+      } else if (handoff.close) {
+        if (flow.autoClose) await this.autoClose(issueId, attempt);
+      } else {
+        if (requestBlock(flow).id === handoff.blockId) {
+          await this.rebuildClarifiedRoute(issue, flow);
+          await this.bindClarifiedPlayback(this.read(issue), handoff);
+        }
+        if (this.autoplay.get(issueId) === handoff.playback) await this.advanceAutoplay(issueId);
+      }
+      await this.settleRoute(issueId, handoff);
+    } catch (error) {
+      if (storeUnavailable(error)) return this.deferRouteHandoff(issueId, 'Waiting for storage confirmation.');
+      this.pause(issueId, redactValue(error.message));
+      await this.settleRoute(issueId, handoff);
     } finally {
       if (this.pendingRoutes.get(issueId) === handoff) this.pendingRoutes.delete(issueId);
     }
+  }
+  async settleRoute(issueId, handoff) {
+    if (handoff.settled) return;
+    const state = this.autoplay.get(issueId);
+    if (state?.mode === 'playing' && !handoff.close) return;
+    await retireRoute(this.runCapacity.queue()?.store, issueId, handoff.attemptId, state ?? { mode: 'paused' });
   }
   releaseActiveBlock(issueId, attemptId) {
     if (this.active.get(issueId)?.attemptId === attemptId) this.active.delete(issueId);
@@ -6461,9 +6828,15 @@ class IssueFlows {
           !assignment || !this.service.fixer?.isHeld(assignment.id),
           'The operator paused or stopped this run.'
         );
-        for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
+        for (const command of await stores.commands(owner)) {
+          this.pause(issue.id, 'Block stopped.');
+          this.autoplay.get(issue.id).userPaused = true;
+          await stores.acknowledgeStop(owner, command.id);
+        }
         if (receipt) return await confirmAttemptFinish(stores, this.store, owner, receipt);
-        await this.commitAttemptOutcome(owner, outcome, operationId);
+        const route = routeDecision(this, issue.id, block, outcome);
+        if (route) route.playbackGeneration = outcome.playbackGeneration;
+        await this.commitAttemptOutcome(owner, outcome, operationId, route);
         await stores.refresh({ issueIds: [issue.id] });
         return;
       } catch (error) {
@@ -6473,7 +6846,9 @@ class IssueFlows {
         const retained = reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'STORE_UNAVAILABLE');
         this.pause(issue.id, 'Work finished locally. Waiting for shared storage confirmation.');
         if (retained)
-          return transientDatabase(error) || ['retro', 'cleanup'].includes(block.kind) ? 'deferred' : undefined;
+          return transientDatabase(error) || ['publish', 'merge', 'retro', 'cleanup'].includes(block.kind)
+            ? 'deferred'
+            : undefined;
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, 5000);
           timer.unref();
@@ -6481,12 +6856,12 @@ class IssueFlows {
       }
     }
   }
-  async commitAttemptOutcome(owner, result, operationId) {
+  async commitAttemptOutcome(owner, result, operationId, route) {
     const stores = this.service.projectStores;
     const timing = this.active.get(owner.issueId)?.timing;
-    if (!timing) return stores.finishAttempt(owner, { result, operationId });
+    if (!timing) return stores.finishAttempt(owner, { result, route, operationId });
     const flow = await timing.measure('result-confirmation', undefined, () =>
-      stores.finishAttempt(owner, { result, operationId, mergeTimingTail: timing.outcomeIntervals() })
+      stores.finishAttempt(owner, { result, route, operationId, mergeTimingTail: timing.outcomeIntervals() })
     );
     const event = timing.outcomeIntervals().findLast(({ phase }) => phase === 'result-confirmation');
     await this.retainMergeConfirmationObservation(owner, operationId, event);
@@ -6652,6 +7027,11 @@ class IssueFlows {
         ownerToken: claim.value.token,
         operationId: input.operationId || 'stop-' + randomUUID(),
       });
+    }
+    if (publishedAttempt(flow)?.result?.sharedDelivery) {
+      this.autoplay.set(issueId, { mode: 'paused', userPaused: true, stopRequested: true });
+      this.service.flowChanges?.notify('flow', issueId);
+      return { stopping: false };
     }
     requireThat(this.canHoldOfflineFixer({ ...input, issueId }), 'This issue has no running attempt.');
     this.service.fixer.control(issueId, 'stop');
@@ -7261,6 +7641,14 @@ function deliveryClaim(owner) {
 }
 
 const deliveryStatus = { held: 'holding', member: 'running', paused: 'paused' };
+
+function visibleHandoffs(flows, routes) {
+  const pending = new Map(flows.pendingRoutes);
+  for (const route of routes) {
+    if (!flows.autoplay.has(route.issueId)) pending.set(route.issueId, route);
+  }
+  return pending;
+}
 
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
   const queued = new Map();

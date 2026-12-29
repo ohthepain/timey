@@ -61,6 +61,7 @@ import { readQueue } from './data.mjs';
 import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.mjs';
 import { redactValue } from './activity.mjs';
 import { commandError, commandFailureMessage } from './flow-command-error.mjs';
+import { focusedBrowserCoverage } from './flow-focused-evidence.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
@@ -703,6 +704,8 @@ function workFocusedResult(ctx, output, checkout, head) {
   const result = ctx.integration ? { integration: ctx.integration } : {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (manifest.browserCoverage !== undefined)
+    result.browserCoverage = focusedBrowserCoverage(manifest.browserCoverage, result.focusedTests);
   result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);
   if (hostedProof !== undefined) {
     requireThat(
@@ -1017,6 +1020,8 @@ function modelPrompt(ctx, options) {
       workExecution: {
         issueId: ctx.issue.id,
         tutorialSubjectIds: tutorialSubjects(ctx).map(({ id }) => id),
+        browserCoverage:
+          'For a focused Node browser case, include browserCoverage in flow-result with {check, command, test} per obligation. Copy the exact browser request sentence, the single-file focusedTests argument array and the individual test name.',
         tutorialRequirements:
           'In the successful flow-result include exactly one tutorialRequirements entry for each full id in tutorialSubjectIds and no others. A standalone issue owns all absorbed requirements. Groups list only attached children in this attempt. Source references and tracking instructions preserve scope and attribution without adding tutorial subjects. ' +
           'Assess every acceptance check for each subject. If any change has a meaningful user interaction, set command to one exact focusedTests argument array recording it. Keep all focused commands and all recordings under the listed owner, including interactions from other checks. Set command to null and give a short reason only if the entire subject has no meaningful user interaction.',
