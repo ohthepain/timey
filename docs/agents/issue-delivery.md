@@ -24,10 +24,16 @@ the issue never starts a block.
 
 For automatic Publish and Merge, Boss admits one group per repository and
 destination branch across all runners. Work runs independently. When the
-slot opens, Boss selects the oldest eligible issues up to the
-[branch limit](factory-ui.md#issue-relationships-and-pull-requests).
-The default is five. A single ready issue can start immediately. Existing
-PRs and issues requiring individual publication approval deliver separately.
+slot is free and the first eligible automatic issue is ready, Boss allows
+up to 30 seconds to fill the PR in queue order. Selection starts at the
+[branch limit](factory-ui.md#issue-relationships-and-pull-requests)
+(default five) or at the deadline, even for one issue. Waiting frees Run capacity.
+
+The repository and destination share one deadline. Arrivals, polls, retries,
+a change of leader and restarts keep it while the queue remains nonempty.
+An empty queue cancels it. Issues arriving after expiry wait for the next
+group. A limit of one, mandatory solo publication (including individual
+approval), existing PRs and resumed groups skip the wait.
 
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination and records conflicts before publication.
@@ -35,6 +41,18 @@ Resolve a deferred issue's reported conflict before retrying Publish. Its
 dependents still need the prerequisite delivery. The Factory GitHub App
 publishes one PR from the leading issue's branch. Later arrivals and changes
 to the limit leave the published membership intact.
+
+In **Boss**, open **PR delivery history** to compare the selected issues with
+the final members. Boss saves the limit and queue decision with the group.
+It also checks open issues for completed Work on the same repository and
+destination at selection and before Publish. These reads are separate from
+the queue transaction. An issue first seen before Publish counts as a later
+completion only when its recorded Work time establishes that. Registration
+after selection alone says nothing about when Work finished.
+
+The report links PRs and issues and shows exclusions, later arrivals, and
+assembly conflicts separately. Missing evidence stays unknown. Restart and
+issue cleanup leave the archived group intact.
 
 Keep repairs on that PR. After a pause, reacquire ownership and check the
 current target before resuming. A changed candidate must meet the required

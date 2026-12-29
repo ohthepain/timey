@@ -204,7 +204,9 @@ test('two recovered Publish attempts wait for one busy Merge slot and share one 
   const repository = 'example/demo';
   writeProjectGitSettings(service.root, { provider: 'github', repository, remote: 'origin' });
   const boss = new BossDelivery(queue.store, repository, 'dev');
+  await boss.setMaxIssuesPerPr(2);
   const busy = {
+    solo: true,
     issueId: 'busy',
     attempt: 'other',
     blockId: 'publish',

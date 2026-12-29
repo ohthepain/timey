@@ -1,3 +1,5 @@
+import { completedCandidates } from './delivery-observations.mjs';
+import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
@@ -28,17 +30,19 @@ async function acquire(boss, ctx, request, notify) {
   const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
   const ready = () => {
     signal.throwIfAborted();
-    return boss.requestDelivery(request);
+    return boss.pollDelivery(request);
   };
-  if (await ready()) return;
+  let poll = await ready();
+  if (poll.admitted) return;
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
   onPhase('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
   const wait = async () => {
-    do {
-      await delay(1000, undefined, { signal });
-    } while (!(await ready()));
+    while (!poll.admitted) {
+      await delay(poll.retryMs, undefined, { signal });
+      poll = await ready();
+    }
   };
   if (waitAtCheckpoint) await waitAtCheckpoint(reason, wait);
   else await wait();
@@ -85,7 +89,12 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
 }
 
 function coordinator(service, provider, flow) {
-  return new BossDelivery(service.projectStores?.coordination, provider.config.repository, deliveryTarget(flow).branch);
+  return new BossDelivery(
+    service.projectStores?.coordination,
+    provider.config.repository,
+    deliveryTarget(flow).branch,
+    (scope) => completedCandidates(service, scope)
+  );
 }
 
 function keepPublishedSlot({ block, flow, signal }, outcome) {
@@ -136,7 +145,14 @@ async function leadDelivery(ctx, workspace, options, execute, boss, request, gro
     await boss.updateDelivery(request, patch);
     Object.assign(group, patch);
   };
-  const shared = { group, update };
+  let visible;
+  const shared = {
+    group,
+    update,
+    observe: async () => {
+      visible = await beforePublish(boss, group);
+    },
+  };
   await options.restoreAssembly();
   const outcome = await runWithDraftGuard(options, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)
@@ -147,7 +163,8 @@ async function leadDelivery(ctx, workspace, options, execute, boss, request, gro
   if ([request.merging, result.revision].every(Boolean)) {
     const receipt = await sharedReceipt(options.provider, workspace, group, result);
     await update({ receipt, activity: 'Delivered', failingChecks: [] });
-  } else if ([result.pr, !request.merging].every(Boolean)) await update({ pr: result, activity: 'Checking PR' });
+  } else if ([result.pr, !request.merging].every(Boolean))
+    await boss.updateDelivery(request, { pr: result, activity: 'Checking PR', beforePublish: visible });
   return outcome;
 }
 

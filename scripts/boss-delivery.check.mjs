@@ -928,13 +928,29 @@ async function deliver(boss, request, expected) {
   return archived;
 }
 
-test('a free destination publishes immediately, freezes the selected commits and drains in order', async (t) => {
+function deliveryClock(boss) {
+  let time = Date.parse('2026-12-28T19:00:00Z');
+  boss.store.now = () => new Date(time).toISOString();
+  return (ms) => {
+    time += ms;
+  };
+}
+
+test('a free destination fills for up to 30 seconds, freezes selected commits and drains in order', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
   const [a, b, c, d, e, f, g, h] = Array.from('ABCDEFGH', readyDelivery);
+  const advance = deliveryClock(boss);
+  assert.equal(await boss.requestDelivery(a), false);
+  advance(29_999);
+  assert.equal(await boss.requestDelivery(a), false);
+  advance(1);
   assert.ok(await boss.requestDelivery(a));
   for (const item of [b, c, d]) assert.equal(await boss.requestDelivery(item), false);
   await deliver(boss, a, ['A']);
+  advance(29_999);
+  assert.equal(await boss.requestDelivery(b), false);
+  advance(1);
   assert.ok(await boss.requestDelivery(b));
   for (const item of [e, f, g, h]) assert.equal(await boss.requestDelivery(item), false);
   const group = await boss.deliveryGroup(c);
@@ -948,6 +964,7 @@ test('a free destination publishes immediately, freezes the selected commits and
   await deliver(boss, b, ['B', 'C', 'D']);
   assert.ok(await boss.requestDelivery(c));
   assert.equal((await boss.deliveryGroup(c)).id, group.id);
+  advance(30_000);
   await deliver(boss, e, ['E', 'F', 'G', 'H']);
   assert.deepEqual((await boss.store.get(boss.key)).value.deliveries, []);
 });
@@ -955,6 +972,7 @@ test('a free destination publishes immediately, freezes the selected commits and
 test('eight ready issues drain five then three and settings only affect future groups', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const advance = deliveryClock(boss);
   const requests = Array.from('ABCDEFGH', readyDelivery);
   await boss.update((target) => {
     target.hold = 'review';
@@ -964,6 +982,7 @@ test('eight ready issues drain five then three and settings only affect future g
     delete target.hold;
   });
   await deliver(boss, requests[0], Array.from('ABCDE'));
+  advance(30_000);
   assert.ok(await boss.requestDelivery(requests[5]));
   await boss.setMaxIssuesPerPr(1);
   await deliver(boss, requests[5], Array.from('FGH'));
@@ -975,6 +994,7 @@ test('eight ready issues drain five then three and settings only affect future g
   await boss.setMaxIssuesPerPr(2);
   await deliver(boss, k, ['K']);
   await deliver(boss, l, ['L', 'M']);
+  advance(30_000);
   await deliver(boss, n, ['N']);
 });
 
@@ -982,6 +1002,8 @@ test('pause fences the owner, two intervening groups deliver, restart retains th
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
   const [a, b, c, d, e] = Array.from('ABCDE', readyDelivery);
+  await boss.setMaxIssuesPerPr(2);
+  for (const single of [a, d, e]) single.solo = true;
   for (const request of [a, b, c]) await boss.requestDelivery(request);
   await deliver(boss, a, ['A']);
   assert.ok(await boss.requestDelivery(b));
@@ -994,6 +1016,7 @@ test('pause fences the owner, two intervening groups deliver, restart retains th
   await deliver(boss, d, ['D']);
   await deliver(boss, e, ['E']);
   const next = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await next.setMaxIssuesPerPr(5);
   const resumed = { ...b, attempt: 'retry' };
   const group = await deliver(next, resumed, ['B', 'C']);
   assert.deepEqual(group.pr, pr);
@@ -1006,10 +1029,14 @@ test('assembly conflicts return unassembled members in original order', async (t
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
   const [a, b, c, d, e] = Array.from('ABCDE', readyDelivery);
+  const advance = deliveryClock(boss);
+  a.solo = true;
   for (const item of [a, b, c, d, e]) await boss.requestDelivery(item);
   await deliver(boss, a, ['A']);
+  advance(30_000);
   await boss.requestDelivery(b);
   await boss.updateDelivery(b, { members: [], conflicts: { B: 'Conflicting edit in index.js' } });
+  advance(30_000);
   await boss.requestDelivery(c);
   await boss.updateDelivery(c, { members: ['C', 'E'], conflicts: { D: 'Conflicting edit in index.js' } });
   const saved = await deliver(boss, c, ['C', 'E']);
@@ -1055,6 +1082,8 @@ test('selection discards stale follower claims and fences unresolved draft write
   const owner = { issueId: c.issueId, attemptId: c.attempt, runnerId: store.runnerId, token: 'claim' };
   await store.acquire(owner, 'acquire');
   c.claim = inputDigest(owner.token);
+  a.solo = true;
+  await boss.setMaxIssuesPerPr(2);
   for (const request of [a, b, c, d]) await boss.requestDelivery(request);
   await store.release(owner, 'release');
   await deliver(boss, a, ['A']);

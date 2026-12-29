@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "name": "Shared PR history preserves queue order and lost claims after the fill window",
+  "command": ["node", "--test", "scripts/delivery-history.check.mjs"],
+  "expectedTests": [
+    "two runners preserve queue order, admission evidence and late Work after cleanup and restart",
+    "a lost peer claim remains visible even when completed Work is unavailable"
+  ],
+  "source": {
+    "attemptId": "e8b0ed6f-1e5a-4529-8e61-2f84addce313",
+    "checkout": "9788e1c6858e706161ba4cae9e0229ca5cf21e79",
+    "tree": "2c637c389a846beea1cf5469c847a82a98351c5b"
+  }
+}
