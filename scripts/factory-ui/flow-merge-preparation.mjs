@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { temporaryCleanup } from './temporary-checkout.mjs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git } from './common.mjs';
@@ -47,16 +48,14 @@ function preparedTree(checkout, source, candidate, folder, progress) {
 async function verifyPreparedMerge(workspace, base, head, verify) {
   const temporary = mkdtempSync(join(tmpdir(), 'timey-merge-preparation-'));
   const checkout = join(temporary, 'checkout');
-  let created = false;
+  git(workspace.checkout, 'worktree', 'add', '--detach', checkout, head);
+  const cleanup = temporaryCleanup(workspace.checkout, checkout, head, { emptyParent: true });
   try {
-    git(workspace.checkout, 'worktree', 'add', '--detach', checkout, head);
-    created = true;
     const result = await verify({ ...workspace, checkout, base });
     if (git(checkout, 'status', '--porcelain', '--untracked-files=all')) return;
     if (git(checkout, 'rev-parse', 'HEAD') === head) return result;
   } finally {
-    if (created) git(workspace.checkout, 'worktree', 'remove', '--force', checkout);
-    rmSync(temporary, { recursive: true, force: true });
+    cleanup();
   }
 }
 

@@ -1,3 +1,4 @@
+import { planDiscard, discardReview } from './flow-discard.mjs';
 import { parse } from 'yaml';
 import { enqueueBackgroundJob, startBackgroundJobs } from './background-jobs.mjs';
 import { deletionContext } from './stores/deletion-context.mjs';
@@ -71,6 +72,11 @@ async function reviewSelectionIssue(service, workflow, entry) {
   }
   if (row.location === 'archive') return row;
   await reviewEditableIssue(service, workflow, row.id, row.killedBossBatch);
+  if (row.rewind) {
+    const issue = workflow.selected(row.id);
+    row.review = discardReview(await planDiscard(workflow, issue, workflow.read(issue)));
+    requireThat(!row.review.blocked, row.review.summary);
+  }
   if (row.masterId) await reviewMaster(service, workflow, row.masterId);
   const current = reviewIssue(service, workflow, entry);
   requireThat(
@@ -105,6 +111,7 @@ function reviewedIssue(row) {
     killedBossBatch,
     storeRevision: row.storeRevision,
     revision: row.revision,
+    summary: row.review?.summary,
     basis: rowBasis(row),
   };
 }
@@ -161,7 +168,7 @@ async function rewindForDeletion(service, workflow, row, issue, options) {
   requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
   await deletionContext.getStore()?.checkpoint();
   try {
-    return (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
+    return (await workflow.rewindIssueRun(issue, flow, { deleting: true, basis: row.review?.basis })).revision;
   } catch (error) {
     error.message = 'Rewind failed before Permanent Delete. ' + error.message;
     throw error;
@@ -265,7 +272,11 @@ export async function deleteProjectIssues(
   } else {
     rows = await Promise.all(selected.map((row) => reviewSelectionIssue(service, workflow, row)));
     const reviewedBasis = digest(JSON.stringify(rows));
-    if (action === 'preview') return { basis: reviewedBasis, issues: rows.map(({ id, title }) => ({ id, title })) };
+    if (action === 'preview')
+      return {
+        basis: reviewedBasis,
+        issues: rows.map(({ id, title, review }) => ({ id, title, summary: review?.summary })),
+      };
     requireThat(basis === reviewedBasis, 'The selected issues changed. Review them again before deleting.');
   }
   const reviewed = partial ? rows : rows.map((row) => ({ ...reviewedIssue(row), location: row.location }));

@@ -107,15 +107,13 @@
         details.closest('label').hidden = true;
         reason.value = session.decision.resolution || reason.value;
       }
-      if (!session.decision.cleanupOnly || !reason.value) {
-        const updateApproval = () => {
-          approve.disabled = !reason.value || (session.requiresProofReason && !details.value.trim());
-        };
-        reason.addEventListener('change', updateApproval);
-        details.addEventListener('input', updateApproval);
-        updateApproval();
-        return;
-      }
+      session.updateApproval = () => {
+        approve.disabled = !reason.value || (session.requiresProofReason && !details.value.trim()) || session.checking;
+      };
+      reason.addEventListener('change', session.updateApproval);
+      details.addEventListener('input', session.updateApproval);
+      session.updateApproval();
+      if (!session.decision.cleanupOnly && !session.decision.reviewWorkspace) return;
       panel.insertAdjacentHTML('beforeend', '<fieldset id="cleanup-options"></fieldset>');
       reason.onchange = () => void loadCleanup(session, reason.value, selectedItems());
       void loadCleanup(session, reason.value);
@@ -147,7 +145,8 @@
       const preview = { resolution };
       session.preview = preview;
       session.resources = null;
-      approve.disabled = true;
+      session.checking = true;
+      session.updateApproval();
       error.textContent = '';
       panel.querySelector('#cleanup-options').innerHTML =
         '<legend>Optional cleanup</legend><p>Checking linked resources…</p>';
@@ -160,13 +159,14 @@
         session.resources = cleanupSelections(
           flow
             ? resources
-                .filter((item) => item.kind !== 'chat')
+                .filter((item) => (session.decision.cleanupOnly ? item.kind !== 'chat' : item.kind === 'workspace'))
                 .map((item) => ({ ...item, defaultSelected: false, mandatory: item.kind === 'workspace' }))
             : resources,
           selections
         );
         renderCleanup(session.resources);
-        approve.disabled = false;
+        session.checking = session.resources.length > 0;
+        session.updateApproval();
         session.resources.forEach((item) => void checkResource(item));
       } catch (failure) {
         if (isCurrent()) showError(session, failure);
@@ -194,6 +194,8 @@
           item.id === resource.id ? { ...item, ...resource, defaultSelected: selected.has(item.id) } : item
         );
         renderCleanup(session.resources);
+        session.checking = session.resources.some((item) => item.state === 'checking');
+        session.updateApproval();
       }
     }
 
@@ -207,14 +209,20 @@
     }
 
     function renderCleanup(resources) {
+      if (current.decision.reviewWorkspace) {
+        panel.querySelector('#cleanup-options').innerHTML =
+          '<legend>Cleanup after Close</legend><p>Factory removes the checkout only if safe and unchanged. Branches and pull requests stay unchanged.</p>' +
+          resources.map(cleanupChoice).join('');
+        return;
+      }
       panel.querySelector('#cleanup-options').innerHTML =
-        `<legend>Optional cleanup</legend><p>Selected resources are rechecked before each action. Issue closure remains saved if cleanup is incomplete.</p>${resources.map(cleanupChoice).join('') || '<p>No linked resources were found.</p>'}`;
+        `<legend>Optional cleanup</legend><p>Factory rechecks each selection. Removing a remote branch may close its pull request. Issue closure remains saved if cleanup is incomplete.</p>${resources.map(cleanupChoice).join('') || '<p>No linked resources were found.</p>'}`;
     }
 
     function decision() {
       const resolution = panel.querySelector('#closure-reason').value;
       const selected = [...selectedItems()];
-      const { fixedRetroDefault, suggestedResolution, resolved, ...decision } = current.decision;
+      const { fixedRetroDefault, suggestedResolution, resolved, reviewWorkspace, ...decision } = current.decision;
       return {
         ...decision,
         reason: panel.querySelector('#reopen-reason').value,
@@ -228,7 +236,7 @@
               basis: null,
               resolution,
               selected,
-              selectedResources: current.resources.filter((item) => selected.includes(item.id)),
+              selectedResources: current.resources.filter((item) => item.mandatory || selected.includes(item.id)),
             }
           : null,
       };
@@ -666,19 +674,26 @@
     unknown: 'Status unknown; preserved',
   };
   const resourceLabel = {
-    workspace: (resource) => `Workspace ${resource.name} · ${workspaceEstimate(resource)}`,
+    workspace: (resource) => `Workspace ${resource.name} · ${resource.branch || ''} · ${workspaceEstimate(resource)}`,
     'remote-branch': (resource) => `Remote branch ${resource.repository}:${resource.name}`,
     chat: (resource) => `Thread ${resource.threadId}`,
   };
 
+  function protectedItems(resource) {
+    return [...(resource.protectedFiles || []), ...(resource.unpublished || [])]
+      .map((item) => '<small>' + esc(item) + '</small>')
+      .join('');
+  }
   function cleanupChoice(resource) {
-    const label = (resourceLabel[resource.kind] ?? localBranchLabel)(resource);
+    const label = [(resourceLabel[resource.kind] ?? localBranchLabel)(resource), resource.revision]
+      .filter(Boolean)
+      .join(' · ');
     const state = resourceState[resource.state] ?? resource.reason;
     const detail = resource.discardCount
       ? `<small>Deleting discards ${esc(resource.discardCount)} unmerged commits. ${esc(resource.discard.join(', '))}</small>`
       : '';
     const checkbox = resource.mandatory ? '' : cleanupCheckbox(resource);
-    return `<label class="cleanup-choice">${checkbox}<span><strong>${esc(label)}</strong>${state ? `<small>${esc(state)}</small>` : ''}${detail}${workspaceChats(resource)}</span></label>`;
+    return `<label class="cleanup-choice">${checkbox}<span><strong>${esc(label)}</strong>${state ? `<small>${esc(state)}</small>` : ''}${detail}${protectedItems(resource)}${workspaceChats(resource)}</span></label>`;
   }
 
   function localBranchLabel(resource) {

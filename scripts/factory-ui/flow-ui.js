@@ -1405,7 +1405,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const selected = state.issueId;
     const revision = actionRevision(options);
-    if (['folder-attach', 'folder-group-create'].includes(name) && !confirmGrouping(name, fields)) return null;
+    if (['folder-attach', 'folder-group-create'].includes(name) && !(await confirmGrouping(name, fields))) return null;
     if (!options.global && (!selected || revision == null)) {
       showError('Choose a loaded issue before changing its flow.');
       return null;
@@ -2697,17 +2697,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const rewindsBatch = preview.issues.some(({ rewind, killedBossBatch }) => rewind && killedBossBatch);
       status.textContent = preview.issues.length
         ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.' +
-          (rewindsIssue
-            ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
-            : '') +
+          (rewindsIssue ? ' Review the listed Rewind actions before deleting.' : '') +
           (rewindsBatch
-            ? ' Rewind discards uncommitted batch changes, removes batch-owned worktrees and branches, and closes open batch PRs. Factory keeps member issues and integration branches needed by retained contributions.'
+            ? ' Review the listed batch Rewind actions before deleting. Factory keeps member issues and integration branches needed by retained contributions.'
             : '')
         : 'None of the selected issues can be deleted.';
       eligible.querySelector('ul').innerHTML = preview.issues
         .map(
-          ({ id, masterTitle, rewind }) =>
-            `<li>${escape(labels.get(id))}${rewind ? ' · Rewind before deletion' : ''}${masterTitle ? ` · Removed from ${escape(masterTitle)}` : ''}</li>`
+          ({ id, masterTitle, rewind, summary }) =>
+            `<li>${escape(labels.get(id))}${rewind ? ' · Rewind before deletion<pre>' + escape(summary) + '</pre>' : ''}${masterTitle ? ` · Removed from ${escape(masterTitle)}` : ''}</li>`
         )
         .join('');
       eligible.hidden = confirm.hidden = !preview.issues.length;
@@ -6345,6 +6343,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       if (controls?.run !== name) return;
       return submitBlock(name, block, nativeRecovery, {}, controls.revision);
     }
+    if (block.kind === 'delete-worktree') {
+      const expected = await confirmWorktreeDeletion();
+      if (expected) return submitBlock(name, block, nativeRecovery, { confirmed: true, expected });
+      if (state.view?.autoplay?.blockId === block.id) await action('cancel-confirmation', { blockId: block.id });
+      return;
+    }
     const approval = mergeApproval(block);
     if (block.kind === 'close') return openClosure();
     const confirmations = {
@@ -6352,7 +6356,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         approval &&
         `Merge PR #${approval.pr} into ${approval.branch}?\n\nPR commit: ${approval.head}\nTarget revision: ${approval.target}`,
       close: `Close "${state.view.issue.title}"? This records your decision to end this issue.`,
-      'delete-worktree': worktreeDeletionPrompt(state.view.flow.workspace?.checkout),
     };
     if (block.kind === 'publish') return openPublication(block, name === 'continue', branchConflictAnswer);
     const confirmed = Boolean(confirmations[block.kind]);
@@ -6384,21 +6387,28 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (result) await load(true);
   }
 
-  function worktreeDeletionPrompt(path = 'No checkout path is recorded.') {
-    return `Delete this issue worktree, its local branch, and its local conversation files?\n\n${path}\n\nReview the artifacts before proceeding.`;
-  }
-
-  async function deleteWorktree() {
+  async function confirmWorktreeDeletion() {
     const issueId = state.issueId;
     const expected = await action('delete-worktree');
     if (!expected || state.issueId !== issueId) return;
-    if (
-      !confirm(
-        `Delete this worktree and discard its uncommitted changes?\n\n${expected.path}\n\nThe issue branch will be kept.`
-      )
-    )
+    const { snapshot, branch, revision, path } = expected;
+    const details =
+      path +
+      '\nKeep local branch ' +
+      branch +
+      ' at ' +
+      revision +
+      '.\nRemote branches and pull requests stay unchanged.';
+    if (snapshot.reason) {
+      alert(['Worktree preserved.', details, snapshot.reason, ...snapshot.protectedFiles].join('\n'));
       return;
-    if (await action('delete-worktree', { expected })) toast('Worktree deleted.');
+    }
+    if (confirm('Delete this worktree?\n\n' + details)) return expected;
+  }
+
+  async function deleteWorktree() {
+    const expected = await confirmWorktreeDeletion();
+    if (expected && (await action('delete-worktree', { expected }))) toast('Worktree deleted.');
   }
 
   async function blockAction(button) {
@@ -7418,6 +7428,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         flowRevision,
         ...preview,
         kind: 'close',
+        reviewWorkspace: Boolean(flow.workspace?.checkout || state.view?.environment?.worktreeExists),
         fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
         suggestedResolution,
       };
@@ -7650,43 +7661,55 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (mode === 'archive') return void archiveIssueWithUiState(state.view.issue.id);
     if (['start', 'resume'].includes(mode)) void playIssueRoute(state.view, mode);
   });
-  function confirmRewind(title, warning = '') {
-    return window.confirm(
-      warning +
-        'Rewind ' +
+  async function confirmRewind(item, preserve = false, grouping = false) {
+    const { issueId, revision, title } = item;
+    try {
+      const review = await postFlowAction({ action: 'discard-work', issueId, revision, preview: true, preserve });
+      if (review.blocked && !preserve) {
+        showError(review.summary);
+        return;
+      }
+      const heading = grouping ? 'Attaching this issue requires a rewind.\n\n' : '';
+      const actions = preserve
+        ? 'Verify and preserve commits first. Keep local worktrees and branches. Start Work on the master to combine changes.\n'
+        : '';
+      const prompt =
+        heading +
+        (preserve ? 'Preserve work and rewind ' : 'Rewind ') +
         title +
-        '?\n\n' +
-        'Factory will stop active work, close the run’s draft PRs, and delete its local worktrees and its local and remote branches. Uncommitted changes in those worktrees will be lost. The issue will return to Start.'
-    );
+        ' (revision ' +
+        revision +
+        ')?\n\n' +
+        actions +
+        review.summary +
+        '\nThe issue will return to Start.';
+      if (window.confirm(prompt)) return { ...item, basis: review.basis };
+    } catch (error) {
+      showError(error.message);
+    }
   }
 
-  function confirmGrouping(name, fields) {
+  async function confirmGrouping(name, fields) {
     const rewinds =
       name === 'folder-group-create'
         ? folderSelection.group?.rewinds
         : [state.index.issues.find((issue) => issue.id === fields.subIssueId)?.groupingConfirmation].filter(Boolean);
     if (!rewinds?.length) return true;
-    if (fields.workMode === 'preserve') {
-      if (
-        !rewinds.every(({ title, revision }) =>
-          window.confirm(
-            'Preserve work and rewind ' +
-              title +
-              ' (revision ' +
-              revision +
-              ')?\n\nFactory will verify the saved work before resetting this issue. Start Work on the master to combine changes.'
-          )
-        )
-      )
-        return false;
-    } else if (!rewinds.every(({ title }) => confirmRewind(title, 'Attaching this issue requires a rewind.\n\n')))
-      return false;
-    fields.confirmedRewinds = rewinds;
+    const confirmed = [];
+    for (const item of rewinds) {
+      const review = await confirmRewind(item, fields.workMode === 'preserve', true);
+      if (!review) return false;
+      confirmed.push(review);
+    }
+    fields.confirmedRewinds = confirmed;
     return true;
   }
 
-  $('discard-issue-work').addEventListener('click', () => {
-    if (confirmRewind(state.view.issue.title)) void action('discard-work', { confirmed: true });
+  $('discard-issue-work').addEventListener('click', async () => {
+    const { issue, flow } = state.view;
+    const review = await confirmRewind({ issueId: issue.id, revision: flow.revision, title: issue.title });
+    if (review && state.issueId === issue.id && state.view.flow.revision === flow.revision)
+      void action('discard-work', { confirmed: true, basis: review.basis });
   });
   document.addEventListener('factory-actions-paused', ({ detail }) => {
     state.newActionsPaused = detail;

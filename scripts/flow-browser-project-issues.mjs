@@ -293,12 +293,19 @@ async function assertProgressedGroupDeleted({ page, frame, dialog, project, serv
   try {
     flow.workspace = { checkout, branch, base: git(project, 'rev-parse', 'HEAD') };
     await service.flows.store.save(flow, flow.revision);
-    writeFileSync(join(checkout, 'uncommitted.txt'), 'Disposable uncommitted changes.');
+    const draft = join(checkout, 'uncommitted.txt');
+    writeFileSync(draft, 'Keep these changes.');
+    await frame.locator(`[data-select-issue="${master}"]`).check();
+    await frame.getByRole('button', { name: 'Delete selected' }).click();
+    await dialog.getByText(/uncommitted.txt/).waitFor();
+    await dialog.locator('#delete-issues-dismiss').click();
+    assert.equal(readFileSync(draft, 'utf8'), 'Keep these changes.');
+    rmSync(draft);
     await assertSelectedGroupDeleted({ page, frame, dialog, project, ids: [sibling, master] });
     assert.equal(existsSync(checkout), false);
     assert.equal(git(project, 'branch', '--list', branch), '');
   } finally {
-    if (existsSync(checkout)) git(project, 'worktree', 'remove', '--force', checkout);
+    if (existsSync(checkout)) git(project, 'worktree', 'remove', checkout);
   }
 }
 

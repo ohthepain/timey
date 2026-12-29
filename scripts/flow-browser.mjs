@@ -807,7 +807,8 @@ async function observeAction(interact) {
       (response) =>
         response.url().endsWith('/api/flow-action') &&
         response.request().method() === 'POST' &&
-        response.request().postDataJSON().action !== 'open-block',
+        response.request().postDataJSON().action !== 'open-block' &&
+        !response.request().postDataJSON().preview,
       { timeout: 60000 }
     ),
     interact(),
@@ -3979,13 +3980,20 @@ try {
     const previewPromise = page.waitForEvent('dialog');
     await menu.selectOption('delete');
     const preview = await previewPromise;
-    assert.match(preview.message(), /Delete this worktree and discard its uncommitted changes/);
+    assert.match(preview.message(), /Delete this worktree\?/);
     assert.ok(preview.message().includes(realpathSync(checkout)));
     await preview.dismiss();
     assert.ok(readFileSync(join(checkout, 'source.txt'), 'utf8'));
 
     const uncommitted = join(checkout, 'draft.txt');
     writeFileSync(uncommitted, 'Uncommitted work.');
+    const blocked = page.waitForEvent('dialog');
+    await menu.selectOption('delete');
+    const warning = await blocked;
+    assert.match(warning.message(), /draft.txt/);
+    await warning.accept();
+    assert.equal(readFileSync(uncommitted, 'utf8'), 'Uncommitted work.');
+    rmSync(uncommitted);
     page.once('dialog', (dialog) => void dialog.accept());
     await menu.selectOption('delete');
     await page.getByText('Worktree deleted.', { exact: true }).waitFor({ state: 'attached' });

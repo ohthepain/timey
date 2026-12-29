@@ -325,7 +325,17 @@ labeled by run number. Missing files and files that differ from their recorded
 digest are omitted. Deleting evidence invalidates any proof that requires it.
 Inspect shows raw text and offers a Restate toggle that applies the bro skill’s
 plain-language guidance in a temporary discussion. **Worktree → Delete** and
-the **Delete worktree** block use the same protected cleanup and retain its backups.
+the **Delete worktree** block show the checkout, branch and revision before
+confirmation. Both keep the branch and leave remote refs and PRs alone.
+A clean status can hide ignored files. Factory compares the index and file
+contents with HEAD and checks registration, ownership, locks and active use.
+It leaves uncertain checkouts in place, including temporary worktrees.
+Conversation history and proof cannot recover uncommitted source files.
+
+Branch deletion requires a separate reviewed action. Factory checks the whole
+selection against surviving refs. A squash or rebase can deliver equivalent
+content while leaving the original commits unreachable. Factory keeps the
+branches in that case. Changed plans require fresh review.
 
 ## Update Branch
 
@@ -402,7 +412,11 @@ block, then starts the next incomplete block in route order. Dotted blocks on th
 saved route are included. A dependency must be complete before its successor starts.
 
 Pause lets the active block finish. Stop interrupts it and pauses the issue.
-**Rewind** appears beside **Resume** on a paused issue. After confirmation,
+**Rewind** appears beside **Resume** on a paused issue. Before confirmation,
+Factory lists local and remote refs, revisions, checkouts, affected PRs and any
+protected work. It rechecks the plan before closing a PR or removing resources.
+Grouping with Preserve keeps the original checkout and branch after verifying
+the recovery copy. For a confirmed destructive Rewind,
 Factory stops active work and checks that it has stopped. It removes the run's
 managed local worktrees and branches, closes its draft PRs, and checks that its
 remote branches are gone. Stacked masters also discard the run's child, repair,

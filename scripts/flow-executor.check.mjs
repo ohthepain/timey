@@ -5894,7 +5894,7 @@ for (const resolves of [true, false]) {
   });
 }
 
-test('new-flow deletion passes its actual checkout through the unchanged protected cleanup adapter', async (t) => {
+test('new-flow deletion passes the reviewed checkout to the protected cleanup adapter', async (t) => {
   const calls = [];
   const f = fixture(t, {
     async deleteWorktree(service, input) {
@@ -5906,9 +5906,11 @@ test('new-flow deletion passes its actual checkout through the unchanged protect
     },
   });
   await f.run('understand');
-  const result = await f.run('delete-worktree');
+  await assert.rejects(f.run('delete-worktree'), /Review the worktree/);
+  const expected = { snapshot: { digest: 'reviewed' } };
+  const result = await f.run('delete-worktree', { input: { confirmed: true, expected } });
   assert.equal(result.result.deleted, true);
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, [{ issueId: f.issue.id, expected }]);
   assert.equal(f.service.lifecycleRuns[f.issue.id].work, undefined);
 });
 

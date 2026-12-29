@@ -1,3 +1,4 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
@@ -10,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -91,15 +93,15 @@ export async function runFallowAudit(cwd, signal, dir, binary, base, files, all 
   return { args, exit: result.status, ...assessAudit(result, files, { warningsAsErrors: true }) };
 }
 
-async function compare(ctx, dir, result, input) {
+async function compare(ctx, scratch, result, input) {
   const { signal, snapshot } = ctx;
   const { candidate } = result;
   result.stage = 'verify candidate checkout and configuration';
-  const runtime = investigationSnapshot(snapshot.checkout, candidate.commit, dir);
+  const runtime = investigationSnapshot(snapshot.checkout, candidate.commit, scratch.dir);
   try {
-    await auditCheckout(runtime.checkout, signal, dir, result, input);
+    await auditCheckout(runtime.checkout, signal, scratch, result, input);
   } finally {
-    removeInvestigationSnapshot(runtime);
+    if (!scratch.retain) removeInvestigationSnapshot(runtime);
   }
 }
 
@@ -132,7 +134,8 @@ function selectorVariant(checkout, result) {
   return { commit, tree, selector, file };
 }
 
-async function auditCheckout(checkout, signal, dir, result, input) {
+async function auditCheckout(checkout, signal, scratch, result, input) {
+  const { dir } = scratch;
   const { candidate, base } = result;
   result.config = verify(checkout, candidate);
   result.stage = 'verify nonempty source scope and recorded file count';
@@ -146,12 +149,34 @@ async function auditCheckout(checkout, signal, dir, result, input) {
   }
   result.stage = 'create and verify baseline worktree';
   const baseline = join(dir, 'baseline');
+  scratch.retain = true;
   git(checkout, 'worktree', 'add', '--detach', baseline, base.commit);
-  result.baseConfig = verify(baseline, base);
-  await auditTrees({ checkout, baseline, signal, dir }, result);
+  const cleanup = temporaryCleanup(checkout, baseline, base.commit);
+  try {
+    result.baseConfig = verify(baseline, base);
+    await auditTrees({ checkout, baseline, signal, dir, scratch }, result);
+  } finally {
+    scratch.retain = !cleanup(scratch.restore);
+  }
 }
 
-async function auditTrees({ checkout, baseline, signal, dir }, result) {
+async function baselineAudit({ checkout, baseline, signal, dir, binary, scratch }, candidate, base, files) {
+  const link = join(baseline, 'node_modules');
+  symlinkSync(join(checkout, 'node_modules'), link, 'dir');
+  const original = lstatSync(link);
+  git(baseline, 'update-ref', '--no-deref', 'HEAD', candidate.commit, base.commit);
+  scratch.restore = (snapshot) => {
+    assert.equal(snapshot.head, candidate.commit);
+    assert.equal(git(baseline, 'write-tree'), base.tree);
+    const current = lstatSync(link);
+    if (current.isSymbolicLink() && current.ino === original.ino && current.dev === original.dev) unlinkSync(link);
+    git(baseline, 'update-ref', '--no-deref', 'HEAD', base.commit, candidate.commit);
+  };
+  assert.equal(git(baseline, 'write-tree'), base.tree);
+  return runFallowAudit(baseline, signal, dir, binary, candidate.commit, files, true);
+}
+
+async function auditTrees({ checkout, baseline, signal, dir, scratch }, result) {
   const { base, files } = result;
   const candidate = result.variant ?? result.candidate;
   result.install = [...frozenInstall, '--store-dir', '<store>'];
@@ -172,11 +197,8 @@ async function auditTrees({ checkout, baseline, signal, dir }, result) {
   assert.equal(git(checkout, 'remote'), '');
   assert.equal(git(checkout, 'diff', '--name-only', '-z', base.commit, 'HEAD'), files.join('\0') + '\0');
   result.stage = 'baseline audit';
-  symlinkSync(join(checkout, 'node_modules'), join(baseline, 'node_modules'), 'dir');
-  git(baseline, 'reset', '--soft', candidate.commit);
-  if (git(baseline, 'write-tree') !== base.tree) return;
   const binary = join(checkout, 'node_modules/.bin/fallow');
-  result.baseline = await runFallowAudit(baseline, signal, dir, binary, candidate.commit, files, true);
+  result.baseline = await baselineAudit({ checkout, baseline, signal, dir, binary, scratch }, candidate, base, files);
   result.stage = 'candidate audit';
   result.comparison = await runFallowAudit(checkout, signal, dir, binary, base.commit, files);
 
@@ -257,20 +279,20 @@ export async function replayFallow(ctx, input, evidence) {
     stage: 'missing, unrecorded or mismatched candidate',
   };
   const root = ctx.snapshot.checkout;
-  let dir;
+  const scratch = {};
   try {
     ctx.signal.throwIfAborted();
     result.candidate = resolveRevision(root, input.candidate, input.candidateTree, evidence);
     result.stage = 'missing, unrecorded or mismatched base';
     result.base = resolveRevision(root, input.base, input.baseTree, evidence);
     git(root, 'merge-base', '--is-ancestor', result.base.commit, result.candidate.commit);
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'fallow-investigation-')));
-    await compare(ctx, dir, result, input);
+    scratch.dir = realpathSync(mkdtempSync(join(tmpdir(), 'fallow-investigation-')));
+    await compare(ctx, scratch, result, input);
   } catch (error) {
     ctx.signal.throwIfAborted();
     failure(result, error);
   } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (scratch.dir && !scratch.retain) rmSync(scratch.dir, { recursive: true, force: true });
   }
   return result;
 }

@@ -148,15 +148,9 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     const mixedReview = await eligibleTitles();
     assert.deepEqual(
       [...mixedReview].sort(),
-      [
-        confirmed.title,
-        changed.title,
-        regular.title,
-        child.title + ' · Removed from ' + regular.title,
-        withWorkspace.title + ' · Rewind before deletion',
-      ].sort()
+      [confirmed.title, changed.title, regular.title, child.title + ' · Removed from ' + regular.title].sort()
     );
-    const keyboardReasons = await readBlockedReasons(page, dialog, cancel, [busy]);
+    const keyboardReasons = await readBlockedReasons(page, dialog, cancel, [busy, withWorkspace]);
     await page.screenshot({ path: join(output, 'folder-delete-selection-review.png') });
 
     service.lifecycleTasks.delete(busy.id);

@@ -8,8 +8,9 @@ Agreed design for the Factory issue flow.
 - Confirming Close in the UI starts the sequence with the selected reason.
   Flow opens the dialog with the reasons and issue details from the loaded
   issue view. Confirmation rechecks current issue state before recording the
-  decision. The dialog is ready without discovering cleanup resources. Cleanup
-  attempts to remove the eligible worktree for every closure reason. Manual
+  decision. For a saved checkout, the dialog shows the path, branch, revision
+  and protected files. Cleanup rechecks the reviewed checkout before removing
+  it and keeps the branch. A changed checkout needs fresh review. Manual
   Close waits for active work to finish or be stopped explicitly.
 - For a GitHub-backed issue, Factory verifies its run claim before recording
   closure on either side. If another run owns the claim, Close leaves the
@@ -21,10 +22,9 @@ Agreed design for the Factory issue flow.
   Another Close on the same page waits until that request finishes. If Flow
   receives no response within 30 seconds, it reloads the issue so you can
   check its saved status before retrying.
-- To delete a branch with unmerged work, select that branch explicitly after
-  reviewing what work its deletion would discard. The separate Cleanup dialog
-  identifies each affected branch and the unmerged work at risk. Cleanup rechecks resource
-  identity, ownership, and safety before deleting anything.
+- The separate Cleanup dialog identifies affected branches and protected
+  commits. Cleanup refuses to delete the last retained ref for a commit. It
+  rechecks resource identity, ownership and safety before deletion and retry.
 - Automatic closure requires an explicit opt-in for the issue. It records
   Fixed after Factory's Merge block succeeds and the existing requirements
   for Fixed are satisfied. A merge outside Factory requires manual Close.

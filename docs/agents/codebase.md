@@ -1357,6 +1357,10 @@ Merge selects the final delivery log while preserving earlier failed verificatio
 checkpoints in their original evidence order.
 `flow-observer.mjs` reads local Git state and separately cached PR facts.
 `flow-branches.mjs` lists local refs and snapshots the chosen commit for a new checkout.
+`cleanup-safety.mjs` inspects registered worktrees, compares file contents and
+the index, and checks commit reachability after planned ref deletions. It
+serializes cleanup through the common Git directory. `temporary-checkout.mjs`
+binds temporary cleanup to the original checkout and revision.
 `project-worktree-cleanup.mjs` owns the Admin and `$prune-worktrees` preview and
 batch removal, including open issue checks and the reviewed branch revisions.
 `project-remote-branch-cleanup.mjs` owns the Admin remote branch preview and

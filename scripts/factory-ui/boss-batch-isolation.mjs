@@ -1,4 +1,5 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { temporaryCleanup } from './temporary-checkout.mjs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { git, requireThat } from './common.mjs';
 import { verificationFailureKey } from './flow-repair-evidence.mjs';
@@ -183,11 +184,12 @@ async function verifyProbe(context, candidate, name) {
   } = context;
   const { head } = candidate;
   const directory = join(folder, name + '-' + head);
-  const detached = join(directory, 'checkout');
   await authorize();
   signal.throwIfAborted();
   mkdirSync(directory, { recursive: true });
+  const detached = mkdtempSync(join(directory, 'checkout-'));
   git(checkout, 'worktree', 'add', '--detach', detached, head);
+  const cleanup = temporaryCleanup(checkout, detached, head);
   try {
     const result = await observeProbe(detached, directory, candidate, context);
     return { candidate, ...result, evidence: saveProbeEvidence(detached, directory, result.evidence) };
@@ -195,7 +197,7 @@ async function verifyProbe(context, candidate, name) {
     error.evidence = saveProbeEvidence(detached, directory, error.evidence);
     throw error;
   } finally {
-    git(checkout, 'worktree', 'remove', '--force', detached);
+    cleanup();
   }
 }
 

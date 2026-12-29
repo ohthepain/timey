@@ -123,7 +123,11 @@
 
     function showReview() {
       reviewed = selectedNames();
-      field('selected').replaceChildren(...reviewed.map((name) => element('li', name)));
+      field('selected').replaceChildren(
+        ...reviewed.map((name) =>
+          element('li', name + ' at ' + preview.entries.find((entry) => entry.name === name).revision)
+        )
+      );
       const noun = reviewed.length === 1 ? 'branch' : 'branches';
       field('apply').textContent = `Delete ${reviewed.length} ${mode} ${noun}`;
       setStage('review');
@@ -352,7 +356,7 @@
 
     function renderEntry(entry) {
       const node = element('div');
-      node.append(element('p', entry.path));
+      node.append(element('p', entry.path + ' at ' + entry.head));
       if (entry.reason) {
         if (entry.branch) node.append(element('p', entry.branch.replace(/^refs\/heads\//, ''), 'muted'));
         node.append(element('p', entry.reason, 'muted'));
@@ -366,7 +370,7 @@
         node.append(element('p', [name, entry.branchReason].filter(Boolean).join(' · '), 'muted'));
       else {
         const detail = entry.merged ? '' : ' · commits not confirmed in comparison branch';
-        branch = checkbox(`Delete local branch ${name}${detail}`, entry.merged);
+        branch = checkbox(`Delete local branch ${name}${detail}`, false);
         branch.input.dataset.branch = name;
         node.append(branch.label);
       }

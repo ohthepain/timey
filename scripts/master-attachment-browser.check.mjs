@@ -44,7 +44,7 @@ async function cancelRewind(page, button, flows, id) {
     message.resolve(dialog.message());
   });
   await button.click();
-  assert.match(await message.promise, /Uncommitted changes in those worktrees will be lost/);
+  assert.match(await message.promise, /No worktrees, branches or PRs to remove/);
   assert.deepEqual(flows.read(flows.selected(id)), before);
   assert.equal(flows.groups.masterId(id), null);
 }
