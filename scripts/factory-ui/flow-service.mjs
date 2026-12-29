@@ -2997,7 +2997,7 @@ class IssueFlows {
       if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
     }
   }
-  async advanceAutoplay(issueId, admitted = false, approvalBasis) {
+  async advanceAutoplay(issueId, admitted = false, approvalBasis, recovery) {
     let blockedBlock;
     const playback = this.autoplay.get(issueId);
     if (playback?.mode !== 'playing' || this.active.has(issueId)) return;
@@ -3033,6 +3033,10 @@ class IssueFlows {
       if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       await this.dispatchAutoplay(issue, flow, catalog, next, playback, admitted);
     } catch (error) {
+      if (recovery && error.code === 'BOSS_RUN_REQUESTED') {
+        this.pauseAutoplay(issueId, redactValue(error.message));
+        throw error;
+      }
       await this.handleAutoplayFailure(issueId, blockedBlock, admitted, error);
       if (approvalBasis) throw error;
     }
@@ -3680,7 +3684,7 @@ class IssueFlows {
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
       if (this.runCapacity.queue() || issue[manualStart])
-        await this.advanceAutoplay(issue.id, false, issue[manualStart]);
+        await this.advanceAutoplay(issue.id, false, issue[manualStart], assignment);
       else void this.advanceAutoplay(issue.id);
     }
     return this.view(issue.id);

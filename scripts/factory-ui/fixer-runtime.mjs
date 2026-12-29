@@ -394,6 +394,7 @@ class FixerRuntime {
       const receipt = await this.openFlows().fixerResume(assignment, state, signal);
       this.recordResume(assignment, operation, state, receipt);
     } catch (error) {
+      if (error.code === 'BOSS_RUN_REQUESTED') return;
       if (storeUnavailable(error)) throw error;
       this.failOperation(assignment, operation, signal, 'Flow recovery could not continue. ' + error.message);
     }
