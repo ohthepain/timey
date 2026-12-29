@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { recordActivity } from './factory-ui/activity.mjs';
+import { retainMergeRepairEvidence } from './factory-ui/flow-repair-evidence.mjs';
+import { FlowStore, newFlow } from './factory-ui/flow-store.mjs';
+import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
+
+test('GitHub download timeouts keep the host and TLS diagnostic without signed credentials', async (t) => {
+  const root = mkdtempSync(resolve('.issues/download-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const diagnostic =
+    'Get "https://logs.example.test/job?part=2&sig=fixtureSig%2B%3D&jwt=fixtureJwt&X-Amz-Credential=fixtureKey%2Fscope&X-Amz-Signature=fixtureSignature&X-Amz-Security-Token=fixtureToken": net/http: TLS handshake timeout';
+  writeFileSync(
+    join(root, 'gh'),
+    `#!${process.execPath}\nconsole.error(${JSON.stringify(diagnostic)}); process.exitCode = 1;`,
+    { mode: 0o700 }
+  );
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  process.env.PATH = root + ':' + path;
+  const provider = new StrategyProvider(root, { repository: 'test/example' });
+  provider.credentials = { session: async () => ({ token: 'ghs_example' }) };
+  const error = await provider.gh(['api', 'repos/test/example/actions/jobs/89/logs']).catch((e) => e);
+  assert.ok(error instanceof Error);
+
+  const store = new FlowStore(root);
+  const issue = { id: 'download', title: 'Example', content: '' };
+  const flow = newFlow(issue, { branch: 'dev', remote: 'origin' });
+  flow.blocks
+    .find((block) => block.kind === 'merge')
+    .attempts.push({ id: 'download', status: 'blocked', summary: error.message });
+  store.save(flow, 0);
+  const saved = new FlowStore(root).readExisting(issue);
+  const summary = saved.blocks.find((block) => block.kind === 'merge').attempts[0].summary;
+  const run = {};
+  recordActivity(run, {
+    method: 'item/completed',
+    params: { item: { id: 'gh', type: 'commandExecution', aggregatedOutput: diagnostic } },
+  });
+  const directory = join(root, '.issues');
+  const source = join(directory, 'transport.log');
+  writeFileSync(source, diagnostic);
+  const repair = retainMergeRepairEvidence(root, root, 'download', { evidence: [{ path: source }] }, 1, directory);
+  for (const [label, text] of Object.entries({
+    exception: error.message,
+    summary,
+    activity: run.output[0].text,
+    worker: readFileSync(repair.evidence[0].path, 'utf8'),
+    retained: readFileSync(repair.copies[0].path, 'utf8'),
+  })) {
+    assert.match(text, /logs\.example\.test\/job\?part=2/, label);
+    assert.match(text, /TLS handshake timeout/, label);
+    assert.doesNotMatch(text, /fixture|%2B%3D|%2Fscope/, label);
+    t.diagnostic(label + ' ' + text.trim());
+  }
+});
