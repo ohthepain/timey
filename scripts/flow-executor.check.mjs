@@ -5191,6 +5191,45 @@ test('Merge reports a GitHub conflict immediately when the issue already contain
   await assert.rejects(f.run('merge'), /GitHub reports a merge conflict, but the issue branch already contains/);
 });
 
+function localCheckpointFailure(root, failed, detail) {
+  const summary = join(root, '.issues', 'local-checks.json');
+  const checks = ['format-changed', 'fallow', 'affected-compatibility'].map((name) => ({
+    name,
+    passed: name !== failed,
+  }));
+  writeFileSync(summary, JSON.stringify({ checks }));
+  return Object.assign(Error(detail), { verificationFailure: { summaries: [summary] } });
+}
+
+for (const [failed, healthy] of [
+  ['affected-compatibility', /format|fallow/i],
+  ['format-changed', /fallow|affected-compatibility/i],
+]) {
+  test('Merge local checkpoint reports only ' + failed + ' to the blocker and repair worker', async (t) => {
+    const f = mergeFixture(t, {
+      async verifyWork() {
+        throw localCheckpointFailure(f.root, failed, 'Verification exited with code 1.');
+      },
+    });
+    await f.run('understand');
+    let request;
+    f.connection.turn = async (_thread, _checkout, prompt) => {
+      request = JSON.parse(prompt);
+      throw Error('Stopped after recording the repair request.');
+    };
+    const blocker = await f.run('merge').catch((error) => error);
+    assert.match(blocker.message, /Stopped after recording/);
+    assert.deepEqual(
+      request.failedChecks.map(({ name }) => name),
+      [failed]
+    );
+    for (const message of [blocker.message, request.failure]) {
+      assert.ok(message.includes(failed), message);
+      assert.doesNotMatch(message, healthy);
+    }
+  });
+}
+
 test('Merge repairs a failed local Fallow audit against the fetched destination before pushing', async (t) => {
   const audited = [];
   const f = mergeFixture(t, {
@@ -5200,7 +5239,7 @@ test('Merge repairs a failed local Fallow audit against the fetched destination 
       assert.equal(f.observations.length, 0);
       audited.push(f.git('-C', workspace.checkout, 'rev-parse', 'HEAD'));
       if (audited.length === 1) {
-        throw Object.assign(Error('Introduced complexity in the issue candidate.'), { verificationFailure: {} });
+        throw localCheckpointFailure(f.root, 'fallow', 'Introduced complexity in the issue candidate.');
       }
       return { evidence: [] };
     },
@@ -5210,7 +5249,9 @@ test('Merge repairs a failed local Fallow audit against the fetched destination 
   f.advanceTarget();
   const turn = f.connection.turn.bind(f.connection);
   f.connection.turn = async (...args) => {
-    assert.match(args[2], /Local formatting and Fallow checkpoint failed/);
+    const { failure } = JSON.parse(args[2]);
+    assert.match(failure, /fallow/i);
+    assert.doesNotMatch(failure, /format|affected-compatibility/i);
     assert.equal(f.observations.length, 0);
     writeFileSync(join(checkout, 'source.txt'), 'Simplified issue candidate.\n');
     f.git('-C', checkout, 'commit', '-am', 'Repair local Fallow finding');
