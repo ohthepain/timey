@@ -29,10 +29,14 @@ function matchesRetry(error, blockId, includeRoute) {
   return includeRoute && error.operation === 'play';
 }
 
+function allowsBlockRetry(error) {
+  return !error.github?.branch;
+}
+
 function retainedRetryErrors(flow, blockId, includeRoute) {
-  return (flow.blockingErrors || []).filter(
-    (error) => !errorResolution(error) && matchesRetry(error, blockId, includeRoute)
-  );
+  return (flow.blockingErrors || [])
+    .filter(allowsBlockRetry)
+    .filter((error) => !errorResolution(error) && matchesRetry(error, blockId, includeRoute));
 }
 
 export function resolveRetryErrors(
@@ -65,12 +69,21 @@ export function retainBlockingError(flow, { action, blockId, error, model, at = 
   flow.blockingErrors = [...(flow.blockingErrors || []), record];
   return record;
 }
-export function resolveMergeFailures(flow, pr, at) {
-  const matching = flow.blockingErrors?.filter(
-    (error) => error.github?.pr === pr && !errorResolution(error) && error.at <= at
+
+function lookupIdentity(pr, branch) {
+  if (branch) return { key: 'branch', value: branch, method: 'GitHub checked the issue branch' };
+  if (Number.isSafeInteger(pr)) return { key: 'pr', value: pr, method: 'GitHub confirmed the linked PR' };
+}
+
+export function resolveMergeFailures({ blockingErrors = [] }, pr, at, branch) {
+  const lookup = lookupIdentity(pr, branch);
+  if (!lookup) return false;
+  const { key, value, method } = lookup;
+  const matching = blockingErrors.filter(
+    (error) => error.github?.[key] === value && !errorResolution(error) && error.at <= at
   );
-  if (!matching?.length) return false;
-  const resolution = { status: 'fixed', at, method: 'GitHub confirmed the linked PR' };
+  if (!matching.length) return false;
+  const resolution = { status: 'fixed', at, method };
   for (const error of matching) resolveError(error, resolution);
   return true;
 }
@@ -97,7 +110,11 @@ export function resolveAttemptErrors(flow, block, attempt, resolution) {
     (previous) => failed.has(previous.status) && previous.sequentialChild?.id === childId,
     resolution
   );
-  resolveMatchingErrors(flow.blockingErrors, (error) => error.blockId === block.id, resolution);
+  resolveMatchingErrors(
+    flow.blockingErrors,
+    (error) => allowsBlockRetry(error) && error.blockId === block.id,
+    resolution
+  );
 }
 
 export function handleBlockErrors(flow, block, resolution) {

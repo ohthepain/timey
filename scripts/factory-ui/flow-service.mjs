@@ -296,16 +296,25 @@ import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
 import { bossBatchPrerequisites, issueDependencyWait, scheduleDeliveryRestart } from './flow-issue-dependencies.mjs';
 
+function matchesDelivery(service, flow, { pr, remoteBranch, remoteError, remotePending }) {
+  if (remoteBranch && (remoteError || remotePending || remoteBranch !== flowWorkspace(service, flow)?.branch))
+    return false;
+  if (flow.bossBatch || pr?.mergedAt || (remoteBranch && pr)) return pr?.branch === deliveryTarget(flow).branch;
+  return true;
+}
+
 function rejectMergeObservation(issueId, pr, failure) {
-  const label = pr ? `PR #${pr}` : 'The issue branch';
+  const label = pr ? `PR #${pr}` : `Issue branch ${failure.branch}`;
   const message = `Cannot confirm whether this PR merged. ${label} · ${failure.diagnostic} ${failure.guidance} Then retry Merge or Resume.`;
   throw Object.assign(Error(message), { mergeFailure: { issueId, pr, ...failure } });
 }
 
-function requireMergeObservation(issueId, linked, observed) {
-  if (observed.remoteFailure) rejectMergeObservation(issueId, linked, observed.remoteFailure);
+function requireMergeObservation(issueId, linked, observed, branch) {
+  const source = linked ? {} : { branch };
+  if (observed.remoteFailure) rejectMergeObservation(issueId, linked, { ...observed.remoteFailure, ...source });
   if (observed.remoteError)
     rejectMergeObservation(issueId, linked, {
+      ...source,
       category: 'unavailable',
       diagnostic: 'GitHub status unavailable.',
       guidance: 'Check the GitHub project connection.',
@@ -2119,8 +2128,7 @@ class IssueFlows {
     );
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
-    if ((flow.bossBatch || environment.pr?.mergedAt) && environment.pr?.branch !== deliveryTarget(flow).branch)
-      return flow;
+    if (!matchesDelivery(this.service, flow, environment)) return flow;
     if (await this.observedBatchBase(flow, environment.pr?.branch)) return flow;
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
     const visible = merged && !flow.bossBatch ? { ...flow, merged } : flow;
@@ -2131,8 +2139,8 @@ class IssueFlows {
     )
       return visible;
     if (background) {
-      if (!environment.pr) return flow;
-      const basis = JSON.stringify([flow.revision, environment.pr]);
+      if (!environment.pr && !environment.remoteBranch) return flow;
+      const basis = JSON.stringify([flow.revision, environment.pr, environment.remoteObservedAt]);
       let observation = this.deliveryObservations.get(issue.id);
       if (!observation?.pending && observation?.basis !== basis) {
         observation = { basis };
@@ -2148,7 +2156,7 @@ class IssueFlows {
       }
       return visible;
     }
-    if (await this.retainMerge(issue, flow, environment.pr)) return this.read(issue, catalog);
+    if (await this.retainMerge(issue, flow, environment.pr, environment)) return this.read(issue, catalog);
     if (mergedDelivery(flow)) return flow;
     return this.observeOpenDelivery(issue, flow, environment, catalog);
   }
@@ -2158,24 +2166,19 @@ class IssueFlows {
       (this.autoplay.get(issue.id)?.mode === 'playing' && nextRouteBlock(issue, flow)?.kind === 'merge')
     )
       return flow;
-    if (
-      environment.pr &&
-      !environment.remoteError &&
-      !environment.remotePending &&
-      environment.pr.branch === deliveryTarget(flow).branch &&
-      resolveMergeFailures(flow, environment.pr.number, environment.remoteObservedAt)
-    )
-      return this.store.save(flow, flow.revision);
-    if (environment.pr && !flow.destination?.pr && !this.active.has(issue.id)) {
-      const current = this.read(issue, catalog);
-      if (current.revision === flow.revision) {
-        current.destination = this.lockedDestination(environment.pr);
-        return await this.store.save(current, current.revision);
-      }
-    }
-    return flow;
+    const { pr, remoteError, remotePending, remoteBranch, remoteObservedAt } = environment;
+    const link = pr && !flow.destination?.pr && !this.active.has(issue.id);
+    const current = link ? this.read(issue, catalog) : flow;
+    if (current.revision !== flow.revision) return flow;
+    const fixed =
+      !remoteError &&
+      !remotePending &&
+      (!pr || pr.branch === deliveryTarget(flow).branch) &&
+      resolveMergeFailures(current, pr?.number, remoteObservedAt, remoteBranch);
+    if (link) current.destination = this.lockedDestination(pr);
+    return link || fixed ? this.store.save(current, current.revision) : flow;
   }
-  async retainMerge(issue, flow, pr) {
+  async retainMerge(issue, flow, pr, { remoteBranch, remoteObservedAt } = {}) {
     const receipt = observedMergeReceipt(pr);
     if (mergedDelivery(flow) || !receipt || receipt.branch !== deliveryTarget(flow).branch) return false;
     const merged = flow.bossBatch ? await confirmedBossBatchMerge(this, flow, receipt) : receipt;
@@ -2185,7 +2188,7 @@ class IssueFlows {
     const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
     if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
-    resolveMergeFailures(current, receipt.pr, new Date().toISOString());
+    resolveMergeFailures(current, receipt.pr, remoteObservedAt ?? new Date().toISOString(), remoteBranch);
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
@@ -2197,7 +2200,8 @@ class IssueFlows {
     const flow = this.read(issue);
     if (issue.closed || mergedDelivery(flow)) return;
     const observed = await this.observer.observe(flow, { refresh: true });
-    if (!observed.remoteError && observed.pr) await this.observedDelivery(issue, flow, observed);
+    if (!observed.remoteError && (observed.pr || observed.remoteBranch))
+      await this.observedDelivery(issue, flow, observed);
   }
   async refreshMergeState(issue, flow, { recovery, merging, admission } = {}) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
@@ -2205,7 +2209,7 @@ class IssueFlows {
     const linked = flowPullRequestNumber(flow, workspace);
     if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true, recovery });
-    requireMergeObservation(issue.id, linked, observed);
+    requireMergeObservation(issue.id, linked, observed, workspace?.branch);
     if (merging && linked && !flow.bossContribution && !observed.pr.mergedAt) {
       requireThat(
         observed.pr.branch === deliveryTarget(flow).branch,
@@ -2235,7 +2239,7 @@ class IssueFlows {
       if (active) active.mergedReceipt = receipt;
       return { ...flow, merged: receipt };
     }
-    return (await this.retainMerge(issue, flow, observed.pr))
+    return (await this.retainMerge(issue, flow, observed.pr, observed))
       ? this.read(issue)
       : { ...flow, merged: observedMergeReceipt(observed.pr) };
   }

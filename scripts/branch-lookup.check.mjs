@@ -45,22 +45,37 @@ for (const result of [null, matching]) {
     const config = { provider: 'github', repository: repo.full_name, remote: 'origin', target: 'dev' };
     writeProjectGitSettings(root, config);
     let offline = true;
+    let response = {
+      ...matching,
+      head: { ...matching.head, ref: other },
+      state: 'closed',
+      merged_at: new Date().toISOString(),
+      merge_commit_sha: 'unrelated',
+    };
     const provider = {
       config,
       async findIssueBranchPR(source) {
         if (offline) throw Object.assign(Error('private diagnostic'), { code: 'ENOTFOUND' });
         assert.equal(source, branch);
-        return result;
+        return response;
       },
     };
     flows.observer = createFlowObserver(service, { provider });
     const unrelated = await failPlay(flows, id, other);
     const failed = await failPlay(flows, id, branch);
     offline = false;
-    const refreshed = await flows.view(id, { refresh: true });
+    const rejected = await flows.view(id, { refresh: true });
+    assert.equal(rejected.issueErrorHistory.unresolvedCount, 2);
+    assert.ok(!flows.read(flows.selected(id)).merged);
+    response = result;
+    const observed = await flows.view(id, { refresh: true });
+    assert.equal(observed.environment.pr?.number ?? null, result?.number ?? null);
+    await t.waitFor(async () => checkHistory(await flows.view(id), failed, unrelated));
+    const refreshed = await flows.view(id);
     t.diagnostic(
       JSON.stringify({
         github: failed.github,
+        destination: flows.read(flows.selected(id)).destination,
         errors: refreshed.issueErrorHistory.errors.map((e) => [e.message, e.resolution]),
       })
     );

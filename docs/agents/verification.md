@@ -2937,3 +2937,8 @@ Errors keeps the reason and retry details for each operation. A successful
 check of the same PR marks those entries fixed. Run
 `node --test scripts/merge-errors-browser.check.mjs` to verify the DNS
 diagnostic in the Errors tab.
+
+Run `node --test scripts/branch-lookup.check.mjs` for Play before a PR is linked.
+A fresh lookup of the same workspace branch marks the DNS failure fixed even
+when GitHub finds no PR. The check reopens Errors after restart and verifies
+that another branch's failure stays open and its merged PR is ignored.
