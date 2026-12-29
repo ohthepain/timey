@@ -1913,7 +1913,7 @@ function mergeCandidateAuditFailure(error, head) {
   return Object.assign(error, {
     code: 'ci-failure',
     blockerKey: 'merge-candidate-audit',
-    message: `Local formatting and Fallow checkpoint failed on ${head.slice(0, 12)}. ${error.message}`,
+    message: `Local verification stopped on ${head.slice(0, 12)}. ${verificationFailureMessage(error)}`,
   });
 }
 
