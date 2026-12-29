@@ -1529,6 +1529,7 @@ function githubClosureFixture(f, checks, receipt) {
   const repo = { full_name: provider.config.repository };
   provider.findByBranch = f.provider.findByBranch;
   provider.inspect = async () => ({
+    number: receipt?.pr ?? 17,
     state: 'closed',
     merged_at: receipt?.mergedAt ?? '2026-11-13T10:00:00Z',
     merge_commit_sha: revision,
@@ -1613,6 +1614,7 @@ function bossFinalCI(f, target, tested, delivered, conclusion) {
     if (number === 216) return f.provider.inspect(number);
     assert.equal(number, 220);
     return {
+      number,
       state: 'closed',
       merged_at: '2026-12-01T22:29:00Z',
       merge_commit_sha: delivered,
