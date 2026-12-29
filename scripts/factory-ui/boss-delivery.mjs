@@ -941,6 +941,7 @@ function applyDeliveryUpdate(group, patch) {
     'pr',
     'draft',
     'assembly',
+    'assemblyRepairs',
     'members',
     'conflicts',
     'activity',
@@ -1214,6 +1215,19 @@ export class BossDelivery {
       false,
       this.deliveryEvent(request)
     );
+  }
+
+  async assertMembers(group, members) {
+    const target = (await this.store.get(this.key)).value;
+    const entries = members.map((id) =>
+      target.deliveries.find((entry) => entry.issue === id && entry.groupId === group.id)
+    );
+    assertStoreState(entries.every(Boolean), 'BOSS_NOT_OWNER', 'Selected delivery changed.');
+    const stale = await this.staleDeliveryClaims(
+      entries.filter((entry) => entry.claim),
+      []
+    );
+    assertStoreState(!stale.length, 'BOSS_NOT_OWNER', 'Selected member ownership changed.');
   }
 
   async assertDelivery(request) {

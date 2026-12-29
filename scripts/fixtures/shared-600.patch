@@ -1,0 +1,68 @@
+--- a/scripts/delivery-publication.check.mjs
++++ b/scripts/delivery-publication.check.mjs
+@@ -563,0 +564,2 @@
++});
++
+@@ -570 +572 @@
+-  const now = () => new Date(Date.UTC(2026, 11, 29, 0, tick)).toISOString();
++  const now = () => new Date(Date.UTC(2026, 11, 29) + tick * 60_000).toISOString();
+@@ -582,0 +585,4 @@
++    ctx.waitAtCheckpoint = (_reason, wait) => {
++      tick += 0.5;
++      return wait();
++    };
+@@ -709 +715 @@
+-  assert.equal(timeline(b, group).eligible, group.admittedAt);
++  assert.equal(Date.parse(group.admittedAt) - Date.parse(timeline(b, group).eligible), 30_000);
+--- a/scripts/factory-ui/boss-delivery.mjs
++++ b/scripts/factory-ui/boss-delivery.mjs
+@@ -798,0 +799 @@
++  if (leader?.ticketId) return false;
+@@ -823,5 +823,0 @@
+-function readyMembers(waiting, limit, deadline = Infinity) {
+-  const group = [waiting[0]];
+-  for (const entry of waiting.slice(1, Math.min(limit, claimLimit))) {
+-    if (!batchable(entry) || Date.parse(entry.queuedAt) > deadline) break;
+-    group.push(entry);
+@@ -837 +833 @@
+-function readyMembers(waiting, limit = 5) {
++function readyMembers(waiting, limit = 5, deadline = Infinity) {
+@@ -839 +834,0 @@
+-  // A queued member fences the Run queue plus its claim, flow and catalog entry.
+@@ -841,6 +836,4 @@
+-  if (!group[0].solo) {
+-    for (const entry of waiting.slice(1, limit)) {
+-      remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
+-      if ([remaining < 0, entry.solo, entry.groupId, !entry.candidate].some(Boolean)) break;
+-      group.push(entry);
+-    }
++  for (const entry of waiting.slice(1, limit)) {
++    remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
++    if (remaining < 0 || !batchable(entry) || Date.parse(entry.queuedAt) > deadline) break;
++    group.push(entry);
+@@ -1033 +1026,2 @@
+-    const others = waitingClaims(target, request);
++    const selection = await this.prepareSelection(target, request, expected, change);
++    const others = waitingClaims(selection.target, request);
+@@ -1040 +1034 @@
+-    if (!stale.length) return change;
++    if (!stale.length) return selection.change;
+@@ -1042 +1036 @@
+-      current.deliveries = current.deliveries.filter((entry) => !stale.includes(entry));
++      current.deliveries = current.deliveries.filter((entry) => !stale.some((item) => item.issue === entry.issue));
+@@ -1046,12 +1039,0 @@
+-    const selection = await this.prepareSelection(target, request, expected, change);
+-    const others = waitingClaims(selection.target, request);
+-    if (!others.length) return selection.change;
+-    const keys = others.map((entry) => 'claims/' + entry.issue);
+-    const claims = await this.store.getMany(keys);
+-    const stale = others.filter((entry, i) => {
+-      expected.push({ key: keys[i], revision: readRevision(claims[i]) });
+-      return !matchesClaim(entry, claims[i]);
+-    });
+-    if (!stale.length) return selection.change;
+-    return (current) => {
+-      current.deliveries = current.deliveries.filter((entry) => !stale.some((item) => item.issue === entry.issue));
+@@ -1069,0 +1052,2 @@
++  }
++

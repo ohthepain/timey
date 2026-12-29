@@ -1,6 +1,7 @@
 import { FlowRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { createSourceCheckpoint } from './factory-ui/stores/source-checkpoints.mjs';
 import { sharedReceipt } from './factory-ui/shared-delivery.mjs';
+import { git as runGit } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
@@ -114,6 +115,37 @@ async function verifyReceipt(b, c, result, target) {
   assert.deepEqual(member.result.sharedDelivery, leader.result.sharedDelivery);
   await verifyMemberProof(c, member.result, b.branch);
 }
+
+test('Boss retains an isolated repair and gives both runners the same publication and merge receipt', async (t) => {
+  const shared = destination(t);
+  const [leader, member] = await Promise.all([21, 22].map((id) => runner(t, shared, id)));
+  await leader.boss.setMaxIssuesPerPr(2);
+  writeFileSync(join(member.root, leader.branch), 'member');
+  member.git('add', leader.branch);
+  member.git('commit', '-m', 'Conflicting contribution');
+  leader.git('fetch', member.root, 'HEAD');
+  leader.options.resolveBranchConflicts = (paths, target, { workspace, requirements }) => {
+    assert.deepEqual(paths, [leader.branch]);
+    assert.equal(target, member.git('rev-parse', 'HEAD'));
+    assert.deepEqual(
+      requirements.map((item) => item.title),
+      [leader.branch, member.branch]
+    );
+    writeFileSync(join(workspace.checkout, leader.branch), 'both');
+    runGit(workspace.checkout, 'add', leader.branch);
+    return {};
+  };
+  const lead = leader.run();
+  await leader.waiting;
+  const [published, joined] = await Promise.all([lead, member.run()]);
+  assert.deepEqual(joined.result, published.result);
+  const group = await leader.boss.deliveryGroup({ issueId: leader.branch, attempt: leader.ctx.attempt.id });
+  assert.equal(group.assemblyRepairs[member.branch].result.commit, published.result.head);
+  assert.equal(leader.git('show', 'HEAD:' + leader.branch), 'both');
+  assert.equal(leader.events.length, 2);
+  assert.deepEqual(member.events, []);
+  await verifyReceipt(leader, member, published.result, leader.workspace.base);
+});
 
 test('conflicting member is isolated without dropping later eligible issues', async (t) => {
   const shared = destination(t);

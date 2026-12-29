@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
 import { deliveryTarget, blockDefinitionId, latestCurrentAttempt, flowPullRequestNumber } from './flow-block-data.mjs';
-import { flowDeliveryProvider, lookupFlowPR, recordSharedMember } from './flow-delivery.mjs';
+import { flowDeliveryProvider, lookupFlowPR, recordSharedMember, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { reconcileDeliveryRetry } from './flow-merge.mjs';
 import { git, requireThat } from './common.mjs';
 import {
@@ -183,9 +183,12 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
     const execution = {
       ...options,
       deliverySlot: () => boss.assertDelivery(request),
-      authorizeMembers: async () => {
-        await boss.checkQueuedMembers(group);
-        await checkDeliveryMembers(service, group);
+      authorizeMembers: async (members) => {
+        if (members) await requireOpenDeliveryIssues(service, ctx, members);
+        const selected = members ? { ...group, members } : group;
+        if (!group.pr) await boss.assertMembers(group, selected.members);
+        await boss.checkQueuedMembers(selected);
+        await checkDeliveryMembers(service, selected);
       },
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
     };
