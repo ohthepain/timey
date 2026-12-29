@@ -1733,3 +1733,164 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     }
   });
 }
+
+const publishIssue = { id: '20261229T025035295-012ab5f8cbd3d26a', number: 585, title: 'Recover Publish' };
+
+async function rejectedPublish(t, scenario) {
+  const issue = publishIssue;
+  const fixture = fixtureProject(t, [issue]);
+  const path = join(fixture.root, '.issues/flows', issue.id, 'flow.json');
+  const flow = JSON.parse(readFileSync(path, 'utf8'));
+  const work = flow.blocks[1];
+  work.attempts.push({
+    id: 'work-585',
+    status: 'completed',
+    startedAt: '2026-12-29T02:52:51.674Z',
+    endedAt: '2026-12-29T03:00:52.647Z',
+  });
+  flow.blocks.push({ ...makeBlock('publish', [work.id]), id: 'publish' });
+  flow.revision = 5;
+  writeFileSync(path, JSON.stringify(flow));
+  const calls = [];
+  const open = () =>
+    startFactory(
+      fixture,
+      async ({ block }) => {
+        calls.push(block.kind);
+        return { status: 'completed', summary: 'Published in fixture.' };
+      },
+      {
+        fixer: {
+          manual: true,
+          advise: () => ({ action: 'wait', findings: 'No change.', next: 'another observation' }),
+        },
+      }
+    );
+  const first = await open();
+  const { flows, fixer } = first.service;
+  const runId = 'run-585';
+  const id = fixer.report({
+    issueId: issue.id,
+    issueNumber: issue.number,
+    issueTitle: issue.title,
+    runId,
+    blockId: work.id,
+    blockKind: 'work',
+    attemptId: 'work-585',
+    code: 'STORE_UNAVAILABLE',
+    message: 'Work lost storage.',
+  });
+  const [assignment] = fixer.assignments();
+  const state = await flows.fixerState(assignment);
+  assert.equal(state.blockId, 'publish');
+  assert.equal(state.status, 'retryable');
+  const queue = flows.runCapacity.queue();
+  const ticket = await queue.request({ issueId: issue.id, kind: 'route', blockId: work.id });
+  const slot = await queue.grant(ticket, 'previous-runner');
+  const error = await queue.request({ issueId: issue.id, kind: 'route', blockId: 'publish' }).catch((error) => error);
+  assert.equal(error.code, 'BOSS_RUN_REQUESTED');
+  await flows.rememberBlockingFailure({ issueId: issue.id, blockId: 'publish', action: 'play' }, error);
+  assignment.operations.push({
+    id: 'false-confirmation',
+    kind: 'resume',
+    basis: state.fingerprint,
+    condition: state.condition,
+    attemptId: state.attemptId,
+    status: 'confirmed',
+    receipt: { status: 'resumed', runId },
+  });
+  await first.close();
+  writeFileSync(join(fixture.root, '.issues/fixers', id + '.json'), JSON.stringify(assignment));
+  const held = await open();
+  const saved = (await held.stores.readIssue(issue.id)).flow;
+  assert.equal(saved.revision, 6);
+  assert.equal(saved.blockingErrors.at(-1).message, error.message);
+  assert.equal(saved.blocks.at(-1).attempts.length, 0);
+  const capacity = held.service.flows.runCapacity.queue();
+  const binding = await capacity.bind(slot, { issueId: issue.id, attemptId: state.attemptId, runnerId: slot.runnerId });
+  await held.stores.coordination.commit('stale-work-owner', [binding.expected], [binding.write]);
+  const reservation = await capacity.find(issue.id);
+  assert.equal(reservation?.id, slot.id);
+  const heldPlayback = t.mock.method(held.service.flows, 'fixerPlay');
+  await held.service.fixer.tick();
+  assert.deepEqual(calls, []);
+  assert.equal(heldPlayback.mock.callCount(), 0);
+  assert.equal((await capacity.find(issue.id)).owner.attemptId, 'work-585');
+  await capacity.reconcile('restarted', () => false);
+  assert.equal(await capacity.find(issue.id), undefined);
+  if (['pause', 'stop'].includes(scenario)) held.service.fixer.control(issue.id, scenario);
+  await held.close();
+  return { open, calls, saved, assignment, reservation };
+}
+
+for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
+  test('Publish recovery #585 after false confirmation respects ' + scenario, async (t) => {
+    const { open, calls, saved, assignment, reservation } = await rejectedPublish(t, scenario);
+    const factory = await open();
+    const { flows, fixer } = factory.service;
+    const issue = publishIssue;
+    assert.equal(fixer.assignments()[0].operations[0].condition, assignment.operations[0].condition);
+    if (scenario === 'approval') {
+      const select = flows.selected.bind(flows);
+      t.mock.method(flows, 'selected', (id) => ({ ...select(id), state: 'needs-approval' }));
+      assert.equal((await flows.fixerState(assignment)).status, 'waiting');
+    }
+    const play = t.mock.method(flows, 'fixerPlay');
+    await fixer.tick();
+    if (play.mock.callCount())
+      await waitFor(() => !flows.active.has(issue.id) && !flows.runCapacity.slots.has(issue.id), 'Publish finish');
+    await fixer.tick();
+    await fixer.tick();
+    const { flow } = await factory.stores.readIssue(issue.id);
+    const expected = scenario === 'resume' ? ['publish'] : [];
+    assert.deepEqual(calls, expected);
+    assert.equal(play.mock.callCount(), expected.length);
+    assert.deepEqual(flow.blocks[1].attempts, saved.blocks[1].attempts);
+    assert.equal(flow.blocks.at(-1).attempts.length, expected.length);
+    if (scenario === 'resume') {
+      const [publish] = flow.blocks.at(-1).attempts;
+      assert.equal(publish.status, 'completed');
+      assert.equal(publish.fixerRunId, assignment.runId);
+      assert.equal(flow.blockingErrors.at(-1).resolution.status, 'fixed');
+    }
+    saveProof('publish-585-' + scenario + '.json', {
+      scenario,
+      saved,
+      reservation,
+      assignment,
+      calls,
+      playbacks: play.mock.callCount(),
+      flow,
+      after: fixer.assignments(),
+    });
+  });
+}
+
+test('Publish recovery #585 remains pending if Boss reserves the issue during admission', async (t) => {
+  const { open, calls } = await rejectedPublish(t, 'resume');
+  const {
+    service: { flows, fixer },
+  } = await open();
+  const queue = flows.runCapacity.queue();
+  const play = flows.fixerPlay.bind(flows);
+  const issueId = publishIssue.id;
+  let slot;
+  t.mock.method(
+    flows,
+    'fixerPlay',
+    async (...args) => {
+      const ticket = await queue.request({ issueId, kind: 'route', blockId: 'work' });
+      slot = await queue.grant(ticket, 'late-runner');
+      return play(...args);
+    },
+    { times: 1 }
+  );
+  await fixer.tick();
+  assert.equal(fixer.assignments()[0].operations.at(-1).status, 'pending');
+  assert.deepEqual(calls, []);
+  assert.equal(await queue.transition(slot), true);
+  await fixer.tick();
+  await waitFor(() => calls.length && !flows.active.has(issueId), 'one Publish after late reservation');
+  await fixer.tick();
+  assert.deepEqual(calls, ['publish']);
+});

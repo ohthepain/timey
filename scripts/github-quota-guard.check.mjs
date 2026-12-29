@@ -34,6 +34,7 @@ async function fixture(t) {
     config,
     async inspect(number) {
       requests.push(number);
+      if (world.inspect) return world.inspect();
       if (world.cli) return world.cli.inspect(number);
       if (world.error) throw world.error;
       return world.pr;
@@ -41,7 +42,11 @@ async function fixture(t) {
   };
   const calls = [];
   const executor = { run: (...args) => calls.push(args), close() {} };
-  const controller = () => createIssueFlows(service, { deliveryOptions: { provider }, executor });
+  const controller = () =>
+    createIssueFlows(service, {
+      deliveryOptions: { provider, mergeDelay: (...args) => world.wait(...args) },
+      executor,
+    });
   const flows = controller();
   service.flows = flows;
   const read = () => flows.read(flows.selected(id));
@@ -101,6 +106,269 @@ test('a missing, unrelated or retargeted linked PR cannot authorize Work or reco
     assert.equal(read().merged, undefined);
   }
   assert.deepEqual(calls, []);
+});
+
+async function mergeResume(t) {
+  const f = await fixture(t);
+  const flow = f.read();
+  const merge = flow.blocks.find((block) => block.kind === 'merge');
+  const request = flow.blocks[0];
+  request.data.fields = { type: 'bug', goal: 'Resume delivery' };
+  merge.after = [request.id];
+  merge.attempts.push({ id: 'paused', status: 'stopped', details: [], artifacts: [] });
+  flow.blocks = [request, merge];
+  await f.flows.store.save(flow, flow.revision);
+  const waits = [];
+  f.world.wait = async (ms) => waits.push(ms);
+  const play = () => f.act({ action: 'play' });
+  return { ...f, waits, play };
+}
+
+test('Merge Resume recovers an offline PR lookup and starts Merge once', async (t) => {
+  const f = await mergeResume(t);
+  const { world, play, waits } = f;
+  world.inspect = async () => {
+    if (world.requests.length === 1) throw offline();
+    return open;
+  };
+  await play();
+  await expectMerge(t, f);
+  assert.deepEqual(waits, [1000]);
+  assert.deepEqual(world.requests, [42, 42, 42]);
+});
+
+function offline() {
+  return Object.assign(Error('fetch failed'), { cause: { code: 'ENETUNREACH' } });
+}
+
+async function expectMerge(t, { flows, calls }) {
+  await t.waitFor(() => assert.equal(calls.length, 1, JSON.stringify(flows.autoplay.get(id))));
+  await flows.active.get(id)?.task;
+  assert.deepEqual(
+    calls.map(([ctx]) => ctx.block.kind),
+    ['merge']
+  );
+}
+
+test('concurrent Resume joins a failed passive observation and shares one recovery', async (t) => {
+  const f = await mergeResume(t);
+  const { world, flows, read, play, waits } = f;
+  const response = Promise.withResolvers();
+  world.inspect = () => (world.requests.length === 1 ? response.promise : Response.json(open, { status: 200 }).json());
+  const passive = flows.observer.observe(read(), { refresh: true });
+  await t.waitFor(() => assert.equal(world.requests.length, 1));
+  const observe = flows.observer.observe;
+  t.mock.method(flows.observer, 'observe', (...args) => {
+    const observation = observe(...args);
+    response.reject(offline());
+    return observation;
+  });
+  const resumed = Promise.all([play(), play()]);
+  assert.match((await passive).remoteError, /ENETUNREACH/);
+  await resumed;
+  await expectMerge(t, f);
+  assert.deepEqual(waits, [1000]);
+  assert.deepEqual(world.requests, [42, 42, 42]);
+});
+
+async function resumeAfterExhaustion(t) {
+  const f = await mergeResume(t);
+  const initial = f.read().revision;
+  f.world.inspect = async () => {
+    throw offline();
+  };
+  await assert.rejects(f.play(), /recovery paused.*Resume/i);
+  assert.deepEqual(f.waits, [1000, 2000, 4000]);
+  assert.equal(f.world.requests.length, 4);
+  assert.deepEqual(f.calls, []);
+  delete f.world.inspect;
+  const failed = f.read();
+  assert.equal(failed.blockingErrors.at(-1).github.pr, 42);
+  t.diagnostic(`rememberBlockingFailure ${initial} -> ${failed.revision}`);
+  const viewed = Promise.withResolvers();
+  const next = f.flows.nextAutoplayBlock.bind(f.flows);
+  t.mock.method(f.flows, 'nextAutoplayBlock', async (...args) => {
+    const block = await next(...args);
+    await viewed.promise;
+    return block;
+  });
+  const persist = f.flows.persistAttempt.bind(f.flows);
+  t.mock.method(f.flows, 'persistAttempt', async (issue, flow, ...args) => {
+    t.diagnostic(`advanceAutoplay persists Merge from ${flow.revision} against ${f.read().revision}`);
+    const saved = await persist(issue, flow, ...args);
+    t.diagnostic(`Merge admitted at ${saved.revision}`);
+    return saved;
+  });
+  await f.play();
+  t.diagnostic(`observedDelivery during view ${failed.revision} -> ${f.read().revision}`);
+  return { f, failed, viewed };
+}
+
+test('exhausted Merge Resume reports how to retry and a later Resume reads again', async (t) => {
+  const { f, failed, viewed } = await resumeAfterExhaustion(t);
+  assert.equal(f.read().revision, failed.revision);
+  viewed.resolve();
+  await expectMerge(t, f);
+  assert.equal(f.read().blockingErrors.at(-1).resolution.method, 'GitHub confirmed the linked PR');
+  assert.equal(f.world.requests.length, 6);
+});
+
+test('a real edit after the Resume view supersedes pending Merge admission', async (t) => {
+  const { f, failed, viewed } = await resumeAfterExhaustion(t);
+  const edited = f.read();
+  edited.blocks[0].data.fields.goal = 'Revised delivery';
+  const saved = await f.flows.store.save(edited, edited.revision);
+  viewed.resolve();
+  await t.waitFor(() => assert.equal(f.flows.autoplay.get(id)?.mode, 'paused'));
+  assert.match(f.flows.autoplay.get(id).reason, /This flow changed/);
+  assert.equal(f.read().blocks[0].data.fields.goal, 'Revised delivery');
+  assert.equal(f.read().revision, saved.revision);
+  assert.deepEqual(f.calls, []);
+  t.diagnostic(`superseding edit ${failed.revision} -> ${saved.revision}, Merge dispatches ${f.calls.length}`);
+});
+
+for (const action of ['pause', 'stop'])
+  test(action + ' cancels Merge Resume during backoff', async (t) => {
+    const f = await mergeResume(t);
+    f.world.error = offline();
+    const waiting = Promise.withResolvers();
+    f.world.wait = (_ms, _value, { signal }) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        waiting.resolve();
+      });
+    const result = Promise.allSettled([f.play()]);
+    await waiting.promise;
+    await f.act({ action });
+    await result;
+    assert.deepEqual(f.world.requests, [42]);
+    assert.deepEqual(f.calls, []);
+  });
+
+test('a superseding saved revision prevents the original Resume from dispatching', async (t) => {
+  const f = await mergeResume(t);
+  f.world.error = offline();
+  f.world.wait = async () => {
+    delete f.world.error;
+    const updated = f.read();
+    updated.destination.branch = 'other';
+    await f.flows.store.save(updated, updated.revision);
+  };
+  await assert.rejects(f.play(), /changed|superseded/i);
+  assert.deepEqual(f.world.requests, [42]);
+  assert.deepEqual(f.calls, []);
+});
+
+test('quota cooldown delays the active probe without a second passive probe', async (t) => {
+  const f = await mergeResume(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  f.world.error = Object.assign(Error('Quota exhausted'), { code: 'GITHUB_QUOTA', retryAt: Date.now() + 30000 });
+  f.world.wait = async (ms) => {
+    assert.equal(ms, 30000);
+    t.mock.timers.tick(ms - 1);
+    assert.deepEqual(f.world.requests, [42]);
+    delete f.world.error;
+    t.mock.timers.tick(1);
+    t.mock.timers.reset();
+  };
+  await f.play();
+  await expectMerge(t, f);
+  assert.deepEqual(f.world.requests, [42, 42, 42]);
+});
+
+test('Resume refuses permission failures, wrong PRs, closed PRs and changed targets', async (t) => {
+  const f = await mergeResume(t);
+  f.world.error = Object.assign(Error('HTTP 403 permission denied'), { githubStatus: 403 });
+  await assert.rejects(f.play(), /403|permission/i);
+  delete f.world.error;
+  for (const pr of [
+    { ...open, number: 43 },
+    { ...open, state: 'closed' },
+    { ...open, base: { ref: 'main', repo } },
+  ]) {
+    f.world.pr = pr;
+    await assert.rejects(f.play(), /PR|pull request/i);
+  }
+  assert.deepEqual(f.waits, []);
+  assert.equal(f.world.requests.length, 4);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a recovered merged PR is retained without replaying Merge', async (t) => {
+  const f = await mergeResume(t);
+  f.world.inspect = async () => {
+    if (f.world.requests.length === 1) throw offline();
+    return merged;
+  };
+  await assert.rejects(f.play(), /read.only/i);
+  assert.equal(f.read().merged.revision, 'delivered');
+  await assert.rejects(f.play(), /read.only/i);
+  assert.deepEqual(f.world.requests, [42, 42]);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a passive refresh of a paused Merge does not resume the route', async (t) => {
+  const f = await mergeResume(t);
+  const observed = await f.flows.observer.observe(f.read(), { refresh: true });
+  assert.equal(observed.pr.state, 'open');
+  assert.deepEqual(f.world.requests, [42]);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.read().blocks.at(-1).attempts.length, 1);
+});
+
+test('recovery cannot take another runner’s claim', async (t) => {
+  const f = await mergeResume(t);
+  f.world.error = offline();
+  f.world.wait = async () => {
+    delete f.world.error;
+    f.flows.githubClaims.acquire = async () => {
+      throw Error('Claim held by another runner');
+    };
+  };
+  await assert.rejects(f.play(), /Claim held/);
+  assert.deepEqual(f.world.requests, [42, 42]);
+  assert.deepEqual(f.calls, []);
+});
+
+test('recovery waits for approval when the issue becomes unapproved', async (t) => {
+  const f = await mergeResume(t);
+  f.world.error = offline();
+  f.world.wait = async () => {
+    delete f.world.error;
+    const selected = f.flows.selected.bind(f.flows);
+    f.flows.selected = (key) => ({ ...selected(key), state: 'needs-approval' });
+  };
+  await assert.rejects(f.play(), /Approve this issue/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('recovery submits the same Merge to capacity and cannot start without a grant', async (t) => {
+  const f = await mergeResume(t);
+  const tickets = [];
+  f.world.error = offline();
+  f.world.wait = async () => {
+    delete f.world.error;
+    f.flows.runCapacity.queue = () => true;
+    f.flows.runCapacity.submit = async (ticket) => {
+      tickets.push(ticket.blockId);
+      delete f.flows.runCapacity.queue;
+    };
+  };
+  await f.play();
+  assert.deepEqual(tickets, ['merge']);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a change at the independent delivery check prevents Merge', async (t) => {
+  const f = await mergeResume(t);
+  f.world.inspect = async () => {
+    if (f.world.requests.length === 1) throw offline();
+    return f.world.requests.length === 2 ? open : { ...open, base: { ref: 'main', repo } };
+  };
+  await f.play();
+  await t.waitFor(() => assert.match(f.flows.autoplay.get(id)?.reason ?? '', /target changed/));
+  assert.deepEqual(f.world.requests, [42, 42, 42]);
+  assert.deepEqual(f.calls, []);
 });
 
 function failingCli(root, trace) {

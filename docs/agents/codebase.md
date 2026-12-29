@@ -1416,7 +1416,11 @@ records the merged PR receipt and the candidate tree alongside Work proof.
 Investigate and in Work or Merge on a bug issue. It retains the blocked attempt, evidence, and
 originating runner. `boss-restart.mjs` saves the recovery operation and Boss
 Chat outcomes. `boss-repair-issue.mjs` uses the normal Work, Publish, and
-protected Merge blocks for the linked repair. `boss-restart-process.mjs`
+protected Merge blocks for the linked repair. `boss-repair-destination.mjs`
+compares the saved branch, remote and repository with project settings at
+provider selection and authorization. Merge reports the first mismatch and
+hides unsafe values in the diagnostic and branch timing records.
+`boss-restart-process.mjs`
 prepares the merged checkout and supervises the existing graceful restart.
 Flow Service records the recovery ID when it admits the resumed attempt so
 interrupted recovery reconciles the saved admission.
@@ -1476,7 +1480,13 @@ Selecting a block renders its saved details without an automatic mutation
 request. Start and explicit definition updates retain their server-side freshness
 and ownership checks. `flow-observer.mjs` retains PR observations under the local
 store-runtime directory across navigation and restart. Explicit refresh requests
-update the current view, and missing observations can fetch once. Authentication
+update the current view, and missing observations can fetch once. Merge Resume
+shares an in-flight PR read and uses `delivery-connection.mjs` to retry transient
+failures before route admission. Only the active request waits for the cooldown
+and continues through the normal route guards. Merge admission saves the
+attempt and resolves matching PR read failures in one revision so refreshing
+the view cannot invalidate the pending start. Passive observations can record
+delivery but cannot start a block. Authentication
 sessions in `github-app.mjs` share token caching and in-flight authentication
 across providers with the same project, repository, and credential identity.
 `factory-ui/view-sources.mjs` exposes the catalog's source locations to

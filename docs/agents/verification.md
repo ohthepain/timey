@@ -1649,6 +1649,13 @@ tracking ref and fall back to the root commit. The hook ignores tags and
 deletions. The verifier keeps full Fallow JSON in the evidence directory and
 prints a short failure summary.
 
+For a pending merge without a Publish marker, retry checks the issue head
+and requires one blocked Publish attempt to identify the destination commit
+and the full conflict list. If the evidence is missing or inconsistent,
+Publish leaves the merge untouched for review in the issue checkout.
+Run `node --test scripts/delivery-publication.check.mjs` to verify recovery
+and rejection of independent merges after an earlier conflict.
+
 When the local pre-push Fallow audit fails, Publish PR retries once with
 the same commit. It checks the remote branch again and repeats the publication
 checks before another push. The hook runs in full. A second failure blocks
@@ -2516,6 +2523,11 @@ tabs. Later stream notifications still refresh the displayed issues. These check
 hold the browser event source unopened and execute the real startup scheduler.
 
 ### Interrupted flow recovery and pending CI
+
+Run `node --test scripts/report-recovery.check.mjs` to reproduce a Generate Report
+revision conflict. Recovery checks the original claim and retained evidence, then
+confirms the completed attempt on the latest shared flow. Pause and Stop prevent
+confirmation. Recovery never runs the report publisher.
 
 Run the focused repair records in `.github/pr-repair-tests/` before full delivery
 checks. `flow-executor.check.mjs` covers pending checks without repeated source

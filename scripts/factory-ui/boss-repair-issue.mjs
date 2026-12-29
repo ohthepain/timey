@@ -1,3 +1,4 @@
+import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { stringify } from 'yaml';
 import { redactValue } from './activity.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -289,15 +290,7 @@ function verifyRepairOrigin(controller, input) {
 function validateRepairDestination(service, flow, repository) {
   const configured = flowTarget(service.root);
   const target = deliveryTarget(flow);
-  requireThat(
-    [
-      configured.branch,
-      target.branch === configured.branch,
-      target.remote === configured.remote,
-      flow.bossRepair.repository === repository,
-    ].every(Boolean),
-    'The protected GitHub destination for this Boss repair changed.'
-  );
+  requireRepairDestination(flow.bossRepair, target, { ...configured, repository });
   return target;
 }
 

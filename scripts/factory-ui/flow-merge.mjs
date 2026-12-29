@@ -1,3 +1,4 @@
+import { timingBranch } from './boss-repair-destination.mjs';
 import { requireSelectedCommits } from './shared-delivery.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport, confirmProjectMerge } from './import-delivery.mjs';
@@ -1058,10 +1059,18 @@ function observedMergeBlocker(error) {
   return error;
 }
 
-async function confirmMergePush(workspace, provider, pr) {
+async function confirmMergePush(ctx, workspace, provider, pr, state) {
   const actual = await lookupFlowPR(provider, workspace.branch, pr.number, { metadataOnly: true });
-  requireThat(actual?.head.sha === pr.head.sha, 'The PR branch changed independently. Reconcile it before merging.');
+  requireThat(actual, missingMergePR(workspace.branch));
   await requireOpenMergePR(workspace, provider, actual);
+  if (actual.head.sha === pr.head.sha) return requireFreshCandidateTarget(ctx, state.invoke, state);
+  requireThat(!state.batchFinal, 'The PR branch changed independently. Reconcile it before merging.');
+  state.pr = actual;
+  await refreshMergeHead(ctx, workspace, state, provider);
+  await requireFreshCandidateTarget(ctx, state.invoke, state);
+  const { head, target } = state.candidate;
+  await adoptEquivalentMerge(ctx, workspace, state, target, head);
+  throw pending('The PR head changed before push. Checking the adopted merge.');
 }
 
 async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
@@ -1085,8 +1094,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
         validateRemote,
         resume: resumeDeliveryWrite(ctx, 'Git push'),
         revalidate: async () => {
-          await confirmMergePush(workspace, provider, pr);
-          await requireFreshCandidateTarget(ctx, invoke, state);
+          await confirmMergePush(ctx, workspace, provider, pr, state);
           requireCleanCandidate(workspace, head);
           validateRemote();
           await state.authorizeDelivery();
@@ -2948,7 +2956,11 @@ async function runMergeAttempt(service, ctx, workspace, folder, options) {
   const timing = ctx.mergeTiming ?? mergeTiming(folder, ctx.attempt, undefined, previous);
   const execute = async () => {
     const targetBranch = deliveryTarget(ctx.flow).branch;
-    const entry = { revision: headOf(workspace), tree: treeOf(workspace), targetBranch };
+    const entry = {
+      revision: headOf(workspace),
+      tree: treeOf(workspace),
+      targetBranch: timingBranch(ctx.flow, targetBranch),
+    };
     timing.candidate(entry);
     timing.mark('merge-entry', entry);
     const workflow = ctx.definition?.mergeWorkflow;

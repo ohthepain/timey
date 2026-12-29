@@ -1,3 +1,4 @@
+import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { requirePR } from './github-failure.mjs';
 import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
 import { recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
@@ -96,6 +97,12 @@ export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
   );
   const config = readProjectGitSettings(service.root);
   requireThat(config, 'Configure the repository in GitHub settings before publishing or delivering this issue PR.');
+  if (ctx.flow.bossRepair && ctx.block?.kind === 'merge')
+    requireRepairDestination(ctx.flow.bossRepair, deliveryTarget(ctx.flow), {
+      branch: config.target,
+      remote: config.remote,
+      repository: config.repository,
+    });
   requireThat(
     config.provider === 'github' &&
       /^[\w.-]+\/[\w.-]+$/.test(config.repository) &&
