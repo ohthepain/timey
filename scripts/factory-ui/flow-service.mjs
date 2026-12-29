@@ -6214,6 +6214,12 @@ class IssueFlows {
         await this.store.flush(issue.id);
       } else return await this.confirmAttempt(issue, owner, outcome, block);
     } catch (error) {
+      if (block.kind === 'generate-report' && outcome.status === 'completed' && error.code === 'STORE_CONFLICT') {
+        if (reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'FLOW_STALLED')) {
+          this.pause(issue.id, 'Report saved. Waiting for confirmation against the latest flow.');
+          return 'deferred';
+        }
+      }
       timing?.storeFailure('result-confirmation', error);
       reportFlowBlocker(
         this,
