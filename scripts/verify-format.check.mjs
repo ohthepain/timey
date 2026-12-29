@@ -8,7 +8,7 @@ import { gitFixture } from './git-fixture.mjs';
 const instruction = 'Fix changed-file formatting before continuing verification.';
 const cancelled = 'Verification cancelled. No remaining checks were started.';
 
-for (const scenario of ['cancel', 'cleanup failure', 'unformatted', 'timeout']) {
+for (const scenario of ['cancel', 'cleanup failure', 'unformatted', 'timeout', 'workspace error']) {
   test('Verify formatting reports ' + scenario, { skip: process.platform === 'win32' }, (t) => {
     const { root, git } = gitFixture(t, 'verify-format-');
     const write = (path, data, options) => writeFileSync(join(root, path), data, options);
@@ -23,12 +23,11 @@ for (const scenario of ['cancel', 'cleanup failure', 'unformatted', 'timeout']) 
     write('index.js', scenario === 'unformatted' ? 'console.log(  42 );\n' : 'console.log(42);\n');
 
     const formatter = JSON.stringify(resolve('node_modules/.bin/vp'));
-    const command =
-      scenario === 'timeout'
-        ? 'exec sleep 10'
-        : `${formatter} "$@" || exit $?
+    let command = `${formatter} "$@" || exit $?
 kill -TERM "$PPID"
 sleep 0.2`;
+    if (scenario === 'timeout') command = 'exec sleep 10';
+    if (scenario === 'workspace error') command = 'echo "Package not found in workspace" >&2; exit 1';
     write('node_modules/.bin/vp', '#!/bin/sh\n' + command + '\n', { mode: 0o755 });
     const setup = [];
     if (scenario === 'cleanup failure')
@@ -70,8 +69,13 @@ sleep 0.2`;
       assert.equal(summary.error, instruction);
       return;
     }
-    assert.ok(!result.stderr.includes(instruction));
+    assert.ok(!(result.stdout + result.stderr).includes(instruction));
     assert.ok(!JSON.stringify(summary).includes(instruction));
+    if (scenario === 'workspace error') {
+      assert.match(result.stderr, /Package not found in workspace/);
+      assert.match(summary.error, /Package not found in workspace/);
+      return;
+    }
     if (scenario === 'timeout') {
       assert.equal(check.timedOut, true);
       assert.match(summary.error, /format-changed timed out after 20 minutes/);

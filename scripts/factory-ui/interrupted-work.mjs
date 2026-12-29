@@ -58,7 +58,18 @@ async function readInterruption(connection, receipt, checkout, clientId) {
     thread = await read();
   }
   if ([thread.status.type === 'idle', interrupted(thread, receipt, clientId)].every(Boolean))
-    return { threadId, turnId };
+    return { threadId, turnId, items: thread.turns.at(-1).items };
+}
+
+function requireMatchingCommands(journal, items) {
+  if (!journal?.commands.size) return;
+  const commands = items.filter((item) => item.type === 'commandExecution');
+  if (!commands.length) return;
+  const results = new Map(commands.map(({ id, status }) => [id, status]));
+  requireThat(
+    [results.size === commands.length, isDeepStrictEqual(journal.commands, results)].every(Boolean),
+    'Conflicting command evidence.'
+  );
 }
 
 function providerConnection(service, attempt, threadId, journal, create) {
@@ -87,6 +98,11 @@ function interruptionEvidence(root, flow, block, attempt, observed) {
   return { receipt, clientId, journal: workJournal(observed, receipt) };
 }
 
+function confirmedTurn(block, { threadId, turnId, items }, { journal, clientId }) {
+  if (block.kind === 'work') requireMatchingCommands(journal, items);
+  return { threadId, turnId, journal: journal?.hash ?? null, clientId };
+}
+
 export async function interruptedTurn(service, attempt, flow, block, observed, create) {
   try {
     const read = () => interruptionEvidence(service.root, flow, block, attempt, observed);
@@ -97,7 +113,7 @@ export async function interruptedTurn(service, attempt, flow, block, observed, c
     const turn = await confirmInterruption(connection, service, receipt, flow, clientId);
     requireThat(turn, 'Unconfirmed interruption.');
     requireThat(isDeepStrictEqual(evidence, read()), 'Interruption evidence changed during provider inspection.');
-    return { ...turn, journal, clientId };
+    return confirmedTurn(block, turn, evidence);
   } catch {
     return undefined;
   }
