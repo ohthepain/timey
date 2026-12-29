@@ -6523,7 +6523,7 @@ class IssueFlows {
     if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
       await this.closureTasks.get(issue.id);
       this.resumeClosure(issue.id);
-    } else if (outcome?.pauseRequestedAt || outcome?.confirmationFailure) {
+    } else if (outcome?.pauseRequestedAt) {
       return;
     } else if (
       ['publish', 'merge'].includes(block.kind) &&
@@ -6830,7 +6830,9 @@ class IssueFlows {
         const retained = reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'STORE_UNAVAILABLE');
         this.pause(issue.id, 'Work finished locally. Waiting for shared storage confirmation.');
         if (retained)
-          return transientDatabase(error) || ['retro', 'cleanup'].includes(block.kind) ? 'deferred' : undefined;
+          return transientDatabase(error) || ['publish', 'merge', 'retro', 'cleanup'].includes(block.kind)
+            ? 'deferred'
+            : undefined;
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, 5000);
           timer.unref();
