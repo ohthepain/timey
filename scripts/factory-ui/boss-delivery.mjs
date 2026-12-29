@@ -708,14 +708,43 @@ function resumeHolder(target, entry, now) {
   return true;
 }
 
+function requireClaimRecords(entries) {
+  if (!entries.some((entry) => entry.claim)) return;
+  const missing = entries.find((entry) => !entry.claim && !entry.ticketId);
+  if (missing) throw storeFailure('BOSS_NOT_OWNER', 'Restore the missing Publish claim for ' + missing.issue + '.');
+}
+
+function requireRecoveryEntry(target, entry = {}, recovery, attempt, issue) {
+  if (!recovery) return;
+  const { deliveryGroups = {} } = target;
+  const { members = [], pr, receipt } = deliveryGroups[recovery.groupId] ?? {};
+  const original = [
+    entry.attempt === recovery.attempt,
+    entry.claim === recovery.claim,
+    entry.runner === recovery.runner,
+  ].every(Boolean);
+  assertStoreState(
+    [
+      members.includes(issue),
+      !pr,
+      !receipt,
+      entry.groupId === recovery.groupId,
+      original || entry.attempt === attempt,
+    ].every(Boolean),
+    'BOSS_MEMBERSHIP',
+    'Shared Publish changed for ' + issue + '. Review the selected group before retrying.'
+  );
+}
+
 function deliveryEntry(
   target,
-  { issueId: issue, attempt, blockId, title = issue, candidate, solo, soloReason, runner, claim },
+  { issueId: issue, attempt, blockId, title = issue, candidate, solo, soloReason, runner, claim, recovery },
   now
 ) {
   const entries = (target.deliveries ??= []);
   normalizeLegacyHolders(target, entries);
   let entry = entries.find((item) => item.issue === issue);
+  requireRecoveryEntry(target, entry, recovery, attempt, issue);
   if (!entry) {
     entry = { issue, queuedAt: now, state: 'waiting' };
     entries.push(entry);
@@ -1226,17 +1255,43 @@ export class BossDelivery {
     );
   }
 
-  async assertMembers(group, members) {
+  async staleMembers(group, members) {
     const target = (await this.store.get(this.key)).value;
-    const entries = members.map((id) =>
-      target.deliveries.find((entry) => entry.issue === id && entry.groupId === group.id)
+    const current = target.deliveryGroups[group.id] ?? {};
+    assertStoreState(
+      [
+        current.leader === group.leader,
+        isDeepStrictEqual(current.selected, group.selected),
+        isDeepStrictEqual(current.members, group.members),
+        !current.pr,
+      ].every(Boolean),
+      'BOSS_MEMBERSHIP',
+      'Selected delivery changed for ' + group.leader + '. Review the group.'
     );
-    assertStoreState(entries.every(Boolean), 'BOSS_NOT_OWNER', 'Selected delivery changed.');
-    const stale = await this.staleDeliveryClaims(
+    const entries = members.map((id) => {
+      const entry = target.deliveries.find((row) => row.issue === id && row.groupId === group.id);
+      const selected = group.selected.find((row) => row.issue === id);
+      assertStoreState(
+        entry && isDeepStrictEqual(entry.candidate, selected?.candidate),
+        'BOSS_NOT_OWNER',
+        'Selected delivery changed for ' + id + '. Restore the selected candidate.'
+      );
+      return entry;
+    });
+    requireClaimRecords(entries);
+    return this.staleDeliveryClaims(
       entries.filter((entry) => entry.claim),
       []
     );
-    assertStoreState(!stale.length, 'BOSS_NOT_OWNER', 'Selected member ownership changed.');
+  }
+
+  async assertMembers(group, members) {
+    const [stale] = await this.staleMembers(group, members);
+    if (stale)
+      throw storeFailure(
+        'BOSS_NOT_OWNER',
+        'Selected member ownership changed for ' + stale.issue + '. Check the active runner and retry Publish.'
+      );
   }
 
   async assertDelivery(request) {

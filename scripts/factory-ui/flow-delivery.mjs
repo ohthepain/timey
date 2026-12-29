@@ -430,6 +430,12 @@ async function preparePublicationAttempt(service, ctx, workspace, options, updat
   const { preview, provider, pr, connection } = prepared;
   requireThat(preview.status !== 'blocked', preview.message);
   if (receipt) confirmPublicationReceipt(receipt, prepared);
+  const group = options.shared?.group;
+  if ([pr, group?.resumedAt, !group?.pr, group?.selected.length > 1].every(Boolean))
+    requireThat(
+      preview.status === 'current' && group.assembly?.commit === preview.head,
+      'The existing PR differs from the selected assembly. Reconcile the PR before retrying Publish.'
+    );
   requireThat(
     updating || automatic || preview.token === ctx.input.previewToken,
     'Publish changed. Review the updated preview before publishing.'
@@ -746,7 +752,10 @@ function observedPublicationPR(pr, { preview, identity, previous, draft }) {
 async function updateFlowPR(ctx, workspace, prepared, options) {
   const previous = await currentPublicationPR(ctx, workspace, prepared, options);
   const { provider, preview, connection } = prepared;
-  if (previous && !preview.rename) return previous;
+  if (previous && !preview.rename) {
+    if (options.shared?.group.resumedAt && !options.shared.group.pr) await prepared.authorize();
+    return previous;
+  }
   const operation = previous ? 'GitHub PR title update' : 'GitHub PR creation';
   return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),

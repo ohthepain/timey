@@ -1,10 +1,11 @@
 import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
+import { confirmedWork, sharedPublish } from './shared-publish-admission.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
-import { deliveryTarget, blockDefinitionId, latestCurrentAttempt, flowPullRequestNumber } from './flow-block-data.mjs';
+import { deliveryTarget, blockDefinitionId, flowPullRequestNumber } from './flow-block-data.mjs';
 import { flowDeliveryProvider, lookupFlowPR, recordSharedMember, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { reconcileDeliveryRetry } from './flow-merge.mjs';
 import { git, requireThat } from './common.mjs';
@@ -27,27 +28,6 @@ function ordinaryDelivery({ flow, input }) {
   return ![flow.bossBatch, flow.bossContribution, flow.bossRepair, flow.reopen?.deferredBatch, input?.stacked].some(
     Boolean
   );
-}
-
-function confirmedWork(flow, candidate) {
-  const block = flow.blocks.findLast((item) => item.kind === 'work');
-  const work = block && latestCurrentAttempt(block);
-  if (!work?.result) return false;
-  return [
-    candidate.workAttempt,
-    candidate.commit,
-    candidate.tree,
-    work.status === 'completed',
-    work.id === candidate.workAttempt,
-    !work.confirmationFailure,
-    !work.pauseRequestedAt,
-    !work.stopRequested,
-    !work.verificationOrigin,
-    !work.result.uncommitted,
-    work.result.head === candidate.commit,
-    work.result.tree === candidate.tree,
-    candidate.workHead === candidate.commit,
-  ].every(Boolean);
 }
 
 function automaticPublish(ticket, issue, flow, block) {
@@ -185,6 +165,7 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
     attempt: ctx.attempt.id,
     blockId: ctx.block.id,
     claim: ctx.deliveryClaim,
+    recovery: ctx.input?.[sharedPublish],
     merging: ctx.block.kind === 'merge',
   };
   await protectMember(service, ctx.issue, request.candidate);
@@ -201,6 +182,48 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
   return runDelivery(service, ctx, workspace, { ...options, provider }, execute, boss, request);
 }
 
+async function waitForRegistration(flows, boss, issueId, attempt, signal) {
+  while (!(await boss.deliveryGroup({ issueId, attempt }))) {
+    requireThat(
+      flows.active.get(issueId)?.attemptId === attempt,
+      'Review the failed Publish attempt and retry the lead.'
+    );
+    await delay(50, undefined, { signal });
+  }
+}
+
+function checkLeadWork(flows, group) {
+  const lead = group.selected.find((row) => row.issue === group.leader);
+  if (lead.candidate.workAttempt && flows) {
+    const flow = flows.read(flows.selected(group.leader));
+    requireThat(
+      confirmedWork(flow, lead.candidate),
+      'Work changed for ' + group.leader + '. Restore the selected Work before Publish.'
+    );
+  }
+}
+
+async function recoverFollowers(flows, boss, group, signal) {
+  const stale = await boss.staleMembers(group, group.members);
+  checkLeadWork(flows, group);
+  for (const entry of stale) {
+    signal.throwIfAborted();
+    try {
+      const issueId = entry.issue;
+      requireThat(issueId !== group.leader, 'Restore ownership of the lead Publish attempt.');
+      requireThat(
+        !(await boss.store.get('claims/' + issueId)),
+        'Check the active runner or stop request before retrying.'
+      );
+      const attempt = await flows.resumeSharedPublish(entry, group, signal);
+      await waitForRegistration(flows, boss, issueId, attempt, signal);
+    } catch (error) {
+      error.message = 'Shared Publish for ' + entry.issue + ': ' + error.message;
+      throw error;
+    }
+  }
+}
+
 async function runDelivery(service, ctx, workspace, options, execute, boss, request) {
   await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
@@ -210,6 +233,17 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
     ctx.signal.throwIfAborted();
     notify();
     const group = await awaitGroup(boss, request, ctx);
+    if (
+      [
+        !request.merging,
+        !group.pr,
+        !group.receipt,
+        group.leader === request.issueId,
+        group.members.length > 1,
+        group.resumedAt,
+      ].every(Boolean)
+    )
+      await recoverFollowers(service.flows, boss, group, ctx.signal);
     const execution = {
       ...options,
       deliverySlot: () => boss.assertDelivery(request),

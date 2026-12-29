@@ -1,5 +1,6 @@
 import { guardSharedResume } from './shared-delivery-resume.mjs';
 import { sharedQueue } from './shared-queue.mjs';
+import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
 import { memberReceipt, memberRecovery, pausedSharedMerge, recoveryHeld } from './shared-delivery-recovery.mjs';
@@ -2811,6 +2812,8 @@ class IssueFlows {
       if (issue.closed) continue;
       try {
         const row = this.store.readForIssueList(issue, target);
+        if (row?.blocks.some(blockedPublish))
+          dispatch('shared-publish-' + issue.id, () => recoverPublishLead(this, issue.id, signal));
         if (row?.blocks.some(pausedSharedMerge))
           dispatch('shared-member-' + issue.id, () => this.resumeSharedMember(issue.id, signal));
       } catch (error) {
@@ -2861,15 +2864,33 @@ class IssueFlows {
       revision: flow.revision,
       [memberRecovery]: receipt,
     };
+    return this.startSharedRecovery(issue, flow, catalog, input);
+  }
+  async resumeSharedPublish(entry, group, signal) {
+    const issueId = entry.issue;
+    await this.service.projectStores.refresh({ issueIds: [issueId] });
+    const issue = this.selected(issueId);
+    const { entries: catalog } = this.catalog.read();
+    const flow = this.read(issue, catalog);
+    const block = nextRouteBlock(issue, flow);
+    const retry = await publishRetry(this, issue, flow, block, entry, group);
+    signal?.throwIfAborted();
+    const input = { action: 'continue', issueId, blockId: block.id, revision: flow.revision, [sharedPublish]: retry };
+    const started = await this.startSharedRecovery(issue, flow, catalog, input);
+    requireThat(started?.attemptId, 'Review the changed Publish definition before retrying.');
+    return started.attemptId;
+  }
+  async startSharedRecovery(issue, flow, catalog, input) {
+    const { issueId } = input;
     this.service.serverControl?.allow('/api/flow-action', input);
     this.service.ownServer();
     this.requireAvailableAction(issue, flow, input.action);
     this.overnight.requireManualAction(issueId, input.action);
     await this.requireActionOwnership(input);
     await requireOpenGitHubWorkflow(this.service, issue);
-    if (await this.checkDefinition(issue, flow, block.id, catalog)) return;
+    if (await this.checkDefinition(issue, flow, input.blockId, catalog)) return;
     input.revision = flow.revision;
-    return this.start(issue, flow, input, catalog);
+    return this.start(issue, flow, input, catalog, input[sharedPublish] ? 'play' : null);
   }
   async resumeBossRestart(request) {
     const { issueId, blockId, id } = request;
@@ -5513,6 +5534,10 @@ class IssueFlows {
   async requireEditableStart(issue, flow, input) {
     if (input.closureId) return;
     this.groups.requireChildren(issue);
+    if (input[sharedPublish]) {
+      this.requireActionRevision(input, this.read(this.selected(issue.id)));
+      requireThat(!recoveryHeld(this, issue.id), 'Shared Publish recovery paused.');
+    }
     if (input[memberRecovery]) {
       this.requireActionRevision(input, this.read(this.selected(issue.id)));
       requireThat(!recoveryHeld(this, issue.id), 'Shared delivery recovery paused.');
@@ -5520,8 +5545,12 @@ class IssueFlows {
     }
     await this.requireEditableIssue(issue.id, input.blockId, { admission: input[routePlayback] && flow });
   }
+  needsRunSlot(issue, input, stacked) {
+    const waitingMember = input[sharedPublish]?.leader === false;
+    return !stacked && !waitingMember && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id);
+  }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
-    if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
+    if (this.needsRunSlot(issue, input, stacked)) {
       const intent = {
         kind: 'internal',
         ...this.connectionForTicket(issue, flow, input.blockId),
@@ -5589,6 +5618,7 @@ class IssueFlows {
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     await this.addGitHubAttemptContext(issue, attempt, input);
     if (input[memberRecovery]) attempt.recoveringDelivery = input[memberRecovery].sharedDelivery.id;
+    if (input[sharedPublish]?.leader) attempt.sharedPublishRetry = input[sharedPublish].groupId;
     if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
     this.inheritFixerRun(attempt, block, input.action);
     if (attempt.nightRunId && (input.action === 'continue' || stacked?.failure)) attempt.nightRetry = true;
