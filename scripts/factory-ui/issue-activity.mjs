@@ -161,21 +161,29 @@ function observedPhase(phase, claim, active = {}, attempt) {
 }
 
 function idleActivity(ctx) {
-  const { attempt = {}, row, run = {}, integrated, implemented } = ctx;
+  const { run = {} } = ctx;
   if (run.state === 'queued') return runWait(ctx);
-
+  return admissionWait(run, ctx.handoff) ?? terminalActivity(ctx);
+}
+function admissionWait(run, handoff) {
+  if ([run.state === 'granted', !run.owner].every(Boolean))
+    return { code: 'waiting', detail: 'Run slot granted. Waiting for the block to start.' };
+  if (handoff) return { code: 'waiting', detail: handoff.reason || 'Waiting for admission after Work.' };
+}
+function terminalActivity({ attempt = {}, row, integrated, implemented, claim }) {
   if (attempt.factoryBlocker) return { code: 'restart', detail: attempt.factoryBlocker.reason };
   const code = terminalCode(attempt);
   if (code) return { code };
-  return completion(row, integrated, implemented);
+  if (integrated) return { code: 'integrated' };
+  return completion(row, implemented, claim);
 }
 function terminalCode(attempt) {
   if (attempt.terminalStatus === 'failed') return 'failed';
   if (attempt.status === 'stopped' && attempt.pauseRequestedAt) return 'paused';
   return { failed: 'failed', blocked: 'blocked', stopped: 'stopped', uncertain: 'unconfirmed' }[attempt.status];
 }
-function completion(row, integrated, implemented) {
-  if (integrated) return { code: 'integrated' };
+function completion(row, implemented, claim) {
+  if (claim) return { code: 'unconfirmed', detail: 'Review issue ownership before resuming.' };
   if (row.status === 'running') return { code: 'running', freshness: 'unconfirmed' };
   if (implemented) return { code: 'implemented' };
 }
