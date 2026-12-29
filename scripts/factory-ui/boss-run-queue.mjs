@@ -1,4 +1,5 @@
 import { currentTicketChecks } from './route-playback.mjs';
+import { matchesRoute } from './route-handoff.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { deliveryGrantChecks } from './boss-ready-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -28,6 +29,7 @@ export function implicitRunRequest({ kind, state, owner }) {
 }
 
 function sameSubmission(entry, intent, runnerId) {
+  if (intent.handoffAttemptId && entry.handoffAttemptId !== intent.handoffAttemptId) return false;
   return [
     !intent.resumeGuard,
     entry.runnerId === runnerId,
@@ -41,6 +43,10 @@ function sameSubmission(entry, intent, runnerId) {
     isDeepStrictEqual(entry.input, intent.input),
     isDeepStrictEqual(entry.executionConnection, intent.executionConnection),
   ].every(Boolean);
+}
+
+function clearHandoff({ key, revision }) {
+  return { expected: [{ key, revision }], writes: [{ key, value: null }] };
 }
 
 export function bossRunQueue(store) {
@@ -130,6 +136,30 @@ export function bossRunQueue(store) {
     return [resumeGuard, { key: claim.key, revision: claim.revision }, { key: flow.key, revision: flow.revision }];
   }
 
+  async function consumeHandoff(intent) {
+    if (!['route', 'action'].includes(intent.kind)) return { expected: [], writes: [] };
+    const record = await store.get('route-handoffs/' + intent.issueId);
+    if (!intent.handoffAttemptId) return record ? clearHandoff(record) : { expected: [], writes: [] };
+    return consumeRoute(record, intent);
+  }
+  async function consumeRoute(record, intent) {
+    const [flow, claim] = await Promise.all([store.get('flows/' + intent.issueId), claimFor(intent.issueId)]);
+    assertStoreState(
+      [
+        record?.value.attemptId === intent.handoffAttemptId,
+        record?.value.runnerId === store.runnerId,
+        record?.value.playbackGeneration === intent.playbackGeneration,
+        !claim.value,
+        flow?.value.revision === intent.revision,
+      ].every(Boolean) && matchesRoute(flow.value, record.value),
+      'BOSS_RUN_CANCELLED',
+      'This route changed or was already resumed.'
+    );
+    const effect = clearHandoff(record);
+    effect.expected.push({ key: flow.key, revision: flow.revision }, { key: claim.key, revision: null });
+    return effect;
+  }
+
   function request(intent, previous) {
     validIdentity(intent.issueId);
     return update(async (state) => {
@@ -142,6 +172,7 @@ export function bossRunQueue(store) {
       const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
       if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
       assertStoreState(!existing, 'BOSS_RUN_REQUESTED', 'This issue already has a Boss Run request.');
+      const { expected, writes } = await consumeHandoff(intent);
       const requestedAt = store.now();
       const ticket = {
         ...intent,
@@ -156,8 +187,8 @@ export function bossRunQueue(store) {
       const message = runRequestMessage(ticket, requestedAt);
       return {
         result: ticket,
-        expected: [...playback, ...checks, { key: message.key, revision: null }],
-        writes: [message],
+        expected: [...playback, ...checks, { key: message.key, revision: null }, ...expected],
+        writes: [message, ...writes],
       };
     });
   }
@@ -376,11 +407,12 @@ export function bossRunQueue(store) {
   }
 
   function cancel(issueId, ticketId) {
-    return update((state) => {
+    return update(async (state) => {
       const entry = state.entries.find((row) => cancellable(row, issueId, ticketId));
-      if (!entry) return;
-      state.entries = state.entries.filter(({ id }) => id !== entry.id);
-      return { result: true };
+      const handoff = !ticketId && (await store.get('route-handoffs/' + issueId));
+      if (![entry, handoff].some(Boolean)) return;
+      state.entries = state.entries.filter((row) => row !== entry);
+      return { result: true, ...(handoff && clearHandoff(handoff)) };
     });
   }
 

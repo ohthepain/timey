@@ -198,6 +198,7 @@ function listFlow(flow) {
     discarded,
     bossBatch,
     bossContribution,
+    closureRunner: flow.closing?.runnerId,
     blocks: flow.blocks.map(listBlock),
     retiredBlocks: confirmation
       ? [

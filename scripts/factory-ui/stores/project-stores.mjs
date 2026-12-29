@@ -1,4 +1,5 @@
 import { fenceAdmission } from '../route-playback.mjs';
+import { appendRouteHandoff } from '../route-handoff.mjs';
 import { currentMergeAttempt } from '../merge-checkpoint.mjs';
 import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
@@ -1322,11 +1323,12 @@ export function createProjectStores({
         if (options.recoveryRevision !== undefined) return finishRecoveredAttempt(this, owner, options);
         return this.retryMergeWrite(owner, () => this.finishOwnedAttempt(owner, options));
       },
-      async finishOwnedAttempt(owner, { result, operationId, mergeTimingTail }) {
+      async finishOwnedAttempt(owner, { result, operationId, mergeTimingTail, route }) {
         const op = await this.coordination.operation(operationId, 'finish-attempt', {
           owner,
           result,
           mergeTimingTail,
+          route,
         });
         if (op.value.status === 'confirmed') return (await this.readIssue(owner.issueId)).flow;
         await this.flushProgress(owner);
@@ -1346,12 +1348,10 @@ export function createProjectStores({
           })
         );
         flow.revision++;
-        await this.coordination.finalize(
-          op,
-          owner,
-          [{ key: record.key, value: flow }],
-          [{ key: record.key, revision: record.revision }]
-        );
+        const writes = [{ key: record.key, value: flow }];
+        const expected = [{ key: record.key, revision: record.revision }];
+        await appendRouteHandoff(this, op, flow, writes, expected);
+        await this.coordination.finalize(op, owner, writes, expected);
         this.journals.delete(owner.token);
         return flow;
       },

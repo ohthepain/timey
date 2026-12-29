@@ -1,3 +1,4 @@
+import { savedRoutes } from './route-handoff.mjs';
 import { discoverManualMerge } from './manual-merge.mjs';
 import { runImported } from './import-operations.mjs';
 import { pumpRunCapacity, pendingPublications } from './flow-run-capacity.mjs';
@@ -82,6 +83,9 @@ async function verifyManagedProject({ root, remote, ref, checkout, directory, co
 
 async function tick(service, { signal, runner, dispatch, openFlows }) {
   if (service.serverControl.status().phase !== 'idle') return;
+  dispatch('closures', () => {
+    if (existsSync(join(service.root, '.issues/store-runtime/runner.json'))) return openFlows().recoverClosures(signal);
+  });
   const config = bossDeliveryConfig(service.root);
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
@@ -246,10 +250,13 @@ async function dispatchRunQueue(service, openFlows) {
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
-  const decisions = await pendingPublications(queue);
-  if (![current.value.entries.length, service.flows?.pendingRoutes?.size, decisions.length].some(Boolean)) return;
+  const [routes, decisions] = await Promise.all([savedRoutes(queue.store), pendingPublications(queue)]);
+  if (
+    ![current.value.entries.length, service.flows?.pendingRoutes?.size, routes.length, decisions.length].some(Boolean)
+  )
+    return;
   service.ownServer();
-  await pumpRunCapacity(openFlows().runCapacity, current, decisions);
+  await pumpRunCapacity(openFlows().runCapacity, current, routes, decisions);
 }
 
 export function startBossRuntime(service, openFlows, manualFixer = false, url) {
