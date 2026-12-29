@@ -1416,7 +1416,11 @@ records the merged PR receipt and the candidate tree alongside Work proof.
 Investigate and in Work or Merge on a bug issue. It retains the blocked attempt, evidence, and
 originating runner. `boss-restart.mjs` saves the recovery operation and Boss
 Chat outcomes. `boss-repair-issue.mjs` uses the normal Work, Publish, and
-protected Merge blocks for the linked repair. `boss-restart-process.mjs`
+protected Merge blocks for the linked repair. `boss-repair-destination.mjs`
+compares the saved branch, remote and repository with project settings at
+provider selection and authorization. Merge reports the first mismatch and
+hides unsafe values in the diagnostic and branch timing records.
+`boss-restart-process.mjs`
 prepares the merged checkout and supervises the existing graceful restart.
 Flow Service records the recovery ID when it admits the resumed attempt so
 interrupted recovery reconciles the saved admission.

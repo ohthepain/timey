@@ -1,3 +1,4 @@
+import { timingBranch } from './boss-repair-destination.mjs';
 import { requireSelectedCommits } from './shared-delivery.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport, confirmProjectMerge } from './import-delivery.mjs';
@@ -2955,7 +2956,11 @@ async function runMergeAttempt(service, ctx, workspace, folder, options) {
   const timing = ctx.mergeTiming ?? mergeTiming(folder, ctx.attempt, undefined, previous);
   const execute = async () => {
     const targetBranch = deliveryTarget(ctx.flow).branch;
-    const entry = { revision: headOf(workspace), tree: treeOf(workspace), targetBranch };
+    const entry = {
+      revision: headOf(workspace),
+      tree: treeOf(workspace),
+      targetBranch: timingBranch(ctx.flow, targetBranch),
+    };
     timing.candidate(entry);
     timing.mark('merge-entry', entry);
     const workflow = ctx.definition?.mergeWorkflow;

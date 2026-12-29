@@ -1,3 +1,4 @@
+import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
 import { startGroupCapture } from './group-recovery.mjs';
 import {
@@ -5447,7 +5448,7 @@ class IssueFlows {
           undefined,
           previous
         );
-        owned.timing.mark('attempt-entry', { targetBranch: deliveryTarget(flow).branch });
+        owned.timing.mark('attempt-entry', { targetBranch: timingBranch(flow, deliveryTarget(flow).branch) });
         const slot = this.runCapacity.slots.get(issue.id);
         if (slot?.blockId === block.id) owned.timing.runDispatch(slot);
       }
