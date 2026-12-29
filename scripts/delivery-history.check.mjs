@@ -37,6 +37,16 @@ async function clean(service, issueId) {
   assert.equal(existsSync(checkout), false);
 }
 
+function sharedClock(boss, peer) {
+  let time = Date.parse('2026-12-28T19:00:00Z');
+  const now = () => new Date(time).toISOString();
+  boss.store.now = now;
+  peer.store.now = now;
+  return () => {
+    time += 30_000;
+  };
+}
+
 async function deliver(boss, leader, pr) {
   assert.equal(await boss.requestDelivery(leader), true);
   const group = await boss.deliveryGroup(leader);
@@ -66,7 +76,10 @@ test('two runners preserve queue order, admission evidence and late Work after c
   const [a, b, c, d, e, f] = [id, 'B', 'C', 'D', 'E', 'F'].map(request);
   const extra = request('extra');
   const solo = { ...e, solo: true, soloReason: 'existing' };
+  const expireWindow = sharedClock(boss, peer);
   await boss.setMaxIssuesPerPr(2);
+  assert.equal(await boss.requestDelivery(a), false);
+  expireWindow();
   assert.ok(await boss.requestDelivery(a));
   for (const item of [b, c, d, extra, solo, f]) assert.equal(await peer.requestDelivery(item), false);
   const first = await deliver(boss, a, 1);
@@ -82,6 +95,7 @@ test('two runners preserve queue order, admission evidence and late Work after c
     { issue: 'blocked', reason: 'dependency' },
   ];
   await boss.setMaxIssuesPerPr(4);
+  expireWindow();
   assert.ok(await boss.requestDelivery(d));
   await boss.setMaxIssuesPerPr(1);
   visible = [
@@ -133,11 +147,15 @@ test('a lost peer claim remains visible even when completed Work is unavailable'
   const owner = { issueId: 'c', attemptId: c.attempt, runnerId: peer.store.runnerId, token: 'secret' };
   await peer.store.acquire(owner, 'acquire');
   c.claim = inputDigest(owner.token);
-  await boss.requestDelivery(a);
+  const expireWindow = sharedClock(boss, peer);
+  assert.equal(await boss.requestDelivery(a), false);
+  expireWindow();
+  assert.ok(await boss.requestDelivery(a));
   await boss.requestDelivery(b);
   await peer.requestDelivery(c);
   await peer.store.release(owner, 'release');
   await deliver(boss, a, 1);
+  expireWindow();
   assert.equal(await boss.requestDelivery(b), false);
   const record = await deliver(boss, b, 2);
   assert.match(record.summary, /coverage unknown/);
