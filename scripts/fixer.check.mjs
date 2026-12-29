@@ -1637,7 +1637,7 @@ for (const action of ['pause', 'stop']) {
   });
 }
 
-async function runningMerge(t, approval) {
+async function runningMerge(t, approval, schedule) {
   const issue = { ...interruptedIssue, block: 'merge' };
   const fixture = fixtureProject(t, approval ? [issue, approvalIssue] : [issue]);
   const gate = Promise.withResolvers();
@@ -1686,13 +1686,17 @@ async function runningMerge(t, approval) {
   assert.equal(assignment().operations[0].receipt.status, 'running');
   const connection = { offline: false };
   coordinationOutage(factory.stores.records, connection);
-  const confirm = flows.confirmAttempt.bind(flows);
+  const replay = schedule && releaseReplay(t, factory, issue, assignment, schedule);
+  if (replay) await replay.observe('before release');
+  const target = replay ? flows.runCapacity : flows;
+  const method = replay ? 'release' : 'confirmAttempt';
+  const originalMethod = target[method].bind(target);
   t.mock.method(
-    flows,
-    'confirmAttempt',
+    target,
+    method,
     (...args) => {
       connection.offline = true;
-      return confirm(...args);
+      return originalMethod(...args);
     },
     { times: 1 }
   );
@@ -1701,6 +1705,13 @@ async function runningMerge(t, approval) {
   assert.equal(connection.offline, true);
   connection.offline = false;
   assert.equal((await savedAttempt(factory.stores, issue, attemptId)).status, 'running');
+  if (replay) {
+    assert.equal(flows.runCapacity.slots.has(issue.id), false);
+    const entry = await replay.observe('reconnected');
+    assert.equal(entry.owner.attemptId, attemptId);
+    factory.service.wakeBossRunQueue();
+    if (schedule === 'queue first') await replay.reconcile();
+  }
   await fixer.tick();
   const original = await savedAttempt(factory.stores, issue, attemptId);
   assert.equal(original.status, 'blocked');
@@ -1708,7 +1719,7 @@ async function runningMerge(t, approval) {
   assert.equal(state.confirmation, 'finish-' + attemptId);
   if (approval) assert.match(state.reason, /existing approval/);
   else assert.equal(state.condition, observed.condition);
-  return { factory, issue, calls, attemptId };
+  return { factory, issue, calls, attemptId, replay };
 }
 
 for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
@@ -1730,6 +1741,77 @@ for (const scenario of ['resume', 'pause', 'stop', 'approval']) {
     if (scenario === 'resume') {
       assert.deepEqual(calls[1], ['merge', true]);
       assert.equal(attempts[1].fixerRunId, 'run-447');
+    }
+  });
+}
+
+function releaseReplay(t, factory, issue, assignment, schedule) {
+  const capacity = factory.service.flows.runCapacity;
+  const queue = capacity.queue();
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  t.mock.method(capacity, 'queue', () => queue);
+  const reconcile = queue.reconcile;
+  t.mock.method(queue, 'reconcile', async (...args) => {
+    await gate.promise;
+    return reconcile(...args);
+  });
+  const steps = [];
+  async function observe(step) {
+    const entry = await queue.find(issue.id);
+    const { flow } = await factory.stores.readIssue(issue.id);
+    const attempts = flow.blocks.find((b) => b.kind === 'merge').attempts;
+    const { id, kind, status, receipt } = assignment().operations.at(-1);
+    steps.push({
+      step,
+      reservation: entry ? { state: entry.state, owner: entry.owner?.attemptId } : null,
+      operation: { id, kind, status, receipt },
+      attempts: attempts.map(({ id, status }) => ({ id, status })),
+    });
+    saveProof('merge-release-' + schedule.replaceAll(' ', '-') + '.json', { schedule, steps });
+    return entry;
+  }
+  return {
+    observe,
+    steps,
+    async reconcile() {
+      gate.resolve();
+      await waitFor(async () => !(await queue.find(issue.id)), 'Boss to clear the released reservation');
+      await observe('reconciled');
+    },
+  };
+}
+
+for (const schedule of ['Fixer first', 'queue first', 'Fixer twice']) {
+  test('Merge recovery #447 after failed Run release with ' + schedule, async (t) => {
+    const { factory, issue, calls, replay, attemptId } = await runningMerge(t, false, schedule);
+    const { fixer, flows } = factory.service;
+    await replay.observe('confirmed');
+    if (schedule === 'Fixer twice') {
+      await fixer.tick();
+      const entry = await replay.observe('retry before reconciliation');
+      assert.equal(entry.owner.attemptId, attemptId);
+      assert.equal(calls.length, 1);
+    }
+    if (schedule !== 'queue first') await replay.reconcile();
+    for (let pass = 1; pass <= 3; pass++) {
+      await fixer.tick();
+      await waitFor(
+        async () => !flows.active.has(issue.id) && !(await flows.runCapacity.queue().find(issue.id)),
+        'Merge to settle'
+      );
+      await replay.observe('Fixer pass ' + pass);
+    }
+    const results = replay.steps.slice(-3).map((step) => step.attempts.length);
+    t.diagnostic(schedule + ' attempts ' + results.join(','));
+    assert.deepEqual(results, [2, 2, 2]);
+    assert.deepEqual(calls.slice(1), [['merge', true]]);
+    assert.equal(replay.steps.at(-3).operation.receipt.status, 'resumed');
+    const early = replay.steps.find((step) => step.step === 'retry before reconciliation');
+    if (early) {
+      assert.equal(early.operation.status, 'pending');
+      assert.equal(early.operation.receipt, undefined);
+      assert.equal(early.operation.id, replay.steps.at(-3).operation.id);
     }
   });
 }
