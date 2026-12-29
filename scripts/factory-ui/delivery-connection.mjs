@@ -1,3 +1,4 @@
+import { transientDatabase } from './stores/availability.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { redactValue } from './activity.mjs';
 import { git, requireThat } from './common.mjs';
@@ -7,7 +8,11 @@ const timeoutMs = 30000;
 const backoff = Array.from({ length: blockerRepairPolicy.infrastructureRetries }, (_, index) => 1000 * 2 ** index);
 
 function transportFailure(error) {
-  if (error.deliveryRecovery || ['AbortError', 'MergeRefConflict'].includes(error.name) || permissionFailure(error))
+  if (
+    [transientDatabase(error), error.deliveryRecovery].some(Boolean) ||
+    ['AbortError', 'MergeRefConflict'].includes(error.name) ||
+    permissionFailure(error)
+  )
     return false;
   return transientDiagnostic(error);
 }

@@ -66,7 +66,7 @@ import {
 } from './block-errors.mjs';
 import { guardProviderWork } from './provider-runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
-import { storeUnavailable } from './stores/availability.mjs';
+import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { assertStoreState, sameOwner, inputDigest } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
@@ -121,6 +121,7 @@ import {
   operationalFlowResult,
   reportDetachedFlowBlockers,
   reportFlowBlocker,
+  reportDatabaseAdmission,
   resumeFlowRecovery,
 } from './flow-fixer.mjs';
 import {
@@ -513,6 +514,7 @@ function isCommandLog({ path, label, key }) {
 function retainExecutionFailure(current, error) {
   Object.assign(current, recordedDecision(error));
   const { humanInput, liveProofRequirements, input } = error;
+  if (error.publicationReceipt) current.publicationReceipt = error.publicationReceipt;
   if (error.bossTargetBlocked) current.bossTargetBlocked = true;
   if (current.status === 'blocked' && error.terminalStatus === 'failed') current.terminalStatus = 'failed';
   if (humanInput || liveProofRequirements)
@@ -1468,6 +1470,18 @@ class IssueFlows {
       merge: queues.mergeTargets.get(deliveryTarget(flow)?.branch),
     });
     row.executionStatus = executionStatus(row.activity, implemented);
+    this.projectDatabaseWait(row, issue);
+  }
+  projectDatabaseWait(row, issue) {
+    const wait = this.databaseWait(issue.id);
+    if (!wait || issue.closed) return;
+    row.status = 'running';
+    row.executionStatus = 'waiting-database';
+    row.activity = {
+      code: row.executionStatus,
+      label: 'Waiting for database',
+      startedAt: new Date(wait.startedAt).toISOString(),
+    };
   }
   activityFields(issue, flow, claim) {
     const block = flow.blocks.find((b) =>
@@ -1928,6 +1942,7 @@ class IssueFlows {
       ),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
+      databaseWait: this.databaseWait(id),
       runRequest: runRequest && {
         state: runRequest.state,
         blockId: runRequest.blockId,
@@ -2503,9 +2518,57 @@ class IssueFlows {
     return Boolean(closing && !closing.complete);
   }
   async closeWithReason(input, artifact, reviewProof) {
-    return this.withBlockingError({ ...input, action: 'close', blockId: 'close' }, () =>
-      this.prepareClosure(input, artifact, reviewProof)
+    try {
+      return await this.withBlockingError({ ...input, action: 'close', blockId: 'close' }, () =>
+        this.prepareClosure(input, artifact, reviewProof)
+      );
+    } catch (error) {
+      this.waitForClose(input.issueId, error, {
+        input,
+        reviewRequired: Boolean(reviewProof),
+        automatic: input.automatic,
+      });
+      throw error;
+    }
+  }
+  waitForClose(id, error, decision = {}) {
+    if (!transientDatabase(error) || !this.service.fixer || error.databaseReported) return;
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    if (decision.input && !issue.closed && (error.rollbackRevision ?? decision.input.flowRevision) !== flow.revision)
+      return;
+    const close = { ...decision, report: digest(issue.content), revision: flow.revision, closureId: flow.closing?.id };
+    this.service.fixer.report({
+      runId: close.closureId ?? digest(JSON.stringify([id, 'close', flow.revision])),
+      issueId: id,
+      issueTitle: issue.title,
+      issueNumber: issue.issueNumber,
+      blockId: 'close',
+      blockKind: 'close',
+      database: true,
+      code: 'STORE_UNAVAILABLE',
+      message: error.message,
+      close,
+    });
+    error.databaseReported = true;
+  }
+  async recoverClose(issue, flow, close) {
+    this.service.serverControl?.allow('/api/issue-decision', { issueId: issue.id, kind: 'close' });
+    requireThat(
+      digest(this.selected(issue.id).content) === close.report,
+      'The issue changed during Close. Review it again.'
     );
+    if (issue.closed) this.resumeClosure(issue.id);
+    else if (close.automatic) await this.autoClose(issue.id);
+    else {
+      const input = { ...close.input, flowRevision: flow.revision };
+      const artifact =
+        (input.resolution ?? 'fixed') === 'fixed'
+          ? await this.manualClosureArtifact(issue.id, flow.revision, { replayBossProof: true })
+          : undefined;
+      await this.closeWithReason(input, artifact);
+    }
+    return { status: 'resumed' };
   }
   async prepareClosure(input, artifact, reviewProof) {
     const issue = this.selected(input.issueId);
@@ -2616,6 +2679,7 @@ class IssueFlows {
       );
     } catch (error) {
       if (await this.rollbackClosure(issue.id, closing.id)) {
+        error.rollbackRevision = this.read(this.selected(issue.id)).revision;
         if (claim && claim === previousClaim) claim.scope = previousScope;
         else if (claim)
           await this.githubClaims.release(issue, claim).catch((failure) => {
@@ -2834,6 +2898,7 @@ class IssueFlows {
         artifact
       );
     } catch (error) {
+      this.waitForClose(id, error, { automatic: true });
       this.pause(id, redactValue(error.message));
     }
   }
@@ -2947,6 +3012,7 @@ class IssueFlows {
   }
   async recordClosureFailure(id, error) {
     if (error.code === 'STORE_CLAIMED') return;
+    if (transientDatabase(error)) return this.waitForClose(id, error);
     try {
       const [issue] = this.issues(id);
       if (!issue?.closed) return;
@@ -3166,6 +3232,9 @@ class IssueFlows {
       this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: block.id });
     else this.pause(issueId, attempt?.summary || `${block.label} needs attention.`);
   }
+  databaseWait(id) {
+    return this.service.fixer?.databaseWait?.(id);
+  }
   fixerScan() {
     return reportDetachedFlowBlockers(this);
   }
@@ -3198,6 +3267,8 @@ class IssueFlows {
     if (issue.closed || mergedDelivery(flow))
       return state('finished', 'The issue reached its saved finish line.', basis);
     const next = nextRouteBlock(issue, flow);
+    if (blocker.database && next && this.databaseRouteChanged(flow, blocker, next))
+      return state('superseded', 'The interrupted block is no longer next.', basis);
     if (!next || ['close', 'retro', 'cleanup'].includes(next.kind))
       return state('finished', 'The approved execution route is complete.', basis);
     const { entries: catalog } = this.catalog.read();
@@ -3235,11 +3306,17 @@ class IssueFlows {
       rejectionId: rejectedPublish(flow, next, attempt),
     });
   }
+  databaseRouteChanged(flow, blocker, next) {
+    if (blocker.blockId === next.id) return false;
+    const original = flow.blocks.find((block) => block.id === blocker.blockId);
+    return !original || latestCurrentAttempt(original)?.status !== 'completed';
+  }
   fixerRouteCondition(flow, block, attempt, blocker) {
     return digest(
       JSON.stringify([
         block.id,
         block.definitionChecksum,
+        blocker.database ? attempt?.id : undefined,
         attempt?.operationalBlocker ?? blocker.code,
         attempt?.result?.deliveryRecovery?.operation,
         attempt?.result?.head,
@@ -3307,6 +3384,11 @@ class IssueFlows {
     if (!issue) return;
     const flow = this.read(issue);
     const block = flow.blocks.find(({ id }) => id === input.blockId);
+    if (transientDatabase(error)) {
+      if (input.action === 'preview-publish' || (input.revision !== undefined && input.revision !== flow.revision))
+        return;
+      return reportDatabaseAdmission(this, issue, flow, block ?? nextRouteBlock(issue, flow), error);
+    }
     reportFlowBlocker(this, issue, flow, block, undefined, error, code);
   }
   actionNeedsFreshStore(input) {
@@ -3482,6 +3564,7 @@ class IssueFlows {
     ];
     if (!input.issueId || !actions.includes(input.action) || this.active.has(input.issueId)) return;
     this.reportActionBlocker(input, error);
+    if (transientDatabase(error)) return;
     try {
       const issue = this.selected(input.issueId),
         flow = this.read(issue);
@@ -5596,6 +5679,7 @@ class IssueFlows {
       return { flow, owned };
     } catch (error) {
       owned.timing?.storeFailure('flow-admission', error);
+      if (!owned.storeOwner) reportDatabaseAdmission(this, issue, flow, block, error, attempt);
       if (owned.storeOwner && storeUnavailable(error) && this.service.fixer) {
         const savedBlock = flow.blocks.find(({ id }) => id === block.id);
         const savedAttempt = savedBlock.attempts.find(({ id }) => id === attempt.id);
@@ -5613,7 +5697,15 @@ class IssueFlows {
         if (owned.timing)
           savedAttempt.evidence = [...(savedAttempt.evidence ?? []), owned.timing.evidence(savedAttempt)];
         this.store.stage(flow, flow.revision);
-        reportFlowBlocker(this, issue, flow, savedBlock, savedAttempt, error, 'STORE_UNAVAILABLE');
+        error.databaseReported = reportFlowBlocker(
+          this,
+          issue,
+          flow,
+          savedBlock,
+          savedAttempt,
+          error,
+          'STORE_UNAVAILABLE'
+        );
       }
       if (!previousClaim && githubClaim?.scope === 'block')
         await this.githubClaims.release(issue, githubClaim).catch((failure) => {
@@ -6278,7 +6370,8 @@ class IssueFlows {
         if (!storeUnavailable(error) || assignment) throw error;
         const retained = reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'STORE_UNAVAILABLE');
         this.pause(issue.id, 'Work finished locally. Waiting for shared storage confirmation.');
-        if (retained) return ['retro', 'cleanup'].includes(block.kind) ? 'deferred' : undefined;
+        if (retained)
+          return transientDatabase(error) || ['retro', 'cleanup'].includes(block.kind) ? 'deferred' : undefined;
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, 5000);
           timer.unref();

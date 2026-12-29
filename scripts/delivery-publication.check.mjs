@@ -151,6 +151,42 @@ async function runner(t, shared, id) {
   };
 }
 
+test('database confirmation after GitHub creation requires the exact PR before continuing', async (t) => {
+  const actor = await runner(t, destination(t), 42);
+  await actor.boss.setMaxIssuesPerPr(1);
+  const timeout = Object.assign(Error('Factory timed out opening a database connection.'), {
+    code: 'STORE_UNAVAILABLE',
+    postgresReason: 'connection-timeout',
+  });
+  const update = BossDelivery.prototype.updateDelivery;
+  const confirmation = t.mock.method(BossDelivery.prototype, 'updateDelivery', async function (request, patch) {
+    if (patch.pr) throw timeout;
+    return update.call(this, request, patch);
+  });
+  await assert.rejects(actor.run(), (error) => error === timeout);
+  confirmation.mock.restore();
+  assert.equal(timeout.publicationReceipt.pr, 42);
+  actor.ctx.block.attempts.push({
+    id: actor.ctx.attempt.id,
+    status: 'blocked',
+    publicationReceipt: structuredClone(timeout.publicationReceipt),
+  });
+  const { provider } = actor.options;
+  const inspect = provider.inspect;
+  provider.inspect = async () => null;
+  await assert.rejects(actor.run(), /Could not confirm the recorded publication/);
+  provider.inspect = async () => ({ ...(await inspect()), title: 'Changed externally' });
+  await assert.rejects(actor.run(), /Could not confirm the recorded publication/);
+  provider.inspect = inspect;
+  const resumed = await actor.run();
+  assert.equal(resumed.result.pr, 42);
+  assert.equal(resumed.result.head, actor.head);
+  assert.deepEqual(actor.events, [
+    ['push', actor.head + ':refs/heads/' + actor.branch],
+    ['publish', actor.head],
+  ]);
+});
+
 test('one shared App PR includes exact queued commits against the latest destination', async (t) => {
   const shared = destination(t);
   const a = await runner(t, shared, 1);

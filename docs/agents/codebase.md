@@ -1110,6 +1110,13 @@ same caret tracking as keyboard dictation.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,
 the app bridge and Settings. `ChatSuggestions.tsx` uses this catalogue to collect
 inputs and submit slash commands. See [Design skills](../plans/project-discuss.md#design-skills).
+For database outages, `flow-service.mjs` hands the interrupted attempt to
+`flow-fixer.mjs`. The Fixer checks the current owner, stop commands, local
+result and shared finish receipt before continuing through the normal route.
+`fixer-runtime.mjs` saves the wait and retry history under `.issues/fixers`
+even when shared storage is offline. The 15-second Boss timer probes again
+after 15, 30 and then 60 seconds. After five minutes the issue shows a
+warning and keeps waiting. Pause and Stop still apply across restart.
 The factory's `archive` skill submits issue numbers to the existing archive tool
 in one batch. Storage controls resolve numbers from one registry read, deduplicate
 the selection, and retain per-issue outcomes and existing publication safeguards.

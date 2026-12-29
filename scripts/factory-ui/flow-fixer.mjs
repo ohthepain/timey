@@ -10,7 +10,7 @@ import { executionStarted } from './issue-execution-settings.mjs';
 import { interruptedTurn } from './interrupted-work.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
-import { storeUnavailable } from './stores/availability.mjs';
+import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
 import { readSnapshot } from './stores/snapshots.mjs';
@@ -24,6 +24,7 @@ const explicitOperationalCodes = new Set([
   actionsUnavailable,
 ]);
 const operationalFailures = [
+  { code: 'STORE_UNAVAILABLE', matches: transientDatabase },
   { code: 'CONNECTIVITY_FAILURE', matches: (error) => error.deliveryRecovery || infrastructureFailure(error) },
   { code: 'FACTORY_BUG', matches: (error) => error instanceof ReferenceError || error instanceof TypeError },
 ];
@@ -101,8 +102,41 @@ function blockAnchor({ id: blockId, kind: blockKind } = {}, { id: attemptId } = 
 }
 
 export function reportFlowBlocker(flows, issue, flow, block, attempt, error, code = operationalFlowFailure(error)) {
-  if (issue?.closed) return reportClosureConfirmation(flows.service, issue, flow, block, attempt, error, code);
+  if (issue?.closed) return reportClosureConfirmation(flows, issue, flow, block, attempt, error, code);
   return reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code);
+}
+
+export function reportDatabaseAdmission(flows, issue, flow, block, error, attempt = {}) {
+  if (
+    ![
+      transientDatabase(error),
+      !error.databaseReported,
+      flows.service.fixer,
+      issue.state !== 'needs-approval',
+      block,
+    ].every(Boolean)
+  )
+    return;
+  const runId =
+    flows.autoplay.get(issue.id)?.runId ?? digest(JSON.stringify([issue.id, flow.revision, block.id, attempt.id]));
+  flows.service.fixer.report({
+    runId,
+    issueId: issue.id,
+    issueTitle: issue.title,
+    issueNumber: issue.issueNumber,
+    ...blockAnchor(block, attempt),
+    database: true,
+    code: 'STORE_UNAVAILABLE',
+    message: error.message,
+    admission: { revision: flow.revision },
+  });
+  error.databaseReported = true;
+}
+
+function databaseAnchor(flows, issue, error) {
+  if (!transientDatabase(error)) return {};
+  const owner = flows.active.get(issue.id)?.storeOwner;
+  return { database: true, ...(owner && { ownerDigest: digest(owner.token) }) };
 }
 
 function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) {
@@ -120,15 +154,17 @@ function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) 
     code,
     message: redactValue(error.message),
     ...details,
+    ...databaseAnchor(flows, issue, error),
   });
   return true;
 }
 
-function reportClosureConfirmation(service, issue, flow, block, attempt, error, code) {
+function reportClosureConfirmation(flows, issue, flow, block, attempt, error, code) {
   if (!['STORE_UNAVAILABLE', 'FLOW_STALLED'].includes(code) || !closureConfirmation(flow, block, attempt)) return;
   return Boolean(
-    service.fixer?.report({
+    flows.service.fixer?.report({
       runId: attempt.id,
+      ...databaseAnchor(flows, issue, error),
       issueId: issue.id,
       issueTitle: issue.title,
       issueNumber: issue.issueNumber,
@@ -275,8 +311,80 @@ async function observeRecovery(flows, assignment) {
   if (guarded) return guarded;
   const observed = await recoveryContext(flows, assignment);
   if (held(flows, assignment)) return operatorPaused(observed.basis);
-  if (observed.claim) return observeClaimedAttempt(flows, assignment.blocker, observed);
-  return observeUnclaimedRoute(flows, assignment.blocker, observed);
+  const guard = databaseGuard(assignment.blocker, observed);
+  if (guard) return { state: guard };
+  return observeOwnership(flows, assignment.blocker, observed);
+}
+function observeOwnership(flows, blocker, observed) {
+  if (blocker.close) return { ...observed, state: closeRecovery(blocker.close, observed) };
+  if (observed.claim) return observeClaimedAttempt(flows, blocker, observed);
+  return observeUnclaimedRoute(flows, blocker, observed);
+}
+
+function closeRecovery(close, { issue, flow, claim, basis }) {
+  if (claim) return state('waiting', 'An attempt owns this issue.', basis);
+  const { closing = {} } = flow;
+  if (closing.complete) return state('finished', 'Close already finished.', basis);
+  if (closing.id !== close.closureId) return state('superseded', 'Another Close replaced this decision.', basis);
+  return closeDecisionState(close, issue, flow, basis);
+}
+
+function closeDecisionState(close, issue, flow, basis) {
+  if (issue.closed)
+    return state('retryable', 'Continue the confirmed closure.', { ...basis, operation: 'continue-closure' });
+  if (flow.revision !== close.revision) return state('superseded', 'The saved Close revision changed.', basis);
+  if (
+    [
+      close.reviewRequired,
+      issue.state === 'needs-approval',
+      flow.closing,
+      ![close.input, close.automatic].some(Boolean),
+    ].some(Boolean)
+  )
+    return state('waiting', 'Review the saved Close decision before continuing.', basis);
+  return state('retryable', 'Recheck the original Close decision.', basis);
+}
+
+function databaseGuard(blocker, { flow, claim, receipt, basis }) {
+  if (!blocker.database) return;
+  if (blocker.admission) return admissionGuard(blocker, flow, claim, receipt, basis);
+  if (changedOwner(blocker, claim, receipt))
+    return state('superseded', 'Database recovery stopped because ownership changed.', basis);
+  return databaseAttemptGuard(blocker, flow, claim, basis);
+}
+
+function databaseAttemptGuard(blocker, flow, claim, basis) {
+  const current = currentRecoveryAttempt(flow, blocker.blockId);
+  if ([blocker.attemptId, current?.id !== blocker.attemptId].every(Boolean))
+    return state('superseded', 'The interrupted attempt was superseded.', basis);
+  return databaseAttemptHold(current, claim ?? {}, basis);
+}
+
+function changedOwner({ ownerDigest }, claim, receipt) {
+  if (!ownerDigest) return false;
+  const owner = claim ?? receipt?.input.owner;
+  return ownerDigest !== ownerTokenDigest(owner);
+}
+function ownerTokenDigest(owner) {
+  return owner && digest(owner.token);
+}
+
+function admissionGuard(blocker, flow, claim, receipt, basis) {
+  if (claim || receipt) return admittedAttemptGuard(blocker, flow, claim, basis);
+  if (flow.revision !== blocker.admission.revision)
+    return state('superseded', 'The flow changed before admission.', basis);
+}
+
+function admittedAttemptGuard(blocker, flow, claim, basis) {
+  if (!blocker.attemptId) return state('superseded', 'A later attempt owns this issue.', basis);
+  return databaseAttemptGuard(blocker, flow, claim, basis);
+}
+
+function databaseAttemptHold(current = {}, claim = {}, basis) {
+  if ([claim.stopRequested, current.stopRequested, current.pauseRequestedAt].some(Boolean))
+    return operatorPaused(basis).state;
+  if (current.status === 'uncertain' || current.inputRequestedAt)
+    return state('waiting', 'Reconcile the original operation before continuing.', basis);
 }
 
 async function observeUnclaimedRoute(flows, blocker, observed) {
@@ -349,9 +457,41 @@ function routeRecoveryState(flows, blocker, observed) {
   if (blocker.githubActionsRecovery)
     return githubActionsRouteState(flows, observed.issue, observed.flow, blocker, observed.basis);
   return (
+    interruptedClosure(blocker, observed) ??
     confirmedClosureState(blocker, observed) ??
     flows.fixerRouteState(observed.issue, observed.flow, blocker, observed.basis, state)
   );
+}
+
+function interruptedClosure(blocker, { issue, flow, basis }) {
+  if (
+    ![
+      blocker.database,
+      issue.closed,
+      flow.closing,
+      !flow.closing?.complete,
+      ['retro', 'cleanup'].includes(blocker.blockKind),
+    ].every(Boolean)
+  )
+    return;
+  const { attempt } = flowAttempt(flow, blocker.attemptId);
+  if ([!attempt, blocker.admission].every(Boolean))
+    return state('retryable', 'Continue the saved closure.', { ...basis, operation: 'continue-closure' });
+  return retryClosureBlock(flow, attempt, basis);
+}
+
+function retryClosureBlock(flow, attempt = {}, basis) {
+  if (
+    [
+      ownsClosure(flow, attempt),
+      attempt.status === 'blocked',
+      attempt.operationalBlocker === 'STORE_UNAVAILABLE',
+      !flow.closing.error,
+      !attempt.factoryBlocker,
+      !attempt.result?.humanInput,
+    ].every(Boolean)
+  )
+    return state('retryable', 'Retry the interrupted closure block.', { ...basis, operation: 'retry-closure' });
 }
 
 function confirmedClosureState(blocker, observed) {
@@ -601,10 +741,32 @@ async function detachedResult(flows, blocker, observed) {
   return exactTerminalAttempt(flows.store, observed) ?? interruptedAttempt(flows, blocker, observed);
 }
 
+async function reconcileAdmission(blocker, observed) {
+  const { claim, stores, flow, basis } = observed;
+  const receipt = await stores.coordination.get('operations/attempt-' + claim.attemptId);
+  const saved = runningAttempt(flow, blocker);
+  if (![saved, receipt?.value.status === 'confirmed', sameOwner(receipt?.value.owner, claim)].every(Boolean))
+    return { state: state('waiting', 'Check the original admission before retrying.', basis) };
+  const result = {
+    ...saved.attempt,
+    status: 'blocked',
+    operationalBlocker: 'STORE_UNAVAILABLE',
+    endedAt: new Date().toISOString(),
+    summary: 'Database unavailable before execution.',
+  };
+  return {
+    ...observed,
+    block: saved.block,
+    result,
+    state: state('retryable', 'The admitted block did not start.', { ...basis, operation: finishId(claim.attemptId) }),
+  };
+}
+
 async function observeDetachedResult(flows, blocker, observed) {
   const terminal = await detachedResult(flows, blocker, observed);
   const { claim, basis, receipt } = observed;
   if (!terminal) {
+    if (blocker.admission) return reconcileAdmission(blocker, observed);
     return {
       state: state(
         'owned',
@@ -637,7 +799,7 @@ export async function inspectFlowRecovery(flows, assignment) {
     return await recoveryState(flows, assignment);
   } catch (error) {
     const status = storeUnavailable(error) ? 'waiting' : 'blocked';
-    return state(status, redactValue(error.message));
+    return state(status, redactValue(error.message), { database: transientDatabase(error) });
   }
 }
 
@@ -656,16 +818,21 @@ async function resumeApprovedRoute(flows, assignment, observed) {
   const guarded = runGuard(flows, assignment);
   if (guarded) return guarded.state;
   const { issue, flow, receipt } = observed;
+
   if (observed.bossRoute) {
     flows.service.ownServer();
     const saved = await flows.store.save(observed.bossRoute, flow.revision);
     return { status: 'restored', attemptId: receipt.input.owner.attemptId, revision: saved.revision };
   }
-  return issue.closed ? resumeConfirmedClosure(flows, issue) : flows.fixerPlay(assignment, flow);
+  return continueRoute(flows, assignment, observed);
+}
+function continueRoute(flows, assignment, { issue, flow, state: current }) {
+  if (assignment.blocker.close) return flows.recoverClose(issue, flow, assignment.blocker.close);
+  return issue.closed ? resumeConfirmedClosure(flows, issue, current.operation) : flows.fixerPlay(assignment, flow);
 }
 
-function resumeConfirmedClosure(flows, issue) {
-  flows.resumeClosure(issue.id);
+function resumeConfirmedClosure(flows, issue, operation) {
+  flows.resumeClosure(issue.id, operation === 'retry-closure');
   return { status: 'pending' };
 }
 
