@@ -59,8 +59,11 @@ Codex proposes conflict resolutions in an isolated merge. If judgment is
 needed, resolve the merge in the installed checkout and retry. Review the listed
 local commits before choosing **Approve push**. A normal push runs alongside
 startup. A rejected push keeps work paused. After correcting permissions or
-reconciling the branch, choose **Retry restart**. A failed startup restores the
-previous revision and records diagnostics in `.issues/factory-ui/server-restart.log`.
+reconciling the branch, choose **Retry restart**. If the replacement fails, Factory tries
+the previous revision and logs both attempts in `.issues/factory-ui/server-restart.log`.
+If neither starts, Factory saves the startup errors separately from the push
+result. On the next start, Factory keeps dependents paused and recognizes a
+completed push without publishing it again.
 
 **Update** is a separate General setting for a local Factory checkout. It starts off.
 Update checks for new commits after the Run dispatcher has tried to start
@@ -302,7 +305,8 @@ Stop the issue to withdraw its request.
 Select **Compact queue** beside **Queue** to show just the status or merge
 position, issue number and GitHub icon where applicable. Read the first row
 from left to right. Each following row starts below the last tile of the
-previous row and runs in the opposite direction. Tab follows queue order.
+previous row and runs in the opposite direction. A lone tile with another
+row below it spans the strip to connect both turns. Tab follows queue order.
 Hover over a tile or tab to its link to read the title and any dependency
 details. Select **Expand queue** to restore the scrolling row with titles
 and prerequisite links. The Queue starts expanded and remembers your choice

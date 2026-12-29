@@ -44,7 +44,7 @@ async function busyQueue(t, service) {
     [nextQueued, 'queued', 'Queued', { executionStatus: 'waiting-dependency' }],
     [paused, 'paused', 'Paused', { paused: true, executionStatus: null }],
   ];
-  const numbers = [91, 12, 23, 84, 32, 7, 88, 14, 52, 44];
+  const numbers = [91, 12, 230001, 84, 32, 7, 88, 14, 52, 44];
   const view = service.flows.view.bind(service.flows);
   t.mock.method(service.flows, 'view', async (...args) => {
     const result = await view(...args);
@@ -116,7 +116,7 @@ async function revealDetails(page, strip, entries) {
   }
 }
 
-async function recordLayout(screen, strip) {
+async function recordLayout(screen, strip, prefix) {
   const { tiles, overflow, left, right } = await strip.evaluate((list) => {
     const bounds = list.getBoundingClientRect();
     const tiles = Array.from(list.querySelectorAll('[data-queue-issue]'), (link) => {
@@ -132,6 +132,11 @@ async function recordLayout(screen, strip) {
   });
   assert.equal(overflow, 0);
   const rows = [...Map.groupBy(tiles, (tile) => tile.top).values()];
+  if (prefix)
+    assert.deepEqual(
+      rows.slice(0, prefix.length).map((row) => row.length),
+      prefix
+    );
   for (const [index, row] of rows.entries()) {
     const reverse = index % 2 === 1;
     if (index) {
@@ -145,14 +150,14 @@ async function recordLayout(screen, strip) {
       if (i) assert.ok(reverse ? tile.right < row[i - 1].left : tile.left > row[i - 1].right);
     }
   }
-  return { rows, png: (await screen.screenshot()).toString('base64') };
+  return { rows, overflow, png: (await screen.screenshot()).toString('base64') };
 }
 
 async function exerciseWrapping(page, screen, strip, service, entries) {
-  const resize = async (width) => {
+  const resize = async (width, prefix) => {
     await page.setViewportSize({ width, height: 960 });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    return recordLayout(screen, strip);
+    return recordLayout(screen, strip, prefix);
   };
   const single = await resize(1920);
   assert.equal(single.rows.length, 1);
@@ -164,7 +169,19 @@ async function exerciseWrapping(page, screen, strip, service, entries) {
   assert.ok(narrow.rows.length >= 3);
   await revealDetails(page, strip, entries);
   await page.keyboard.press('Escape');
-  const before = await resize(1220);
+  const [first, second, , fourth, fifth] = single.rows[0];
+  const pairWidth = Math.max(second.right - first.left, fifth.right - fourth.left);
+  const inset =
+    610 -
+    (await strip.evaluate((list) => {
+      const style = getComputedStyle(list);
+      return list.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }));
+  const turnWidth = Math.ceil(inset + pairWidth);
+  const turn = await resize(turnWidth, [2, 1, 2]);
+  await revealDetails(page, strip, entries);
+  await page.keyboard.press('Escape');
+  const before = await resize(1248);
   const queued = entries.find(([, , status, fields]) => status === 'Queued' && !fields.runWait);
   const status = strip.locator('[data-queue-issue="' + queued[0].id + '"] [data-queue-status]');
   const original = queued[3];
@@ -175,11 +192,13 @@ async function exerciseWrapping(page, screen, strip, service, entries) {
   assert.equal(await status.innerText(), label);
   const live = await recordLayout(screen, strip);
   assert.ok(live.rows[0].length < before.rows[0].length);
+  await revealDetails(page, strip, entries);
+  await page.keyboard.press('Escape');
   queued[3] = original;
   service.flowChanges.notify('inbox');
   await status.filter({ hasText: 'Queued' }).waitFor();
   await page.setViewportSize({ width: 1040, height: 960 });
-  return { single, partial, narrow, before, live };
+  return { single, partial, narrow, turn, turnWidth, before, live };
 }
 
 test('Queue remembers both layouts and reveals compact details by pointer and keyboard', async (t) => {
@@ -211,7 +230,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
       control,
       instruction: compact ? 'Select Compact queue beside Queue.' : 'Select Expand queue beside Queue.',
       expected: compact
-        ? 'Read left to right, then follow the next row back from the right.'
+        ? 'Follow the first row to the right. The lone tile spans the next row, so start the third row on the left.'
         : 'Titles and prerequisite links return.',
       async act() {
         await control.click();
@@ -231,6 +250,7 @@ test('Queue remembers both layouts and reveals compact details by pointer and ke
           await page.locator('#graph:not([inert])[data-issue="' + issue.id + '"]').waitFor();
         }
         await page.mouse.move(0, 0);
+        await page.setViewportSize({ width: layouts.turnWidth, height: 960 });
       },
     };
   });

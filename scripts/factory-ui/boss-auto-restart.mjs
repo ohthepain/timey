@@ -422,10 +422,15 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     }
   }
 
+  function validateListener({ pid, reason }) {
+    if (pid === null && reason) return;
+    requireThat(pid === process.pid, 'Unexpected replacement listener. Retry restart.');
+  }
+
   async function confirmPull(request) {
     update(request, { stage: 'verifying' });
     const receipt = await awaitRestartReceipt(request.receipt);
-    requireThat(receipt.pid === process.pid, 'Unexpected replacement listener. Retry restart.');
+    validateListener(receipt);
     if (!receipt.reason) {
       verifyCleanRuntime(request);
       update(request, { verifiedPid: process.pid });

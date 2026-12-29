@@ -392,10 +392,10 @@ function assertExternalPRRepository(pr, repository) {
 }
 
 function assertIssuePRSource(pr, number, repository) {
-  requireThat(pr.number === undefined || pr.number === number, 'The inspected PR differs from the requested PR.');
+  requireThat(pr.number === number, 'The inspected PR differs from the requested PR.');
   requireThat(
-    !pr.head.repo || pr.head.repo.full_name === repository,
-    'The PR source belongs to a different repository.'
+    pr.head.repo?.full_name === repository,
+    'The PR source repository is missing or points to a different repository.'
   );
 }
 

@@ -18,8 +18,19 @@ function outstanding(requested) {
 
 test('#503 Daily review retention creates no browser requirement', () => {
   assert.deepEqual(outstanding(requested503), []);
+  assert.deepEqual(
+    outstanding(requested503.slice(0, -1) + ', then verify the assignment on the delivered candidate.'),
+    []
+  );
   assert.deepEqual(outstanding('Daily review must retain scripts/example-browser.check.mjs as tutorial evidence.'), []);
 });
+
+for (const verb of ['test', 'verify']) {
+  test(`Daily review retention followed by ${verb} requires delivery evidence`, () => {
+    const requested = `Daily review must retain both recordings, then ${verb} scripts/merge-warning-browser.check.mjs on the delivered candidate.`;
+    assert.deepEqual(outstanding(requested), [['requested-browser', 'unresolved']]);
+  });
+}
 
 test('an explicit browser run requires evidence from the delivered candidate', () => {
   assert.deepEqual(outstanding('Run scripts/merge-warning-browser.check.mjs on the delivered candidate.'), [

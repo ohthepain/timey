@@ -4,7 +4,7 @@ import { sameOwner } from './stores/coordination.mjs';
 
 const terminalCommand = (item) => ['completed', 'failed', 'declined'].includes(item.status);
 
-function recordCommand(pending, method, item) {
+function recordCommand({ pending, commands }, method, item) {
   requireThat(item.type, 'Missing journal item type.');
   if (item.type !== 'commandExecution') return;
   requireThat([typeof item.id === 'string', item.id].every(Boolean), 'Missing command identity.');
@@ -13,6 +13,8 @@ function recordCommand(pending, method, item) {
     pending.add(item.id);
   } else {
     requireThat(terminalCommand(item), 'Unresolved command result.');
+    requireThat(!commands.has(item.id), 'Duplicate command result.');
+    commands.set(item.id, item.status);
     pending.delete(item.id);
   }
 }
@@ -30,7 +32,7 @@ function recordEvent(state, { method, params = {} }, turn) {
   if (matches) state.matched = true;
   if (['item/started', 'item/completed'].includes(method)) {
     requireThat(matches, 'Unidentified item.');
-    recordCommand(state.pending, method, params.item);
+    recordCommand(state, method, params.item);
   }
 }
 
@@ -49,9 +51,9 @@ function recordProgress(state, line, turn) {
 function settledWorkJournal(path, turn) {
   const journal = readFileSync(path, 'utf8');
   if (!journal.endsWith('\n')) return;
-  const state = { pending: new Set(), matched: false, sequence: 0 };
+  const state = { pending: new Set(), commands: new Map(), matched: false, sequence: 0 };
   for (const line of journal.slice(0, -1).split('\n')) recordProgress(state, line, turn);
-  if ([state.matched, !state.pending.size].every(Boolean)) return digest(journal);
+  if ([state.matched, !state.pending.size].every(Boolean)) return { hash: digest(journal), commands: state.commands };
 }
 
 export function workJournal({ stores, claim }, receipt) {
