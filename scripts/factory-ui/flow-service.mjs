@@ -2137,6 +2137,14 @@ class IssueFlows {
     }
     if (await this.retainMerge(issue, flow, environment.pr)) return this.read(issue, catalog);
     if (mergedDelivery(flow)) return flow;
+    return this.observeOpenDelivery(issue, flow, environment, catalog);
+  }
+  async observeOpenDelivery(issue, flow, environment, catalog) {
+    if (
+      this.mergeResumes.has(issue.id) ||
+      (this.autoplay.get(issue.id)?.mode === 'playing' && nextRouteBlock(issue, flow)?.kind === 'merge')
+    )
+      return flow;
     if (
       environment.pr &&
       !environment.remoteError &&
@@ -2178,7 +2186,7 @@ class IssueFlows {
     const observed = await this.observer.observe(flow, { refresh: true });
     if (!observed.remoteError && observed.pr) await this.observedDelivery(issue, flow, observed);
   }
-  async refreshMergeState(issue, flow, { recovery, merging } = {}) {
+  async refreshMergeState(issue, flow, { recovery, merging, admission } = {}) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
     const workspace = flowWorkspace(this.service, flow);
     const linked = flowPullRequestNumber(flow, workspace);
@@ -2191,6 +2199,11 @@ class IssueFlows {
         'The PR target changed. Reconcile the PR on GitHub.'
       );
       requireThat(observed.pr.state === 'open', 'The linked PR is no longer open.');
+      if (admission) {
+        this.requireActionRevision(admission, flow);
+        this.requireActionRevision(admission, this.read(issue));
+        resolveMergeFailures(admission, linked, observed.remoteObservedAt);
+      }
     }
     if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
     if (observed.pr.branch !== deliveryTarget(flow).branch)
@@ -2213,13 +2226,13 @@ class IssueFlows {
       ? this.read(issue)
       : { ...flow, merged: observedMergeReceipt(observed.pr) };
   }
-  async requireEditableIssue(id, deliveryBlockId, recovery) {
+  async requireEditableIssue(id, deliveryBlockId, { recovery, admission } = {}) {
     const issue = this.selected(id);
     const saved = this.read(issue);
     requireThat(!saved.bossBatchKilled, 'This Boss batch was killed. Open the successor batch to follow delivery.');
     const merging =
       Boolean(recovery) || saved.blocks.some((block) => block.id === deliveryBlockId && block.kind === 'merge');
-    const flow = await this.refreshMergeState(issue, saved, { recovery, merging });
+    const flow = await this.refreshMergeState(issue, saved, { recovery, merging, admission });
     requireThat(!mergedDelivery(flow), mergedIssueMessage);
     if (!flow.blocks.some(({ id, kind }) => id === deliveryBlockId && ['publish', 'merge'].includes(kind)))
       await this.requireSealedBatch(flow);
@@ -3781,9 +3794,11 @@ class IssueFlows {
     this.requireAvailableAction(issue, this.read(issue), 'play');
     this.requireOpenRoute(issue);
     await this.requireEditableIssue(id, undefined, {
-      signal,
-      wait: this.deliveryOptions.mergeDelay,
-      validate: () => this.requireActionRevision(input, this.read(this.selected(id))),
+      recovery: {
+        signal,
+        wait: this.deliveryOptions.mergeDelay,
+        validate: () => this.requireActionRevision(input, this.read(this.selected(id))),
+      },
     });
     signal.throwIfAborted();
     await this.requireActionOwnership(input);
@@ -5273,6 +5288,11 @@ class IssueFlows {
         'Playback paused before dispatch.'
       );
   }
+  async requireEditableStart(issue, flow, input) {
+    if (input.closureId) return;
+    this.groups.requireChildren(issue);
+    await this.requireEditableIssue(issue.id, input.blockId, { admission: input[routePlayback] && flow });
+  }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
@@ -5295,10 +5315,7 @@ class IssueFlows {
     }
     const originalPlayback = this.autoplay.get(issue.id);
     requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
-    if (!input.closureId) {
-      this.groups.requireChildren(issue);
-      await this.requireEditableIssue(issue.id, input.blockId);
-    }
+    await this.requireEditableStart(issue, flow, input);
     requireInvestigationBlock(this, issue, flow, input);
     if (!stacked) this.groups.requireIndependent(issue.id);
     requireThat(

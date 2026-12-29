@@ -171,7 +171,7 @@ test('concurrent Resume joins a failed passive observation and shares one recove
   assert.deepEqual(world.requests, [42, 42, 42]);
 });
 
-test('exhausted Merge Resume reports how to retry and a later Resume reads again', async (t) => {
+async function resumeAfterExhaustion(t) {
   const f = await mergeResume(t);
   const initial = f.read().revision;
   f.world.inspect = async () => {
@@ -201,10 +201,30 @@ test('exhausted Merge Resume reports how to retry and a later Resume reads again
   });
   await f.play();
   t.diagnostic(`observedDelivery during view ${failed.revision} -> ${f.read().revision}`);
+  return { f, failed, viewed };
+}
+
+test('exhausted Merge Resume reports how to retry and a later Resume reads again', async (t) => {
+  const { f, failed, viewed } = await resumeAfterExhaustion(t);
+  assert.equal(f.read().revision, failed.revision);
   viewed.resolve();
   await expectMerge(t, f);
-  assert.ok(f.read().blockingErrors.at(-1).resolvedAt);
+  assert.equal(f.read().blockingErrors.at(-1).resolution.method, 'GitHub confirmed the linked PR');
   assert.equal(f.world.requests.length, 6);
+});
+
+test('a real edit after the Resume view supersedes pending Merge admission', async (t) => {
+  const { f, failed, viewed } = await resumeAfterExhaustion(t);
+  const edited = f.read();
+  edited.blocks[0].data.fields.goal = 'Revised delivery';
+  const saved = await f.flows.store.save(edited, edited.revision);
+  viewed.resolve();
+  await t.waitFor(() => assert.equal(f.flows.autoplay.get(id)?.mode, 'paused'));
+  assert.match(f.flows.autoplay.get(id).reason, /This flow changed/);
+  assert.equal(f.read().blocks[0].data.fields.goal, 'Revised delivery');
+  assert.equal(f.read().revision, saved.revision);
+  assert.deepEqual(f.calls, []);
+  t.diagnostic(`superseding edit ${failed.revision} -> ${saved.revision}, Merge dispatches ${f.calls.length}`);
 });
 
 for (const action of ['pause', 'stop'])

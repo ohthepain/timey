@@ -1479,7 +1479,9 @@ store-runtime directory across navigation and restart. Explicit refresh requests
 update the current view, and missing observations can fetch once. Merge Resume
 shares an in-flight PR read and uses `delivery-connection.mjs` to retry transient
 failures before route admission. Only the active request waits for the cooldown
-and continues through the normal route guards. Passive observations can record
+and continues through the normal route guards. Merge admission saves the
+attempt and resolves matching PR read failures in one revision so refreshing
+the view cannot invalidate the pending start. Passive observations can record
 delivery but cannot start a block. Authentication
 sessions in `github-app.mjs` share token caching and in-flight authentication
 across providers with the same project, repository, and credential identity.
