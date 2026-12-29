@@ -22,6 +22,7 @@ export class FlowRunCapacity {
   constructor(flows) {
     this.flows = flows;
     this.session = randomUUID();
+    this.internalWaiters = new Set();
     this.slots = new Map();
     this.handoffs = new Map();
     this.closed = false;
@@ -36,17 +37,26 @@ export class FlowRunCapacity {
     const queue = this.queue();
     if (!queue) return work();
     markRunQueueStarted(this.flows.service.root);
+    if (intent.kind === 'internal') return this.submitInternal(queue, intent, work);
     const ticket = await this.request(queue, intent);
     if (wait) return this.runWhenGranted(queue, ticket, work);
     return this.accept(queue, ticket, work, detached);
   }
 
+  async submitInternal(queue, intent, work) {
+    const id = randomUUID();
+    this.internalWaiters.add(id);
+    try {
+      const ticket = await this.request(queue, { ...intent, id, createdBy: this.session });
+      return await this.runWhenGranted(queue, ticket, work);
+    } finally {
+      this.internalWaiters.delete(id);
+    }
+  }
+
   async request(queue, intent) {
     const previous = this.handoffs.get(intent.issueId);
-    const ticket = await queue.request(
-      { ...intent, ...(intent.kind === 'internal' && { createdBy: this.session }) },
-      previous
-    );
+    const ticket = await queue.request(intent, previous);
     if (previous) {
       this.handoffs.delete(intent.issueId);
       if (this.slots.get(intent.issueId) === previous) this.slots.delete(intent.issueId);
@@ -279,7 +289,8 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
   if (!queue || capacity.closed) return;
   const { entries } = await queue.reconcile(
     capacity.session,
-    (entry) => capacity.slots.get(entry.issueId)?.id === entry.id,
+    (entry) =>
+      entry.owner ? capacity.slots.get(entry.issueId)?.id === entry.id : capacity.internalWaiters.has(entry.id),
     startingSnapshot
   );
   for (const ticket of entries.filter((entry) => runnableTicket(capacity, entry, queue.store.runnerId))) {

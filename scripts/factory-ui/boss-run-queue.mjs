@@ -82,6 +82,7 @@ export function bossRunQueue(store) {
 
   function request(intent, previous) {
     validIdentity(intent.issueId);
+    const id = intent.kind === 'internal' && intent.id ? intent.id : randomUUID();
     return update((state) => {
       state.entries = state.entries.filter(
         (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
@@ -94,7 +95,7 @@ export function bossRunQueue(store) {
         ...intent,
         requestedAt,
         ...(freeSlots(state) > 0 ? {} : { waitStartedAt: requestedAt }),
-        id: randomUUID(),
+        id,
         runnerId: store.runnerId,
         state: 'queued',
         reason: 'Waiting for Run capacity.',
@@ -334,8 +335,14 @@ export function bossRunQueue(store) {
   function retain(entry, session, isActive) {
     const localRunner = entry.runnerId === store.runnerId;
     if ([localRunner, entry.createdBy, entry.createdBy !== session].every(Boolean)) return false;
-    if (!entry.session) return true;
+    if (!entry.session) return retainQueued(entry, session, isActive);
     return retainReservation(entry, localRunner && entry.session !== session, isActive);
+  }
+
+  function retainQueued(entry, session, isActive) {
+    const local = entry.runnerId === store.runnerId && entry.createdBy === session;
+    const waiting = [entry.kind === 'internal', entry.state === 'queued', !entry.owner].every(Boolean);
+    return !local || !waiting || isActive(entry);
   }
 
   function retainReservation(entry, restarted, isActive) {

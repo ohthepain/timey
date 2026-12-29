@@ -302,6 +302,12 @@ required Factory version must also be available on the serving runner. Once
 only capacity is missing, the tile reads **Waiting for Run capacity**. Pause or
 Stop the issue to withdraw its request.
 
+If an internal Run reservation expires before an attempt starts, Boss keeps
+the queued request while its caller is still waiting. Once that caller exits,
+the next queue check removes the unclaimed request on its own runner. Shared
+PR recovery can then verify the saved delivery without another merge or a
+Factory restart.
+
 Select **Compact queue** beside **Queue** to show just the status or merge
 position, issue number and GitHub icon where applicable. Read the first row
 from left to right. Each following row starts below the last tile of the

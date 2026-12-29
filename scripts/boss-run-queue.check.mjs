@@ -292,7 +292,7 @@ test('Boss reconciliation keeps queued internal work from the current session an
   const pending = await queue.request({ kind: 'internal', issueId: 'retro-retry', createdBy: session });
   const orphaned = await queue.request({ kind: 'internal', issueId: 'orphaned-retro', createdBy: 'previous-session' });
 
-  await queue.reconcile(session, () => false);
+  await queue.reconcile(session, (entry) => entry.id === pending.id);
   assert.equal(await queue.has(pending), true);
   assert.equal(await queue.has(orphaned), false);
 
@@ -300,6 +300,26 @@ test('Boss reconciliation keeps queued internal work from the current session an
   assert.equal(slot?.state, 'granted');
   await queue.reconcile('replacement-session', () => false);
   assert.equal(await queue.has(pending), false);
+});
+
+test('an internal waiter survives dispatch before submission returns and runs once', async (t) => {
+  const { open } = await fixture(t);
+  const capacity = open().runCapacity;
+  const queue = capacity.queue();
+  const request = queue.request;
+  t.mock.method(capacity, 'queue', () => queue);
+  t.mock.method(queue, 'request', async (...args) => {
+    const ticket = await request(...args);
+    await pumpRunCapacity(capacity);
+    assert.equal(await queue.has(ticket), true);
+    return ticket;
+  });
+  const work = t.mock.fn(() => 'completed');
+  const intent = { kind: 'internal', issueId: 'live-member', blockId: 'merge' };
+  assert.equal(await capacity.submit(intent, work, { wait: true }), 'completed');
+  await pumpRunCapacity(capacity);
+  assert.equal(work.mock.callCount(), 1);
+  assert.equal(await queue.find(intent.issueId), undefined);
 });
 
 for (const status of ['completed', 'blocked']) {

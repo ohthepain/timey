@@ -10,6 +10,7 @@ import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { createFlowObserver } from './factory-ui/flow-observer.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
@@ -323,7 +324,42 @@ async function checkMembers(t, factory, members, revision, tree, failed) {
   }
 }
 
-for (const scenario of ['automatic', 'restart', 'failure', 'exclusions', 'blockers', 'proof']) {
+async function expireMemberReservation(t, factory, actor) {
+  const { flows, stores } = factory;
+  const id = actor.ctx.issue.id;
+  const capacity = flows.runCapacity;
+  const queue = capacity.queue();
+  const resume = () => flows.resumeSharedMember(id, new AbortController().signal);
+  const begin = stores.beginAttempt.bind(stores);
+  const admission = t.mock.method(stores, 'beginAttempt', async (input) => {
+    const slot = input.runSlot;
+    assert.equal(slot.issueId, id);
+    assert.equal(slot.createdBy, capacity.session);
+    assert.equal(slot.state, 'granted');
+    const clock = t.mock.method(Date, 'now', () => slot.reservedUntil + 1);
+    try {
+      await pumpRunCapacity(capacity);
+      await pumpRunCapacity(capacity);
+      const pending = await queue.find(id);
+      assert.equal(pending.id, slot.id);
+      assert.equal(pending.state, 'queued');
+      assert.equal(pending.reservation, undefined);
+    } finally {
+      clock.mock.restore();
+    }
+    return begin(input);
+  });
+  try {
+    await assert.rejects(resume, { code: 'BOSS_RUN_CANCELLED' });
+  } finally {
+    admission.mock.restore();
+  }
+  assert.equal(flows.active.has(id), false);
+  assert.equal(capacity.slots.has(id), false);
+  assert.equal((await attempts(factory, actor)).length, 2);
+}
+
+for (const scenario of ['automatic', 'restart', 'expired reservation', 'failure', 'exclusions', 'blockers', 'proof']) {
   test('PR #614 shared delivery ' + scenario, { timeout: 60000 }, async (t) => {
     const shared = destination(t);
     const { root, git } = shared;
@@ -381,6 +417,17 @@ for (const scenario of ['automatic', 'restart', 'failure', 'exclusions', 'blocke
       Promise.all(members.map((a) => factory.stores.readIssueReport(a.ctx.issue.id).then((r) => r.report)));
     const reports = await readReports();
     const lookups = t.mock.method(BossDelivery.prototype, 'deliveryGroup');
+    if (scenario === 'expired reservation') {
+      const session = factory.flows.runCapacity.session;
+      for (const actor of members.slice(0, 2)) await expireMemberReservation(t, factory, actor);
+      assert.deepEqual(runners.operations, []);
+      await pumpRunCapacity(factory.flows.runCapacity);
+      assert.equal(factory.flows.runCapacity.session, session);
+      for (const actor of members.slice(0, 2)) {
+        assert.equal(await factory.flows.runCapacity.queue().find(actor.ctx.issue.id), undefined);
+        assert.equal((await attempts(factory, actor)).length, 2);
+      }
+    }
     if (scenario === 'restart') {
       for (const actor of members.slice(1)) factory.flows.active.set(actor.ctx.issue.id, {});
       await tick(factory);
