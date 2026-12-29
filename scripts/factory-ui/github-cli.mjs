@@ -3,6 +3,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { redactValue } from './activity.mjs';
 import { finishGitHubCall, startGitHubCall } from './github-call-history.mjs';
 import { githubCallMetadata, networkFailure } from './github-http.mjs';
 import { githubQuotaRequest } from './github-quota.mjs';
@@ -51,7 +52,7 @@ function cliTrace(repository, args, pages, diagnosticLimit = Infinity) {
       } else if (request) {
         readRequestLine(line);
       } else if (!line.startsWith('* ')) {
-        diagnostic = (diagnostic + line + '\n').slice(0, diagnosticLimit);
+        diagnostic = (diagnostic + redactValue(line) + '\n').slice(0, diagnosticLimit);
       }
     },
     finish(killed) {
