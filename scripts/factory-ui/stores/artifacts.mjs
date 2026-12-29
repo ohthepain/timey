@@ -64,11 +64,26 @@ async function bodyBytes(body) {
   return Buffer.concat(chunks);
 }
 
+function storageGuidance(code) {
+  if (['ETIMEDOUT', 'RequestTimeout', 'TimeoutError'].includes(code))
+    return 'The request timed out. Check connectivity to the artifact store and retry once it responds.';
+  if (['EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code))
+    return 'Check the connection to the artifact store and retry once it is stable.';
+  if (['AccessDenied', 'Forbidden', 'EACCES', 'EPERM'].includes(code))
+    return 'Check that the runner has permission for this operation on the artifact store.';
+  return 'Check the configured store and permissions.';
+}
+
 function storageFailure(error, action) {
   if (String(error.code || '').startsWith('ARTIFACT_')) return error;
-  const providerCode = [error.code, error.name].find((code) => /^[\w-]{1,60}$/.test(code ?? ''));
-  const reason = providerCode ? ' (' + providerCode + ')' : '';
-  return Object.assign(Error(`Artifact ${action} failed${reason}. Check the configured store and permissions.`), {
+  const providerCode = [error.code, error.name].find((code) => typeof code === 'string' && /^[\w-]{1,60}$/.test(code));
+  const { attempts, totalRetryDelay } = error.$metadata ?? {};
+  const details = providerCode ? [providerCode] : [];
+  if (Number.isSafeInteger(attempts) && attempts >= 0) details.push(`attempts: ${attempts}`);
+  if (Number.isFinite(totalRetryDelay) && totalRetryDelay >= 0)
+    details.push(`total retry delay: ${totalRetryDelay} ms`);
+  const reason = details.length ? ' (' + details.join(', ') + ')' : '';
+  return Object.assign(Error(`Artifact ${action} failed${reason}. ${storageGuidance(providerCode)}`), {
     code: 'STORE_UNAVAILABLE',
     providerCode,
   });
