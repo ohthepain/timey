@@ -4,6 +4,8 @@ import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 import { inputDigest } from './factory-ui/stores/coordination.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gitFixture } from './git-fixture.mjs';
+import { checkReadyDelivery } from './factory-ui/flow-delivery-slot.mjs';
 import { fixture, until } from './run-queue-fixture.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
@@ -338,4 +340,50 @@ test('a changed, uncertain Work result cannot be replayed', async (t) => {
   const view = await flows.view(issueId);
   assert.match(view.autoplay.reason, /Work changed/);
   assert.equal(view.issue.activity.code, 'unconfirmed');
+});
+
+test('automatic Work persists its exact candidate while Publish waits for Run capacity', async (t) => {
+  const { root, git } = gitFixture(t, 'ready-work-');
+  git('checkout', '-b', 'feature-work');
+  git('commit', '--allow-empty', '-m', 'Work');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const issueId = 'ready-work';
+  const seen = [];
+  const { open, seed, stores, queue, service } = await fixture(t, async ({ block }) => {
+    seen.push(block.kind);
+    await queue.configure(1);
+    return {
+      summary: 'Done',
+      result: { head, tree, uncommitted: false },
+      workspace: { checkout: root, branch: 'feature-work', base: head },
+    };
+  });
+  const config = { provider: 'github', repository: 'fixture/demo', remote: 'origin', target: 'dev' };
+  writeProjectGitSettings(service.root, config);
+  await seed(issueId, 'backlog', null, { delivery: true });
+  await stores.refresh();
+  await queue.configure(2);
+  const busy = await queue.grant(await queue.request({ issueId: 'busy-run', kind: 'action' }), 'busy');
+  const flows = open();
+  flows.deliveryOptions.provider = { config, findIssueBranchPR: async () => null };
+  await flows.action({ action: 'play', issueId }, { storesReady: true });
+  await until(
+    () => queue.find(issueId),
+    (row) => row?.state === 'queued' && seen.length === 1
+  );
+  const ticket = await queue.find(issueId);
+  const { flow } = await stores.readIssue(issueId);
+  const [work] = flow.blocks[1].attempts;
+  assert.equal(work.status, 'completed');
+  assert.equal(ticket.delivery?.candidate.workAttempt, work.id);
+  assert.equal(ticket.delivery.candidate.commit, head);
+  assert.equal(ticket.delivery.candidate.tree, tree);
+  assert.deepEqual(flow.blocks[2].attempts, []);
+  await checkReadyDelivery(service, ticket);
+  await flows.action({ action: 'pause', issueId }, { storesReady: true });
+  assert.equal(await queue.find(issueId), undefined);
+  await queue.transition(busy);
+  await pump(flows);
+  assert.deepEqual(seen, ['work']);
 });
