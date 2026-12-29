@@ -362,10 +362,14 @@ async function checkResolvedList(page, included, excluded) {
   const frame = page.frameLocator('#project-issues iframe');
   const row = (id) => frame.locator('[data-issue-row="' + id + '"]');
   await frame.locator('[data-project-issue-mode="open"]').waitFor();
-  await frame.getByRole('button', { name: 'Open', exact: true }).click();
-  for (const id of included) await row(id).getByText('Resolved', { exact: true }).waitFor();
-  await frame.getByRole('button', { name: 'Resolved', exact: true }).click();
-  for (const id of included) await row(id).getByText('Resolved', { exact: true }).waitFor();
+  for (const name of ['Open', 'Resolved']) {
+    await frame.getByRole('button', { name, exact: true }).click();
+    for (const id of included) {
+      await row(id)
+        .locator('[id^="issue-sidebar-status-"]', { hasText: /(?:^| · )Resolved$/ })
+        .waitFor();
+    }
+  }
   for (const id of excluded) assert.equal(await row(id).count(), 0, id);
 }
 
