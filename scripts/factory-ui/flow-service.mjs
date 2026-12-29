@@ -61,6 +61,7 @@ import {
   retainBlockingError,
   resolveBlockingErrors,
   resolveMergeFailures,
+  resolveMemberReceiptErrors,
   resolveAttemptErrors,
   resolveRetryErrors,
   retryingBlocker,
@@ -6001,6 +6002,7 @@ class IssueFlows {
           const resolution = { status: 'fixed', at: current.endedAt, method: 'Successful retry' };
           const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
           if (savedBlock) resolveAttemptErrors(saved, savedBlock, current, resolution);
+          resolveMemberReceiptErrors(saved, input[memberRecovery], current.result, resolution);
           resolveRetryErrors(saved, blockId, this.active.get(issue.id)?.purpose === 'play', resolution);
         } else if (current.status === 'skipped' && !current.invalidatedAt) {
           const savedBlock = saved.blocks.find((entry) => entry.id === blockId);

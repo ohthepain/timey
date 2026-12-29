@@ -80,7 +80,10 @@ When the lead saves a shared receipt, Boss automatically retries members
 blocked at Merge by that lead's pause. It checks again on startup. The saved
 group, PR, selected candidate and delivered merge must match. Each member
 runs its own checks against the delivered tree before saving its receipt.
-A failed check blocks only that member. Stops, other blockers and required
+If Resume reported a missing shared receipt for that member and PR, Boss
+can still look up the archived delivery. Saving the verified member receipt
+marks all matching Resume errors fixed and keeps their history.
+A failed check leaves those errors open and blocks only that member. Stops, other blockers and required
 approvals still need separate action. Recovery never merges the PR again
 or closes an issue.
 

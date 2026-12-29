@@ -1,5 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { redactValue } from './activity.mjs';
+import { missingSharedReceipt } from './github-failure.mjs';
+
+export function memberReceiptError({ operation, blockId, github }, issueId, pr) {
+  if (!github) return false;
+  return [
+    operation === 'play',
+    blockId === null,
+    github.issueId === issueId,
+    Number.isSafeInteger(pr),
+    github.pr === pr,
+    !github.branch,
+    github.category === 'identity',
+    github.retry === 0,
+    github.diagnostic === missingSharedReceipt,
+  ].every(Boolean);
+}
 
 const failed = new Set(['failed', 'blocked', 'uncertain']);
 const admitted = new Set([
@@ -37,6 +54,17 @@ function retainedRetryErrors(flow, blockId, includeRoute) {
   return (flow.blockingErrors || [])
     .filter(allowsBlockRetry)
     .filter((error) => !errorResolution(error) && matchesRetry(error, blockId, includeRoute));
+}
+
+export function resolveMemberReceiptErrors(flow, archived, result, resolution) {
+  if (![archived, result].every(Boolean)) return;
+  const { deliveryReceipt, ...receipt } = result;
+  if (![deliveryReceipt?.sha256, isDeepStrictEqual(receipt, archived)].every(Boolean)) return;
+  resolveMatchingErrors(
+    flow.blockingErrors,
+    (error) => memberReceiptError(error, flow.issueId, archived.pr),
+    resolution
+  );
 }
 
 export function resolveRetryErrors(
