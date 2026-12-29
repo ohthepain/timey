@@ -1006,6 +1006,7 @@ class IssueFlows {
     this.deliveryObservations = new Map();
     this.branchRepairs = new BranchRepairs(this, options.branchRepairs);
     this.autoplay = new Map();
+    this.mergeResumes = new Map();
     this.pendingRoutes = new Map();
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
@@ -2137,6 +2138,14 @@ class IssueFlows {
     }
     if (await this.retainMerge(issue, flow, environment.pr)) return this.read(issue, catalog);
     if (mergedDelivery(flow)) return flow;
+    return this.observeOpenDelivery(issue, flow, environment, catalog);
+  }
+  async observeOpenDelivery(issue, flow, environment, catalog) {
+    if (
+      this.mergeResumes.has(issue.id) ||
+      (this.autoplay.get(issue.id)?.mode === 'playing' && nextRouteBlock(issue, flow)?.kind === 'merge')
+    )
+      return flow;
     if (
       environment.pr &&
       !environment.remoteError &&
@@ -2178,13 +2187,25 @@ class IssueFlows {
     const observed = await this.observer.observe(flow, { refresh: true });
     if (!observed.remoteError && observed.pr) await this.observedDelivery(issue, flow, observed);
   }
-  async refreshMergeState(issue, flow) {
+  async refreshMergeState(issue, flow, { recovery, merging, admission } = {}) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
     const workspace = flowWorkspace(this.service, flow);
     const linked = flowPullRequestNumber(flow, workspace);
     if (!linked && !workspace?.branch) return flow;
-    const observed = await this.observer.observe(flow, { refresh: true });
+    const observed = await this.observer.observe(flow, { refresh: true, recovery });
     requireMergeObservation(issue.id, linked, observed);
+    if (merging && linked && !flow.bossContribution && !observed.pr.mergedAt) {
+      requireThat(
+        observed.pr.branch === deliveryTarget(flow).branch,
+        'The PR target changed. Reconcile the PR on GitHub.'
+      );
+      requireThat(observed.pr.state === 'open', 'The linked PR is no longer open.');
+      if (admission) {
+        this.requireActionRevision(admission, flow);
+        this.requireActionRevision(admission, this.read(issue));
+        resolveMergeFailures(admission, linked, observed.remoteObservedAt);
+      }
+    }
     if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
     if (observed.pr.branch !== deliveryTarget(flow).branch)
       rejectMergeObservation(issue.id, observed.pr.number, {
@@ -2206,11 +2227,13 @@ class IssueFlows {
       ? this.read(issue)
       : { ...flow, merged: observedMergeReceipt(observed.pr) };
   }
-  async requireEditableIssue(id, deliveryBlockId) {
+  async requireEditableIssue(id, deliveryBlockId, { recovery, admission } = {}) {
     const issue = this.selected(id);
     const saved = this.read(issue);
     requireThat(!saved.bossBatchKilled, 'This Boss batch was killed. Open the successor batch to follow delivery.');
-    const flow = await this.refreshMergeState(issue, saved);
+    const merging =
+      Boolean(recovery) || saved.blocks.some((block) => block.id === deliveryBlockId && block.kind === 'merge');
+    const flow = await this.refreshMergeState(issue, saved, { recovery, merging, admission });
     requireThat(!mergedDelivery(flow), mergedIssueMessage);
     if (!flow.blocks.some(({ id, kind }) => id === deliveryBlockId && ['publish', 'merge'].includes(kind)))
       await this.requireSealedBatch(flow);
@@ -3357,12 +3380,7 @@ class IssueFlows {
       holder + ' Stop or explicitly recover the owning attempt before editing or starting this issue.'
     );
   }
-  async preparedAction(input, storesReady, deletionOptions) {
-    if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
-    if (input.action === 'destination-branches')
-      return this.destinationBranches(this.read(this.selected(input.issueId)));
-
-    if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
+  async requireActionOwnership(input) {
     if (
       this.service.projectStores &&
       input.issueId &&
@@ -3385,6 +3403,14 @@ class IssueFlows {
         !(await groupingClaim(this.service, input.issueId)),
         'Recover the interrupted grouping before changing this issue.'
       );
+  }
+  async preparedAction(input, storesReady, deletionOptions) {
+    if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
+    if (input.action === 'destination-branches')
+      return this.destinationBranches(this.read(this.selected(input.issueId)));
+
+    if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
+    await this.requireActionOwnership(input);
     const waiting = this.autoplay.get(input.issueId);
     this.groups.requireScopeStable(input.issueId);
     try {
@@ -3413,6 +3439,7 @@ class IssueFlows {
       return await operation();
     } catch (error) {
       if (
+        !(input.action === 'play' && error.name === 'AbortError') &&
         !error.dependencyWait &&
         !['BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code)
       )
@@ -3613,7 +3640,10 @@ class IssueFlows {
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
-    if (action === 'pause') this.pendingRoutes.delete(issueId);
+    if (action === 'pause') {
+      this.mergeResumes.get(issueId)?.controller.abort();
+      this.pendingRoutes.delete(issueId);
+    }
     if (action === 'pause' && !offline && !this.active.has(issueId)) await this.runCapacity.cancel(issueId);
     if (action === 'pause' || (waiting?.mode === 'waiting' && waiting.blockId === blockId)) {
       this.autoplay.set(issueId, { ...waiting, mode: 'paused', userPaused: action === 'pause' });
@@ -3666,8 +3696,10 @@ class IssueFlows {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
     const assignment = input[recoveryPlayback];
+    const signal = this.mergeResumes.get(issue.id)?.controller.signal;
     if (!assignment && input.revision !== undefined) this.requireActionRevision(input, flow);
     await this.githubSync.context(issue);
+    signal?.throwIfAborted();
     if (assignment) {
       requireThat(input.revision === flow.revision, 'The saved route changed before Fixer could resume it.');
       requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
@@ -3677,6 +3709,11 @@ class IssueFlows {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
       const current = this.autoplay.get(issue.id);
+      if (signal?.aborted) {
+        if (claim && !playback?.runId && this.mergeResumes.get(issue.id)?.controller.signal === signal)
+          await this.githubClaims.release(issue, claim);
+        signal.throwIfAborted();
+      }
       if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId, retry: playRetry(issue, flow) });
@@ -3716,7 +3753,71 @@ class IssueFlows {
     if (folderActions.has(input.action)) return this.dispatchFolder(input);
     const issue = startSelection(this.selected(input.issueId), input[manualStart]);
     const { entries: catalog } = this.catalog.read();
-    let flow = await this.actionFlow(issue, input, catalog);
+    if (input.action === 'play') {
+      const flow = this.read(issue, catalog);
+      if (
+        !flow.bossBatch &&
+        !flow.bossContribution &&
+        nextRouteBlock(issue, flow)?.kind === 'merge' &&
+        flowPullRequestNumber(flow, flowWorkspace(this.service, flow))
+      )
+        return this.resumeMerge(issue, flow, input, deletionOptions);
+    }
+    const flow = await this.actionFlow(issue, input, catalog);
+    return this.dispatchFlow(issue, flow, input, catalog, deletionOptions);
+  }
+  async resumeMerge(issue, flow, input, deletionOptions) {
+    const id = issue.id;
+    const pending = this.mergeResumes.get(id);
+    const revision = input.revision ?? flow.revision;
+    this.requireActionRevision({ revision }, flow);
+    if (
+      pending &&
+      pending.revision === revision &&
+      pending.manual === input[manualStart] &&
+      pending.assignment === input[recoveryPlayback]
+    )
+      return pending.task;
+    pending?.controller.abort();
+    const controller = new AbortController();
+    const resume = { controller, revision, manual: input[manualStart], assignment: input[recoveryPlayback] };
+    this.mergeResumes.set(id, resume);
+    try {
+      resume.task = this.prepareMergeResume(issue, { ...input, revision }, controller.signal, deletionOptions);
+      return await resume.task;
+    } finally {
+      if (this.mergeResumes.get(id) === resume) this.mergeResumes.delete(id);
+    }
+  }
+  async prepareMergeResume(issue, input, signal, deletionOptions) {
+    const id = issue.id;
+    const playback = this.autoplay.get(id);
+    this.requireAvailableAction(issue, this.read(issue), 'play');
+    this.requireOpenRoute(issue);
+    await this.requireEditableIssue(id, undefined, {
+      recovery: {
+        signal,
+        wait: this.deliveryOptions.mergeDelay,
+        validate: () => this.requireActionRevision(input, this.read(this.selected(id))),
+      },
+    });
+    signal.throwIfAborted();
+    await this.requireActionOwnership(input);
+    this.service.ownServer();
+    this.service.serverControl?.allow('/api/flow-action', input);
+    this.groups.requireScopeStable(id);
+    const selected = startSelection(this.selected(id), issue[manualStart]);
+    const catalog = this.catalog.read().entries;
+    const current = this.read(selected, catalog);
+    this.requireActionRevision(input, current);
+    signal.throwIfAborted();
+    requireThat(
+      this.autoplay.get(id) === playback && nextRouteBlock(selected, current)?.kind === 'merge',
+      'Playback changed. Resume again.'
+    );
+    return this.dispatchFlow(selected, current, input, catalog, deletionOptions);
+  }
+  async dispatchFlow(issue, flow, input, catalog, deletionOptions) {
     if (isInvestigation(issue, flow))
       requireThat(
         !closureActions.has(input.action) && input.action !== 'retro-setting',
@@ -5188,6 +5289,11 @@ class IssueFlows {
         'Playback paused before dispatch.'
       );
   }
+  async requireEditableStart(issue, flow, input) {
+    if (input.closureId) return;
+    this.groups.requireChildren(issue);
+    await this.requireEditableIssue(issue.id, input.blockId, { admission: input[routePlayback] && flow });
+  }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
@@ -5210,10 +5316,7 @@ class IssueFlows {
     }
     const originalPlayback = this.autoplay.get(issue.id);
     requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
-    if (!input.closureId) {
-      this.groups.requireChildren(issue);
-      await this.requireEditableIssue(issue.id, input.blockId);
-    }
+    await this.requireEditableStart(issue, flow, input);
     requireInvestigationBlock(this, issue, flow, input);
     if (!stacked) this.groups.requireIndependent(issue.id);
     requireThat(
@@ -6268,6 +6371,16 @@ class IssueFlows {
     return this.stop(flow, input);
   }
   async stop(flow, input) {
+    const resume = this.mergeResumes.get(flow.issueId);
+    if (
+      resume &&
+      !this.active.has(flow.issueId) &&
+      !['playing', 'waiting'].includes(this.autoplay.get(flow.issueId)?.mode)
+    ) {
+      resume.controller.abort();
+      this.pause(flow.issueId, 'Merge Resume stopped.');
+      return { stopping: false };
+    }
     const active = this.active.get(flow.issueId);
     if (!active?.task && !active?.storeOwner && (await this.runCapacity.cancel(flow.issueId))) {
       this.service.fixer?.control(flow.issueId, 'stop');
@@ -6848,6 +6961,7 @@ class IssueFlows {
     return this.view(issue.id);
   }
   close() {
+    for (const resume of this.mergeResumes.values()) resume.controller.abort();
     this.observer.close?.();
     this.runCapacity.closed = true;
     this.githubClaims.close();
