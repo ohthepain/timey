@@ -38,6 +38,10 @@ async function checkAppButtons(page, id) {
 
 async function observeTabs(page, capture) {
   await page.goto('/');
+  const devMode = page.getByRole('switch', { name: 'Dev mode' });
+  const wasEnabled = await devMode.isChecked();
+  await devMode.check();
+  await page.locator('#project-tab-publish').waitFor();
   const tabs = page.locator('.factory-header').getByRole('tab');
   const controls = await tabs.evaluateAll((elements) =>
     elements.map((tab) => ({ id: tab.id, panel: tab.getAttribute('aria-controls') }))
@@ -52,6 +56,7 @@ async function observeTabs(page, capture) {
     await checkAppButtons(page, id);
     await capture(id, panel === 'app' ? '#project-investigate' : '#project-home');
   }
+  await devMode.setChecked(wasEnabled);
 }
 
 async function observeAutomaticRefresh(page, capture) {
