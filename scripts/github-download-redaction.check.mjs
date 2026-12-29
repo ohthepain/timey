@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { recordActivity } from './factory-ui/activity.mjs';
@@ -75,4 +75,29 @@ test('activity redacts signed values split across command output updates', () =>
     assert.doesNotMatch(run.output[0].text, /first|second|third|fourth/);
   }
   assert.match(run.output[0].text, /logs\.example\.test.*TLS handshake timeout/);
+});
+
+test('activity and both repair copies preserve JSON around escaped signed queries', (t) => {
+  const root = mkdtempSync(resolve('.issues/download-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","error":"TLS handshake timeout"}`;
+  const run = {};
+  recordActivity(run, {
+    method: 'item/completed',
+    params: { item: { id: 'gh', type: 'commandExecution', aggregatedOutput: diagnostic } },
+  });
+  const directory = join(root, '.issues');
+  const source = join(directory, 'transport.json');
+  mkdirSync(directory);
+  writeFileSync(source, diagnostic);
+  const repair = retainMergeRepairEvidence(root, root, 'download', { evidence: [{ path: source }] }, 1, directory);
+  for (const [label, text] of Object.entries({
+    activity: run.output[0].text,
+    worker: readFileSync(repair.evidence[0].path, 'utf8'),
+    retained: readFileSync(repair.copies[0].path, 'utf8'),
+  })) {
+    t.diagnostic(label + ' ' + text);
+    assert.equal(text, diagnostic.replace(/fixture\w+/g, '[redacted]'), label);
+    assert.equal(JSON.parse(text).error, 'TLS handshake timeout', label);
+  }
 });
