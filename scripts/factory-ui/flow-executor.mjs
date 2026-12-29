@@ -900,6 +900,11 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
     ' of 3. Leave HEAD and the merge in place and let Factory commit. ' +
     'For a required human decision, include "blocker":"human-input" in flow-result. ' +
     'Do not edit other paths, commit, abort, reset, switch branches, push, or publish. ' +
+    (recovery.requirements
+      ? 'Shared assembly requirements in order (incoming contribution last): ' +
+        JSON.stringify(recovery.requirements) +
+        '. '
+      : '') +
     (recovery.decision
       ? 'The operator recorded this conflict decision: ' + JSON.stringify(recovery.decision) + '. '
       : '') +
@@ -925,7 +930,13 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
     definition: { ...ctx.definition, prompt: task, artifacts: ctx.definition?.artifacts ?? [] },
   };
   try {
-    const result = await runModel(service, context, owned, { ...options, branchConflictTask: task });
+    const result = await runModel(
+      service,
+      context,
+      owned,
+      { ...options, branchConflictTask: task },
+      recovery.workspace
+    );
     if (result.blocker === 'human-input') {
       const { failure } = modelManifest(result.output);
       requireThat(typeof failure === 'string' && failure.trim(), 'The conflict decision needs a question.');

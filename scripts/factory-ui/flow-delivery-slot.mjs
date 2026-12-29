@@ -3,7 +3,7 @@ import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
-import { flowDeliveryProvider, recordSharedMember } from './flow-delivery.mjs';
+import { flowDeliveryProvider, recordSharedMember, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { reconcileDeliveryRetry } from './flow-merge.mjs';
 import { requireThat } from './common.mjs';
 import {
@@ -74,7 +74,12 @@ export async function withDeliverySlot(service, ctx, workspace, options, execute
       ...options,
       provider,
       deliverySlot: () => boss.assertDelivery(request),
-      authorizeMembers: () => checkDeliveryMembers(service, group),
+      authorizeMembers: async (members) => {
+        if (members) await requireOpenDeliveryIssues(service, ctx, members);
+        const included = members ?? group.members;
+        if (!group.pr) await boss.assertMembers(group, included);
+        await checkDeliveryMembers(service, { ...group, members: included });
+      },
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
     };
     const outcome = [group.receipt, group.leader !== request.issueId].some(Boolean)

@@ -461,7 +461,8 @@ async function refreshPublication(service, ctx, workspace, folder, options, prep
   }
 }
 
-async function authorizePublication(service, ctx, options, prepared) {
+async function authorizePublication(service, ctx, workspace, options, prepared) {
+  if (options.shared) requireSelectedCommits(workspace, options.shared.group, prepared.candidate.head);
   await options.authorizeMembers?.();
   await requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
   if (!options.deliverySlot) return;
@@ -486,9 +487,9 @@ async function prepareSharedPublication(service, ctx, workspace, folder, options
     throw error;
   });
   if (!shared || shared.group.selected.length === 1) return refreshed;
-  await assembleDelivery(service, ctx, workspace, options);
+  const evidence = await assembleDelivery(service, ctx, workspace, options, folder);
   const assembled = await preparePublicationAttempt(service, ctx, workspace, options);
-  return { ...assembled, evidence: refreshed.evidence };
+  return { ...assembled, evidence: refreshed.evidence.concat(evidence) };
 }
 
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
@@ -498,7 +499,7 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     await options.shared?.observe?.();
-    const authorize = () => authorizePublication(service, ctx, options, prepared);
+    const authorize = () => authorizePublication(service, ctx, workspace, options, prepared);
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {

@@ -36,7 +36,13 @@ group. A limit of one, mandatory solo publication (including individual
 approval), existing PRs and resumed groups skip the wait.
 
 Boss records each selected Work commit and tree. Factory assembles the group
-against the current destination and records conflicts before publication.
+against the current destination. If a contribution conflicts with the assembled
+head, Factory gives Codex up to three attempts in a detached worktree. Codex
+can stage only the conflicted paths. Factory commits and checks the parents,
+tree and ownership before advancing the assembly. Boss records unanswered
+questions and repair evidence with the contribution. Factory skips failed
+repairs and continues with later contributions. Only included issues receive
+delivery credit.
 Resolve a deferred issue's reported conflict before retrying Publish. Its
 dependents still need the prerequisite delivery. The Factory GitHub App
 publishes one PR from the leading issue's branch. Later arrivals and changes

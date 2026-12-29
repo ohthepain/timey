@@ -274,7 +274,7 @@ async function commitConflictResolution(checkout, result, invoke, signal) {
 async function resolveConflictAttempts(context) {
   const { checkout, target, files, invoke, repair, signal, evidence, decision } = context;
   let previousFailure;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = context.startAttempt; attempt <= 3; attempt++) {
     signal.throwIfAborted();
     const result = await repair(files, target, { attempt, previousFailure, decision });
     checkConflictResult(result, context);
@@ -284,7 +284,7 @@ async function resolveConflictAttempts(context) {
   }
 }
 
-async function resolveConflicts({ checkout, branch: issueBranch }, target, files, operations, decision) {
+export async function resolveConflicts({ checkout, branch: issueBranch }, target, files, operations, decision) {
   const { invoke, repair, signal, upstream, fetchedTarget } = operations;
   const allowed = new Set(files);
   const evidence = [];
@@ -295,6 +295,7 @@ async function resolveConflicts({ checkout, branch: issueBranch }, target, files
       'The merge target or issue branch changed.'
     );
     return await resolveConflictAttempts({
+      startAttempt: operations.startAttempt ?? 1,
       checkout,
       target,
       files,
