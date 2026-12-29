@@ -4331,8 +4331,12 @@ test('Merge adopts an equivalent PR update immediately before push', async (t) =
   t.diagnostic(JSON.stringify({ audited, operations: f.observations }));
 });
 
-for (const scenario of ['different', 'parents', 'target']) {
-  test('Merge blocks ' + scenario + ' changes immediately before push', async (t) => {
+for (const [scenario, change] of [
+  ['different', 'a changed tree'],
+  ['parents', 'different parents'],
+  ['target', 'an unexpected target'],
+]) {
+  test('Merge blocks ' + change + ' immediately before push', async (t) => {
     const { f, local, before, published, tip, onPhase } = await independentMerges(t, scenario, true);
     await assert.rejects(
       f.run('merge', { ...humanFirstMerge, onPhase }),

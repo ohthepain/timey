@@ -448,7 +448,10 @@ When the issue checkout lacks the PR head or the histories diverge, Merge
 fetches the issue branch and checks the same PR again. If both merges have
 the same tree and the same two parents in order, with the fetched destination
 second, Merge can move the clean local branch to the PR head. The branch
-reflog retains the previous commit. Approval and checks apply to the PR head.
+reflog retains the previous commit. If the PR head changes at the final
+push check, Merge applies the same comparison before writing to the branch.
+For an equivalent merge, it skips the push, repeats candidate verification
+and GitHub checks, and requests any required approval for the new head.
 
 If the fetch fails or the PR moves, check branch access and retry Merge.
 If the histories differ, compare both branches and reconcile the changes
