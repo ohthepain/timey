@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { destination, runner } from './delivery-fixture.mjs';
+import { FactoryUI } from './factory-test-service.mjs';
+import { evidencePath } from './factory-ui/stores/evidence.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { newFlow } from './factory-ui/flow-store.mjs';
+import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { configureFixtureBranch } from './git-fixture.mjs';
+
+const pause = 'The shared PR paused. Resume the lead issue before continuing.';
+const numbers = [549, 525, 531, 565, 566];
+const command = ['node', '--test', 'scripts/member.check.mjs'];
+
+async function publish(t, shared) {
+  const actors = [];
+  const pending = [];
+  for (const number of numbers) {
+    const actor = await runner(t, shared, number);
+    actors.push(actor);
+    actor.ctx.flow.blocks[0].attempts[0].result.focusedTests = [command];
+    if (number !== 549) actors[0].git('fetch', actor.root, 'HEAD');
+    pending.push(actor.run());
+    if (number !== 566) await actor.waiting;
+  }
+  const [{ result }, ...others] = await Promise.all(pending);
+  assert.equal(result.pr, 614);
+  assert.deepEqual(
+    result.sharedDelivery.members,
+    actors.map((a) => a.branch)
+  );
+  for (const other of others) assert.deepEqual(other.result, result);
+  assert.equal(actors.flatMap((a) => a.events).filter(([event]) => event === 'publish').length, 1);
+  for (const actor of actors) {
+    actor.ctx.block.attempts.push({ id: 'published', status: 'completed', result });
+    actor.ctx.block = actor.ctx.flow.blocks[2];
+    actor.workspace.pr = 614;
+  }
+  return { actors, result };
+}
+
+async function merge(actor, execute) {
+  const { ctx, service, workspace, options } = actor;
+  ctx.attempt = { id: actor.branch + '-' + ctx.block.attempts.length };
+  try {
+    return await withDeliverySlot(service, ctx, workspace, options, execute);
+  } catch (error) {
+    ctx.block.attempts.push({ ...ctx.attempt, status: 'blocked', summary: error.message });
+    throw error;
+  }
+}
+
+function excludeMember(id, flow) {
+  const last = flow.blocks.at(-1).attempts.at(-1);
+  const group = flow.blocks[2].attempts[0].result.sharedDelivery;
+  if (id === '614-issue-525') last.status = 'stopped';
+  if (id === '614-issue-531') last.summary = 'Required check failed.';
+  if (id === '614-issue-565') group.id = 'other-group';
+  if (id === '614-issue-566') group.selected.find((m) => m.issue === id).candidate.tree = '0'.repeat(40);
+}
+
+async function seed(stores, actor, scenario) {
+  const id = actor.branch;
+  const report = `---\nid: ${id}\ntitle: ${id}\nstate: backlog\ncreated: 2026-12-29T00:00:00Z\nrequest_type: bug\n---\n\n## Original request\n\nVerify shared delivery.\n`;
+  const flow = newFlow({ id, title: id, content: report, request_type: 'bug' }, actor.ctx.flow.target);
+  flow.workspace = actor.workspace;
+  flow.destination = { branch: 'dev', pr: 614 };
+  flow.blocks = flow.blocks.filter((b) => ['request', 'work', 'publish', 'merge'].includes(b.kind));
+  flow.blocks[0].data.fields = { type: 'bug', goal: id };
+  for (const [i, b] of actor.ctx.flow.blocks.entries()) {
+    flow.blocks[i + 1].after = [flow.blocks[i].id];
+    flow.blocks[i + 1].attempts = structuredClone(b.attempts);
+  }
+  Object.assign(flow.blocks[1].attempts[0], { id: 'work' });
+  flow.blocks[1].attempts[0].result.tree = actor.git('rev-parse', actor.head + '^{tree}');
+  if (scenario === 'exclusions') excludeMember(id, flow);
+  await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
+}
+
+function landed(lead, result) {
+  const { head } = result;
+  const target = lead.workspace.base;
+  const tree = lead.git('rev-parse', head + '^{tree}');
+  const revision = lead.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
+  const parents = [{ sha: target }, { sha: head }];
+  lead.options.provider.gh = async () => JSON.stringify({ sha: revision, tree: { sha: tree }, parents });
+  return { ...result, revision, target, checks: [{ name: 'Verify', conclusion: 'SUCCESS' }] };
+}
+
+async function open(t, root, actors, failed) {
+  const service = new FactoryUI(root);
+  service.serverControl = { status: () => ({ phase: 'idle' }), allow() {} };
+  service.ownServer = () => {};
+  const stores = await ensureProjectStores(service, { fresh: true });
+  const run = async (ctx) => {
+    const actor = actors.find((a) => a.branch === ctx.issue.id);
+    const folder = join(root, '.issues', 'evidence', ctx.attempt.id);
+    mkdirSync(folder, { recursive: true });
+    const execute = async (options) => {
+      if (options.command === 'pnpm') {
+        mkdirSync(join(options.cwd, 'node_modules/.pnpm'), { recursive: true });
+        writeFileSync(join(options.cwd, 'node_modules/.pnpm/lock.yaml'), 'fixture');
+        return;
+      }
+      return executeCommand({
+        ...options,
+        environment: { ...options.environment, FAIL_MEMBER: String(actor.branch === failed) },
+      });
+    };
+    return withDeliverySlot(
+      service,
+      ctx,
+      actor.workspace,
+      { provider: actor.options.provider, execute, memberFolder: () => folder },
+      () => assert.fail('second merge')
+    );
+  };
+  const flows = (service.flows = createIssueFlows(service, {
+    executor: { run, close() {} },
+    observer: { observe: async () => ({ pr: { number: 614, branch: 'dev', state: 'open' } }) },
+  }));
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    service.close();
+    await closeProjectStores(service);
+  };
+  t.after(close);
+  return { stores, flows, close };
+}
+
+async function tick({ flows }) {
+  const service = flows.service;
+  const stop = startBossRuntime(service, () => flows, true);
+  try {
+    for (let i = 0; i < 500 && service.bossBusy(); i++) await delay(10);
+    assert.equal(service.bossBusy(), false);
+    await Promise.all([...flows.active.values()].map((a) => a.task));
+  } finally {
+    stop();
+  }
+}
+
+async function attempts(factory, actor) {
+  return (await factory.stores.readIssue(actor.branch)).flow.blocks.find((b) => b.kind === 'merge').attempts;
+}
+
+async function checkMembers(t, factory, members, revision, failed) {
+  const rows = [];
+  for (const actor of members) {
+    const history = await attempts(factory, actor);
+    const last = history.at(-1);
+    rows.push({ issue: actor.branch, status: last.status, summary: last.summary, revision: last.result?.revision });
+  }
+  t.diagnostic(JSON.stringify(rows));
+  for (const actor of members) {
+    const history = await attempts(factory, actor);
+    const successful = history.filter((a) => a.status === 'completed');
+    assert.equal(history.length, 3, actor.branch);
+    if (actor.branch === failed) {
+      assert.equal(successful.length, 0);
+      const last = history.at(-1);
+      assert.equal(last.status, 'blocked');
+      assert.equal(last.result.focusedReplays[0].exit, 1);
+      assert.equal(last.result.deliveryReceipt, undefined);
+      t.diagnostic(
+        JSON.stringify({
+          member: actor.branch,
+          command: last.result.focusedReplays[0].command,
+          exit: last.result.focusedReplays[0].exit,
+        })
+      );
+      continue;
+    }
+    assert.equal(successful.length, 1, actor.branch);
+    const { result } = successful[0];
+    assert.equal(result.revision, revision);
+    const { path, sha256 } = result.deliveryReceipt;
+    const receipt = JSON.parse(readFileSync(evidencePath(factory.flows.service.root, path, sha256)));
+    assert.equal(receipt.sharedDelivery.id, result.sharedDelivery.id);
+    assert.deepEqual(receipt.focusedReplays[0].command, command);
+    assert.deepEqual(receipt.focusedReplays[0].candidate, receipt.candidate);
+    t.diagnostic(
+      JSON.stringify({
+        member: actor.branch,
+        sha256,
+        revision,
+        tree: receipt.candidate.tree,
+        command,
+        exit: receipt.focusedReplays[0].exit,
+      })
+    );
+    assert.equal(receipt.delivered.commit, revision);
+    assert.equal(receipt.delivered.tree, receipt.candidate.tree);
+    assert.equal(receipt.focusedReplays.length, 1);
+    assert.equal(receipt.focusedReplays[0].exit, 0);
+  }
+}
+
+for (const scenario of ['automatic', 'restart', 'failure', 'exclusions']) {
+  test('PR #614 shared delivery ' + scenario, { timeout: 60000 }, async (t) => {
+    const shared = destination(t);
+    const { root, git } = shared;
+    configureFixtureBranch(root, 'dev');
+    mkdirSync(join(root, 'scripts'));
+    writeFileSync(
+      join(root, 'scripts/member.check.mjs'),
+      "import assert from 'node:assert/strict';import test from 'node:test';test('member proof',()=>assert.equal(process.env.FAIL_MEMBER,'false'));"
+    );
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n.issues/\n');
+    writeFileSync(join(root, 'pnpm-lock.yaml'), 'fixture');
+    git('add', 'scripts', '.gitignore', 'pnpm-lock.yaml');
+    git('commit', '-m', 'Member check');
+    shared.pr = 614;
+    const failed = scenario === 'failure' ? '614-issue-531' : undefined;
+    const runners = [];
+    let factory = await open(t, root, runners, failed);
+    shared.coordination = factory.stores.coordination;
+    const { actors, result } = await publish(t, shared);
+    runners.push(...actors);
+    const [lead, ...members] = actors;
+    await assert.rejects(
+      merge(lead, () => {
+        throw Error('database timeout');
+      }),
+      /database timeout/
+    );
+    for (let round = 1; round <= 2; round++) {
+      for (const member of members)
+        await assert.rejects(
+          merge(member, () => assert.fail('member merge')),
+          { message: pause }
+        );
+      t.diagnostic('Round ' + round + ' ' + members.map((m) => m.branch).join(', ') + ' ' + pause);
+    }
+    for (const member of members) {
+      member.git('fetch', lead.root, 'HEAD');
+      await seed(factory.stores, member, scenario);
+    }
+    await factory.stores.refresh();
+    assert.equal(factory.flows.issues().length, 4);
+    let merges = 0;
+    const outcome = await merge(lead, () => {
+      merges++;
+      return { result: landed(lead, result) };
+    });
+    const { revision } = outcome.result;
+    t.diagnostic('Lead #549 merged PR #614 ' + revision);
+    if (scenario === 'restart') {
+      for (const actor of members.slice(1)) factory.flows.active.set(actor.branch, {});
+      await tick(factory);
+      for (const actor of members.slice(1)) factory.flows.active.delete(actor.branch);
+      const completed = (await attempts(factory, members[0])).at(-1);
+      assert.equal(completed.status, 'completed');
+      for (const member of members.slice(1)) assert.equal((await attempts(factory, member)).length, 2);
+      t.diagnostic('Restart after #525 completed, with three paused members');
+      await factory.close();
+      factory = await open(t, root, runners, failed);
+      assert.deepEqual((await attempts(factory, members[0])).at(-1), completed);
+    }
+    await tick(factory);
+    await tick(factory);
+    if (scenario === 'exclusions') {
+      for (const member of members) assert.equal((await attempts(factory, member)).length, 2);
+    } else await checkMembers(t, factory, members, revision, failed);
+    assert.equal(merges, 1);
+    t.diagnostic('One publication, one merge. All four member issues remain open.');
+    assert.equal(factory.flows.issues().filter((issue) => !issue.closed).length, 4);
+  });
+}

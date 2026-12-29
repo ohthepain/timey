@@ -1,5 +1,6 @@
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
+import { memberReceipt, memberRecovery, pausedSharedMerge, recoveryHeld } from './shared-delivery-recovery.mjs';
 import { startGroupCapture } from './group-recovery.mjs';
 import {
   issueActivity,
@@ -2730,6 +2731,47 @@ class IssueFlows {
       );
     });
   }
+  recoverSharedMembers(dispatch, signal) {
+    const target = flowTarget(this.service.root);
+    for (const issue of this.issues()) {
+      if (issue.closed) continue;
+      try {
+        const row = this.store.readForIssueList(issue, target);
+        if (row?.blocks.some(pausedSharedMerge))
+          dispatch('shared-member-' + issue.id, () => this.resumeSharedMember(issue.id, signal));
+      } catch (error) {
+        console.warn('Could not inspect shared delivery for ' + issue.id + ': ' + redactValue(error.message));
+      }
+    }
+  }
+  async resumeSharedMember(issueId, signal) {
+    if (recoveryHeld(this, issueId)) return;
+    const issue = this.selected(issueId);
+    const { entries: catalog } = this.catalog.read();
+    const flow = this.read(issue, catalog);
+    const block = nextRouteBlock(issue, flow);
+    if (!pausedSharedMerge(block) || mergeApprovalRequired(block, catalog)) return;
+    const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
+    if (definition?.mergeWorkflow?.policy !== 'automatic') return;
+    const receipt = await memberReceipt(this.service.projectStores, flow, block);
+    if (!receipt || signal.aborted || recoveryHeld(this, issueId)) return;
+    const input = {
+      action: 'continue',
+      issueId,
+      blockId: block.id,
+      revision: flow.revision,
+      [memberRecovery]: receipt,
+    };
+    this.service.serverControl?.allow('/api/flow-action', input);
+    this.service.ownServer();
+    this.requireAvailableAction(issue, flow, input.action);
+    this.overnight.requireManualAction(issueId, input.action);
+    await this.requireActionOwnership(input);
+    await requireOpenGitHubWorkflow(this.service, issue);
+    if (await this.checkDefinition(issue, flow, block.id, catalog)) return;
+    input.revision = flow.revision;
+    return this.start(issue, flow, input, catalog);
+  }
   async resumeBossRestart(request) {
     const { issueId, blockId, id } = request;
     const issue = this.selected(issueId);
@@ -5317,6 +5359,11 @@ class IssueFlows {
   async requireEditableStart(issue, flow, input) {
     if (input.closureId) return;
     this.groups.requireChildren(issue);
+    if (input[memberRecovery]) {
+      this.requireActionRevision(input, this.read(this.selected(issue.id)));
+      requireThat(!recoveryHeld(this, issue.id), 'Shared delivery recovery paused.');
+      return;
+    }
     await this.requireEditableIssue(issue.id, input.blockId, { admission: input[routePlayback] && flow });
   }
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
