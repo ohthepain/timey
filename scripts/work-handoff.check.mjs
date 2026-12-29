@@ -186,9 +186,10 @@ test('a deliberate pause and a stale claim fence continuation', async (t) => {
   assert.equal(seen.length, 2);
 });
 
-function delivery({ issueId, tip }, owner) {
+function delivery({ issueId, tip }, { owner, playbackGeneration }) {
   return {
     issueId,
+    playbackGeneration,
     attempt: owner.attemptId,
     claim: inputDigest(owner.token),
     blockId: 'publish',
@@ -217,7 +218,7 @@ test('two recovered Publish attempts wait for one busy Merge slot and share one 
   assert.ok(await boss.requestDelivery(busy));
   const requests = [];
   for (const row of [first, second]) {
-    const request = delivery(row, (await queue.find(row.issueId)).owner);
+    const request = delivery(row, await queue.find(row.issueId));
     requests.push(request);
     assert.equal(await boss.requestDelivery(request), false);
   }

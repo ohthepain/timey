@@ -1,22 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { issueDependencyWait } from './flow-issue-dependencies.mjs';
 import { requiresIssueDependencies } from './flow-store.mjs';
-import { bossRunQueue } from './boss-run-queue.mjs';
+import { bossRunQueue, transferableRoute } from './boss-run-queue.mjs';
+import { storeUnavailable } from './stores/availability.mjs';
 import { assertStoreState } from './stores/coordination.mjs';
 import { redactValue } from './activity.mjs';
-
-const runQueueMarker = (root) => join(root, '.issues/boss-run-started');
-
-export function runQueueStarted(root) {
-  return existsSync(runQueueMarker(root));
-}
-
-function markRunQueueStarted(root) {
-  if (!runQueueStarted(root)) writeFileSync(runQueueMarker(root), '');
-}
 
 export class FlowRunCapacity {
   constructor(flows) {
@@ -35,7 +24,6 @@ export class FlowRunCapacity {
   async submit(intent, work, { wait = false, detached = false } = {}) {
     const queue = this.queue();
     if (!queue) return work();
-    markRunQueueStarted(this.flows.service.root);
     const ticket = await this.request(queue, intent);
     if (wait) return this.runWhenGranted(queue, ticket, work);
     return this.accept(queue, ticket, work, detached);
@@ -137,7 +125,7 @@ export class FlowRunCapacity {
       this.requireAdmission();
       return await work();
     } catch (error) {
-      if (error.dependencyWait) {
+      if ([error.dependencyWait, [slot.playbackGeneration, storeUnavailable(error)].every(Boolean)].some(Boolean)) {
         await this.requeue(slot, error.dependencyWait);
         return { accepted: true, queued: true, issueId: slot.issueId, blockId: slot.blockId };
       }
@@ -263,18 +251,25 @@ function checksDependencies(ticket, flow) {
   return ticket.kind === 'route' || (block && requiresIssueDependencies(block));
 }
 
-function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }, runner) {
+function runnableTicket(capacity, entry, runner) {
+  const { state, issueId, owner, createdBy, runnerId } = entry;
   return [
     state === 'queued',
     !owner,
     !createdBy,
-    runnerId === runner,
+    runnerId === runner || transferableRoute(entry),
     !capacity.slots.has(issueId),
     !capacity.flows.overnight.owns(issueId),
   ].every(Boolean);
 }
 
-export async function pumpRunCapacity(capacity, startingSnapshot) {
+export function pendingPublications(queue) {
+  return queue.store.list('route-playback/', ({ value }) =>
+    value.action === 'play' && value.pendingPublish === true ? value : undefined
+  );
+}
+
+export async function pumpRunCapacity(capacity, startingSnapshot, decisions) {
   const queue = capacity.queue();
   if (!queue || capacity.closed) return;
   const { entries } = await queue.reconcile(
@@ -286,6 +281,32 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
     await dispatchTicket(queue, capacity, ticket);
   }
   await recoverPending(capacity, queue, entries);
+  await recoverPublications(capacity.flows, queue, entries, decisions);
+}
+
+async function recoverPublications(flows, queue, entries, decisions) {
+  const queued = new Set(entries.map((entry) => entry.issueId));
+  for (const decision of decisions ?? (await pendingPublications(queue))) {
+    if (queued.has(decision.issueId)) continue;
+    await restoreSavedRoute(flows, queue, decision).catch((error) =>
+      console.warn('Could not restore Publish playback: ' + redactValue(error.message))
+    );
+  }
+}
+
+async function restoreSavedRoute(flows, queue, decision) {
+  const { issueId } = decision;
+  if (
+    [
+      flows.active.has(issueId),
+      flows.runCapacity.slots.has(issueId),
+      flows.runCapacity.paused(),
+      flows.runCapacity.closed,
+    ].some(Boolean)
+  )
+    return;
+  if (await queue.store.get('claims/' + issueId)) return;
+  await flows.restoreRoute(decision);
 }
 
 async function recoverPending(capacity, queue, entries) {

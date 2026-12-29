@@ -229,14 +229,20 @@ function shareable(args, outputPath) {
 }
 
 export async function runGitHubCli(args, options, repository, outputPath, scope = {}) {
-  if (!scope.installationId) return invoke(args, options, repository, outputPath);
-  const meta = { ...scope, ...cliMetadata(args, repository), repository };
+  const { dispatchWrite, ...context } = scope;
+  const send = (pages) => {
+    const run = () => invoke(args, options, repository, outputPath, pages);
+    if (dispatchWrite && !isGitHubRead(args)) return dispatchWrite(run, cliMetadata(args, repository).endpoint);
+    return run();
+  };
+  if (!scope.installationId) return send();
+  const meta = { ...context, ...cliMetadata(args, repository), repository };
   if (scope.operation) meta.operation = scope.operation;
   if (shareable(args, outputPath)) meta.readKey = JSON.stringify(args);
   const result = await githubQuotaRequest(meta, async () => {
     const pages = [];
     try {
-      return cliResult(pages, await invoke(args, options, repository, outputPath, pages));
+      return cliResult(pages, await send(pages));
     } catch (error) {
       return cliResult(pages, null, error);
     }

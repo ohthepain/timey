@@ -1,6 +1,6 @@
 import { discoverManualMerge } from './manual-merge.mjs';
 import { runImported } from './import-operations.mjs';
-import { pumpRunCapacity, runQueueStarted } from './flow-run-capacity.mjs';
+import { pumpRunCapacity, pendingPublications } from './flow-run-capacity.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { reportBatchDelivery } from './boss-batch-flow.mjs';
@@ -231,16 +231,17 @@ function canTickFixer(service, manualFixer) {
 }
 
 async function dispatchRunQueue(service, openFlows) {
-  if (!runQueueStarted(service.root) || service.serverControl.status().phase !== 'idle') return;
+  if (service.serverControl.status().phase !== 'idle') return;
   const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
   await pumpSavedRunQueue(service, openFlows, bossRunQueue(coordination));
 }
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
-  if (!current.value.entries.length && !service.flows?.pendingRoutes?.size) return;
+  const decisions = await pendingPublications(queue);
+  if (![current.value.entries.length, service.flows?.pendingRoutes?.size, decisions.length].some(Boolean)) return;
   service.ownServer();
-  await pumpRunCapacity(openFlows().runCapacity, current);
+  await pumpRunCapacity(openFlows().runCapacity, current, decisions);
 }
 
 export function startBossRuntime(service, openFlows, manualFixer = false, url) {
@@ -260,6 +261,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const { signal } = controller;
   const runQueue = () => {
     if (signal.aborted) return;
+    dispatch('restore-playbacks', () => service.autoRestart?.resume?.());
     void dispatch('run-queue', () => dispatchRunQueue(service, openFlows))
       ?.then(() => service.serverControl.checkForUpdate?.(signal))
       .catch(reportBossError);

@@ -1,3 +1,4 @@
+import { fenceAdmission } from '../route-playback.mjs';
 import { currentMergeAttempt } from '../merge-checkpoint.mjs';
 import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
@@ -1209,6 +1210,7 @@ export function createProjectStores({
           expected.push(binding.expected);
           writes.unshift(binding.write);
         }
+        await fenceAdmission(this.coordination, op.value.input, flow, expected, writes);
         const id = operationId + '/admit';
         if (!report) return this.coordination.commit(id, expected, writes);
         return this.commitApprovedAdmission(id, report, expected, writes);
