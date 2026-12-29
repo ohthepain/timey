@@ -17,7 +17,7 @@ function retain(root, name, body) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
-function standalone(t, exit = 0, invalidated = false) {
+function standalone(t, exit = 0, invalidated = false, live) {
   const {
     queue: { root },
     source,
@@ -26,7 +26,7 @@ function standalone(t, exit = 0, invalidated = false) {
   const [issue] = readQueue(root).issues;
   const config = { provider: 'github', repository: 'test/fixture', remote: 'origin', target: 'dev' };
   retain(root, 'git-settings.json', config);
-  const historical = invalidated && invalidatedWork(root, source);
+  const historical = invalidated && invalidatedWork(root, source, live);
   writeFileSync(join(source.root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
   writeFileSync(join(source.root, '.gitignore'), 'node_modules/\n.issues/\n');
   source.git('add', '.gitignore', 'pnpm-lock.yaml');
@@ -84,7 +84,7 @@ function standalone(t, exit = 0, invalidated = false) {
     },
   };
   const calls = [];
-  async function close(mode = 'pass') {
+  async function close(mode = 'pass', replayLive = live) {
     const folder = mkdtempSync(join(root, '.issues', 'close-'));
     const replayBossProof = async ({ command, args, cwd, log, environment }) => {
       if (command === 'pnpm') {
@@ -110,7 +110,7 @@ function standalone(t, exit = 0, invalidated = false) {
       if (mode === 'interrupted') throw Error('Executor interrupted');
       if (mode === 'fail') throw Object.assign(Error('failed'), { exitCode: 1 });
       if (mode !== 'no capture') {
-        const capture = tutorial(mode === 'historical');
+        const capture = tutorial(mode === 'historical', replayLive);
         if (mode === 'wrong subject') capture.issueId = 'another';
         if (mode === 'malformed') capture.steps[0].before = '/9j/AA==';
         if (mode === 'changed') capture.steps[0].expected = 'Nothing happens.';
@@ -126,7 +126,7 @@ function standalone(t, exit = 0, invalidated = false) {
 const jpeg =
   '/9j/4AAQSkZJRgABAQAASABIAAD/wAARCAABAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBQMDAwUGBQUFBQYIBgYGBgYICggICAgICAoKCgoKCgoKDAwMDAwMDg4ODg4PDw8PDw8PDw8P/9sAQwECAgIEBAQHBAQHEAsJCxAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ/90ABAAB/9oADAMBAAIRAxEAPwD';
 
-function tutorial(historical = false) {
+function tutorial(historical = false, live) {
   const step = {
     before: jpeg + (historical ? '876KKKAP/2Q==' : '+f+iiigD/2Q=='),
     after: jpeg + (historical ? '9mKKKKAP/2Q==' : 'n6KKKAP/Z'),
@@ -137,6 +137,7 @@ function tutorial(historical = false) {
     instruction: 'Click Restart',
     expected: 'The dialog opens.',
   };
+  if (live) step.live = live;
   return { surface: 'Factory', steps: [step] };
 }
 
@@ -218,7 +219,7 @@ test('Close keeps completed proof if the next executor call is interrupted', asy
   assert.equal(calls.length, 2);
 });
 
-function invalidatedWork(root, source) {
+function invalidatedWork(root, source, live) {
   mkdirSync(join(source.root, 'scripts/factory-ui'), { recursive: true });
   writeFileSync(join(source.root, restart[2]), 'captureTutorial();\n');
   writeFileSync(join(source.root, 'scripts/factory-ui/restart.js'), 'restart();\n');
@@ -232,7 +233,7 @@ function invalidatedWork(root, source) {
     candidate: head,
     tree,
     focusedTests: [{ command: restart, exitCode: 0, output: '✔ Restart control opens\n' }],
-    walkthroughs: [{ ...tutorial(true), command: restart }],
+    walkthroughs: [{ ...tutorial(true, live), command: restart }],
   });
   return {
     id: 'original',
@@ -249,12 +250,45 @@ function mergeCandidate(source) {
   return { commit: source.git('rev-parse', 'HEAD'), tree: source.git('rev-parse', 'HEAD^{tree}') };
 }
 
+const restartControl = {
+  name: 'Restart',
+  tag: 'button',
+  id: 'restart',
+  page: 'issues',
+  closure: false,
+  event: 'click',
+};
+
+for (const [field, replacement] of Object.entries({
+  name: 'Stop',
+  id: 'stop',
+  page: 'settings',
+  tag: 'a',
+  closure: true,
+  event: 'contextmenu',
+  missing: null,
+})) {
+  test('Fixed saves no tutorial decision when replay changes live ' + field, async (t) => {
+    const { root, close, calls } = standalone(t, 0, true, restartControl);
+    const changed = replacement === null ? null : { ...restartControl, [field]: replacement };
+    await assert.rejects(close('pass', changed), /tutorial controls/);
+    assert.equal(calls.length, 1);
+    assert.equal(existsSync(join(root, '.issues/tutorial-reviews')), false);
+  });
+}
+
+test('Close supports #497 recordings without live metadata even when replay adds it', async (t) => {
+  const { close } = standalone(t, 0, true);
+  const result = await close('pass', restartControl);
+  assert.deepEqual(result.walkthroughs, [{ ...tutorial(false, restartControl), command: restart }]);
+});
+
 test('Close recovers only the capture command from invalidated Work and reuses verified delivery evidence', async (t) => {
-  const { root, close, ctx, calls, delivered } = standalone(t, 0, true);
+  const { root, close, ctx, calls, delivered } = standalone(t, 0, true, restartControl);
   const flow = structuredClone(ctx.flow);
   const first = await close();
   assert.deepEqual(first.tutorialRequirements, [{ id: ctx.issue.id, command: restart }]);
-  assert.deepEqual(first.walkthroughs, [{ ...tutorial(), command: restart }]);
+  assert.deepEqual(first.walkthroughs, [{ ...tutorial(false, restartControl), command: restart }]);
   const record = JSON.parse(readFileSync(first.deliveryRecord.path));
   assert.equal(record.workProof.tutorialRecovery.source.attemptId, 'original');
   assert.deepEqual(
