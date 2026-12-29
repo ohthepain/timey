@@ -1058,10 +1058,18 @@ function observedMergeBlocker(error) {
   return error;
 }
 
-async function confirmMergePush(workspace, provider, pr) {
+async function confirmMergePush(ctx, workspace, provider, pr, state) {
   const actual = await lookupFlowPR(provider, workspace.branch, pr.number, { metadataOnly: true });
-  requireThat(actual?.head.sha === pr.head.sha, 'The PR branch changed independently. Reconcile it before merging.');
+  requireThat(actual, missingMergePR(workspace.branch));
   await requireOpenMergePR(workspace, provider, actual);
+  if (actual.head.sha === pr.head.sha) return requireFreshCandidateTarget(ctx, state.invoke, state);
+  requireThat(!state.batchFinal, 'The PR branch changed independently. Reconcile it before merging.');
+  state.pr = actual;
+  await refreshMergeHead(ctx, workspace, state, provider);
+  await requireFreshCandidateTarget(ctx, state.invoke, state);
+  const { head, target } = state.candidate;
+  await adoptEquivalentMerge(ctx, workspace, state, target, head);
+  throw pending('The PR head changed before push. Checking the adopted merge.');
 }
 
 async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
@@ -1085,8 +1093,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
         validateRemote,
         resume: resumeDeliveryWrite(ctx, 'Git push'),
         revalidate: async () => {
-          await confirmMergePush(workspace, provider, pr);
-          await requireFreshCandidateTarget(ctx, invoke, state);
+          await confirmMergePush(ctx, workspace, provider, pr, state);
           requireCleanCandidate(workspace, head);
           validateRemote();
           await state.authorizeDelivery();

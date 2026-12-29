@@ -4147,9 +4147,10 @@ const humanFirstMerge = {
   },
 };
 
-function approveMerge(f, result) {
+function approveMerge(f, result, onPhase) {
   return f.run('merge', {
     ...humanFirstMerge,
+    onPhase,
     attempts: [approvalAttempt(result)],
     continuing: true,
     input: { confirmed: true, mergeToken: result.result.mergeConfirmation.token },
@@ -4225,9 +4226,12 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
   assert.equal(f.git('rev-parse', 'refs/remotes/origin/' + target), base);
 });
 
-async function independentMerges(t, scenario) {
+async function independentMerges(t, scenario, late = false) {
   const fetches = [];
   const f = mergeFixture(t, {
+    onLookup(pr) {
+      if (scenario === 'target' && pr.head.sha === published) return { ...pr, base: { ...pr.base, ref: 'other' } };
+    },
     fetchFrom: () => (scenario === 'missing' && fetches.length ? remote + '.offline' : remote),
     async onGit(args) {
       assert.notEqual(args[0], 'push');
@@ -4277,7 +4281,7 @@ async function independentMerges(t, scenario) {
     peer('add', 'peer.txt');
   }
   peer('commit', '-m', 'Remote merge');
-  peer('push', 'origin', branch);
+  if (!late) peer('push', 'origin', branch);
   const published = peer('rev-parse', 'HEAD');
   local('merge', '-m', 'Local merge', target);
   const before = local('rev-parse', 'HEAD');
@@ -4289,12 +4293,59 @@ async function independentMerges(t, scenario) {
   assert.equal(firstParent === source, scenario !== 'parents');
   assert.equal(local('rev-parse', 'HEAD^{tree}') === peer('rev-parse', 'HEAD^{tree}'), scenario !== 'different');
   assert.throws(() => local('merge-base', before, published), /Not a valid commit name/);
-  f.publishHead(published);
+  f.publishHead(late ? source : published);
+  function onPhase(phase) {
+    if (phase !== 'publication' || tip() !== source) return;
+    peer('push', 'origin', branch);
+    f.publishHead(published);
+  }
   const turns = () => f.calls.filter((c) => c.method === 'turn').length;
   const initial = turns();
   t.after(() => assert.equal(turns(), initial));
   const tip = () => f.git('-C', remote, 'rev-parse', 'refs/heads/' + branch);
-  return { f, local, peer, before, published, fetches, tip };
+  return { f, local, peer, before, published, fetches, tip, onPhase, source };
+}
+
+test('Merge adopts an equivalent PR update immediately before push', async (t) => {
+  const { f, local, before, published, fetches, tip, onPhase, source } = await independentMerges(t, 'equivalent', true);
+  f.publishHead(before);
+  const stale = await f.run('merge', humanFirstMerge);
+  assert.equal(stale.result.mergeConfirmation.head, before);
+  f.publishHead(source);
+  f.observations.length = 0;
+  const refreshed = await approveMerge(f, stale, onPhase);
+  assert.equal(refreshed.status, 'blocked');
+  assert.equal(refreshed.result.mergeConfirmation.head, published);
+  assert.notEqual(refreshed.result.mergeConfirmation.token, stale.result.mergeConfirmation.token);
+  assert.equal(local('rev-parse', 'HEAD'), published);
+  assert.equal(fetches.length, 1);
+  assert.deepEqual(f.observations, [{ operation: 'ready', head: published }]);
+  const audited = retainedMergeTiming(refreshed)
+    .intervals.filter((i) => i.phase === 'local-preflight')
+    .map((i) => i.revision);
+  assert.deepEqual(audited, [before, published]);
+  const merged = await approveMerge(f, refreshed);
+  assert.equal(merged.result.revision, 'actual-merge');
+  assert.equal(tip(), published);
+  assert.deepEqual(f.observations.at(-1), { operation: 'merge', head: published });
+  t.diagnostic(JSON.stringify({ audited, operations: f.observations }));
+});
+
+for (const [scenario, change] of [
+  ['different', 'a changed tree'],
+  ['parents', 'different parents'],
+  ['target', 'an unexpected target'],
+]) {
+  test('Merge blocks ' + change + ' immediately before push', async (t) => {
+    const { f, local, before, published, tip, onPhase } = await independentMerges(t, scenario, true);
+    await assert.rejects(
+      f.run('merge', { ...humanFirstMerge, onPhase }),
+      scenario === 'target' ? /target|base/i : /reconcile/i
+    );
+    assert.equal(tip(), published);
+    assert.equal(local('rev-parse', 'HEAD'), before);
+    assert.deepEqual(f.observations, []);
+  });
 }
 
 test('Merge recovers independent PR merges', async (t) => {
