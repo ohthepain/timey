@@ -887,6 +887,7 @@ function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candi
     orderedBrowserReplay: result.orderedBrowserReplay,
     tutorialRequirements: completed.tutorialRequirements,
     focusedTests: completed.focusedTests,
+    browserCoverage: completed.browserCoverage,
   };
   if (status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
   try {
