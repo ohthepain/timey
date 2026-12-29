@@ -1,14 +1,17 @@
+import { memberRecovery, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BossDelivery } from './boss-delivery.mjs';
-import { deliveryTarget } from './flow-block-data.mjs';
-import { flowDeliveryProvider, recordSharedMember } from './flow-delivery.mjs';
+import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
+import { deliveryTarget, blockDefinitionId, latestCurrentAttempt, flowPullRequestNumber } from './flow-block-data.mjs';
+import { flowDeliveryProvider, lookupFlowPR, recordSharedMember, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { reconcileDeliveryRetry } from './flow-merge.mjs';
-import { requireThat } from './common.mjs';
+import { git, requireThat } from './common.mjs';
 import {
   restoreAssembly,
   protectMember,
+  requireMemberOwner,
   checkDeliveryMembers,
   deliverySelection,
   deliveryManifest,
@@ -24,6 +27,100 @@ function ordinaryDelivery({ flow, input }) {
   return ![flow.bossBatch, flow.bossContribution, flow.bossRepair, flow.reopen?.deferredBatch, input?.stacked].some(
     Boolean
   );
+}
+
+function confirmedWork(flow, candidate) {
+  const block = flow.blocks.findLast((item) => item.kind === 'work');
+  const work = block && latestCurrentAttempt(block);
+  if (!work?.result) return false;
+  return [
+    candidate.workAttempt,
+    candidate.commit,
+    candidate.tree,
+    work.status === 'completed',
+    work.id === candidate.workAttempt,
+    !work.confirmationFailure,
+    !work.pauseRequestedAt,
+    !work.stopRequested,
+    !work.verificationOrigin,
+    !work.result.uncommitted,
+    work.result.head === candidate.commit,
+    work.result.tree === candidate.tree,
+    candidate.workHead === candidate.commit,
+  ].every(Boolean);
+}
+
+function automaticPublish(ticket, issue, flow, block) {
+  return [
+    ticket.kind === 'route',
+    ticket.runId,
+    !ticket.retry,
+    !ticket.approvalBasis,
+    ticket.revision === flow.revision,
+    !issue.closed,
+    issue.state !== 'needs-approval',
+    !issue.issue_group,
+    ordinaryDelivery({ flow }),
+    !flow.discarding,
+    !flow.merged,
+    !flow.sourceUnavailable,
+    !flow.workspace?.pr,
+    !flowPullRequestNumber(flow, flow.workspace),
+    block?.kind === 'publish',
+    block && blockDefinitionId(block) === 'publish',
+    !block?.attempts.length,
+  ].every(Boolean);
+}
+
+async function requireReadyRoute(flows, ticket, issue, flow, block, delivery) {
+  const { candidate, branch, repository } = delivery;
+  requireThat(automaticPublish(ticket, issue, flow, block), 'Automatic publication is no longer available.');
+  requireThat(confirmedWork(flow, candidate), 'The confirmed Work attempt changed.');
+  requireThat(!flows.autoplay.get(issue.id)?.userPaused, 'The route was paused.');
+  flows.requireAvailableAction(issue, flow, 'play');
+  flows.requireBlockAdmission(issue, flow, block, {}, 'play');
+  await flows.requireWorkDependencies(issue, flow);
+  await requireOpenGitHubWorkflow(flows.service, issue);
+  const provider = flows.deliveryProvider(flow, null);
+  requireThat(
+    [
+      branch,
+      branch === deliveryTarget(flow).branch,
+      repository === provider.config.repository,
+      candidate.branch === flow.workspace?.branch,
+      candidate.branch !== branch,
+    ].every(Boolean),
+    'The publication destination or source changed.'
+  );
+  requireThat(!(await lookupFlowPR(provider, candidate.branch)), 'The issue already has a pull request.');
+}
+
+export async function attachReadyDelivery(flows, ticket, issue, flow, block) {
+  try {
+    if (!automaticPublish(ticket, issue, flow, block)) return;
+    const ctx = { issue, flow, block, input: { automaticPublication: true } };
+    const { candidate, solo } = deliverySelection(ctx, flow.workspace);
+    if ([solo, git(flow.workspace.checkout, 'status', '--porcelain', '--untracked-files=all')].some(Boolean)) return;
+    const { repository } = flows.deliveryProvider(flow).config;
+    const delivery = { repository, branch: deliveryTarget(flow).branch, candidate };
+    await requireReadyRoute(flows, ticket, issue, flow, block, delivery);
+    await protectMember(flows.service, issue, candidate);
+    ticket.delivery = delivery;
+  } catch {
+    // Unconfirmed eligibility leaves the normal Publish admission and recovery path intact.
+  }
+}
+
+export async function checkReadyDelivery(service, ticket) {
+  const { flows } = service;
+  await service.projectStores.refresh({ issueIds: [ticket.issueId] });
+  const issue = flows.selected(ticket.issueId);
+  const flow = flows.read(issue);
+  const block = flow.blocks.find((item) => item.id === ticket.blockId);
+  await requireReadyRoute(flows, ticket, issue, flow, block, ticket.delivery);
+  const { owner } = ticket.delivery.candidate;
+  requireThat(!issue.github_issue?.workflow || owner?.runId === ticket.runId, 'The delivery owner changed.');
+  await requireMemberOwner(flows, issue, owner);
 }
 
 async function acquire(boss, ctx, request, notify) {
@@ -91,7 +188,20 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
     merging: ctx.block.kind === 'merge',
   };
   await protectMember(service, ctx.issue, request.candidate);
-  await reconcileDeliveryRetry(boss, ctx, provider, workspace, options.mergeDelay);
+  const archived = recoveryReceipt(ctx.input, provider);
+  if (archived) {
+    ctx.signal.throwIfAborted();
+    requireThat(
+      selectedCheckout(workspace, request.candidate),
+      'Restore the selected shared PR candidate before resuming.'
+    );
+    return recordSharedMember(service, ctx, workspace, archived, options);
+  }
+  return runDelivery(service, ctx, workspace, { ...options, provider }, execute, boss, request);
+}
+
+async function runDelivery(service, ctx, workspace, options, execute, boss, request) {
+  await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
   try {
@@ -101,9 +211,14 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
     const group = await awaitGroup(boss, request, ctx);
     const execution = {
       ...options,
-      provider,
       deliverySlot: () => boss.assertDelivery(request),
-      authorizeMembers: () => checkDeliveryMembers(service, group),
+      authorizeMembers: async (members) => {
+        if (members) await requireOpenDeliveryIssues(service, ctx, members);
+        const selected = members ? { ...group, members } : group;
+        if (!group.pr) await boss.assertMembers(group, selected.members);
+        await boss.checkQueuedMembers(selected);
+        await checkDeliveryMembers(service, selected);
+      },
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
     };
     const outcome = [group.receipt, group.leader !== request.issueId].some(Boolean)
@@ -117,12 +232,23 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
   }
 }
 
+function recoveryReceipt(input, provider) {
+  const receipt = input?.[memberRecovery];
+  if (receipt)
+    requireThat(
+      receipt.sharedDelivery.repository === provider.config.repository,
+      'The shared delivery repository changed.'
+    );
+  return receipt;
+}
+
 function coordinator(service, provider, flow) {
   return new BossDelivery(
     service.projectStores?.coordination,
     provider.config.repository,
     deliveryTarget(flow).branch,
-    (scope) => completedCandidates(service, scope)
+    (scope) => completedCandidates(service, scope),
+    (ticket) => checkReadyDelivery(service, ticket)
   );
 }
 
@@ -140,7 +266,7 @@ function readyGroup(group, request) {
   if (!group) return false;
   const reason = group.conflicts?.[request.issueId];
   requireThat(!reason, reason);
-  requireThat(group.state !== 'paused', 'The shared PR paused. Resume the lead issue before continuing.');
+  requireThat(group.state !== 'paused', sharedPause);
   return [group.leader === request.issueId, request.merging ? group.receipt : group.pr].some(Boolean);
 }
 

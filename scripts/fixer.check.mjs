@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { appendMessage, conversationState, saveConversationState } from './factory-ui/conversation-store.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
 
 const evidenceDirectory = join(process.cwd(), '.issues/evidence');
@@ -1502,7 +1503,7 @@ for (const action of ['pause', 'stop']) {
   });
 }
 
-async function runningMerge(t, approval) {
+async function runningMerge(t, approval, outage = 'confirmAttempt') {
   const issue = { ...interruptedIssue, block: 'merge' };
   const fixture = fixtureProject(t, approval ? [issue, approvalIssue] : [issue]);
   const gate = Promise.withResolvers();
@@ -1551,13 +1552,14 @@ async function runningMerge(t, approval) {
   assert.equal(assignment().operations[0].receipt.status, 'running');
   const connection = { offline: false };
   coordinationOutage(factory.stores.records, connection);
-  const confirm = flows.confirmAttempt.bind(flows);
+  const target = outage === 'release' ? flows.runCapacity : flows;
+  const originalMethod = target[outage].bind(target);
   t.mock.method(
-    flows,
-    'confirmAttempt',
+    target,
+    outage,
     (...args) => {
       connection.offline = true;
-      return confirm(...args);
+      return originalMethod(...args);
     },
     { times: 1 }
   );
@@ -1566,6 +1568,7 @@ async function runningMerge(t, approval) {
   assert.equal(connection.offline, true);
   connection.offline = false;
   assert.equal((await savedAttempt(factory.stores, issue, attemptId)).status, 'running');
+  if (outage === 'release') return { factory, issue, calls, attemptId, assignment };
   await fixer.tick();
   const original = await savedAttempt(factory.stores, issue, attemptId);
   assert.equal(original.status, 'blocked');
@@ -1574,6 +1577,55 @@ async function runningMerge(t, approval) {
   if (approval) assert.match(state.reason, /existing approval/);
   else assert.equal(state.condition, observed.condition);
   return { factory, issue, calls, attemptId };
+}
+
+for (const ticks of [0, 1, 2]) {
+  test('Merge recovery #447 reconciles failed slot release after ' + ticks + ' Fixer ticks', async (t) => {
+    const { factory, issue, calls, attemptId, assignment } = await runningMerge(t, false, 'release');
+    const { fixer, flows } = factory.service;
+    const capacity = flows.runCapacity;
+    const queue = capacity.queue();
+    async function record(step) {
+      const slot = await queue.find(issue.id);
+      const { flow } = await factory.stores.readIssue(issue.id);
+      const attempts = flow.blocks.find((b) => b.kind === 'merge').attempts;
+      const operations = assignment().operations.map(({ kind, status, receipt }) => [kind, status, receipt?.status]);
+      t.diagnostic(
+        JSON.stringify({
+          step,
+          reservation: slot?.owner?.attemptId ?? null,
+          operations,
+          attempts: attempts.map((a) => a.status),
+        })
+      );
+      return attempts;
+    }
+    assert.equal(capacity.slots.has(issue.id), false);
+    await record('reconnected');
+    for (let i = 0; i < ticks; i++) {
+      await fixer.tick();
+      await record('before reconciliation');
+    }
+    assert.equal((await queue.find(issue.id)).owner.attemptId, attemptId);
+    await pumpRunCapacity(capacity);
+    assert.equal(await queue.find(issue.id), undefined);
+    await record('reconciled');
+    if (!ticks) {
+      await fixer.tick();
+      await record('confirmed');
+    }
+    await fixer.tick();
+    await waitFor(() => !flows.active.has(issue.id) && !capacity.slots.has(issue.id), 'Merge release');
+    await record('retry');
+    await fixer.tick();
+    await record('follow-up');
+    await fixer.tick();
+    const attempts = await record('second follow-up');
+    assert.equal(attempts.length, 2);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], ['merge', true]);
+    assert.equal(attempts[1].fixerRunId, 'run-447');
+  });
 }
 
 for (const scenario of ['resume', 'pause', 'stop', 'approval']) {

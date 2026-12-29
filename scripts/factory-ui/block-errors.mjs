@@ -1,5 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { redactValue } from './activity.mjs';
+import { missingSharedReceipt } from './github-failure.mjs';
+
+export function memberReceiptError({ operation, blockId, github }, issueId, pr) {
+  if (!github) return false;
+  return [
+    operation === 'play',
+    blockId === null,
+    github.issueId === issueId,
+    Number.isSafeInteger(pr),
+    github.pr === pr,
+    !github.branch,
+    github.category === 'identity',
+    github.retry === 0,
+    github.diagnostic === missingSharedReceipt,
+  ].every(Boolean);
+}
 
 const failed = new Set(['failed', 'blocked', 'uncertain']);
 const admitted = new Set([
@@ -29,9 +46,24 @@ function matchesRetry(error, blockId, includeRoute) {
   return includeRoute && error.operation === 'play';
 }
 
+function allowsBlockRetry(error) {
+  return !error.github?.branch;
+}
+
 function retainedRetryErrors(flow, blockId, includeRoute) {
-  return (flow.blockingErrors || []).filter(
-    (error) => !errorResolution(error) && matchesRetry(error, blockId, includeRoute)
+  return (flow.blockingErrors || [])
+    .filter(allowsBlockRetry)
+    .filter((error) => !errorResolution(error) && matchesRetry(error, blockId, includeRoute));
+}
+
+export function resolveMemberReceiptErrors(flow, archived, result, resolution) {
+  if (![archived, result].every(Boolean)) return;
+  const { deliveryReceipt, ...receipt } = result;
+  if (![deliveryReceipt?.sha256, isDeepStrictEqual(receipt, archived)].every(Boolean)) return;
+  resolveMatchingErrors(
+    flow.blockingErrors,
+    (error) => memberReceiptError(error, flow.issueId, archived.pr),
+    resolution
   );
 }
 
@@ -65,12 +97,21 @@ export function retainBlockingError(flow, { action, blockId, error, model, at = 
   flow.blockingErrors = [...(flow.blockingErrors || []), record];
   return record;
 }
-export function resolveMergeFailures(flow, pr, at) {
-  const matching = flow.blockingErrors?.filter(
-    (error) => error.github?.pr === pr && !errorResolution(error) && error.at <= at
+
+function lookupIdentity(pr, branch) {
+  if (branch) return { key: 'branch', value: branch, method: 'GitHub checked the issue branch' };
+  if (Number.isSafeInteger(pr)) return { key: 'pr', value: pr, method: 'GitHub confirmed the linked PR' };
+}
+
+export function resolveMergeFailures({ blockingErrors = [] }, pr, at, branch) {
+  const lookup = lookupIdentity(pr, branch);
+  if (!lookup) return false;
+  const { key, value, method } = lookup;
+  const matching = blockingErrors.filter(
+    (error) => error.github?.[key] === value && !errorResolution(error) && error.at <= at
   );
-  if (!matching?.length) return false;
-  const resolution = { status: 'fixed', at, method: 'GitHub confirmed the linked PR' };
+  if (!matching.length) return false;
+  const resolution = { status: 'fixed', at, method };
   for (const error of matching) resolveError(error, resolution);
   return true;
 }
@@ -97,7 +138,11 @@ export function resolveAttemptErrors(flow, block, attempt, resolution) {
     (previous) => failed.has(previous.status) && previous.sequentialChild?.id === childId,
     resolution
   );
-  resolveMatchingErrors(flow.blockingErrors, (error) => error.blockId === block.id, resolution);
+  resolveMatchingErrors(
+    flow.blockingErrors,
+    (error) => allowsBlockRetry(error) && error.blockId === block.id,
+    resolution
+  );
 }
 
 export function handleBlockErrors(flow, block, resolution) {

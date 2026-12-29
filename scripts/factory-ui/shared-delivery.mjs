@@ -1,3 +1,4 @@
+import { repairAssembly } from './assembly-repair.mjs';
 import { expired } from './github-ownership.mjs';
 import { git, requireThat } from './common.mjs';
 import { latestCurrentAttempt, blockDefinitionId, deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
@@ -59,7 +60,8 @@ function selectionIdentity(flow, workspace, kind, work) {
 }
 
 function selectedCandidate(flow, workspace, kind) {
-  const work = workHead(flow.blocks.findLast((item) => item.kind === 'work'));
+  const block = flow.blocks.findLast((item) => item.kind === 'work');
+  const work = workHead(block);
   const { commit, tree } = selectionIdentity(flow, workspace, kind, work);
   const checkpoint = flow.sourceCheckpoint?.head === commit ? flow.sourceCheckpoint : undefined;
   const checks = flow.blocks
@@ -72,7 +74,12 @@ function selectedCandidate(flow, workspace, kind) {
     checkpoint,
     checks,
     workHead: work,
+    workAttempt: workAttemptId(block),
   };
+}
+
+function workAttemptId(block) {
+  return block && latestCurrentAttempt(block)?.id;
 }
 
 function workHead(work) {
@@ -108,7 +115,7 @@ async function restoreMember(stores, workspace, { issue, candidate }) {
   requireThat(commitIdentity(workspace, commit).tree === tree, 'Selected Work tree changed for ' + issue);
 }
 
-export async function assembleDelivery(service, ctx, workspace, options) {
+export async function assembleDelivery(service, ctx, workspace, options, folder) {
   const { group, update } = options.shared;
 
   const conflicts = { ...group.conflicts };
@@ -117,15 +124,22 @@ export async function assembleDelivery(service, ctx, workspace, options) {
     if (conflicts[item.issue]) continue;
     await options.deliverySlot();
     ctx.signal.throwIfAborted();
-    const reason = await assembleMember(service.projectStores, workspace, group, item);
+    const selected = group.selected.filter((entry) => members.includes(entry.issue) || entry === item);
+    const reason = await assembleMember({ service, ctx, options, workspace, selected, folder }, group, item);
     if (reason) {
       conflicts[item.issue] = reason;
+      await update({ conflicts: { ...conflicts }, members: group.members.filter((id) => !conflicts[id]) });
       continue;
     }
     members.push(item.issue);
   }
   await saveAssembly(service.projectStores, workspace, group, update, members, conflicts);
   options.relatedIssues = members;
+  return repairEvidence(group);
+}
+
+function repairEvidence({ assemblyRepairs = {} }) {
+  return Object.values(assemblyRepairs).flatMap(({ evidence = [] }) => evidence);
 }
 
 export function deliveryManifest(group) {
@@ -145,11 +159,15 @@ export function deliveryManifest(group) {
 
 export function requireSelectedCommits(workspace, group, head) {
   for (const { issue, candidate } of group.selected) {
-    if (group.members.includes(issue))
-      requireThat(
-        includesCommit(workspace, head, candidate.commit),
-        'Combined candidate lost the selected commit for ' + issue + '.'
-      );
+    if (!group.members.includes(issue)) continue;
+    requireThat(
+      commitIdentity(workspace, candidate.commit).tree === candidate.tree,
+      'Selected Work tree changed for ' + issue
+    );
+    requireThat(
+      includesCommit(workspace, head, candidate.commit),
+      'Combined candidate lost the selected commit for ' + issue + '.'
+    );
   }
 }
 
@@ -181,7 +199,78 @@ export async function sharedReceipt(provider, workspace, group, result) {
   };
 }
 
-async function assembleMember(stores, workspace, group, item) {
+async function tryRepair(context, reason) {
+  const { options, workspace, selected, ctx } = context;
+  const { group, update } = options.shared;
+  const { issue, candidate } = selected.at(-1);
+  if (!options.resolveBranchConflicts) return reason;
+  const head = commitIdentity(workspace, 'HEAD').commit;
+  const { assemblyRepairs = {} } = group;
+  const { [issue]: previous = { attempt: 0 } } = assemblyRepairs;
+  const record = { head, target: candidate.commit, attempt: previous.attempt };
+  const save = () => update({ assemblyRepairs: { ...group.assemblyRepairs, [issue]: { ...record } } });
+  if (previous.failure) return reason + ' ' + previous.failure;
+  try {
+    await adoptRepair({ ...context, record, save }, previous);
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    await options.deliverySlot();
+    requireUnchangedAssembly(workspace, head);
+    Object.assign(record, failureDetails(error, record.evidence));
+    await save();
+    return reason + ' ' + error.message;
+  }
+}
+
+function failureDetails(error, evidence = []) {
+  const details = { failure: error.message, evidence: error.evidence ?? evidence };
+  if (error.humanInput) details.question = error.humanInput.message;
+  return details;
+}
+
+async function adoptRepair(context, previous) {
+  const { workspace, ctx, options, selected, record } = context;
+  const members = selected.map((entry) => entry.issue);
+  await options.authorizeMembers?.(members);
+  await prepareRepair(context, previous);
+  await options.authorizeMembers?.(members);
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+  requireSelectedCommits(workspace, { selected, members }, record.result.commit);
+  requireUnchangedAssembly(workspace, record.head);
+  git(workspace.checkout, 'merge', '--ff-only', '--no-overwrite-ignore', record.result.commit);
+}
+
+function requireUnchangedAssembly({ checkout, branch }, head) {
+  requireThat(
+    git(checkout, 'branch', '--show-current') === branch &&
+      git(checkout, 'rev-parse', 'HEAD') === head &&
+      !git(checkout, 'status', '--porcelain'),
+    'Assembly changed during repair.'
+  );
+}
+
+async function prepareRepair(context, previous) {
+  const { workspace, record, save } = context;
+  if (previous.result) {
+    const saved = commitIdentity(workspace, previous.result.commit);
+    requireThat(
+      saved.tree === previous.result.tree && saved.parents.join(' ') === record.head + ' ' + record.target,
+      'Saved assembly repair changed.'
+    );
+    Object.assign(record, previous);
+  } else {
+    requireThat(record.attempt < 3, 'Assembly repair attempts exhausted.');
+    record.result = await repairAssembly(context);
+    await save();
+  }
+}
+
+async function assembleMember(context, group, item) {
+  const {
+    workspace,
+    service: { projectStores: stores },
+  } = context;
   const { commit } = item.candidate;
   if (item.issue !== group.leader) await restoreMember(stores, workspace, item);
   if (includesCommit(workspace, 'HEAD', commit)) return;
@@ -189,7 +278,7 @@ async function assembleMember(stores, workspace, group, item) {
   const reason = conflict(workspace.checkout, commit);
   if (reason) {
     requireThat(!group.pr, reason);
-    return reason;
+    return tryRepair(context, reason);
   }
   git(workspace.checkout, 'merge', '--no-edit', '--no-overwrite-ignore', commit);
 }
@@ -236,7 +325,7 @@ export async function protectMember(service, issue, candidate) {
   candidate.owner = { runner, runId };
 }
 
-async function requireMemberOwner(flows, issue, owner) {
+export async function requireMemberOwner(flows, issue, owner) {
   if (!owner) return;
   const { claim } = await flows.githubClaims.inspect(issue);
   requireThat(claim, 'Restore the GitHub issue claim before delivery.');
@@ -247,9 +336,9 @@ async function requireMemberOwner(flows, issue, owner) {
 }
 
 export async function checkDeliveryMembers(service, group) {
-  if ([!service.flows, group.members.length === 1].some(Boolean)) return;
+  if ([!service.flows, group.selected.length === 1].some(Boolean)) return;
   for (const { issue, candidate } of group.selected) {
-    if ([issue === group.leader, !group.members.includes(issue)].some(Boolean)) continue;
+    if (!group.members.includes(issue)) continue;
     await checkMember(service.flows, issue, candidate);
   }
 }
@@ -258,12 +347,17 @@ async function checkMember(flows, id, candidate) {
   const [issue] = flows.issues(id);
   requireThat(issue && !issue.closed, 'Shared PR member ' + id + ' is no longer open.');
   const flow = flows.read(issue);
-  const work = flow.blocks.findLast((item) => item.kind === 'work');
-  const latest = workHead(work);
-  requireThat(
-    !candidate.workHead || latest === candidate.workHead,
-    'Work changed for ' + id + '. Reconcile before delivering.'
-  );
+  if (candidate.workHead) requireCurrentWork(flow, id, candidate.workHead);
   await flows.requireWorkDependencies(issue, flow);
   await requireMemberOwner(flows, issue, candidate.owner);
+}
+
+function requireCurrentWork(flow, id, head) {
+  const work = flow.blocks.findLast((item) => item.kind === 'work');
+  requireThat(work, 'Missing Work for ' + id + '.');
+  const { status, result } = latestCurrentAttempt(work) ?? {};
+  requireThat(
+    status === 'completed' && result?.head === head,
+    'Work changed for ' + id + '. Reconcile before delivering.'
+  );
 }

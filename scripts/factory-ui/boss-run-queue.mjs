@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { deliveryGrantChecks } from './boss-ready-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
 import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
@@ -139,8 +140,14 @@ export function bossRunQueue(store) {
       if (wait) return observeDependencyWait(entry, wait);
       const skipped = await admissionConditions(state, entry);
       if (!skipped) return observeDispatchWait(entry);
-      return reserveWithClaim(entry, session, skipped);
+      return grantDelivery(entry, session, skipped);
     });
+  }
+
+  async function grantDelivery(entry, session, skipped) {
+    const checks = entry.delivery ? await deliveryGrantChecks(store, entry) : [];
+    if (!checks) return observeDispatchWait(entry);
+    return reserveWithClaim(entry, session, [...skipped, ...checks]);
   }
 
   function admissionConditions(state, entry) {

@@ -487,7 +487,8 @@ async function refreshPublication(service, ctx, workspace, folder, options, prep
   }
 }
 
-async function authorizePublication(service, ctx, options, prepared) {
+async function authorizePublication(service, ctx, workspace, options, prepared) {
+  if (options.shared) requireSelectedCommits(workspace, options.shared.group, prepared.candidate.head);
   await options.authorizeMembers?.();
   await requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
   if (!options.deliverySlot) return;
@@ -512,9 +513,9 @@ async function prepareSharedPublication(service, ctx, workspace, folder, options
     throw error;
   });
   if (!shared || shared.group.selected.length === 1) return refreshed;
-  await assembleDelivery(service, ctx, workspace, options);
+  const evidence = await assembleDelivery(service, ctx, workspace, options, folder);
   const assembled = await preparePublicationAttempt(service, ctx, workspace, options);
-  return { ...assembled, evidence: refreshed.evidence };
+  return { ...assembled, evidence: refreshed.evidence.concat(evidence) };
 }
 
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
@@ -524,7 +525,7 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     await options.shared?.observe?.();
-    const authorize = () => authorizePublication(service, ctx, options, prepared);
+    const authorize = () => authorizePublication(service, ctx, workspace, options, prepared);
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
@@ -1711,6 +1712,16 @@ export async function recordSharedMember(service, ctx, workspace, result, option
     : [];
   const focusedReplays = records.flatMap((record) => record.check ?? []);
   const browserReplays = records.flatMap((record) => record.browser ?? []);
+  const replays = [...focusedReplays, ...browserReplays];
+  const logs = replays.flatMap((row) => [row.log, row.results, ...row.files]).filter(Boolean);
+  const required = new Set(requirements.map(({ command }) => JSON.stringify(command)));
+  if (replays.some((row) => row.exit !== 0) || records.length !== required.size)
+    return {
+      status: 'blocked',
+      summary: 'Shared PR verification failed. Review this issue’s focused checks before retrying Merge.',
+      result: { focusedReplays, browserReplays },
+      evidence: logs,
+    };
   const receipt = {
     candidate,
     delivered,
@@ -1730,10 +1741,7 @@ export async function recordSharedMember(service, ctx, workspace, result, option
     path,
     sha256: digest(readFileSync(path)),
   };
-  const evidence = [
-    deliveryReceipt,
-    ...[...focusedReplays, ...browserReplays].flatMap((row) => [row.log, row.results, ...row.files]).filter(Boolean),
-  ];
+  const evidence = [deliveryReceipt, ...logs];
   return {
     summary: 'Shared PR #' + result.pr + ' merged. Review this issue independently.',
     result: { ...result, deliveryReceipt },

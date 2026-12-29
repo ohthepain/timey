@@ -35,8 +35,21 @@ An empty queue cancels it. Issues arriving after expiry wait for the next
 group. A limit of one, mandatory solo publication (including individual
 approval), existing PRs and resumed groups skip the wait.
 
+When confirmed Work advances to automatic Publish, its Run request saves
+the Work attempt, commit, tree, destination and owner. Boss can select that
+issue while Publish still awaits Run capacity. Cancelling the request removes
+its readiness. Boss checks eligibility at selection and again before publication.
+Only the leader needs Run capacity to open the PR. Selected followers wait
+for that PR and use its saved result when their own blocks run.
+
 Boss records each selected Work commit and tree. Factory assembles the group
-against the current destination and records conflicts before publication.
+against the current destination. If a contribution conflicts with the assembled
+head, Factory gives Codex up to three attempts in a detached worktree. Codex
+can stage only the conflicted paths. Factory commits and checks the parents,
+tree and ownership before advancing the assembly. Boss records unanswered
+questions and repair evidence with the contribution. Factory skips failed
+repairs and continues with later contributions. Only included issues receive
+delivery credit.
 Resolve a deferred issue's reported conflict before retrying Publish. Its
 dependents still need the prerequisite delivery. The Factory GitHub App
 publishes one PR from the leading issue's branch. Later arrivals and changes
@@ -62,6 +75,17 @@ already merged PR has a different tree, Merge retains the observed revision
 and outstanding proof but blocks shared confirmation until reconciliation. Each
 issue retains its own evidence and verdicts. A shared receipt alone cannot
 satisfy missing proof or authorize another member's closure.
+
+When the lead saves a shared receipt, Boss automatically retries members
+blocked at Merge by that lead's pause. It checks again on startup. The saved
+group, PR, selected candidate and delivered merge must match. Each member
+runs its own checks against the delivered tree before saving its receipt.
+If Resume reported a missing shared receipt for that member and PR, Boss
+can still look up the archived delivery. Saving the verified member receipt
+marks all matching Resume errors fixed and keeps their history.
+A failed check leaves those errors open and blocks only that member. Stops, other blockers and required
+approvals still need separate action. Recovery never merges the PR again
+or closes an issue.
 
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
 destination. On every target, Merge waits for the Boss delivery slot and

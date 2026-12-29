@@ -85,6 +85,7 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
   const config = bossDeliveryConfig(service.root);
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
+  dispatch('shared-members', () => openFlows().recoverSharedMembers(dispatch, signal));
   dispatch('manual-merge', () => discoverManualMerge(openFlows(), config.repository, signal));
   dispatch('status-requests', () => resumeBossRequests(coordination));
   dispatch('asset-cleanup', () =>
