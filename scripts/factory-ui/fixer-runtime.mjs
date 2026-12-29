@@ -7,7 +7,7 @@ import { adviseFixer } from './fixer-advisor.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { inheritedIssueCaptureProfile } from './stores/settings.mjs';
-import { storeUnavailable } from './stores/availability.mjs';
+import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 
 const assignmentLifetime = 12 * 60 * 60 * 1000;
 const actionsProbeInterval = 60_000;
@@ -55,6 +55,10 @@ function newAssignment(id, blocker, status, now) {
   };
 }
 
+function databaseWait(now) {
+  return { startedAt: now, retries: 0, retryAt: now, message: 'Waiting for database' };
+}
+
 function statusText(state) {
   return [state.status, state.reason].filter(Boolean).join('. ');
 }
@@ -87,8 +91,10 @@ function mergeFinishedSince(operation, state) {
 
 export function createFixerRuntime(service, options) {
   const runtime = new FixerRuntime(service, options);
+  runtime.load();
   return {
     assignments: () => runtime.assignments(),
+    databaseWait: (id) => runtime.currentWait(id),
     report: (report) => runtime.report(report),
     control: (issueId, action) => runtime.control(issueId, action),
     tick: () => runtime.tick(),
@@ -175,16 +181,30 @@ class FixerRuntime {
     if (existing) return this.updateReport(existing, blocker);
     const assignment = newAssignment(id, blocker, this.issueHold(blocker.issueId), this.now());
     this.records.set(id, assignment);
-    this.note(assignment, 'Boss assigned this Fixer to recover the run. ' + blocker.code + '. ' + blocker.message);
+    this.noteBlocker(assignment, 'Boss assigned this Fixer to recover the run. ');
     return id;
   }
 
   updateReport(assignment, blocker) {
     if (!terminal.has(assignment.status) && this.newBlocker(assignment.blocker, blocker)) {
       assignment.blocker = blocker;
-      this.note(assignment, 'The run reported another blocker. ' + blocker.code + '. ' + blocker.message);
+      this.noteBlocker(assignment, 'The run reported another blocker. ');
     }
     return assignment.id;
+  }
+
+  currentWait(id) {
+    for (const row of this.records.values()) {
+      if ([row.issueId === id, row.status === 'active', row.databaseWait].every(Boolean))
+        return { ...row.databaseWait, blockId: row.blocker.blockId, attemptId: row.blocker.attemptId };
+    }
+  }
+
+  noteBlocker(assignment, prefix) {
+    const { blocker } = assignment;
+    if (!blocker.database) return this.note(assignment, prefix + blocker.code + '. ' + blocker.message);
+    assignment.databaseWait ??= databaseWait(this.now());
+    this.note(assignment, assignment.databaseWait.message);
   }
 
   newBlocker(previous, next) {
@@ -236,12 +256,22 @@ class FixerRuntime {
 
   async openDispatches() {
     this.load();
-    if (this.service.serverControl.phase() === 'idle') await this.openFlows().fixerScan();
+    await this.scan();
     this.load();
     if (!this.records.size || this.closed) return [];
     this.service.ownServer();
     await this.observeRestarts();
     return this.startWorkers();
+  }
+
+  async scan() {
+    if (this.service.serverControl.phase() === 'idle') {
+      try {
+        await this.openFlows().fixerScan();
+      } catch (error) {
+        if (!transientDatabase(error)) throw error;
+      }
+    }
   }
 
   startWorkers() {
@@ -255,13 +285,14 @@ class FixerRuntime {
 
   async dispatch(assignment) {
     this.publish(assignment);
-    if (this.isHeld(assignment.id)) return;
+    const { databaseWait: { retryAt = 0 } = {} } = assignment;
+    if (this.isHeld(assignment.id) || this.now() < retryAt) return;
     const controller = new AbortController();
     this.workers.set(assignment.id, controller);
     try {
       await this.advance(assignment, controller.signal);
     } catch (error) {
-      if (!this.isHeld(assignment.id)) this.observe(assignment, 'Recovery is waiting. ' + redactValue(error.message));
+      this.recoveryError(assignment, error);
     } finally {
       this.workers.delete(assignment.id);
     }
@@ -273,10 +304,54 @@ class FixerRuntime {
     this.note(assignment, text);
   }
 
-  async advance(assignment, signal) {
-    const flows = this.openFlows();
-    const state = await flows.fixerState(assignment);
+  recoveryError(assignment, error) {
     if (this.isHeld(assignment.id)) return;
+    if (transientDatabase(error)) return this.retryDatabase(assignment);
+    this.observe(assignment, 'Recovery is waiting. ' + redactValue(error.message));
+  }
+
+  retryDatabase(assignment) {
+    const now = this.now();
+    const wait = (assignment.databaseWait ??= databaseWait(now));
+    const delay = [15000, 30000][wait.retries] ?? 60000;
+    wait.retries++;
+    wait.retryAt = now + delay;
+    (assignment.databaseRetries ??= []).push({ at: now, retryAt: wait.retryAt });
+    this.publishWait(assignment, wait, now);
+  }
+
+  publishWait(assignment, wait, now) {
+    if (now - wait.startedAt >= 300000) {
+      wait.warning = true;
+      wait.message =
+        'Waiting for database. Warning: the outage has lasted at least five minutes. Factory will keep retrying.';
+    }
+    if (assignment.observation === wait.message) this.save(assignment);
+    else this.observe(assignment, wait.message);
+  }
+
+  async advance(assignment, signal) {
+    const { databaseWait: wait, blocker } = assignment;
+    const state = await this.openFlows().fixerState(assignment);
+    if (this.isHeld(assignment.id) || blocker !== assignment.blocker) return;
+    if (state.database) return this.retryDatabase(assignment);
+    await this.advanceObserved(assignment, state, signal);
+    this.endWait(assignment, blocker, wait);
+  }
+
+  endWait(assignment, blocker, wait) {
+    if ([wait, blocker === assignment.blocker, !this.closed].every(Boolean)) {
+      assignment.databaseWaitingMs = (assignment.databaseWaitingMs ?? 0) + this.now() - wait.startedAt;
+      delete assignment.databaseWait;
+      this.save(assignment);
+    }
+  }
+
+  advanceObserved(assignment, state, signal) {
+    if (state.status === 'superseded') {
+      assignment.status = 'stopped';
+      return this.note(assignment, state.reason);
+    }
     if (assignment.blocker.githubActionsRecovery) return this.advanceActionsRecovery(assignment, state, signal);
     this.observe(assignment, statusText(state));
     return this.advanceFlowRecovery(assignment, state, signal);
@@ -285,7 +360,8 @@ class FixerRuntime {
   advanceFlowRecovery(assignment, state, signal) {
     this.reconcile(assignment, state);
     if (state.status === 'finished') return this.complete(assignment);
-    if (this.now() - assignment.createdAt > assignmentLifetime) {
+    const { databaseWaitingMs = 0 } = assignment;
+    if (!assignment.databaseWait && this.now() - assignment.createdAt - databaseWaitingMs > assignmentLifetime) {
       return this.exhaust(assignment, 'The recovery time limit was reached. ' + statusText(state));
     }
     return this.applyRecovery(assignment, state, signal);
@@ -360,6 +436,7 @@ class FixerRuntime {
   nextRecovery(assignment, state, signal) {
     if (state.status === 'retryable' && this.mayResume(assignment, state))
       return this.resume(assignment, state, signal);
+    if (assignment.blocker.database) return;
     return this.diagnose(assignment, state, signal);
   }
 

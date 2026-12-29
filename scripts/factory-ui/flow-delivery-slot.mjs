@@ -148,6 +148,35 @@ async function acquire(boss, ctx, request, notify) {
 export async function withDeliverySlot(service, ctx, workspace, options, execute) {
   if (!ordinaryDelivery(ctx)) return execute(options);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
+  let publication;
+  const run = async (admitted) => {
+    const outcome = await execute(admitted);
+    if ([ctx.block.kind === 'publish', outcome.result?.pr, outcome.status !== 'blocked'].every(Boolean))
+      publication = outcome;
+    return outcome;
+  };
+  try {
+    return await runDeliverySlot(service, ctx, workspace, options, run, provider);
+  } catch (error) {
+    if (publication) retainPublication(error, publication, workspace, provider);
+    throw error;
+  }
+}
+
+function retainPublication(error, publication, workspace, provider) {
+  const { pr, head, title, target } = publication.result;
+  error.publicationReceipt = {
+    pr,
+    head,
+    title,
+    target,
+    branch: workspace.branch,
+    repository: provider.config.repository,
+  };
+  error.evidence = [...(publication.evidence ?? []), ...(error.evidence ?? [])];
+}
+
+async function runDeliverySlot(service, ctx, workspace, options, execute, provider) {
   const boss = coordinator(service, provider, ctx.flow);
   const request = {
     issueId: ctx.issue.id,

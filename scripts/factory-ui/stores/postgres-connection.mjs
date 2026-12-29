@@ -5,7 +5,7 @@ import pg from 'pg';
 import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
 import { beginActivity, diagnosticContext, recordActivity } from '../diagnostic-activity.mjs';
 import { projectEnvironment } from '../project-env.mjs';
-import { storeUnavailable } from './availability.mjs';
+import { storeUnavailable, databaseDiagnostic } from './availability.mjs';
 import { assertStore, storeError } from './providers/records.mjs';
 
 const explanations = {
@@ -62,7 +62,7 @@ function postgresFailure(error, acquiring) {
 
 function explainFailure(code, reason) {
   if (reason === 'unknown' && !storeUnavailable({ code })) {
-    return storeError(code, `The dedicated Factory database operation failed (${code}).`);
+    return storeError(code, databaseDiagnostic(code));
   }
   const postgresExplanation = explanations[reason];
   return Object.assign(storeError(code, postgresExplanation), { postgresExplanation, postgresReason: reason });

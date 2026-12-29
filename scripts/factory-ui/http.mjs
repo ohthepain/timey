@@ -194,6 +194,7 @@ export async function decideIssueAndCleanup(service, value, reviewProof) {
       artifact = await fixedAcceptanceArtifact(service, value);
     } catch (error) {
       if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+      retainCloseAdmission(service, value, error, reviewProof);
       throw error;
     }
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
@@ -685,9 +686,17 @@ async function storeAction(service, value) {
   return result;
 }
 
+function retainCloseAdmission(service, value, error, reviewProof) {
+  if (isFlowDecision(value, 'close'))
+    flows(service).waitForClose(value.issueId, error, { input: value, reviewRequired: Boolean(reviewProof) });
+}
+
 async function mutation(service, path, value, onStorageProgress, origin) {
   requireLiveMutation(service, path);
-  await prepareStoreMutation(service, path, value);
+  await prepareStoreMutation(service, path, value).catch((error) => {
+    if (path === '/api/issue-decision') retainCloseAdmission(service, value, error);
+    throw error;
+  });
   requireFlowIdle(service, path, value);
   await requireEditableMutation(service, path, value);
   if (!mayFinishWhilePaused(path, value)) service.serverControl?.allow(path, value);
