@@ -237,7 +237,7 @@ async function dispatchRunQueue(service, openFlows) {
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
-  if (!current.value.entries.length) return;
+  if (!current.value.entries.length && !service.flows?.pendingRoutes?.size) return;
   service.ownServer();
   await pumpRunCapacity(openFlows().runCapacity, current);
 }

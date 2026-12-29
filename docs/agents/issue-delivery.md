@@ -11,6 +11,15 @@ no explicit take/skip decision exists. These skips end factory responsibility;
 they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
+## After Work
+
+When an automatic route finishes Work, Queue and the issue page show the
+wait for admission. The Run scheduler checks pending handoffs even when no
+tickets exist. After a temporary admission pause or wake, it checks the saved
+Work attempt and ownership before continuing the same route. A deliberate
+pause or a single-block run needs an explicit action to continue. Reading
+the issue never starts a block.
+
 ## Shared PR delivery
 
 For automatic Publish and Merge, Boss admits one group per repository and

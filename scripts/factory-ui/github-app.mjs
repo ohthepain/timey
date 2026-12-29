@@ -1,3 +1,4 @@
+import { githubFailureDetails, githubFailure } from './github-failure.mjs';
 import { githubQuotaRequest } from './github-quota.mjs';
 import { githubFetch, githubCallMetadata } from './github-http.mjs';
 import { githubAppEnvironment } from './project-env.mjs';
@@ -130,6 +131,7 @@ function authenticationTransportFailure(error, path) {
   const reason = authenticationFailureReason(error);
   const context = authenticationContext(path, reason);
   const failure = Error(`GitHub App authentication request failed${context}.`);
+  failure[githubFailure] = githubFailureDetails(error);
   failure.transient = infrastructureFailure(cause) || Boolean(reason);
   if (permissionFailure(cause)) failure.code = 'EACCES';
   return failure;
@@ -184,6 +186,7 @@ function authenticationFailureReason(error) {
 function assertAuthenticationResponse(response) {
   if (response.ok) return;
   const failure = Error(`GitHub App authentication failed (HTTP ${response.status}).`);
+  failure.githubStatus = response.status;
   failure.transient = [429, 500, 502, 503, 504].includes(response.status);
   throw failure;
 }

@@ -1,3 +1,6 @@
+import { finishGitHubCall, readGitHubCalls, startGitHubCall } from './factory-ui/github-call-history.mjs';
+import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -32,23 +35,26 @@ async function fixture(t) {
     async inspect(number) {
       requests.push(number);
       if (world.inspect) return world.inspect();
+      if (world.cli) return world.cli.inspect(number);
       if (world.error) throw world.error;
       return world.pr;
     },
   };
   const calls = [];
   const executor = { run: (...args) => calls.push(args), close() {} };
-  const flows = createIssueFlows(service, {
-    deliveryOptions: { provider, mergeDelay: (...args) => world.wait(...args) },
-    executor,
-  });
+  const controller = () =>
+    createIssueFlows(service, {
+      deliveryOptions: { provider, mergeDelay: (...args) => world.wait(...args) },
+      executor,
+    });
+  const flows = controller();
   service.flows = flows;
   const read = () => flows.read(flows.selected(id));
   const initial = read();
   initial.destination = { branch: 'dev', pr: 42 };
   const saved = await flows.store.save(initial, initial.revision);
   const act = (input) => flows.action({ issueId: id, revision: read().revision, ...input });
-  return { world, read, saved, act, flows, calls };
+  return { world, read, saved, act, flows, calls, controller, root };
 }
 
 const edit = { action: 'rename-issue', previousTitle: 'Existing issue', title: 'Changed' };
@@ -158,7 +164,7 @@ test('concurrent Resume joins a failed passive observation and shares one recove
     return observation;
   });
   const resumed = Promise.all([play(), play()]);
-  assert.match((await passive).remoteError, /fetch failed/);
+  assert.match((await passive).remoteError, /ENETUNREACH/);
   await resumed;
   await expectMerge(t, f);
   assert.deepEqual(waits, [1000]);
@@ -231,7 +237,7 @@ test('quota cooldown delays the active probe without a second passive probe', as
 
 test('Resume refuses permission failures, wrong PRs, closed PRs and changed targets', async (t) => {
   const f = await mergeResume(t);
-  f.world.error = Error('HTTP 403 permission denied');
+  f.world.error = Object.assign(Error('HTTP 403 permission denied'), { githubStatus: 403 });
   await assert.rejects(f.play(), /403|permission/i);
   delete f.world.error;
   for (const pr of [
@@ -322,4 +328,118 @@ test('a change at the independent delivery check prevents Merge', async (t) => {
   await t.waitFor(() => assert.match(f.flows.autoplay.get(id)?.reason ?? '', /target changed/));
   assert.deepEqual(f.world.requests, [42, 42, 42]);
   assert.deepEqual(f.calls, []);
+});
+
+function failingCli(root, trace) {
+  writeFileSync(
+    join(root, 'gh'),
+    `#!${process.execPath}
+console.error('* Request at 2026-12-26 23:00:00 +0000 UTC');
+console.error('* Request to https://api.github.com/repos/fixture/repo/pulls/42');
+console.error('> GET /ignored HTTP/1.1');
+console.error('> Authorization: fixture-secret');
+console.error('* ${trace}');
+console.error('* Request took 2ms');
+console.log('{"message":"fixture-private-payload"}');
+process.exitCode=1;`,
+    { mode: 0o700 }
+  );
+  const provider = new StrategyProvider(root, { ...config, issueId: id });
+  provider.credentials = { session: async () => ({ installationId: 555, token: 'fixture-secret' }) };
+  return provider;
+}
+
+function checkUsage(root) {
+  const db = new DatabaseSync(join(root, 'timey/github-calls.sqlite'), { readOnly: true });
+  const records = db
+    .prepare('SELECT details FROM github_usage ORDER BY id')
+    .all()
+    .map((row) => JSON.parse(row.details));
+  db.close();
+  assert.deepEqual(
+    records.map((row) => row.category),
+    ['timeout', 'dns', 'transport']
+  );
+  for (const row of records) {
+    assert.equal(row.pr, 42);
+    assert.equal(row.issueId, id);
+    assert.ok(row.diagnostic);
+    assert.doesNotMatch(JSON.stringify(row), /fixture-private-payload|fixture-secret/);
+  }
+}
+
+test('Resume retains individual safe PR failures across refresh, call rotation and restart', async (t) => {
+  const { world, act, flows, read, controller, root, calls } = await fixture(t);
+  const path = process.env.PATH;
+  process.env.PATH = root + ':' + path;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  const previous = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+  });
+  const secret = 'fixture-private-payload';
+  const retryAt = Date.now() + 60000;
+  const cases = [
+    ['timeout', 'ETIMEDOUT', /ETIMEDOUT/],
+    ['dns', 'no such host ENOTFOUND', /ENOTFOUND/],
+    ['transport', 'unknown', /network|transport|connection/i],
+    ['quota', { code: 'GITHUB_QUOTA', retryAt, retry: 2 }, /quota|rate limit/i],
+    ['permission', { githubStatus: 403 }, /403/],
+    ['identity', null, /source|identity|mismatch/i, { ...merged, number: 43 }],
+    ['missing', null, /missing|did not return|not found/i, null],
+  ];
+  for (const [category, details, reason, pr = open] of cases) {
+    world.pr = pr;
+    world.cli = typeof details === 'string' ? failingCli(root, details) : null;
+    world.error = details && Object.assign(Error(secret), details);
+    const input = category === 'permission' ? { action: 'continue', blockId: 'merge' } : { action: 'play' };
+    await assert.rejects(act(input), reason);
+    const record = read().blockingErrors.at(-1);
+    t.diagnostic(record.message);
+    assert.equal(record.operation, input.action);
+    assert.match(record.message, /PR #42/);
+    assert.match(record.message, /Resume/i);
+    assert.match(record.message, reason);
+    assert.ok(Date.parse(record.at));
+    assert.equal(record.github.category, category);
+    assert.equal(record.github.issueId, id);
+    assert.equal(record.github.pr, 42);
+    assert.equal(record.github.retry, category === 'quota' ? 2 : 0);
+    if (category === 'quota') assert.equal(record.github.retryAt, retryAt);
+    assert.ok(record.message.includes(record.github.diagnostic));
+    assert.ok(record.message.includes(record.github.guidance));
+    assert.doesNotMatch(JSON.stringify(await flows.view(id)), /fixture-private-payload|fixture-secret/);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(read().blocks.flatMap((b) => b.attempts).length, 0);
+  checkUsage(root);
+  const original = read().blockingErrors;
+  assert.equal(original.length, cases.length);
+  world.error = null;
+  world.pr = open;
+  const refreshed = await flows.view(id, { refresh: true });
+  assert.equal(refreshed.lastBlockingError, null);
+  flows.close();
+  assert.ok(readGitHubCalls().failed);
+  for (let n = 0; n < 31; n++)
+    finishGitHubCall(startGitHubCall({ operation: 'GET /repos/issues' }), { status: 200, durationMs: 1 });
+  const recent = readGitHubCalls().calls;
+  assert.equal(recent.length, 30);
+  assert.ok(recent.every((c) => !c.error));
+  const restarted = controller();
+  t.after(() => restarted.close());
+  const view = await restarted.view(id);
+  assert.equal(view.lastBlockingError, null);
+  assert.equal(view.issueErrorHistory.unresolvedCount, 0);
+  for (const entry of original) {
+    const saved = view.issueErrorHistory.errors.find((e) => e.id === entry.id);
+    assert.deepEqual(saved.github, entry.github);
+    assert.equal(saved.message, entry.message);
+    assert.equal(saved.at, entry.at);
+    assert.equal(saved.resolution.status, 'fixed');
+  }
 });

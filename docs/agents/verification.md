@@ -423,10 +423,11 @@ Factory collected their evidence, and when it handed off to the repair worker.
 When the job completion time is unavailable, the record shows an unknown
 interval. Retry timing covers only the period within that attempt.
 
-Run `node --test scripts/checkpoint-close.check.mjs` to check manual Close
-after restoring an earlier Work checkpoint. Close uses the saved issue branch
-to identify the merged PR. The restored checkout supplies Git objects. Only
-proof for the delivered tree counts as current.
+Run `node --test scripts/checkpoint-close.check.mjs` to check review and
+manual Close before and after restoring a Work checkpoint. Both require GitHub
+to return the requested PR number, the configured source repository and the
+saved issue branch. The restored checkout supplies Git objects and may use a
+different branch. Only proof for the delivered tree counts as current.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
@@ -2916,3 +2917,11 @@ The fixture restarts Factory with the original claim and running pending Flow.
 Fixer checks the repair request, provider turn and command statuses before
 recording an interruption as blocked. The ordinary Merge route owns the retry,
 approval and any later verification failure.
+
+Run `node --test scripts/github-quota-guard.check.mjs` to check a blocked
+Merge or Resume. The fixture simulates GitHub failures before a block starts,
+refreshes the linked PR, rotates the recent calls and reopens the issue.
+Errors keeps the reason and retry details for each operation. A successful
+check of the same PR marks those entries fixed. Run
+`node --test scripts/merge-errors-browser.check.mjs` to verify the DNS
+diagnostic in the Errors tab.

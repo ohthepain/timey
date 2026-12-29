@@ -1,40 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { previewRequiredRepair, flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
-import { gitFixture } from './git-fixture.mjs';
-import { advanceRepair, extend, repairFixture } from './required-repair-fixture.mjs';
-
-function fixture(t) {
-  const source = gitFixture(t, 'repair-history-');
-  const { root } = source;
-  const service = { root };
-  const folder = join(root, '.issues');
-  mkdirSync(folder);
-  const workspace = { checkout: root };
-  const config = { provider: 'github', remote: 'origin' };
-  const flow = {
-    type: 'feature',
-    blocks: [{ kind: 'verify', attempts: [{ result: {} }] }],
-    target: { remote: 'origin' },
-  };
-  const options = {};
-  const ctx = {
-    flow,
-    block: {},
-    attempt: { id: 'close' },
-    issue: { id: 'example' },
-    signal: new AbortController().signal,
-    input: { confirmed: true },
-  };
-  const state = repairFixture({ workspace, source, ctx, provider: { config }, options });
-  source.git('update-ref', 'HEAD', state.original.pr.head.sha);
-  writeFileSync(join(folder, 'git-settings.json'), JSON.stringify(options.provider.config));
-  const preview = () => previewRequiredRepair(service, ctx.issue, flow, workspace, options);
-  const accept = () => flowClosureArtifact(service, ctx, workspace, folder, options);
-  return { state, source, preview, accept, flow, options };
-}
+import { advanceRepair, extend, historyFixture as fixture } from './required-repair-fixture.mjs';
 
 function operation(resource) {
   const path = resource.replace('repos/ohthepain/timey/', '');

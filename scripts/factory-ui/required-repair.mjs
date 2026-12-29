@@ -139,69 +139,10 @@ async function targetChanges(root, original, repair, target, matches) {
   const controls = checkControls(root, repair.merge, target);
   const tests = checkSuites(root, repair.merge, target, suites);
   const paths = git(root, 'diff', '--name-only', original.merge + '^1', original.merge).split('\n');
+  const { preserveChanges } = await import('./repair-statements.mjs');
   preserveChanges(root, original.merge, target, paths);
   preserveChanges(root, repair.merge, target, [...paths, ...suites]);
   return controls || tests;
-}
-
-function preserveChanges(root, merge, target, paths) {
-  if (merge === target) return;
-  for (const [sign, opposite] of [
-    ['+', '-'],
-    ['-', '+'],
-  ]) {
-    const changes = patchLines(root, merge + '^1', merge, sign, paths);
-    const reversed = patchLines(root, merge, target, opposite, paths);
-    rejectReversals(root, merge, sign === '+' ? target : null, changes, reversed);
-  }
-}
-
-function rejectReversals(root, merge, target, changes, removals) {
-  for (const line of changes)
-    requireThat(
-      !removals.has(line) || retainedLine(root, target, line),
-      'Delivery ' + merge + ' may have been reverted in ' + line.split('\0')[0]
-    );
-}
-
-function retainedLine(root, target, line) {
-  const [path, text] = line.split('\0');
-  if (!/\w/.test(text)) return true;
-  if (!target) return false;
-  const source = git(root, 'show', target + ':' + path);
-  const statement = text.trim();
-  return (
-    source.split('\n').some((row) => sameStatement(row.trim(), statement, source)) || extendedReturn(statement, source)
-  );
-}
-
-function sameStatement(row, statement, source) {
-  if (row === statement) return true;
-  const guard = /^if \(!(\w+)\) (.+)$/.exec(row);
-  return guard?.[2] === statement && source.includes(guard[1] + ' = false');
-}
-
-function extendedReturn(statement, source) {
-  const fields = /^return \{ (.+) \};$/.exec(statement)?.[1].split(', ');
-  if (!fields) return false;
-  return [...source.matchAll(/^ *return \{ (.+) \};$/gm)].some(([, value]) => {
-    const names = value.split(', ');
-    const existing = names.filter((name) => fields.includes(name));
-    const additions = names.filter((name) => !fields.includes(name));
-    return existing.join(', ') === fields.join(', ') && additions.every((name) => /^\w+$/.test(name));
-  });
-}
-
-function patchLines(root, base, head, sign, paths) {
-  const lines = new Set();
-  let file;
-  for (const line of git(root, 'diff', '-U0', base, head, '--', ...paths)
-    .split('\n')
-    .filter((row) => !/^([+]{3}|-{3}) /.test(row))) {
-    if (line.startsWith('diff --git ')) file = line.split(' b/').at(-1);
-    else if (line.startsWith(sign)) lines.add(file + '\0' + line.slice(1));
-  }
-  return lines;
 }
 
 async function laterChecks(provider, number, head, state, review) {

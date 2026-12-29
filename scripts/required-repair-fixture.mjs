@@ -1,4 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { previewRequiredRepair, flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
+import { gitFixture } from './git-fixture.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { git } from './factory-ui/common.mjs';
@@ -157,4 +159,34 @@ export function advanceRepair(state, runGit, revision) {
   state.target = pr.merge_commit_sha;
   state.later.push(later);
   return later;
+}
+
+export function historyFixture(t) {
+  const source = gitFixture(t, 'repair-history-');
+  const { root } = source;
+  const service = { root };
+  const folder = join(root, '.issues');
+  mkdirSync(folder);
+  const workspace = { checkout: root };
+  const config = { provider: 'github', remote: 'origin' };
+  const flow = {
+    type: 'feature',
+    blocks: [{ kind: 'verify', attempts: [{ result: {} }] }],
+    target: { remote: 'origin' },
+  };
+  const options = {};
+  const ctx = {
+    flow,
+    block: {},
+    attempt: { id: 'close' },
+    issue: { id: 'example' },
+    signal: new AbortController().signal,
+    input: { confirmed: true },
+  };
+  const state = repairFixture({ workspace, source, ctx, provider: { config }, options });
+  source.git('update-ref', 'HEAD', state.original.pr.head.sha);
+  writeFileSync(join(folder, 'git-settings.json'), JSON.stringify(options.provider.config));
+  const preview = () => previewRequiredRepair(service, ctx.issue, flow, workspace, options);
+  const accept = () => flowClosureArtifact(service, ctx, workspace, folder, options);
+  return { state, source, preview, accept, flow, options };
 }

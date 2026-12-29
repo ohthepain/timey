@@ -1881,7 +1881,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function layoutQueue() {
-    for (const item of queueStrip.children) item.style.translate = '';
+    for (const item of queueStrip.children) {
+      item.style.translate = '';
+      item.removeAttribute('data-queue-turn');
+    }
     if (queueCompact && queueStrip.childElementCount) wrapQueueRows(queueStrip);
     updateQueueTooltip();
   }
@@ -1891,15 +1894,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const items = Array.from(strip.children, (item) => ({ item, rect: item.getBoundingClientRect() }));
     const rows = Map.groupBy(items, ({ rect }) => rect.top);
     const right = bounds.right - (items[0].rect.left - bounds.left);
-    let reverse = false;
-    for (const row of rows.values()) {
+    for (const [rowIndex, row] of [...rows.values()].entries()) {
+      const reverse = rowIndex % 2 === 1;
       const last = row.at(-1);
-      const extra = last === items.at(-1) ? 0 : (right - last.rect.right) / Math.max(1, row.length - 1);
+      const final = last === items.at(-1);
+      if (row.length === 1 && !final) {
+        last.item.setAttribute('data-queue-turn', '');
+        continue;
+      }
+      const extra = final ? 0 : (right - last.rect.right) / (row.length - 1);
       row.forEach(({ item, rect }, index) => {
         const shift = reverse ? bounds.left + bounds.right - rect.right - rect.left - index * extra : index * extra;
         item.style.translate = shift + 'px';
       });
-      if (row.length > 1) reverse = !reverse;
     }
   }
 
@@ -5096,17 +5103,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('issue-playback').setAttribute('aria-label', (labels[mode] || 'Start') + ' issue');
   }
 
-  function playbackSpinner(blocks, playback, playing) {
+  function playbackSpinner(blocks, playback) {
     const selected = state.view?.issue;
     const row = selected && issueIndexRow(selected);
     const progress = row?.masterId && issueProgress(row);
     if (progress) return progress;
-    return independentPlaybackSpinner(blocks, playback, playing);
+    return independentPlaybackSpinner(blocks, playback);
   }
 
-  function independentPlaybackSpinner(blocks, playback, playing) {
+  function independentPlaybackSpinner(blocks, playback) {
     if (playback?.userPaused || state.view?.humanInput || playback?.mode === 'waiting') return '';
-    return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
+    return issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
 
   function pausedPlaybackLabel(blocks) {
@@ -5115,7 +5122,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return latest(current)?.pauseRequestedAt ? 'Pausing…' : 'Pausing after this block';
   }
 
-  function renderPlaybackStatus(blocks, playback, playing) {
+  function renderPlaybackStatus(blocks, playback) {
     const run = state.view?.runRequest;
     if (state.view?.issue?.disconnected && !state.view.issue.activity) {
       $('stop-queued-run').hidden = true;
@@ -5141,12 +5148,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const status = playback?.userPaused
       ? pausedPlaybackLabel(blocks)
       : run?.reason || [retry?.label, retry?.text].filter(Boolean).join(' · ');
-    $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback, playing);
+    $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback);
   }
 
   function renderPlayback(blocks) {
     const playback = state.view?.autoplay;
-    const playing = playback?.mode === 'playing' || playback?.mode === 'waiting';
     const mode = playbackAction();
     const waiting = blocks.find((block) => playback?.mode === 'waiting' && playback.blockId === block.id);
     renderPlaybackButton(mode);
@@ -5156,7 +5162,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     waitingButton.textContent = waiting ? waiting.label + ' needs confirmation' : '';
     waitingButton.dataset.block = waiting?.id || '';
     const input = state.view?.agentApprovals?.[0]?.scope ? null : state.view?.humanInput;
-    renderPlaybackStatus(blocks, playback, playing);
+    renderPlaybackStatus(blocks, playback);
     const blocker = state.view?.lastBlockingError;
     const reason = playback?.reason;
     const result = [

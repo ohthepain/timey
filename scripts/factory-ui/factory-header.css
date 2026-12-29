@@ -106,6 +106,11 @@
   gap: 5px;
   padding: 3px 5px;
 }
+[data-queue-compact] [data-queue-turn],
+[data-queue-turn] [data-queue-issue] {
+  width: 100%;
+  max-width: 100%;
+}
 [data-queue-compact] [data-queue-nickname],
 [data-queue-compact] [data-run-wait] {
   display: none;

@@ -58,6 +58,7 @@ import {
   markBlockRetired,
   retainBlockingError,
   resolveBlockingErrors,
+  resolveMergeFailures,
   resolveAttemptErrors,
   resolveRetryErrors,
   retryingBlocker,
@@ -292,6 +293,30 @@ import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
 import { bossBatchPrerequisites, issueDependencyWait, scheduleDeliveryRestart } from './flow-issue-dependencies.mjs';
+
+function rejectMergeObservation(issueId, pr, failure) {
+  const label = pr ? `PR #${pr}` : 'The issue branch';
+  const message = `Cannot confirm whether this PR merged. ${label} · ${failure.diagnostic} ${failure.guidance} Then retry Merge or Resume.`;
+  throw Object.assign(Error(message), { mergeFailure: { issueId, pr, ...failure } });
+}
+
+function requireMergeObservation(issueId, linked, observed) {
+  if (observed.remoteFailure) rejectMergeObservation(issueId, linked, observed.remoteFailure);
+  if (observed.remoteError)
+    rejectMergeObservation(issueId, linked, {
+      category: 'unavailable',
+      diagnostic: 'GitHub status unavailable.',
+      guidance: 'Check the GitHub project connection.',
+      retry: 0,
+    });
+  if (linked && observed.pr?.number !== linked)
+    rejectMergeObservation(issueId, linked, {
+      category: observed.pr ? 'identity' : 'missing',
+      diagnostic: observed.pr ? 'GitHub returned a different PR.' : 'GitHub did not return the linked PR.',
+      guidance: 'Check the saved PR link and repository access.',
+      retry: 0,
+    });
+}
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -981,6 +1006,7 @@ class IssueFlows {
     this.branchRepairs = new BranchRepairs(this, options.branchRepairs);
     this.autoplay = new Map();
     this.mergeResumes = new Map();
+    this.pendingRoutes = new Map();
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
     this.flowBuilds = new Map();
@@ -1425,6 +1451,7 @@ class IssueFlows {
       integrated,
       implemented,
       active: this.active.get(issue.id),
+      handoff: this.pendingRoutes.get(issue.id),
       retrying: retryPending(this.autoplay.get(issue.id)),
       merge: queues.mergeTargets.get(deliveryTarget(flow)?.branch),
     });
@@ -1713,7 +1740,7 @@ class IssueFlows {
       this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
     ]);
     activityContext(queues, issues, context.snapshot);
-    const queued = bossQueuedIssues(queues);
+    const queued = bossQueuedIssues(queues, this.pendingRoutes);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
       visibleIssues.filter(({ id }) => queued.has(id)),
@@ -2110,6 +2137,14 @@ class IssueFlows {
     }
     if (await this.retainMerge(issue, flow, environment.pr)) return this.read(issue, catalog);
     if (mergedDelivery(flow)) return flow;
+    if (
+      environment.pr &&
+      !environment.remoteError &&
+      !environment.remotePending &&
+      environment.pr.branch === deliveryTarget(flow).branch &&
+      resolveMergeFailures(flow, environment.pr.number, environment.remoteObservedAt)
+    )
+      return this.store.save(flow, flow.revision);
     if (environment.pr && !flow.destination?.pr && !this.active.has(issue.id)) {
       const current = this.read(issue, catalog);
       if (current.revision === flow.revision) {
@@ -2129,6 +2164,7 @@ class IssueFlows {
     const linked = flowPullRequestNumber(current, flowWorkspace(this.service, current));
     if (linked && linked !== receipt.pr) return false;
     if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
+    resolveMergeFailures(current, receipt.pr, new Date().toISOString());
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
@@ -2140,7 +2176,7 @@ class IssueFlows {
     const flow = this.read(issue);
     if (issue.closed || mergedDelivery(flow)) return;
     const observed = await this.observer.observe(flow, { refresh: true });
-    if (!observed.remoteError && observed.pr?.mergedAt) await this.observedDelivery(issue, flow, observed);
+    if (!observed.remoteError && observed.pr) await this.observedDelivery(issue, flow, observed);
   }
   async refreshMergeState(issue, flow, { recovery, merging } = {}) {
     if (mergedDelivery(flow) || flow.bossBatch) return flow;
@@ -2148,11 +2184,7 @@ class IssueFlows {
     const linked = flowPullRequestNumber(flow, workspace);
     if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true, recovery });
-    requireThat(
-      !observed.remoteError && (!linked || observed.pr?.number === linked),
-      'Cannot confirm whether this PR merged. ' +
-        (observed.remoteRetryAt ? observed.remoteError : 'Refresh its GitHub status before editing.')
-    );
+    requireMergeObservation(issue.id, linked, observed);
     if (merging && linked && !flow.bossContribution && !observed.pr.mergedAt) {
       requireThat(
         observed.pr.branch === deliveryTarget(flow).branch,
@@ -2161,10 +2193,13 @@ class IssueFlows {
       requireThat(observed.pr.state === 'open', 'The linked PR is no longer open.');
     }
     if (!observed.pr?.mergedAt || (await this.observedBatchBase(flow, observed.pr.branch))) return flow;
-    requireThat(
-      observed.pr.branch === deliveryTarget(flow).branch,
-      'The PR target changed. Reconcile the PR on GitHub.'
-    );
+    if (observed.pr.branch !== deliveryTarget(flow).branch)
+      rejectMergeObservation(issue.id, observed.pr.number, {
+        category: 'identity',
+        diagnostic: 'The PR target changed.',
+        guidance: 'Reconcile the PR on GitHub.',
+        retry: 0,
+      });
     if (
       this.service.projectStores &&
       readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id)
@@ -2941,6 +2976,7 @@ class IssueFlows {
     return followups;
   }
   pause(issueId, reason) {
+    this.pendingRoutes.delete(issueId);
     const previous = this.autoplay.get(issueId);
     this.autoplay.set(issueId, { ...previous, mode: 'paused', reason });
     this.service.flowChanges?.notify('flow', issueId);
@@ -3068,6 +3104,7 @@ class IssueFlows {
     if (error.code === 'FACTORY_ADMISSION_PAUSED') {
       if (admitted) throw error;
       if (error.manualPause) this.pauseAutoplay(issueId, error.message);
+      else this.deferWorkHandoff(issueId, error.message);
       return;
     }
     await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
@@ -3589,7 +3626,10 @@ class IssueFlows {
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
-    if (action === 'pause') this.mergeResumes.get(issueId)?.controller.abort();
+    if (action === 'pause') {
+      this.mergeResumes.get(issueId)?.controller.abort();
+      this.pendingRoutes.delete(issueId);
+    }
     if (action === 'pause' && !offline && !this.active.has(issueId)) await this.runCapacity.cancel(issueId);
     if (action === 'pause' || (waiting?.mode === 'waiting' && waiting.blockId === blockId)) {
       this.autoplay.set(issueId, { ...waiting, mode: 'paused', userPaused: action === 'pause' });
@@ -5976,8 +6016,10 @@ class IssueFlows {
     if (outcome?.pauseRequestedAt && this.autoplay.get(issue.id)?.userPaused)
       this.pause(issue.id, blockPauseResult(block, outcome));
     await this.finishGitHubAttempt(issue, block, outcome);
+    const handoff = this.prepareWorkHandoff(issue.id, block, outcome, attempt);
     this.releaseActiveBlock(issue.id, attemptId);
     await this.syncGitHubAttempt(issue, input);
+    if (handoff) return this.continueWork(issue.id, handoff);
     if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
       await this.closureTasks.get(issue.id);
       this.resumeClosure(issue.id);
@@ -5989,6 +6031,30 @@ class IssueFlows {
       const playing = this.autoplay.get(issue.id)?.mode === 'playing';
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
       if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
+    }
+  }
+  prepareWorkHandoff(issueId, block, outcome, attempt) {
+    const playback = this.autoplay.get(issueId);
+    if (block.kind !== 'work' || playback?.mode !== 'playing' || outcome?.status !== 'completed') return;
+    if (outcome.invalidatedAt || outcome.pauseRequestedAt || attempt.verificationOrigin) return;
+    const handoff = { playback, blockId: block.id, attemptId: outcome.id };
+    this.pendingRoutes.set(issueId, handoff);
+    return handoff;
+  }
+  deferWorkHandoff(issueId, reason) {
+    const handoff = this.pendingRoutes.get(issueId);
+    if (!handoff) return;
+    this.pendingRoutes.set(issueId, { ...handoff, starting: false, reason: redactValue(reason) });
+    this.service.flowChanges?.notify('flow', issueId);
+  }
+  async continueWork(issueId, handoff) {
+    if (this.pendingRoutes.get(issueId) !== handoff || handoff.starting) return;
+    handoff.starting = true;
+    try {
+      if (this.autoplay.get(issueId) !== handoff.playback) return;
+      await this.advanceAutoplay(issueId);
+    } finally {
+      if (this.pendingRoutes.get(issueId) === handoff) this.pendingRoutes.delete(issueId);
     }
   }
   releaseActiveBlock(issueId, attemptId) {
@@ -6884,6 +6950,7 @@ class IssueFlows {
     this.branchRepairs.close();
     this.overnight.close();
     this.autoplay.clear();
+    this.pendingRoutes.clear();
     for (const active of this.active.values()) active.controller.abort();
     this.executor.close();
   }
@@ -6957,7 +7024,7 @@ function deliveryClaim(owner) {
 
 const deliveryStatus = { held: 'holding', member: 'running', paused: 'paused' };
 
-function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
+function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
   const queued = new Map();
   for (const target of mergeTargets.values()) {
     for (const slot of target.deliveries ?? []) {
@@ -6978,6 +7045,7 @@ function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }) {
       if (!queued.has(issue)) queued.set(issue, 'paused');
     }
   }
+  for (const id of pending.keys()) if (!queued.has(id)) queued.set(id, 'queued');
   return queued;
 }
 

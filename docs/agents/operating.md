@@ -207,7 +207,10 @@ the matching pending Flow and saved provider receipt. If the saved thread is
 unloaded and its interruption evidence matches, Fixer loads it read-only in
 the original checkout and checks it again. Only an idle thread with
 the exact interrupted turn and terminal commands allows Fixer to record the
-interruption through the original finish operation. The route can then retry
+interruption through the original finish operation. When the provider turn and
+Work journal both list commands, their command IDs and terminal outcomes must
+match. A conflict leaves the attempt owned and prevents retry. Once Fixer
+confirms the interruption, the route can retry
 Work in its existing checkout, including partial edits.
 For a running Merge repair, Fixer also matches the last repair request to the
 provider turn and checks the command journal. It records a confirmed interruption

@@ -1316,6 +1316,10 @@ against the executing Factory's startup revision.
 resolves holder names. Issue views batch reads for their displayed IDs.
 `stores/deletion.mjs` checks incoming references under the deletion seal,
 then removes the source’s outgoing links, attachments, and index records.
+`background-jobs.mjs` reserves issues for Permanent Delete. After a same-host
+lease expires, it checks the process start time before trusting another
+runner’s PID. `project-issue-deletion.mjs` reconciles saved receipts before
+starting the next deletion.
 `issue-badges.mjs` combines saved
 annotations with the type-derived `investigate` annotation, pending approvals,
 and attachment history for issue views.

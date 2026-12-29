@@ -1,3 +1,4 @@
+import { requirePR } from './github-failure.mjs';
 import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
 import { recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
 import { checkImportTarget } from './import-review.mjs';
@@ -119,7 +120,7 @@ export async function lookupFlowPR(provider, branch, number, { metadataOnly = fa
       ? await provider.inspect(number)
       : await provider.findIssueBranchPR(branch, number);
   if (pr)
-    requireThat(
+    requirePR(
       (!saved || pr.number === number) &&
         (!branch || pr.head?.ref === branch) &&
         pr.head?.repo?.full_name === provider.config.repository &&

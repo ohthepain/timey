@@ -1,4 +1,5 @@
 import { deliveryConnection } from './delivery-connection.mjs';
+import { githubFailureDetails, githubFailure, requirePR } from './github-failure.mjs';
 import { publicationBranch } from './shared-delivery.mjs';
 import { savedGitConnection } from './git-connection.mjs';
 import { observePRReview } from './flow-human-input.mjs';
@@ -161,19 +162,19 @@ async function requireContains(provider, ancestor, descendant, message) {
   if (ancestor === descendant) return;
   const comparison = encodeURIComponent(ancestor) + '...' + encodeURIComponent(descendant);
   const result = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/compare/${comparison}`]));
-  requireThat(result.behind_by === 0 && ['ahead', 'identical'].includes(result.status), message);
+  requirePR(result.behind_by === 0 && ['ahead', 'identical'].includes(result.status), message);
 }
 
 function requirePublishedLink(flow, candidate, url) {
-  requireThat(
+  requirePR(
     candidate.url === url && (!flow.destination?.url || flow.destination.url === url),
     'Publish and the linked PR must belong to the configured GitHub repository.'
   );
-  requireThat(
+  requirePR(
     candidate.target === deliveryTarget(flow).branch,
     'The published PR target differs from the intended target.'
   );
-  requireThat(/^[0-9a-f]{40}$/.test(candidate.head), 'Missing the published candidate revision.');
+  requirePR(/^[0-9a-f]{40}$/.test(candidate.head), 'Missing the published candidate revision.');
 }
 
 function isOpenPR(pr) {
@@ -184,18 +185,18 @@ async function verifyPublishedPR(provider, flow, candidate, branch) {
   const url = `https://github.com/${provider.config.repository}/pull/${candidate.pr}`;
   requirePublishedLink(flow, candidate, url);
   branch = publicationBranch(candidate, branch);
-  requireThat(branch, 'Missing the published source branch.');
+  requirePR(branch, 'Missing the published source branch.');
   const pr = await lookupFlowPR(provider, branch, candidate.pr);
-  requireThat(pr, 'GitHub did not return the linked PR.');
-  requireThat(pr.html_url === url, 'GitHub did not confirm the linked PR URL.');
-  requireThat(pr.base.ref === candidate.target, 'The linked PR target changed.');
+  requirePR(pr, 'GitHub did not return the linked PR.', 'missing');
+  requirePR(pr.html_url === url, 'GitHub did not confirm the linked PR URL.');
+  requirePR(pr.base.ref === candidate.target, 'The linked PR target changed.');
   if (isOpenPR(pr)) return pr;
   requireSharedReceipt(flow, candidate);
-  requireThat(
+  requirePR(
     pr.state === 'closed' && pr.merged === true && Number.isFinite(Date.parse(pr.merged_at)),
     'GitHub did not confirm a merge of the linked PR.'
   );
-  requireThat(
+  requirePR(
     [pr.head.sha, pr.merge_commit_sha].every((sha) => /^[0-9a-f]{40}$/.test(sha)),
     'Missing the final PR head or merge revision.'
   );
@@ -342,8 +343,7 @@ export function createFlowObserver(service, options = {}) {
         return cache;
       });
     } catch (error) {
-      if (error.deliveryRecovery) throw Error(error.message + ' Resume again when connected.', { cause: error });
-      throw error;
+      return failedRecovery(remote.get(id), error);
     } finally {
       if (recovering.get(id) === signal) recovering.delete(id);
     }
@@ -401,8 +401,13 @@ export function createFlowObserver(service, options = {}) {
       })
       .catch((error) => {
         cache.failure = error;
-        const remoteRetryAt = error.code === 'GITHUB_QUOTA' ? error.retryAt : undefined;
-        cache.value = { ...cache.value, remoteError: error.message, remoteRetryAt };
+        const remoteFailure = error[githubFailure] ?? githubFailureDetails(error);
+        cache.value = {
+          ...cache.value,
+          remoteFailure,
+          remoteError: remoteFailure.diagnostic,
+          remoteRetryAt: remoteFailure.retryAt,
+        };
         if (candidate) cache.value.pr = null;
       })
       .finally(() => {
@@ -417,6 +422,14 @@ export function createFlowObserver(service, options = {}) {
   }
   return { observe: observeForAction, discover, beginCheckout, close: retries.close, ...displays };
 }
+function failedRecovery(cache, error) {
+  if (!cache || cache.failure !== error) throw error;
+  if (!error.deliveryRecovery) return cache;
+  const failure = cache.value.remoteFailure;
+  const guidance = 'Connection recovery paused. ' + failure.guidance + ' Resume again when connected.';
+  return { value: { ...cache.value, remoteFailure: { ...failure, guidance } } };
+}
+
 function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
   const observation = { ...value, remotePending: pending };
   if (!Number.isSafeInteger(number) && predatesIssueCapture(issueId, observationDate(observation.pr)))
@@ -431,7 +444,7 @@ function observationDate(pr) {
 
 function observedPRValue(root, repository, pr, number) {
   if (!pr) {
-    if (Number.isSafeInteger(number)) throw Error('GitHub did not return the linked PR.');
+    requirePR(!Number.isSafeInteger(number), 'GitHub did not return the linked PR.', 'missing');
     return { pr: null, remoteObservedAt: new Date().toISOString() };
   }
   const head = pr.head?.sha;
@@ -472,5 +485,5 @@ function observePendingMerge(checkout, result) {
 
 function requireSharedReceipt(flow, candidate) {
   if (candidate.sharedDelivery?.members.length > 1)
-    requireThat(mergedDelivery(flow), 'Resume Merge to confirm the shared PR and save this issue’s delivery receipt.');
+    requirePR(mergedDelivery(flow), 'Resume Merge to confirm the shared PR and save this issue’s delivery receipt.');
 }
