@@ -1210,7 +1210,12 @@ and owned artifact copies before switching a complete group's catalog destinatio
 source issues already use the destination Artifact store.
 Issue moves preserve immutable proof JSON and do not install global digest
 redirects. Historical physical references remain readable. `stores/providers.mjs` supplies Issue and
-record contracts for files/Git, Postgres, and DynamoDB. `stores/artifacts.mjs`
+record contracts for files/Git, Postgres, and DynamoDB.
+`stores/providers/files.mjs` records the local writer’s PID and process start
+time in a unique lock marker. It reclaims the marker when the PID is gone or
+`project-writer.mjs` confirms a later process start on the same host. Legacy
+markers and unavailable start times require a dead PID.
+`stores/artifacts.mjs`
 supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`

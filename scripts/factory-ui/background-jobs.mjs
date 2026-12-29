@@ -1,6 +1,5 @@
 import { requireDeletionGate } from './stores/deletion-gate.mjs';
-import { processGone } from './project-writer.mjs';
-import { spawnSync } from 'node:child_process';
+import { processGone, processStartedAt } from './project-writer.mjs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { setImmediate as yieldTurn, setTimeout as delay } from 'node:timers/promises';
@@ -199,15 +198,6 @@ export async function controlBackgroundJob(service, { id, action }) {
   notify(service);
   schedulers.get(service)?.wake();
   return { id, status: job?.status ?? 'cleared' };
-}
-
-function processStartedAt(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
-    encoding: 'utf8',
-    env: { LC_ALL: 'C', TZ: 'UTC' },
-  });
-  return result.status === 0 ? Date.parse(result.stdout.trim() + ' UTC') : null;
 }
 
 function sameProcess(owner) {
