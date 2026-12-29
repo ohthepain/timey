@@ -10,6 +10,7 @@ import {
   validateTarget,
 } from './merge-ownership.mjs';
 import { mergeStoreContext } from './merge-store-failures.mjs';
+import { deliveryTargetKey, readyEntries, requireQueuedMembers } from './boss-ready-delivery.mjs';
 import { bossRunKey } from './boss-run-queue.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import {
@@ -716,10 +717,26 @@ function deliveryEntry(
     entry = { issue, queuedAt: now, state: 'waiting' };
     entries.push(entry);
   }
+  adoptTicket(target, entry, candidate);
   handoffDelivery(entry, attempt);
   Object.assign(entry, { attempt, blockId, title, runner, claim });
   if (candidate) registerCandidate(entry, candidate, solo);
   return entry;
+}
+
+function adoptTicket(target, entry, candidate) {
+  if (entry.ticketId) {
+    assertStoreState(
+      [
+        target.deliveryGroups[entry.groupId].pr,
+        entry.candidate.commit === candidate?.commit,
+        entry.candidate.workAttempt === candidate?.workAttempt,
+      ].every(Boolean),
+      'BOSS_MEMBERSHIP',
+      'The selected Work attempt changed.'
+    );
+    delete entry.ticketId;
+  }
 }
 
 function handoffDelivery(entry, attempt) {
@@ -774,11 +791,23 @@ function waitingClaims({ deliveries = [], maxIssuesPerPr = 5 } = {}, request) {
     .filter((entry) => entry.claim);
 }
 
+function orderDeliveryEntries(entries, tickets) {
+  const order = new Map(tickets.map(({ issueId, requestedAt }, index) => [issueId, { requestedAt, index }]));
+  for (const entry of entries) {
+    if (entry.state === 'waiting' && order.has(entry.issue)) entry.queuedAt = order.get(entry.issue).requestedAt;
+  }
+  const position = (item) => order.get(item.issue)?.index ?? -1;
+  entries.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || position(a) - position(b));
+}
+
 function readyMembers(waiting, limit = 5) {
   const group = [waiting[0]];
+  // A queued member fences the Run queue plus its claim, flow and catalog entry.
+  let remaining = claimLimit - 1 - Number(waiting.some((item) => item.ticketId));
   if (!group[0].solo) {
-    for (const entry of waiting.slice(1, Math.min(limit, claimLimit))) {
-      if ([entry.solo, entry.groupId, !entry.candidate].some(Boolean)) break;
+    for (const entry of waiting.slice(1, limit)) {
+      remaining -= 1 + 2 * Number(Boolean(entry.ticketId));
+      if ([remaining < 0, entry.solo, entry.groupId, !entry.candidate].some(Boolean)) break;
       group.push(entry);
     }
   }
@@ -924,10 +953,11 @@ function archiveReceipt(event, result, checks, effects) {
 }
 
 export class BossDelivery {
-  constructor(coordination, repository, branch) {
+  constructor(coordination, repository, branch, checkReady) {
+    this.checkReady = checkReady;
     this.store = coordination;
     this.scope = { repository: repository.toLowerCase(), branch };
-    this.key = 'boss/targets/' + inputDigest(this.scope);
+    this.key = deliveryTargetKey(this.scope);
   }
 
   async update(change, effect = () => undefined, checkRuns = false, event) {
@@ -966,18 +996,57 @@ export class BossDelivery {
 
   async authorizeGroup(target, request, expected, change) {
     if (archivedGroup(target, request)) return () => true;
-    const others = waitingClaims(target, request);
-    if (!others.length) return change;
+    const selection = await this.prepareSelection(target, request, expected, change);
+    const others = waitingClaims(selection.target, request);
+    if (!others.length) return selection.change;
     const keys = others.map((entry) => 'claims/' + entry.issue);
     const claims = await this.store.getMany(keys);
     const stale = others.filter((entry, i) => {
       expected.push({ key: keys[i], revision: readRevision(claims[i]) });
       return !matchesClaim(entry, claims[i]);
     });
-    if (!stale.length) return change;
+    if (!stale.length) return selection.change;
     return (current) => {
-      current.deliveries = current.deliveries.filter((entry) => !stale.includes(entry));
+      current.deliveries = current.deliveries.filter((entry) => !stale.some((item) => item.issue === entry.issue));
       return false;
+    };
+  }
+
+  async readyDeliveries() {
+    const [read, run] = await this.store.getMany([this.key, bossRunKey]);
+    const ready = await readyEntries(this, read?.value ?? {}, run?.value.entries ?? [], Infinity);
+    return ready.map((item) => item.entry);
+  }
+
+  async prepareSelection(target, request, expected, change) {
+    const { deliveries: entries = [], maxIssuesPerPr = 5 } = target;
+    if (
+      [!this.checkReady, entries.some((item) => item.state === 'held'), suspendAdmission(target), target.hold].some(
+        Boolean
+      )
+    )
+      return { target, change };
+    const run = await this.store.get(bossRunKey);
+    if (!run) return { target, change };
+    const tickets = run.value.entries;
+    const ready = await readyEntries(this, target, tickets, Math.min(maxIssuesPerPr, claimLimit));
+    if (!ready.length) return { target, change };
+    expected.push({ key: bossRunKey, revision: run.revision });
+    const combined = { ...target, deliveries: entries.map((item) => ({ ...item })) };
+    deliveryEntry(combined, { ...request, runner: this.store.runnerId }, this.store.now());
+    const deliveries = combined.deliveries;
+    deliveries.push(...ready.map((item) => item.entry));
+
+    orderDeliveryEntries(deliveries, tickets);
+    return {
+      target: combined,
+      change: (current) => {
+        current.deliveries = deliveries;
+        const result = change(current);
+        expected.push(...ready.filter((item) => item.entry.groupId).flatMap((item) => item.checks));
+        current.deliveries = deliveries.filter((item) => !item.ticketId || item.groupId);
+        return result;
+      },
     };
   }
 
@@ -1094,6 +1163,14 @@ export class BossDelivery {
       'Publication was suspended or lost its merge slot.'
     );
     this.checkDeliveryClaim(claim, request);
+  }
+
+  async checkQueuedMembers(group) {
+    if (group.pr || group.receipt) return;
+    const target = (await this.store.get(this.key)).value;
+    if (!target.deliveries.some((item) => item.ticketId && item.groupId === group.id)) return;
+    const run = await this.store.get(bossRunKey);
+    await requireQueuedMembers(this, target, group, run.value.entries);
   }
 
   checkDeliveryClaim(read, { attempt, claim }) {

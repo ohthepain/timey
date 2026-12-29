@@ -259,6 +259,7 @@ import {
   validateFlowNodes,
 } from './flow-definitions.mjs';
 import { buildFlowStructure } from './flow-builder.mjs';
+import { attachReadyDelivery } from './flow-delivery-slot.mjs';
 import { createFlowObserver, flowTarget, flowWorkspace } from './flow-observer.mjs';
 import { discardResources, planDiscard, resetDiscardedFlow } from './flow-discard.mjs';
 import {
@@ -3089,6 +3090,10 @@ class IssueFlows {
         runId,
         retry,
       };
+      if (next.kind === 'publish') {
+        await attachReadyDelivery(this, ticket, issue, flow, next);
+        if (this.autoplay.get(issueId) !== playback) return;
+      }
       await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
       return;
     }
@@ -5186,6 +5191,7 @@ class IssueFlows {
     requireThat(!issue.closed, 'Reopen this issue before starting or resuming the route.');
   }
   requireBlockAdmission(issue, flow, block, input, publication) {
+    requireRevisedRequestPrerequisites(flow, block);
     if (flow.bossContribution) {
       requireThat(block.kind !== 'update-branch', 'Merge updates this worktree from the Boss batch branch.');
       if (block.kind === 'merge')
@@ -5342,7 +5348,6 @@ class IssueFlows {
     );
     const block = flow.blocks.find((item) => item.id === input.blockId);
     requireThat(block, 'Choose a saved block.');
-    requireRevisedRequestPrerequisites(flow, block);
     this.requireBlockAdmission(issue, flow, block, input, publication);
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
     requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');

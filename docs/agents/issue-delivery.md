@@ -29,6 +29,13 @@ slot opens, Boss selects the oldest eligible issues up to the
 The default is five. A single ready issue can start immediately. Existing
 PRs and issues requiring individual publication approval deliver separately.
 
+When confirmed Work advances to automatic Publish, its Run request saves
+the Work attempt, commit, tree, destination and owner. Boss can select that
+issue while Publish still awaits Run capacity. Cancelling the request removes
+its readiness. Boss checks eligibility at selection and again before publication.
+Only the leader needs Run capacity to open the PR. Selected followers wait
+for that PR and use its saved result when their own blocks run.
+
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination and records conflicts before publication.
 Resolve a deferred issue's reported conflict before retrying Publish. Its
