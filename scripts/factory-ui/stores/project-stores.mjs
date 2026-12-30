@@ -19,7 +19,13 @@ import {
   storeFailure,
   validIdentity,
 } from './coordination.mjs';
-import { captureFlowGenerations, installSnapshot, readSnapshot, snapshotIssueIndex } from './snapshots.mjs';
+import {
+  captureFlowGenerations,
+  installSnapshot,
+  readSnapshot,
+  reusableFlows,
+  snapshotIssueIndex,
+} from './snapshots.mjs';
 import { moveIssue, moveProjectStore } from './migrations.mjs';
 import { deleteIssue, pauseProposalDelete, resumeDelete } from './deletion.mjs';
 import {
@@ -34,6 +40,7 @@ import { withRecordPayloads } from './providers/record-payloads.mjs';
 
 const asMap = (value) => (value instanceof Map ? value : new Map(Object.entries(value || {})));
 const reportText = (value) => (typeof value === 'string' ? value : Buffer.from(value).toString('utf8'));
+const reuseFlows = Symbol('reuseFlows');
 const flowKey = (id) => 'flows/' + validIdentity(id);
 const catalogKey = (id) => 'catalog/' + validIdentity(id);
 const storagePair = ({ storeId, artifactStoreId }) => JSON.stringify([storeId, artifactStoreId]);
@@ -79,6 +86,23 @@ function requireActiveCatalog(record) {
   assertStoreState(record.value.state !== 'deleted', 'STORE_DELETED', 'This issue was permanently deleted.');
   assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
   return record;
+}
+
+function attachFlow(issue, record, memberships) {
+  const current = { ...issue, flowRevision: record.revision, memberships };
+  if (record.previous) return reuseDisplay(current, record.previous);
+  return { ...current, flow: record.value };
+}
+
+function reuseDisplay(current, fragment) {
+  const { issue: _provider, ...display } = current;
+  if (inputDigest(display) === fragment.displayHash) return fragment.issue;
+  return {
+    ...current,
+    get flow() {
+      return fragment.issue.flow;
+    },
+  };
 }
 
 function catalogIssue({ value }, issue) {
@@ -464,16 +488,16 @@ export function createProjectStores({
         const [projected] = await this.projectIssueFlows([issue]);
         return projected;
       },
-      async projectIssueFlows(issues) {
+      async projectIssueFlows(issues, reuse) {
         if (!issues.length) return [];
+        const keys = issues.map(({ id }) => flowKey(id));
         const [flows, memberships] = await Promise.all([
-          this.coordination.getMany(issues.map(({ id }) => flowKey(id))),
+          reuse && this.records.displayFlows ? this.records.displayFlows(keys, reuse) : this.coordination.getMany(keys),
           projectedMemberships(this.coordination, issues),
         ]);
-        return issues.map((issue, index) => {
-          const { value = null, revision = null } = flows[index] ?? {};
-          return { ...issue, flow: value, flowRevision: revision, memberships: memberships.get(issue.id) };
-        });
+        return issues.map((issue, index) =>
+          attachFlow(issue, flows[index] ?? { revision: null, value: null }, memberships.get(issue.id))
+        );
       },
       async pinnedRead(action) {
         const read = (records) => {
@@ -487,7 +511,7 @@ export function createProjectStores({
         if (!issueIds) return this.coordination.list('catalog/');
         return (await this.coordination.getMany(issueIds.map(catalogKey))).filter(Boolean);
       },
-      async listCatalogIssues({ location, issueIds } = {}, catalogs) {
+      async listCatalogReports({ location, issueIds } = {}, catalogs) {
         const entries = (catalogs ?? (await this.displayCatalogs(issueIds))).filter(
           (entry) => entry.value.state === 'active'
         );
@@ -507,7 +531,10 @@ export function createProjectStores({
           })
         );
         const selected = batches.flat().filter((issue) => !location || issue.location === location);
-        return this.projectIssueFlows(selected.sort((a, b) => a.number - b.number));
+        return selected.sort((a, b) => a.number - b.number);
+      },
+      async listCatalogIssues(options = {}, catalogs) {
+        return this.projectIssueFlows(await this.listCatalogReports(options, catalogs), options[reuseFlows]);
       },
       listIssues(options = {}) {
         return this.pinnedRead((view) => view.listCatalogIssues(options));
@@ -568,7 +595,8 @@ export function createProjectStores({
       async refresh(options = {}) {
         try {
           const flowGenerations = captureFlowGenerations(this.root, options.issueIds);
-          return installSnapshot(this.root, await this.snapshot(options), { flowGenerations });
+          const snapshot = await this.snapshot({ ...options, [reuseFlows]: reusableFlows(this.root, options) });
+          return installSnapshot(this.root, snapshot, { flowGenerations });
         } catch (error) {
           if (!options.allowCached) throw error;
           const cached = readSnapshot(this.root);
