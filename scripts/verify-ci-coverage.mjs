@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { serialize, deserialize } from 'node:v8';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,7 +12,8 @@ import { parseAst, transformWithOxc } from 'vite';
 import { ciSuites } from './verify-ci-suites.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const [input, output] = process.argv.slice(2);
+const [input, output, prepare] = process.argv.slice(2);
+const maps = [];
 const suiteResults = JSON.parse(process.env.SUITES || '{}');
 const readJson = (filename) => JSON.parse(readFileSync(filename, 'utf8'));
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -49,7 +51,8 @@ function mergeCoverage(map, snapshot) {
 async function convertScript(file, source, functions, sourceMap, snapshot) {
   const url = pathToFileURL(join(snapshot, file)).href;
   const map = await convert({ code: source, ast: parseAst(source), coverage: { url, functions }, sourceMap });
-  mergeCoverage(map, snapshot);
+  if (prepare) maps.push(map);
+  else mergeCoverage(map, snapshot);
 }
 
 function coverageFiles(directory) {
@@ -115,11 +118,32 @@ function suiteSnapshot(directory) {
   return snapshot;
 }
 
+function readPreparedReports(path) {
+  if (!existsSync(path)) return;
+  try {
+    return deserialize(readFileSync(path));
+  } catch (error) {
+    console.warn('Reading raw coverage after a prepared report failed to load:', error.message);
+  }
+}
+
+function preparedCoverage(directory, snapshot) {
+  const reports = readPreparedReports(join(directory, 'factory.v8'));
+  if (!reports?.length) return false;
+  for (const report of reports) mergeCoverage(report, snapshot);
+  return true;
+}
+
 async function collectSuite(name, checks) {
   const directory = join(input, name);
   const snapshot = suiteSnapshot(directory);
   if (!snapshot) return name === 'early' ? 'Optional' : 'Missing';
   if (checks.includes('tests')) return mergeVitestCoverage(directory, snapshot);
+  return collectRuntime(name, directory, snapshot, checks);
+}
+
+function collectRuntime(name, directory, snapshot, checks) {
+  if (ciSuites[name].factoryShard && preparedCoverage(directory, snapshot)) return 'Collected';
   return mergeRuntimeCoverage(
     directory,
     snapshot,
@@ -140,6 +164,17 @@ async function addUncoveredSources() {
       await convertScript(file, source, [], undefined, root);
     }
   }
+}
+
+if (prepare) {
+  const directory = join(input, prepare);
+  const snapshot = suiteSnapshot(directory);
+  if (!snapshot || !ciSuites[prepare].factoryShard) throw Error('Expected a Factory coverage snapshot.');
+  const status = await mergeRuntimeCoverage(directory, snapshot, false);
+  if (status !== 'Collected') throw Error(status);
+  // Keep the original merge order and Infinity end columns, which JSON turns into null.
+  writeFileSync(output, serialize(maps));
+  process.exit(0);
 }
 
 const rows = [];

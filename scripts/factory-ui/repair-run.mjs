@@ -1,8 +1,13 @@
-import { ciSuites, requiredCiSuites } from '../verify-ci-suites.mjs';
+import { ciSuites, factorySuiteIds, requiredCiSuites } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
 
-const suites = requiredCiSuites.map((id) => ciSuites[id]);
-const jobNames = ['test', 'Terraform', ...suites.map((suite) => suite.name)];
+const commonJobs = [
+  'test',
+  'Terraform',
+  ...requiredCiSuites.filter((id) => !ciSuites[id].factoryShard).map((id) => ciSuites[id].name),
+];
+const factoryJobs = factorySuiteIds.map((id) => ciSuites[id]);
+const historicalJobs = factoryJobs.slice(0, 3).map(({ name }, index) => ({ name, factoryShard: index + 1 + '/3' }));
 
 function verifyAttempt(suite) {
   requireThat(
@@ -71,17 +76,29 @@ function validateJobs({ jobs, total_count }, run) {
     ids.add(job.id);
     byName.set(job.name, job);
   }
-  for (const name of jobNames) requireThat(byName.has(name), `Missing Verify job ${name}.`);
+  for (const name of commonJobs) requireThat(byName.has(name), `Missing Verify job ${name}.`);
   return byName;
 }
 
-function verifyResults(jobs, requiredJob, verdict) {
+function verifyShardLayout(jobs, expectedShards = []) {
+  const suites = factoryJobs.slice(3).some(({ name }) => jobs.has(name)) ? factoryJobs : historicalJobs;
+  for (const { name } of suites) requireThat(jobs.has(name), 'Missing Verify job ' + name + '.');
+  const assignments = new Map(suites.map((job) => [job.name, job.factoryShard]));
+  requireThat(
+    expectedShards.every(({ shard, factoryShard }) => assignments.get(shard) === factoryShard),
+    'Factory shard layout changed.'
+  );
+  return suites;
+}
+
+function verifyResults(jobs, requiredJob, verdict, expectedShards) {
+  const suites = verifyShardLayout(jobs, expectedShards);
   const aggregate = jobs.get('test');
   requireThat(aggregate.id === requiredJob, 'Required test job does not match the Verify attempt.');
   const gates = aggregate.steps.filter((step) => step.name === 'Require all suites to pass');
   requireThat(gates.length === 1, 'Missing or ambiguous required suite gate.');
   requireThat(gates[0].conclusion === verdict, 'Cannot verify the required suite gate.');
-  const failures = suites.filter((suite) => suite.factoryShard && jobs.get(suite.name).conclusion === 'failure');
+  const failures = suites.filter((suite) => jobs.get(suite.name).conclusion === 'failure');
   if (verdict === 'failure') requireThat(failures.length, 'Cannot identify the failed Factory shard.');
   verifySuiteConclusions(jobs, failures, verdict);
   return failures.map(({ name, factoryShard }) => ({ shard: name, factoryShard }));
@@ -116,7 +133,7 @@ export async function repairRun(api, pr, check, verdict, expectedShards) {
   validateRun(run, identity, pr, verdict);
   const page = await api(`${path}/attempts/${identity.attempt}/jobs?per_page=100`);
   const jobs = validateJobs(page, run);
-  const failures = verifyResults(jobs, identity.requiredJob, verdict);
+  const failures = verifyResults(jobs, identity.requiredJob, verdict, expectedShards);
   const logs = new Map();
   const shards = [];
   for (const { shard, factoryShard } of expectedShards ?? failures) {

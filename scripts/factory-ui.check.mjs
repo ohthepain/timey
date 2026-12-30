@@ -5,7 +5,7 @@ import { startChat } from './factory-ui/chat-start.mjs';
 import { workerPrompt, workerPermissionGuidance, workerResultSchema } from './factory-ui/prompts.mjs';
 import { digest as digestReport } from './factory-ui/common.mjs';
 import { beginReconciliation } from './factory-ui/reconcile.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -19,6 +19,13 @@ import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mj
 import { readQueue } from './factory-ui/data.mjs';
 import { checkCandidate } from './factory-ui/checks.mjs';
 import { disconnectedSavedRun, liveSavedRun } from './factory-saved-run-fixtures.mjs';
+
+const cases = [];
+const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
+
+export function registerFactoryUIChecks(part) {
+  for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
+}
 
 function fixture(t, options = {}) {
   const { root, git } = factoryGitFixture(t, 'factory-ui-check-');

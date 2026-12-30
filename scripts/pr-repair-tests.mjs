@@ -17,7 +17,11 @@ const caseReporter = fileURLToPath(new URL('./pr-repair-case-reporter.mjs', impo
 const args = process.argv.slice(2);
 const baseIndex = args.indexOf('--base');
 const base = baseIndex === -1 ? undefined : args[baseIndex + 1];
+const ciShard = args.includes('--ci-shard');
+const stackedFile = 'scripts/flow-stacked-master.check.mjs';
+const stackedParts = [1, 2, 3].map((part) => 'scripts/flow-replay-stacked-' + part + '.check.mjs');
 const affected = args.includes('--affected');
+const parallel = ciShard || affected;
 const candidate = affected && process.env.TIMEY_RETRO_CANDIDATE;
 delete process.env.TIMEY_RETRO_CANDIDATE;
 const recordPath = Symbol('recordPath');
@@ -130,7 +134,7 @@ function recoveryCandidate(test, savedReporter) {
   return candidate && !savedReporter && test[recordPath] === records + '/retro-merge-retry.json';
 }
 
-async function runAffectedCommand(name, command, args, env, timeout, savedReporter) {
+async function runNamedCommand(name, command, args, env, timeout, savedReporter) {
   const child = spawn(command, args, { env, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     const [[status], stdout, stderr] = await Promise.all([
@@ -156,7 +160,8 @@ function namedArguments(args, savedReporter) {
         `--test-reporter=${caseReporter}`,
         '--test-reporter-destination=stdout',
       ];
-  return [...reporters, ...args];
+  const files = ciShard ? args.flatMap((arg) => (arg === stackedFile ? stackedParts : arg)) : args;
+  return [...reporters, ...files];
 }
 
 async function replayNamed(test, command, args, env, timeout, savedReporter) {
@@ -166,8 +171,8 @@ async function replayNamed(test, command, args, env, timeout, savedReporter) {
     const { replayRetro } = await import('./retro-replay.mjs');
     return replayRetro(JSON.parse(candidate), command, commandArgs, env, (names) => missingCases(expectedTests, names));
   }
-  const result = affected
-    ? await runAffectedCommand(test.name, command, commandArgs, env, timeout, savedReporter)
+  const result = parallel
+    ? await runNamedCommand(test.name, command, commandArgs, env, timeout, savedReporter)
     : spawnSync(command, commandArgs, {
         stdio: savedReporter ? ['inherit', 'pipe', 'pipe'] : ['inherit', 'pipe', 'inherit'],
         encoding: 'utf8',
@@ -240,15 +245,117 @@ async function runRepair(test) {
 }
 
 async function runAffected(tests) {
-  const pending = tests.toSorted((a, b) => b.expectedTests.length - a.expectedTests.length).values();
+  await runWorkers(
+    tests.toSorted((a, b) => b.expectedTests.length - a.expectedTests.length),
+    4
+  );
+}
+
+async function runWorkers(tests, limit) {
+  const pending = tests.values();
   async function worker() {
     for (const test of pending) await runRepair(test);
   }
-  await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), tests.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, availableParallelism(), tests.length) }, worker));
+}
+
+async function runShard(tests) {
+  const named = tests.filter((test) => test.expectedTests);
+  // Each stacked replay already launches three Node workers.
+  const stacked = named.filter((test) => test.command.includes(stackedFile));
+  const others = named.filter((test) => !test.command.includes(stackedFile));
+  await runWorkers(stacked, 1);
+  await runWorkers(others, 3);
+  await runWorkers(
+    tests.filter((test) => !test.expectedTests),
+    1
+  );
+}
+
+// Serial seconds for long replays in Verify run 52775422944. These affect placement only.
+const replaySeconds = new Map([
+  ['Work Markdown reloads when run without the folder capture predecessor', 7],
+  ['Flow issue list, inbox chat, and storage workflows', 51],
+  ['Work Markdown reloads headings and lists without changing layout, drafts or actions', 27],
+  ['automatic-shared-pr-reversion', 27],
+  ['boss-batch-043f056a-protected-retry', 20],
+  ['boss-batch-0a45cb00-factory', 54],
+  ['boss-batch-close-proof', 16],
+  ['boss-batch-f0a33c34-factory', 24],
+  ['boss-batch-factory-verification-fixtures', 27],
+  ['boss-batch-queued-merge', 16],
+  ['boss-batch-stopped-target', 17],
+  ['boss-close-dialog', 17],
+  ['boss-d148bcde-factory', 19],
+  ['boss-merge-local-target-conflict', 40],
+  ['close-pr-source-identity', 31],
+  ['inbox-boss-individual-close', 37],
+  ['merge-feature-replay-close', 29],
+  ['night-run-and-boss-recovery', 87],
+  ['ordered-work-replay-target-conflict', 29],
+  ['ordinary-delivery-number-2', 35],
+  ['play-stacked-delivery', 194],
+  ['play-stacked-retry', 69],
+  ['retro-merge-retry', 44],
+  ['shared-playback-night-delivery', 106],
+  ['shared-playback-night-retry', 116],
+  ['stacked-night-run-detachment', 36],
+]);
+
+function replayId(test) {
+  return test[recordPath] ? posix.basename(test[recordPath], '.json') : test.name;
+}
+
+function replayWeight(test) {
+  const id = replayId(test);
+  if (!test.expectedTests) return 3 * (replaySeconds.get(id) ?? 27);
+  return runnerWeight(replaySeconds.get(id) ?? 6, test.command.includes(stackedFile));
+}
+
+function runnerWeight(seconds, stacked) {
+  return stacked ? 1.4 * seconds : seconds;
+}
+
+function repairMatrix(shards) {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const factoryFiles = new Set([
+    ...scripts['test:factory'].split(' ').filter((arg) => arg.endsWith('.check.mjs')),
+    stackedFile,
+    'scripts/boss-batch.check.mjs',
+    'scripts/factory-ui.check.mjs',
+    'scripts/temporary-checkout.check.mjs',
+    'scripts/flow-executor.check.mjs',
+    'scripts/flow-delivery.check.mjs',
+  ]);
+  const needsBrowser = ({ command }) =>
+    command[1] !== '--test' || command.slice(2).some((arg) => !arg.startsWith('--') && !factoryFiles.has(arg));
+  return shards.map(({ tests }, index) => ({ index, count: tests.length, browser: tests.some(needsBrowser) }));
+}
+
+function repairShards(tests) {
+  const shards = Array.from({ length: Math.min(9, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  for (const test of tests.toSorted((a, b) => replayWeight(b) - replayWeight(a))) {
+    const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
+    shard.tests.push(test);
+    shard.load += replayWeight(test);
+  }
+  return shards;
+}
+
+function selectedRepairs(tests) {
+  if (args.includes('--ci-plan')) {
+    console.log(JSON.stringify(repairMatrix(repairShards(tests))));
+    process.exit(0);
+  }
+  const index = args.indexOf('--ci-shard');
+  if (index === -1) return tests;
+  const shard = repairShards(tests)[args[index + 1]];
+  assert.ok(shard, 'Invalid PR repair shard.');
+  return shard.tests;
 }
 
 const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
-const tests = [...legacy, ...recordedTests()];
+const tests = selectedRepairs([...legacy, ...recordedTests()]);
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {
@@ -263,6 +370,8 @@ if (!tests.length) {
       await runRepair(named[retro]);
       await runAffected(named.slice(retro + 1));
     }
+  } else if (ciShard) {
+    await runShard(valid);
   } else {
     for (const test of valid) {
       const failure = await runRepair(test);

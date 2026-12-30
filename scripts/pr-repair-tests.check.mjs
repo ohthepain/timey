@@ -367,3 +367,66 @@ void test('concurrent PR repair checks retain independent source snapshots and r
   }
   t.diagnostic(JSON.stringify(records));
 });
+
+test('CI partitions selected repair commands once and propagates a late failure', (t) => {
+  const { root, git } = gitFixture(t, 'repair-partition-');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const commands = Array.from({ length: 11 }, (_, index) => command('case-' + index));
+  plan(root, commands);
+  for (const {
+    command: [, , file],
+  } of commands)
+    writeFileSync(
+      join(root, file),
+      "import {appendFileSync} from 'node:fs'; appendFileSync('ran', '" + file + "\\n');"
+    );
+  git('add', '.');
+  git('commit', '-qm', 'repair plan');
+  const run = (...args) =>
+    spawnSync(process.execPath, [runner, '--base', 'HEAD^', ...args], { cwd: root, encoding: 'utf8' });
+  const shards = JSON.parse(run('--ci-plan').stdout);
+  assert.equal(shards.length, 9);
+  assert.ok(shards.every((shard) => shard.browser));
+  for (const { index } of shards) {
+    const result = run('--ci-shard', String(index));
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(
+    readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
+    commands.map((item) => item.command[2]).sort()
+  );
+  writeFileSync(join(root, 'case-9.check.mjs'), "throw Error('regression');");
+  assert.equal(run('--ci-shard', '0').status, 1);
+  assert.equal(run('--ci-shard', '999').status, 1);
+});
+
+test('CI applies the saved filter and requires cases from every stacked entry file', (t) => {
+  const { root } = gitFixture(t, 'repair-stacked-');
+  mkdirSync(join(root, 'scripts'));
+  const expectedTests = ['delivery 1', 'delivery 2', 'delivery 3'];
+  plan(root, [
+    {
+      name: 'stacked',
+      command: ['node', '--test', '--test-name-pattern=^delivery', 'scripts/flow-stacked-master.check.mjs'],
+      expectedTests,
+    },
+  ]);
+  const file = (part) => join(root, 'scripts/flow-replay-stacked-' + part + '.check.mjs');
+  for (const part of [1, 2, 3]) {
+    writeFileSync(
+      file(part),
+      `import { test } from 'node:test';
+      test('delivery ${part}', () => {});
+      test('unselected', () => { throw Error('filter lost'); });`
+    );
+  }
+  const matrix = spawnSync(process.execPath, [runner, '--ci-plan'], { cwd: root, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(matrix.stdout), [{ index: 0, count: 1, browser: false }]);
+  const run = () => spawnSync(process.execPath, [runner, '--ci-shard', '0'], { cwd: root, encoding: 'utf8' });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(file(2), '');
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Expected Node cases did not pass: delivery 2/);
+});

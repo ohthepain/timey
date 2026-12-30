@@ -25,7 +25,7 @@ import {
 import { observedFocusedPasses } from './factory-ui/flow-failed-test-replay.mjs';
 import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {
   mkdtempSync,
@@ -68,6 +68,13 @@ import {
   saveConversationState,
 } from './factory-ui/conversation-store.mjs';
 import { resumeWorkDependencies, runWorkVerification } from './factory-ui/flow-verification.mjs';
+
+const cases = [];
+const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
+
+export function registerFlowExecutorChecks(part) {
+  for (let i = part; i < cases.length; i += 3) nodeTest(...cases[i]);
+}
 
 function fixture(t, options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'timey-flow-executor-')));

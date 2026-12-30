@@ -1,6 +1,9 @@
 name: Verify one suite
 description: Run a verification suite on the checked-out candidate and publish its evidence.
 inputs:
+  repair-plan:
+    description: PR repair jobs contributing coverage to Early checks
+    required: false
   suite:
     description: Verification suite ID
     required: true
@@ -38,7 +41,7 @@ runs:
       run: pnpm format-check
     - name: Install browser
       id: install-browser
-      if: ${{ !startsWith(inputs.suite, 'non-browser-') }}
+      if: ${{ inputs.suite != 'early' && !startsWith(inputs.suite, 'non-browser-') }}
       shell: bash
       run: |
         started=$(node -p 'Date.now()')
@@ -58,19 +61,33 @@ runs:
       if: inputs.suite == 'early'
       shell: bash
       run: pnpm run test:pr-repair:control
-    - name: Previously failing PR tests first
+    - name: Download PR repair coverage
+      if: inputs.suite == 'early' && fromJSON(inputs.repair-plan)[0].count > 0
+      uses: actions/download-artifact@v4
+      with:
+        pattern: repair-coverage-*
+        path: ${{ runner.temp }}/repairs
+    - name: Combine PR repair coverage for the audit
       id: repair
       if: inputs.suite == 'early'
       shell: bash
       env:
-        NODE_V8_COVERAGE: ${{ github.workspace }}/.issues/repair-first-coverage
-        AUDIT_BASE: ${{ steps.base.outputs.revision }}
+        REPAIR_PLAN: ${{ inputs.repair-plan }}
       run: |
-        status=0
-        started=$(node -p 'Date.now()')
-        node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" || status=$?
-        printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
-        exit "$status"
+        node --input-type=module <<'JS'
+        import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+        const output = process.env.GITHUB_WORKSPACE + '/.issues/repair-first-coverage';
+        const durations = [];
+        for (const { index, count } of JSON.parse(process.env.REPAIR_PLAN)) {
+          if (!count) continue;
+          const folder = process.env.RUNNER_TEMP + '/repairs/repair-coverage-' + index;
+          durations.push(Number(readFileSync(folder + '/duration-ms', 'utf8')));
+          mkdirSync(output, { recursive: true });
+          for (const file of readdirSync(folder).filter(name => name.endsWith('.json')))
+            copyFileSync(folder + '/' + file, output + '/' + index + '-' + file);
+        }
+        appendFileSync(process.env.GITHUB_OUTPUT, 'duration-ms=' + Math.max(0, ...durations) + '\n');
+        JS
     - name: Verify snapshot
       id: verify
       shell: bash
@@ -167,11 +184,23 @@ runs:
         }
         JS
 
+    - name: Convert Factory coverage
+      if: startsWith(inputs.suite, 'non-browser-') && inputs.suite != 'non-browser-app'
+      continue-on-error: true
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        root=.issues/evidence/coverage
+        node scripts/verify-ci-coverage.mjs "$root" "$RUNNER_TEMP/factory.v8" "$SUITE"
+        mv "$RUNNER_TEMP/factory.v8" "$root/$SUITE/factory.v8"
+
     - name: Preserve suite evidence
       if: always()
       id: upload
       uses: actions/upload-artifact@v4
       with:
+        compression-level: 1
         name: verification-suite-${{ inputs.suite }}-${{ github.run_attempt }}
         path: |
           .issues/evidence/

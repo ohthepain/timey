@@ -18,12 +18,81 @@ env:
   AUDIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
-  early:
-    if: >-
+  repair-plan:
+    if: &run-verify >-
       ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
           vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
           startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
           startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
+    name: Plan PR repairs
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: plan
+        run: |
+          if [ -z "$AUDIT_BASE" ] || ! git rev-parse --verify "$AUDIT_BASE^{commit}" >/dev/null 2>&1; then
+            AUDIT_BASE="$(git rev-list --max-parents=0 HEAD | tail -1)"
+          fi
+          shards=$(node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" --ci-plan)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "base=$AUDIT_BASE" >> "$GITHUB_OUTPUT"
+
+  repair:
+    name: PR repairs ${{ matrix.index }}
+    needs: repair-plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.repair-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.count > 0
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        if: matrix.count > 0
+      - uses: actions/setup-node@v4
+        if: matrix.count > 0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: matrix.count > 0
+        run: pnpm install --frozen-lockfile
+      - if: matrix.browser
+        run: pnpm exec playwright-cli install-browser chromium
+      - name: Previously failing PR tests first
+        if: matrix.count > 0
+        env:
+          AUDIT_BASE: ${{ needs.repair-plan.outputs.base }}
+          NODE_V8_COVERAGE: ${{ github.workspace }}/.issues/repair-first-coverage
+          SHARD: ${{ matrix.index }}
+        run: |
+          started=$(node -p 'Date.now()')
+          node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" --ci-shard "$SHARD"
+          echo "$(( $(node -p 'Date.now()') - started ))" > "$NODE_V8_COVERAGE/duration-ms"
+      - uses: actions/upload-artifact@v4
+        if: matrix.count > 0
+        with:
+          compression-level: 1
+          name: repair-coverage-${{ matrix.index }}
+          path: .issues/repair-first-coverage/
+          include-hidden-files: true
+          overwrite: true
+          if-no-files-found: error
+
+  early:
+    if: *run-verify
+    needs: [repair-plan, repair]
     name: Early checks
     runs-on: ubuntu-latest
     outputs:
@@ -38,62 +107,101 @@ jobs:
         id: verify
         with:
           suite: early
+          repair-plan: ${{ needs.repair-plan.outputs.shards }}
           base: ${{ env.AUDIT_BASE }}
 
   non-browser-1:
     name: Non-browser tests 1
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
+    outputs: &factory-outputs
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
       duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
+    steps: &factory-steps
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/verify-suite
         id: verify
         with:
-          suite: non-browser-1
-          base: ${{ needs.early.outputs.base }}
+          suite: ${{ github.job }}
+          base: ${{ env.AUDIT_BASE }}
 
   non-browser-2:
     name: Non-browser tests 2
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: non-browser-2
-          base: ${{ needs.early.outputs.base }}
+    outputs: *factory-outputs
+    steps: *factory-steps
 
   non-browser-3:
     name: Non-browser tests 3
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: non-browser-3
-          base: ${{ needs.early.outputs.base }}
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-4:
+    name: Non-browser tests 5
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-5:
+    name: Non-browser tests 6
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-6:
+    name: Non-browser tests 7
+    needs: non-browser-app
+    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-7:
+    name: Non-browser tests 8
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-8:
+    name: Non-browser tests 9
+    needs: non-browser-app
+    if: *after-app
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-9:
+    name: Non-browser tests 10
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-10:
+    name: Non-browser tests 11
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-11:
+    name: Non-browser tests 12
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
 
   non-browser-app:
     name: Non-browser tests 4
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
@@ -106,11 +214,12 @@ jobs:
         id: verify
         with:
           suite: non-browser-app
-          base: ${{ needs.early.outputs.base }}
+          base: ${{ env.AUDIT_BASE }}
 
   flow-browser-smoke:
     name: Factory browser smoke
-    needs: early
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
@@ -123,11 +232,12 @@ jobs:
         id: verify
         with:
           suite: flow-browser-smoke
-          base: ${{ needs.early.outputs.base }}
+          base: ${{ env.AUDIT_BASE }}
 
   timey-browser:
     name: Timey browser
-    needs: early
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
@@ -140,10 +250,27 @@ jobs:
         id: verify
         with:
           suite: timey-browser
-          base: ${{ needs.early.outputs.base }}
+          base: ${{ env.AUDIT_BASE }}
 
   test:
-    needs: [early, non-browser-1, non-browser-2, non-browser-3, non-browser-app, flow-browser-smoke, timey-browser]
+    needs:
+      [
+        early,
+        non-browser-1,
+        non-browser-2,
+        non-browser-3,
+        non-browser-4,
+        non-browser-5,
+        non-browser-6,
+        non-browser-7,
+        non-browser-8,
+        non-browser-9,
+        non-browser-10,
+        non-browser-11,
+        non-browser-app,
+        flow-browser-smoke,
+        timey-browser,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -241,11 +368,7 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
   terraform:
-    if: >-
-      ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
-          vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
-          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
-          startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
+    if: *run-verify
     name: Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15

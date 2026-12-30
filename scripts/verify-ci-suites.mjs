@@ -8,26 +8,22 @@ export const bossCompatibilityChecks = [
   ['boss-merge-browser', 'scripts/flow-browser.mjs', '--ci-part=2', '--live-verification', '--merge-target-update'],
 ];
 
+const shardCount = 11;
+export const factorySuiteIds = Array.from({ length: shardCount }, (_, i) => 'non-browser-' + (i + 1));
+
 export const ciSuites = {
   early: { name: 'Early checks', checks: ['fallow', 'typecheck'] },
-  'non-browser-1': {
-    name: 'Non-browser tests 1',
-    previousName: 'Non-browser tests (1/3)',
-    checks: ['factory'],
-    factoryShard: '1/3',
-  },
-  'non-browser-2': {
-    name: 'Non-browser tests 2',
-    previousName: 'Non-browser tests (2/3)',
-    checks: ['factory'],
-    factoryShard: '2/3',
-  },
-  'non-browser-3': {
-    name: 'Non-browser tests 3',
-    previousName: 'Non-browser tests (3/3)',
-    checks: ['factory'],
-    factoryShard: '3/3',
-  },
+  ...Object.fromEntries(
+    factorySuiteIds.map((id, i) => [
+      id,
+      {
+        name: 'Non-browser tests ' + (i < 3 ? i + 1 : i + 2),
+        ...(i < 3 && { previousName: 'Non-browser tests (' + (i + 1) + '/3)' }),
+        checks: ['factory'],
+        factoryShard: i + 1 + '/' + shardCount,
+      },
+    ])
+  ),
   'non-browser-app': {
     name: 'Non-browser tests 4',
     previousName: 'Non-browser tests (2b/2)',

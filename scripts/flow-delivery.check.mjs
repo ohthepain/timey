@@ -4,7 +4,7 @@ import { designBehavior } from './factory-ui/tutorials.mjs';
 import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -43,6 +43,13 @@ import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+
+const cases = [];
+const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
+
+export function registerFlowDeliveryChecks(part) {
+  for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
+}
 
 function fixture(t, { sourceChange = true } = {}) {
   const f = deliveryFixture(t, { sourceChange });
@@ -2295,8 +2302,27 @@ function alternateRepair(state, runGit) {
   );
 }
 
+function currentRepairShards({ original, repair }) {
+  for (const item of [original, repair]) {
+    const page = item.jobs;
+    const passed = page.jobs.find((job) => job.name === 'Non-browser tests 3');
+    for (let n = 5; n <= 12; n++) page.jobs.push({ ...passed, id: passed.id + n, name: 'Non-browser tests ' + n });
+    page.total_count = page.jobs.length;
+    item.log = item.log.replace('1/3 pnpm', '1/11 pnpm');
+  }
+}
+
+test('Required repair rejects an incomplete eleven-shard run', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, currentRepairShards);
+  repair.jobs.jobs.pop();
+  repair.jobs.total_count--;
+  await assert.rejects(f.close(), /Missing Verify job Non-browser tests 12/);
+});
+
 for (const [label, change] of [
   ['#497', undefined],
+  ['eleven Factory shards', currentRepairShards],
   ['alternate IDs', alternateRepair],
 ])
   test('Required repair permits explicit Fixed for ' + label, async (t) => {

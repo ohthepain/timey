@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } fro
 import { basename, join, posix, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
-import { ciSuites, requiredCiSuites } from './verify-ci-suites.mjs';
+import { ciSuites, factorySuiteIds, requiredCiSuites } from './verify-ci-suites.mjs';
 
 const digest = (body) => createHash('sha256').update(body).digest('hex');
 
@@ -104,7 +104,7 @@ function factoryCheck(folder, shards) {
   );
   const log = join(folder, 'ci-factory.log');
   writeFileSync(log, output.join('\n'), { flag: 'wx' });
-  return { ...shards[0], log, command: ['CI', 'non-browser-1', 'non-browser-2', 'non-browser-3'] };
+  return { ...shards[0], log, command: ['CI', ...factorySuiteIds] };
 }
 
 function timeyBrowserCheck([check], candidate) {
@@ -129,11 +129,10 @@ export function assembleCIEvidence(directory, candidate) {
   );
   const browser = browserCheck(evidence['flow-browser-smoke'], candidate);
   const timey = timeyBrowserCheck(evidence['timey-browser'], candidate);
-  const factory = factoryCheck(folder, [
-    ...evidence['non-browser-1'],
-    ...evidence['non-browser-2'],
-    ...evidence['non-browser-3'],
-  ]);
+  const factory = factoryCheck(
+    folder,
+    factorySuiteIds.flatMap((id) => evidence[id])
+  );
   const checks = [...evidence.early, factory, ...evidence['non-browser-app'], browser, timey];
   const { ciSuite: _ciSuite, ...summary } = suites.early;
   const path = join(folder, 'ci-verification-summary.json');
