@@ -142,6 +142,7 @@ export async function inspectContribution(flows, issue, flow, owner) {
     if (flowPullRequestNumber(flow, workspace)) info.blockers.push('Resolve the published PR before grouping.');
     const plan = await planDiscard(flows, issue, flow, owner);
     requireThat(plan.resources.length === 1, 'Recover a single issue-owned checkout before preserving work.');
+    info.checkoutDigest = plan.resources[0].snapshot?.digest;
     inspectGit(info, plan.resources[0], workspace);
     const { artifacts, projectId } = await storage(service, issue.id);
     const { remote, branch } = deliveryTarget(flow);

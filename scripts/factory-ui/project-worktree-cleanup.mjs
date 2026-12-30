@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { git, requireThat } from './common.mjs';
+import {
+  inspectRegistration,
+  inspectRefs,
+  deleteLocalRef,
+  removeCheckout,
+  withCleanupLock,
+} from './cleanup-safety.mjs';
+import { requireThat } from './common.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { sharedIssueQueueConfig } from './shared-issue-config.mjs';
 import {
@@ -32,9 +39,27 @@ function inspectEntry(context, entry) {
   const issue = protectedResources.get(entry.path) ?? protectedResources.get(entry.branch);
   const revision = branches.get(entry.branch) ?? null;
   const merged = isAncestor(root, revision ?? entry.head, comparison?.revision);
-  const reason = worktreeBlocker(entry, issue, revision || merged);
+  return inspectRecord(context, entry, issue, revision, merged);
+}
+
+function inspectRecord(context, entry, issue, revision, merged) {
+  const { root } = context;
+  const name = entry.branch ? entry.branch.slice(heads.length) : null;
+  const snapshot = inspectRegistration(root, entry.path, name);
+  const reason = worktreeBlocker(entry, issue, [revision, merged].some(Boolean)) ?? snapshot.reason;
   const branchReason = branchBlocker(context, { ...entry, revision });
-  return { ...entry, revision, merged, reason, branchReason };
+  return {
+    ...entry,
+    snapshot,
+    revision,
+    merged,
+    reason,
+    branchReason: branchReason ?? unmergedReason(merged, revision),
+  };
+}
+
+function unmergedReason(merged, revision) {
+  return merged ? null : 'Keep unpublished commit ' + revision;
 }
 
 function inspection(service, ref) {
@@ -62,7 +87,10 @@ function inspection(service, ref) {
 }
 
 function sameEntry(expected, current) {
-  return ['path', 'branch', 'head', 'revision', 'merged'].every((key) => expected[key] === current[key]);
+  return (
+    expected.snapshot.digest === current.snapshot.digest &&
+    ['path', 'branch', 'head', 'revision', 'merged'].every((key) => expected[key] === current[key])
+  );
 }
 
 function entryForRemoval(context, expected) {
@@ -79,11 +107,7 @@ function removalBlocker(expected, entry, deleteBranch) {
 }
 
 function removeBranch(root, entry) {
-  requireThat(
-    !worktrees(root).some(({ branch }) => branch === entry.branch),
-    'The branch is now attached to a worktree.'
-  );
-  git(root, 'update-ref', '-d', entry.branch, entry.revision);
+  deleteLocalRef(root, entry.branch.slice(heads.length), entry.revision);
   return entry.branch;
 }
 
@@ -95,7 +119,7 @@ function removeEntry(context, expected, deleteBranch) {
     const entry = entryForRemoval(context, expected);
     const reason = removalBlocker(expected, entry, deleteBranch);
     if (reason) return { path, status: 'skipped', reason };
-    git(root, 'worktree', 'remove', '--', path);
+    removeCheckout(root, path, expected.snapshot);
     worktreeRemoved = true;
     const branch = deleteBranch ? removeBranch(root, entry) : null;
     return { path, status: 'removed', branch, worktreeRemoved };
@@ -126,7 +150,7 @@ export class ProjectWorktreeCleanup {
       }));
     const { comparison } = context;
     const id = randomUUID();
-    this.previews.set(id, { entries, comparison });
+    this.previews.set(id, { entries, comparison, refs: inspectRefs(context.root, []).digest });
     if (this.previews.size > 20) this.previews.delete(this.previews.keys().next().value);
     return {
       id,
@@ -161,8 +185,20 @@ export class ProjectWorktreeCleanup {
       context.comparison.revision === preview.comparison.revision,
       'The comparison branch moved. Run a new preview.'
     );
-    return {
-      results: entries.map((entry) => removeEntry(context, entry, choices.get(entry.id))),
-    };
+    return withCleanupLock(context.root, () => applyEntries(context, entries, choices, preview));
   }
+}
+
+function applyEntries(context, entries, choices, preview) {
+  const deletions = entries
+    .filter((entry) => choices.get(entry.id))
+    .map((entry) => ({ branch: entry.branch.slice(heads.length), revision: entry.revision }));
+  const review = inspectRefs(context.root, deletions);
+  const stale = entries.some((entry) => removalBlocker(entry, entryForRemoval(context, entry), choices.get(entry.id)));
+  requireThat(
+    !stale && preview.refs === inspectRefs(context.root, []).digest,
+    'Worktrees or refs changed. Run a new preview.'
+  );
+  requireThat(!review.reason, review.reason);
+  return { results: entries.map((entry) => removeEntry(context, entry, choices.get(entry.id))) };
 }

@@ -42,7 +42,18 @@ its readiness. Boss checks eligibility at selection and again before publication
 Only the leader needs Run capacity to open the PR. Selected followers wait
 for that PR and use its saved result when their own blocks run.
 
-If Publish pauses after selection, resume the lead issue. Factory checks the
+Pause or Stop applies to the selected issue. Before PR creation, Boss keeps
+that issue's Work and assembles the remaining eligible contributions again.
+Once creation is in flight, Factory keeps the selection until it can confirm
+the result. After publication, every member must allow the shared PR to
+advance. Resume each paused issue separately. Start stopped issues explicitly.
+Factory can record the result of a write it already issued while the group waits.
+
+When Factory restarts after Publish, Boss checks the saved Play decision and
+attempt before queuing Merge. The usual approvals and dependencies still apply.
+A failed read leaves the decision pending for the next recovery pass.
+
+If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose
 confirmed finish released its claim. Boss also checks for interrupted uploads
 and stale ownership failures after restart. A stopped issue, changed Work or
@@ -84,7 +95,20 @@ and outstanding proof but blocks shared confirmation until reconciliation. Each
 issue retains its own evidence and verdicts. A shared receipt alone cannot
 satisfy missing proof or authorize another member's closure.
 
-When the lead saves a shared receipt, Boss automatically retries members
+Queue marks a waiting selection as provisional. After selection, the **Lead**
+badge identifies the issue responsible for the PR. Focus or hover over a
+number for the issue name. Open the linked PR or affected issue for approval,
+conflict or verification details. **Resume** on the lead rechecks the saved
+group, flow revision, ownership and Merge eligibility before admission.
+
+Boss records the selected commits and expected tree with the merge request.
+If Factory restarts before saving the shared receipt, the owning runner checks
+the original GitHub PR and merge commit again on Boss checkpoints. An outage
+or a mismatch leaves delivery unconfirmed. Inspect the original PR, its
+destination, head, parents and tree before intervening. A verified receipt
+allows a disconnected lead to replay its checks without a second merge.
+
+When Boss saves a shared receipt, it automatically retries members
 blocked at Merge by that lead's pause. It checks again on startup. The saved
 group, PR, selected candidate and delivered merge must match. Each member
 runs its own checks against the delivered tree before saving its receipt.

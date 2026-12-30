@@ -65,7 +65,7 @@ async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingPr
     );
   }
   await page.locator('#close-with-reason').click();
-  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  const dialog = page.getByRole('dialog', { name: /^Close / });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
   if (closeWithOutstandingProof) {
     await checkOutstandingProof(dialog);

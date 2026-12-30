@@ -1,3 +1,4 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, symlinkSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -100,6 +101,7 @@ async function integrate(checkout, source, report) {
   mkdirSync(directory, { recursive: true });
   const cwd = join(directory, 'merge');
   git(checkout, 'worktree', 'add', '--detach', cwd, head);
+  const cleanup = temporaryCleanup(checkout, cwd, head);
   try {
     const modules = join(realpathSync(checkout), 'node_modules');
     if (existsSync(modules)) symlinkSync(modules, join(cwd, 'node_modules'), 'dir');
@@ -117,7 +119,7 @@ async function integrate(checkout, source, report) {
     };
     return { revision: merged, push };
   } finally {
-    git(checkout, 'worktree', 'remove', '--force', cwd);
+    cleanup();
   }
 }
 

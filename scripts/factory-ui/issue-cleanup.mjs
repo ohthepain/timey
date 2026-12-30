@@ -1,9 +1,17 @@
+import {
+  inspectCheckout,
+  inspectRegistration,
+  inspectRefs,
+  withCleanupLock,
+  removeCheckout,
+  deleteLocalRef,
+} from './cleanup-safety.mjs';
 import { groupingClaim } from './group-reservation.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { digest, git, readJson, requireThat, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { boundConversationThreads, conversationState } from './conversation-store.mjs';
@@ -43,8 +51,10 @@ function isWorkAttempt(attemptId) {
   return ({ kind, attempts }) => kind === 'work' && attempts.some(({ id }) => id === attemptId);
 }
 
-export async function runFlowCleanup(service, issueId, resolution, branchChoices) {
-  const selectedResources = [...(await defaultFlowCleanup(service, issueId, resolution)), ...branchChoices];
+export async function runFlowCleanup(service, issueId, resolution, choices = []) {
+  const selectedResources = choices.some((item) => item.kind === 'workspace')
+    ? choices
+    : [...(await defaultFlowCleanup(service, issueId, resolution)), ...choices];
   const result = await executeIssueCleanup(service, issueId, {
     selected: selectedResources.map((item) => item.id),
     selectedResources,
@@ -63,7 +73,7 @@ async function defaultFlowCleanup(service, issueId, resolution) {
   return [resource];
 }
 
-export function deleteIssueWorktree(service, { issueId, expected, checkoutOnly = false }) {
+export function deleteIssueWorktree(service, { issueId, expected }) {
   service.ownServer();
   const issue = cleanupIssue(service, issueId);
   const worktree = localWorktreeIdentity(service, issue);
@@ -74,9 +84,8 @@ export function deleteIssueWorktree(service, { issueId, expected, checkoutOnly =
   );
   const tasks = cleanupTaskMap(service);
   requireThat(!tasks.has(issueId), 'Cleanup is already running for this issue.');
-  const remove = checkoutOnly ? detachLocalWorktree : deleteLocalWorktree;
   const task = Promise.resolve()
-    .then(() => remove(service, issue, worktree))
+    .then(() => withCleanupLock(service.root, () => detachLocalWorktree(service, issue, worktree)))
     .finally(() => tasks.delete(issueId));
   tasks.set(issueId, task);
   return task;
@@ -104,17 +113,18 @@ async function detachLocalWorktree(service, issue, expected) {
     branchWorktreePath(service.root, expected.branch) === expected.path,
     'The saved worktree is no longer registered.'
   );
+  requireThat(!expected.snapshot.reason, expected.snapshot.reason);
+  requireThat(
+    JSON.stringify(localWorktreeIdentity(service, issue)) === JSON.stringify(expected),
+    'Worktree changed. Confirm it again.'
+  );
   retainIssueHistory(service, id, expected.path);
   const record = detachedWorktreePath(service.root, id);
-  const conversation = retainLocalConversation(service.root, id, expected.path);
   try {
-    writeJson(record, expected);
-    git(service.root, 'worktree', 'remove', '--force', '--', expected.path);
+    writeJson(record, { path: expected.path, branch: expected.branch });
+    removeCheckout(service.root, expected.path, expected.snapshot);
   } catch (error) {
-    if (existsSync(expected.path)) {
-      rmSync(record, { force: true });
-      if (conversation) rmSync(conversation, { recursive: true });
-    }
+    rmSync(record, { force: true });
     throw error;
   }
   return { issueId: id, deleted: true };
@@ -127,34 +137,32 @@ async function requireDetachableChats(service, id) {
   requireThat(!unavailable, unavailable?.reason || 'The issue chat is still active.');
 }
 
-function retainLocalConversation(root, issueId, workspace) {
-  const source = join(workspace, '.issues/conversations', issueId);
-  if (!existsSync(source)) return;
-  const directory = join(root, '.issues/conversations');
-  const destination = join(directory, issueId);
-  requireThat(
-    !existsSync(destination),
-    'Issue conversation data is saved in two places. Reconcile it before deleting.'
-  );
-  mkdirSync(directory, { recursive: true });
-  cpSync(source, destination, { recursive: true, force: false, errorOnExist: true });
-  return destination;
-}
-
 function localWorktreeIdentity(service, issue) {
   const work = service.lifecycleRuns[issue.id]?.work;
-  requireThat(
-    work?.checkout && ownsIssueBranch(service.root, issue, work.branch),
-    'This issue has no managed worktree and branch.'
-  );
-  const path = canonicalSavedCheckout(service.root, resolve(work.checkout));
+  requireThat(work?.checkout, 'This issue has no managed worktree and branch.');
+  requireThat(ownsIssueBranch(service.root, issue, work.branch), 'The branch does not belong to this issue.');
+  const path = issueCheckoutPath(service, issue, work.checkout);
+  const revision = branchRevision(service.root, work.branch);
+  requireThat(revision, 'The local issue branch is already gone.');
+  const inspect = existsSync(path) ? inspectCheckout : inspectRegistration;
+  return {
+    path,
+    branch: work.branch,
+    revision,
+    snapshot: inspect(service.root, path, work.branch),
+    retained: inspectRefs(service.root, []).digest,
+  };
+}
+
+function issueCheckoutPath(service, issue, checkout) {
+  const path = canonicalSavedCheckout(service.root, resolve(checkout));
+  if (existsSync(checkout))
+    requireThat(path === join(realpathSync(dirname(checkout)), basename(checkout)), 'The saved worktree path changed.');
   requireThat(
     ownedWorkspacePath(service.root, issue.id, path),
     'The worktree path is outside this issue’s work folder.'
   );
-  const revision = branchRevision(service.root, work.branch);
-  requireThat(revision, 'The local issue branch is already gone.');
-  return { path, branch: work.branch, revision };
+  return path;
 }
 
 function canonicalSavedCheckout(root, path) {
@@ -167,24 +175,6 @@ function ownsIssueBranch(root, issue, branch) {
     const base = `codex/issue-${key}`;
     return branch === base || new RegExp(`^${base}-(repair-[a-f0-9]{8}-[0-9]+|restart-[a-f0-9]{8})$`).test(branch);
   });
-}
-
-async function deleteLocalWorktree(service, issue, expected) {
-  const { id } = issue;
-  const check = () => assertWorktreeDeletion(service, issue, expected);
-  check();
-  if (existsSync(expected.path)) {
-    const work = service.lifecycleRuns[id].work;
-    const workspace = await workspaceResource(service, id, work);
-    requireThat(workspace.eligible, workspace.reason || 'This worktree cannot be removed.');
-    requireThat(workspace.revision === expected.revision, 'The worktree revision changed. Confirm it again.');
-    await removeWorkspace(service, workspace, check);
-  } else if (branchInWorktree(service.root, expected.branch)) {
-    git(service.root, 'worktree', 'remove', expected.path);
-  }
-  check();
-  removeLocalBranch(service, { name: expected.branch, revision: expected.revision });
-  return { issueId: id, deleted: true };
 }
 
 function assertWorktreeDeletion(service, issue, expected) {
@@ -216,6 +206,7 @@ export async function previewIssueCleanup(service, issueId, resolution = null) {
   const issue = cleanupIssue(service, issueId);
   const work = service.lifecycleRuns[issueId]?.work;
   const resources = await cleanupResources(service, issueId, work);
+  resources.forEach((resource) => bindBranchReview(service, resource));
   applyCleanupDefaults(resources, issue.closure?.reason || resolution, isDelivered(service, issueId, work));
   const basis = digest(JSON.stringify({ issue: issueId, resources }));
   return { issueId, basis, resources };
@@ -239,6 +230,7 @@ export async function previewIssueCleanupResource(service, issueId, resourceIdVa
   const work = service.lifecycleRuns[issueId]?.work;
   const identity = cleanupPreviewIdentity(service, issueId, work, resourceIdValue);
   const resource = await previewResourceByIdentity(service, issueId, work, identity);
+  bindBranchReview(service, resource);
   applyCleanupDefaults([resource], issue.closure?.reason || resolution, isDelivered(service, issueId, work));
   return { issueId, resource };
 }
@@ -254,6 +246,21 @@ function cleanupPreviewIdentity(service, issueId, work, id) {
   const identity = candidates[cleanupKindFromId(id)]?.().find((item) => item.id === id);
   requireThat(identity, 'Refresh the cleanup resource list before checking it.');
   return identity;
+}
+
+function branchDeletion(item) {
+  return { branch: item.name, revision: item.revision, remote: item.remote };
+}
+
+function bindBranchReview(service, item) {
+  if (!item.eligible || !['local-branch', 'remote-branch'].includes(item.kind)) return;
+  const review = inspectRefs(service.root, [branchDeletion(item)]);
+  item.safetyDigest = review.digest;
+  item.unpublished = review.unpublished;
+  if (review.reason) {
+    item.reason = review.reason;
+    item.eligible = false;
+  }
 }
 
 async function describeBranchDiscard(service, work, resource, provider) {
@@ -548,12 +555,26 @@ function validateSelectedSnapshots(snapshots, selected, resources) {
   }
 }
 
+const cleanupIdentityFields = [
+  'id',
+  'kind',
+  'name',
+  'repository',
+  'branch',
+  'revision',
+  'canonicalPath',
+  'threadId',
+  'state',
+  'eligible',
+  'safetyDigest',
+  'remote',
+  'issueId',
+  'retained',
+];
 function sameCleanupIdentity(saved, current) {
   if (!saved || !current) return false;
   return (
-    ['id', 'kind', 'name', 'repository', 'branch', 'revision', 'canonicalPath', 'threadId', 'state', 'eligible'].every(
-      (key) => saved[key] === current[key]
-    ) &&
+    cleanupIdentityFields.every((key) => saved[key] === current[key]) &&
     JSON.stringify(saved.chatThreadIds || []) === JSON.stringify(current.chatThreadIds || []) &&
     JSON.stringify(saved.chats || []) === JSON.stringify(current.chats || [])
   );
@@ -620,19 +641,25 @@ export async function retryIssueCleanup(service, issueId, prior = null, resource
 
 async function retrySavedCleanup(service, issueId, saved, resourceIdValue = null) {
   const retryIds = retryableCleanupIds(saved, resourceIdValue);
-  const expectedById = new Map(
-    (saved.selectedResources || saved.preview?.resources || []).map((item) => [item.id, item])
-  );
+  const expectedById = new Map(cleanupResourceSnapshots(saved).map((item) => [item.id, item]));
   const checked = await Promise.all(
     retryIds.map((id) => checkRetryResource(service, issueId, id, saved, expectedById))
   );
   checked.filter((item) => item.result).forEach((item) => replaceCleanupResult(saved, item.id, item.result));
   const selectedResources = checked.map((item) => item.current).filter(Boolean);
+  if (checked.some(staleGitResource)) return preserveRetry(service, issueId, saved, selectedResources);
   const selected = selectedResources.map((item) => item.id);
   const input = { basis: null, selected, selectedResources, resolution: saved.resolution };
   return executeIssueCleanup(service, issueId, input, saved);
 }
 
+function staleGitResource(item) {
+  return item.result?.status === 'preserved' && cleanupKindFromId(item.id) !== 'chat';
+}
+function preserveRetry(service, issueId, saved, selectedResources) {
+  for (const item of selectedResources) replaceCleanupResult(saved, item.id, retryPreservedResult(item.id));
+  return finishCleanup(service, issueId, cleanupIssue(service, issueId), saved);
+}
 async function checkRetryResource(service, issueId, id, saved, expectedById) {
   try {
     const current = (await previewIssueCleanupResource(service, issueId, id, saved.resolution)).resource;
@@ -650,9 +677,9 @@ function stackRetryExpectation(service, expected, current) {
 }
 
 function classifyRetryResource(id, current, expected) {
-  if (!expected) return { id, current: null, result: retryPreservedResult(id) };
   if (alreadyCleanedResource(current)) return { id, current: null, result: completedRetryResult(id, current) };
-  if (!sameCleanupIdentity(expected, current)) return { id, current: null, result: retryPreservedResult(id) };
+  if (!current.eligible || !sameCleanupIdentity(expected, current))
+    return { id, current: null, result: retryPreservedResult(id) };
   return { id, current, result: null };
 }
 
@@ -930,6 +957,7 @@ function remoteBranchResource(issueId, work, remote, facts) {
     issueId,
     name: work.branch,
     repository: work.config.repository,
+    remote: work.config.remote,
     state: remote.state,
     revision: remote.revision,
     eligible: facts.remoteEligible,
@@ -1015,6 +1043,9 @@ async function workspaceResource(service, issueId, work) {
     canonicalPath: facts.canonical,
     branch: facts.branch,
     revision: facts.head,
+    safetyDigest: facts.snapshot.digest,
+    retained: inspectRefs(service.root, []).digest,
+    protectedFiles: facts.snapshot.protectedFiles,
     chatThreadIds: chats.map((chat) => chat.threadId),
     chats: chats.map(({ threadId, name, state }) => ({ threadId, name, state })),
     estimatedBytes: facts.exists ? null : 0,
@@ -1022,8 +1053,12 @@ async function workspaceResource(service, issueId, work) {
     state: workspaceState(facts.exists, eligible),
     eligible,
     defaultSelected: false,
-    reason: workspaceReason(facts) || (unavailableChat ? unavailableChat.reason : null),
+    reason: workspaceProtection(facts, unavailableChat),
   };
+}
+
+function workspaceProtection(facts, unavailableChat) {
+  return facts.snapshot.reason || workspaceReason(facts) || unavailableChat?.reason;
 }
 
 function workspaceFacts(service, issueId, work) {
@@ -1031,8 +1066,9 @@ function workspaceFacts(service, issueId, work) {
   const exists = existsSync(path);
   const canonical = exists ? realpathSync(path) : path;
   const identity = workspaceIdentity(service, issueId, work.branch, path, canonical, exists);
-  const dirty = exists && Boolean(git(path, 'status', '--porcelain', '--untracked-files=all'));
-  const shared = sharedWorkspace(service, issueId, path);
+  const snapshot = exists ? inspectCheckout(service.root, path, work.branch) : { head: null };
+  const dirty = Boolean(snapshot.reason);
+  const shared = sharedCheckout(service, issueId, canonical, work.branch);
   const active = issueHasActiveWork(service, issueId);
   const eligible = workspaceEligible({ validIdentity: identity.valid, dirty, shared, active });
   return {
@@ -1040,7 +1076,8 @@ function workspaceFacts(service, issueId, work) {
     exists,
     canonical,
     branch: identity.branch,
-    head: exists ? git(path, 'rev-parse', 'HEAD') : null,
+    head: snapshot.head,
+    snapshot,
     inside: identity.inside,
     validIdentity: identity.valid,
     dirty,
@@ -1050,6 +1087,9 @@ function workspaceFacts(service, issueId, work) {
   };
 }
 
+function sharedCheckout(service, id, path, branch) {
+  return sharedWorkspace(service, id, path) || sharedBranch(service, id, branch);
+}
 function workspaceIdentity(service, issueId, expectedBranch, path, canonical, exists) {
   const inside =
     ownedWorkspacePath(service.root, issueId, canonical) ||
@@ -1086,27 +1126,57 @@ function workspaceState(exists, eligible) {
 
 async function processCleanupSelection(service, issueId, record, resources) {
   const selected = ordered(resources.filter((resource) => record.selected.includes(resource.id)));
-  const localBranches = selected.filter((item) => item.kind === 'local-branch');
-  const independent = selected.filter((item) => item.kind !== 'local-branch');
-  const workspaceTask = independent.find((item) => item.kind === 'workspace');
-  const tasks = independent.map((item) => recordCleanupResult(service, issueId, record, item));
-  if (localBranches.length) {
-    const dependency = workspaceTask ? tasks[independent.indexOf(workspaceTask)] : Promise.resolve();
-    tasks.push(
-      dependency.then(() =>
-        Promise.all(localBranches.map((item) => recordCleanupResult(service, issueId, record, item)))
-      )
-    );
-  }
-  await Promise.all(tasks);
+  const gitItems = selected.filter((item) => item.kind !== 'chat');
+  const rejection = gitItems.length
+    ? await withCleanupLock(service.root, () => cleanGitResources(service, issueId, record, gitItems))
+    : null;
+  await Promise.all(
+    selected
+      .filter((item) => item.kind === 'chat')
+      .map((item) => recordCleanupResult(service, issueId, record, item, rejection))
+  );
 }
 
-async function recordCleanupResult(service, issueId, record, item) {
-  const result = await cleanupOne(service, issueId, item);
+async function cleanGitResources(service, issueId, record, items) {
+  let rejection;
+  for (const item of items) {
+    if (!rejection) rejection = await checkGitSelection(service, issueId, items.slice(items.indexOf(item)));
+    const result = await recordCleanupResult(service, issueId, record, item, rejection);
+    if (result.status !== 'complete')
+      rejection = { status: 'preserved', reason: 'Cleanup stopped. Review the remaining resources.' };
+  }
+  return rejection;
+}
+
+async function checkGitSelection(service, issueId, items) {
+  try {
+    for (const item of items) {
+      const { resource } = await previewIssueCleanupResource(service, issueId, item.id);
+      requireThat(sameCleanupIdentity(item, resource), 'Resource identity changed after confirmation.');
+      if (!alreadyCleanedResource(resource)) requireThat(resource.eligible, resource.reason);
+    }
+    verifyCleanupRefs(service, issueId, items);
+  } catch (error) {
+    return { status: 'preserved', reason: safeError(error) };
+  }
+}
+
+function verifyCleanupRefs(service, issueId, items) {
+  assertWorktreeIdle(service, issueId);
+  const refs = items.filter((item) => item.kind.endsWith('-branch') && item.revision).map(branchDeletion);
+  if (refs.length) {
+    const { reason } = inspectRefs(service.root, refs);
+    requireThat(!reason, reason);
+  }
+}
+
+async function recordCleanupResult(service, issueId, record, item, rejection) {
+  const result = rejection || (await cleanupOne(service, issueId, item));
   record.results = record.results.filter((entry) => entry.id !== item.id);
   record.results.push({ id: item.id, kind: item.kind, name: item.name, ...result, at: new Date().toISOString() });
   record.updated = new Date().toISOString();
   persistCleanup(service, record);
+  return result;
 }
 
 function finishCleanup(service, issueId, issue, record) {
@@ -1353,7 +1423,7 @@ function resourceId(kind, value) {
 }
 
 function ordered(resources) {
-  const order = { 'remote-branch': 0, workspace: 1, 'local-branch': 2, chat: 3 };
+  const order = { 'remote-branch': 1, workspace: 0, 'local-branch': 2, chat: 3 };
   return resources.sort((a, b) => order[a.kind] - order[b.kind]);
 }
 
@@ -1409,7 +1479,9 @@ async function removeRemoteBranch(service, item) {
   const work = service.lifecycleRuns[item.issueId]?.work;
   requireThat(work?.config, 'Saved repository information is unavailable.');
   const provider = cleanupProvider(service, work.config);
-  if (service.flowOperationIssueId === item.issueId) {
+  if (provider.deleteBranchWithLease) {
+    await provider.deleteBranchWithLease(item.name, item.revision);
+  } else {
     const { remote, repository } = work.config;
     assertFlowRemote({ checkout: service.root }, remote, repository);
     const ref = 'refs/heads/' + work.branch;
@@ -1423,26 +1495,12 @@ async function removeRemoteBranch(service, item) {
       remote,
       ':' + ref
     );
-    requireThat(
-      (await remoteBranchRevision(provider, repository, work.branch)) === null,
-      'Remote branch deletion was not confirmed.'
-    );
-  } else {
-    await deleteRemoteReference(provider, work.config.repository, work.branch, item.revision);
   }
-  return { status: 'complete', reason: 'Remote branch deleted and absence confirmed.' };
-}
-
-async function deleteRemoteReference(provider, repository, branch, expectedRevision) {
   requireThat(
-    (await remoteBranchRevision(provider, repository, branch)) === expectedRevision,
-    'Remote branch changed after preview.'
-  );
-  await provider.gh(['api', '--method', 'DELETE', `repos/${repository}/git/refs/heads/${branch}`]);
-  requireThat(
-    (await remoteBranchRevision(provider, repository, branch)) === null,
+    (await remoteBranchRevision(provider, work.config.repository, work.branch)) === null,
     'Remote branch deletion was not confirmed.'
   );
+  return { status: 'complete', reason: 'Remote branch deleted and absence confirmed.' };
 }
 
 function removeLocalBranch(service, item) {
@@ -1450,21 +1508,21 @@ function removeLocalBranch(service, item) {
   if (!current) return { status: 'complete', reason: 'Already deleted.' };
   requireThat(current === item.revision, 'Local branch changed after preview.');
   requireThat(!branchInWorktree(service.root, item.name), 'Branch is checked out in a workspace.');
-  git(service.root, 'update-ref', '-d', 'refs/heads/' + item.name, item.revision);
+  deleteLocalRef(service.root, item.name, item.revision);
   requireThat(!branchRevision(service.root, item.name), 'Local branch deletion was not confirmed.');
   return { status: 'complete', reason: 'Local branch deleted and absence confirmed.' };
 }
 
-async function removeWorkspace(service, item, beforeRemove = () => {}) {
+async function removeWorkspace(service, item) {
   const path = resolve(item.name);
-  requireThat(existsSync(path) && realpathSync(path) === item.canonicalPath, 'Workspace path changed or is missing.');
-  requireThat(git(path, 'branch', '--show-current') === item.branch, 'Workspace branch changed.');
-  requireThat(git(path, 'rev-parse', 'HEAD') === item.revision, 'Workspace revision changed.');
-  requireThat(!git(path, 'status', '--porcelain', '--untracked-files=all'), 'Workspace has unsaved changes.');
   for (const chat of item.chats || []) await archiveChat(service, chat);
-  beforeRemove();
+  assertWorktreeIdle(service, item.issueId);
+  const snapshot = inspectCheckout(service.root, path, item.branch);
+  requireThat(!snapshot.reason, snapshot.reason);
+  requireThat(snapshot.digest === item.safetyDigest, 'Worktree changed.');
+  requireThat(inspectRefs(service.root, []).digest === item.retained, 'The retained refs changed.');
   retainIssueHistory(service, item.issueId, path);
-  git(service.root, 'worktree', 'remove', path);
+  removeCheckout(service.root, path, snapshot);
   requireThat(!existsSync(path), 'Workspace removal was not confirmed.');
   return { status: 'complete', reason: 'Issue workspace removed.' };
 }

@@ -1,5 +1,7 @@
+import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
+import { protectDeliveryWrites } from './delivery-dispatch.mjs';
+import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { confirmedWork, sharedPublish } from './shared-publish-admission.mjs';
-import { memberRecovery, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,6 +13,7 @@ import { reconcileDeliveryRetry } from './flow-merge.mjs';
 import { git, requireThat } from './common.mjs';
 import {
   restoreAssembly,
+  restoreRegroupCandidate,
   protectMember,
   requireMemberOwner,
   checkDeliveryMembers,
@@ -97,6 +100,10 @@ export async function checkReadyDelivery(service, ticket) {
   const issue = flows.selected(ticket.issueId);
   const flow = flows.read(issue);
   const block = flow.blocks.find((item) => item.id === ticket.blockId);
+  requireThat(
+    await playbackCurrent(service.projectStores, flow, ticket.playbackGeneration),
+    'The selected route changed.'
+  );
   await requireReadyRoute(flows, ticket, issue, flow, block, ticket.delivery);
   const { owner } = ticket.delivery.candidate;
   requireThat(!issue.github_issue?.workflow || owner?.runId === ticket.runId, 'The delivery owner changed.');
@@ -156,6 +163,14 @@ function retainPublication(error, publication, workspace, provider) {
   error.evidence = [...(publication.evidence ?? []), ...(error.evidence ?? [])];
 }
 
+function requireRecoveryCheckout(workspace, archived, issueId, candidate) {
+  requireThat(
+    selectedCheckout(workspace, recoveryCandidate(archived, issueId, candidate)) ||
+      selectedCheckout(workspace, candidate),
+    'Restore the selected shared PR candidate before resuming.'
+  );
+}
+
 async function runDeliverySlot(service, ctx, workspace, options, execute, provider) {
   const boss = coordinator(service, provider, ctx.flow);
   const request = {
@@ -165,17 +180,21 @@ async function runDeliverySlot(service, ctx, workspace, options, execute, provid
     attempt: ctx.attempt.id,
     blockId: ctx.block.id,
     claim: ctx.deliveryClaim,
+    playbackGeneration: ctx.attempt.playbackGeneration,
     recovery: ctx.input?.[sharedPublish],
     merging: ctx.block.kind === 'merge',
   };
+  const pending = await boss.regroupEntry(request);
+  if (pending) {
+    restoreRegroupCandidate(workspace, pending);
+    await boss.finishRegroup(request.issueId, pending.regroup.id);
+    Object.assign(request, deliverySelection(ctx, workspace));
+  }
   await protectMember(service, ctx.issue, request.candidate);
   const archived = recoveryReceipt(ctx.input, provider);
   if (archived) {
     ctx.signal.throwIfAborted();
-    requireThat(
-      selectedCheckout(workspace, request.candidate),
-      'Restore the selected shared PR candidate before resuming.'
-    );
+    requireRecoveryCheckout(workspace, archived, ctx.issue.id, request.candidate);
     return recordSharedMember(service, ctx, workspace, archived, options);
   }
   return runDelivery(service, ctx, workspace, { ...options, provider }, execute, boss, request);
@@ -223,26 +242,28 @@ async function recoverFollowers(flows, boss, group, signal) {
   }
 }
 
+async function retryRegroup(boss, request, workspace, group = {}) {
+  if ([group.leader !== request.issueId, request.merging].some(Boolean)) return false;
+  const entry = await boss.regroupEntry(request);
+  if (entry?.regroup.id !== group.id) return false;
+  requireThat(entry.attempt === request.attempt, 'Delivery ownership changed.');
+  restoreRegroupCandidate(workspace, entry, group.localHead);
+  await boss.finishRegroup(request.issueId, group.id);
+  return entry.state !== 'paused';
+}
+
 async function runDelivery(service, ctx, workspace, options, execute, boss, request) {
   await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
+  let group;
   try {
     await acquire(boss, ctx, request, notify);
     ctx.signal.throwIfAborted();
     notify();
-    const group = await awaitGroup(boss, request, ctx);
-    if (
-      [
-        !request.merging,
-        !group.pr,
-        !group.receipt,
-        group.leader === request.issueId,
-        group.members.length > 1,
-        group.resumedAt,
-      ].every(Boolean)
-    )
-      await recoverFollowers(service.flows, boss, group, ctx.signal);
+    group = await awaitGroup(boss, request, ctx);
+    request.groupId = group.id;
+    await restoreSelectedFollowers(service, ctx, boss, request, group);
     const execution = {
       ...options,
       deliverySlot: () => boss.assertDelivery(request),
@@ -255,11 +276,15 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
       },
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
     };
-    const outcome = [group.receipt, group.leader !== request.issueId].some(Boolean)
-      ? await memberResult(service, ctx, workspace, group, execution)
-      : await leadDelivery(ctx, workspace, execution, execute, boss, request, group);
+    const outcome = await executeGroup(service, ctx, workspace, execution, execute, boss, request, group);
     retain = keepPublishedSlot(ctx, outcome);
     return outcome;
+  } catch (error) {
+    if (!(await retryRegroup(boss, request, workspace, group))) throw error;
+    ctx.signal.throwIfAborted();
+    retain = true;
+    delete request.groupId;
+    return runDelivery(service, ctx, workspace, options, execute, boss, request);
   } finally {
     if (!retain) await boss.releaseDelivery(request.attempt);
     notify();
@@ -330,6 +355,8 @@ function memberResult(service, ctx, workspace, group, options) {
 }
 
 async function leadDelivery(ctx, workspace, options, execute, boss, request, group) {
+  const dispatch = await deliveryDispatch(ctx, group, request, boss);
+  const protectedOptions = protectDeliveryWrites(options, dispatch);
   const update = async (patch) => {
     await boss.updateDelivery(request, patch);
     Object.assign(group, patch);
@@ -343,7 +370,7 @@ async function leadDelivery(ctx, workspace, options, execute, boss, request, gro
     },
   };
   await options.restoreAssembly();
-  const outcome = await runWithDraftGuard(options, workspace, execute, shared).finally(() =>
+  const outcome = await runWithDraftGuard(protectedOptions, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)
   );
   if (outcome.status === 'blocked') return outcome;
@@ -416,4 +443,24 @@ async function saveVerification(update, verificationMs) {
     // A fenced write must preserve the original failure and its command log.
     if (error.code !== 'BOSS_NOT_OWNER') throw error;
   }
+}
+
+async function executeGroup(service, ctx, workspace, execution, execute, boss, request, group) {
+  return [group.receipt, group.leader !== request.issueId].some(Boolean)
+    ? await memberResult(service, ctx, workspace, group, execution)
+    : await leadDelivery(ctx, workspace, execution, execute, boss, request, group);
+}
+
+async function restoreSelectedFollowers(service, ctx, boss, request, group) {
+  if (
+    [
+      !request.merging,
+      !group.pr,
+      !group.receipt,
+      group.leader === request.issueId,
+      group.members.length > 1,
+      group.resumedAt,
+    ].every(Boolean)
+  )
+    await recoverFollowers(service.flows, boss, group, ctx.signal);
 }

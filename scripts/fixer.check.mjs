@@ -1703,7 +1703,7 @@ async function rejectedPublish(t, scenario) {
   assert.equal(state.status, 'retryable');
   const queue = flows.runCapacity.queue();
   const ticket = await queue.request({ issueId: issue.id, kind: 'route', blockId: work.id });
-  const slot = await queue.grant(ticket, 'previous-runner');
+  const previous = await queue.grant(ticket, 'previous-runner');
   const error = await queue.request({ issueId: issue.id, kind: 'route', blockId: 'publish' }).catch((error) => error);
   assert.equal(error.code, 'BOSS_RUN_REQUESTED');
   await flows.rememberBlockingFailure({ issueId: issue.id, blockId: 'publish', action: 'play' }, error);
@@ -1716,6 +1716,7 @@ async function rejectedPublish(t, scenario) {
     status: 'confirmed',
     receipt: { status: 'resumed', runId },
   });
+  assert.equal(await queue.transition(previous), true);
   await first.close();
   writeFileSync(join(fixture.root, '.issues/fixers', id + '.json'), JSON.stringify(assignment));
   const held = await open();
@@ -1724,6 +1725,9 @@ async function rejectedPublish(t, scenario) {
   assert.equal(saved.blockingErrors.at(-1).message, error.message);
   assert.equal(saved.blocks.at(-1).attempts.length, 0);
   const capacity = held.service.flows.runCapacity.queue();
+  await waitFor(() => !held.service.bossBusy(), 'startup reconciliation');
+  const workTicket = await capacity.request({ issueId: issue.id, kind: 'route', blockId: work.id });
+  const slot = await capacity.grant(workTicket, held.service.flows.runCapacity.session);
   const binding = await capacity.bind(slot, { issueId: issue.id, attemptId: state.attemptId, runnerId: slot.runnerId });
   await held.stores.coordination.commit('stale-work-owner', [binding.expected], [binding.write]);
   const reservation = await capacity.find(issue.id);

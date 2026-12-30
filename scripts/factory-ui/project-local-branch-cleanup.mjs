@@ -1,3 +1,4 @@
+import { withCleanupLock } from './cleanup-safety.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { startBackgroundAction } from './server-action-inventory.mjs';
@@ -241,7 +242,9 @@ export class ProjectLocalBranchCleanup {
     );
     try {
       const protection = await providerProtection(this.service.root, this.provider);
-      return applyBatch(this.service, preview, entries, protection, extraBlocker);
+      return withCleanupLock(this.service.root, () =>
+        applyBatch(this.service, preview, entries, protection, extraBlocker)
+      );
     } finally {
       this.action = null;
     }

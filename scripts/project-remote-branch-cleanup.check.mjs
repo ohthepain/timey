@@ -1,3 +1,4 @@
+import { git } from './factory-ui/common.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ const endpoint = `repos/${repository}`;
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'factory-remote-cleanup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  git(root, 'init', '-q');
   mkdirSync(join(root, '.issues'));
   writeFileSync(
     join(root, '.issues/git-settings.json'),

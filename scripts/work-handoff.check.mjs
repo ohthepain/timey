@@ -6,7 +6,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gitFixture } from './git-fixture.mjs';
 import { checkReadyDelivery } from './factory-ui/flow-delivery-slot.mjs';
-import { fixture, until } from './run-queue-fixture.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { closeProjectStores } from './factory-ui/stores/runtime.mjs';
+import { fixture, openRunFixture, until } from './run-queue-fixture.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
 
@@ -186,9 +189,10 @@ test('a deliberate pause and a stale claim fence continuation', async (t) => {
   assert.equal(seen.length, 2);
 });
 
-function delivery({ issueId, tip }, owner) {
+function delivery({ issueId, tip }, { owner, playbackGeneration }) {
   return {
     issueId,
+    playbackGeneration,
     attempt: owner.attemptId,
     claim: inputDigest(owner.token),
     blockId: 'publish',
@@ -217,7 +221,7 @@ test('two recovered Publish attempts wait for one busy Merge slot and share one 
   assert.ok(await boss.requestDelivery(busy));
   const requests = [];
   for (const row of [first, second]) {
-    const request = delivery(row, (await queue.find(row.issueId)).owner);
+    const request = delivery(row, await queue.find(row.issueId));
     requests.push(request);
     assert.equal(await boss.requestDelivery(request), false);
   }
@@ -387,3 +391,59 @@ test('automatic Work persists its exact candidate while Publish waits for Run ca
   await pump(flows);
   assert.deepEqual(seen, ['work']);
 });
+
+function crash(root, phase, cases) {
+  const child = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL('./work-handoff-crash.mjs', import.meta.url)), root, phase, JSON.stringify(cases)],
+    { encoding: 'utf8', timeout: 20000 }
+  );
+  assert.equal(child.signal, 'SIGKILL', phase + ' crash point missed. ' + child.stderr);
+}
+
+async function recoverCrash(t, cases, phase) {
+  const { service, seed, queue } = await fixture(t);
+  await queue.configure(null);
+  for (const { issueId } of cases) await seed(issueId, 'backlog', null, { delivery: true });
+  await closeProjectStores(service);
+  crash(service.root, phase === 'recovery' ? 'confirmed' : phase, cases);
+  if (phase === 'recovery') crash(service.root, phase, cases);
+  const seen = [];
+  const context = await openRunFixture(t, service.root, async ({ issue, block }) => {
+    seen.push([issue.id, block.kind]);
+    return { status: 'blocked', summary: 'Review delivery' };
+  });
+  const flows = context.open();
+  const saved = new Map();
+  for (const { issueId, tip } of cases) {
+    const { flow } = await context.stores.readIssue(issueId);
+    const [work] = flow.blocks[1].attempts;
+    assert.equal(work.status, 'completed');
+    assert.equal(work.result.head, tip);
+    assert.equal(work.result.tree, 'tree-' + tip);
+    saved.set(issueId, work);
+    const ticket = await context.queue.find(issueId);
+    assert.equal(ticket?.state, ['queued', 'recovery'].includes(phase) ? 'queued' : undefined);
+    await flows.view(issueId);
+  }
+  assert.deepEqual(seen, []);
+  await pump(flows);
+  await pump(flows);
+  for (const { issueId } of cases) {
+    await until(
+      () => context.queue.find(issueId),
+      (ticket) => !ticket
+    );
+    await flows.active.get(issueId)?.task;
+    const { flow } = await context.stores.readIssue(issueId);
+    assert.deepEqual(flow.blocks[1].attempts, [saved.get(issueId)]);
+    assert.equal(flow.blocks[2].attempts.length, 1, 'Expected one Publish for ' + issueId);
+  }
+  assert.deepEqual(seen.sort(), cases.map(({ issueId }) => [issueId, 'publish']).sort());
+}
+for (const cases of [[first], [second], [first, second]]) {
+  for (const phase of ['confirmed', 'pending', 'queued']) {
+    test('crash ' + phase + ' ' + cases.map((row) => row.issueId).join(' + '), (t) => recoverCrash(t, cases, phase));
+  }
+}
+test('crash during recovery after enqueue', (t) => recoverCrash(t, [first], 'recovery'));

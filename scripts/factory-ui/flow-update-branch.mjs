@@ -1,6 +1,7 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { dependencyPreflight } from '../verify-preflight.mjs';
@@ -474,8 +475,9 @@ async function prepareIssueBase(checkout, saved, boundary, target, invoke) {
 async function replayIssueCommits(checkout, saved, boundary, target, invoke) {
   const scratch = mkdtempSync(join(tmpdir(), 'timey-move-branch-'));
   const replay = join(scratch, 'replay');
+  await invoke('git', ['worktree', 'add', '--detach', replay, saved]);
+  const cleanup = temporaryCleanup(checkout, replay, saved, { emptyParent: true });
   try {
-    await invoke('git', ['worktree', 'add', '--detach', replay, saved]);
     await invoke('git', [
       '-C',
       replay,
@@ -489,8 +491,7 @@ async function replayIssueCommits(checkout, saved, boundary, target, invoke) {
     ]).catch((error) => reportReplayFailure(replay, error));
     return head(replay);
   } finally {
-    if (existsSync(replay)) git(checkout, 'worktree', 'remove', '--force', replay);
-    rmdirSync(scratch);
+    cleanup();
   }
 }
 

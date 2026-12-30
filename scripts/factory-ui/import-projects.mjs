@@ -72,7 +72,7 @@ async function manage(state, project, request) {
   }
   return exclusiveChange(state, project, request);
 }
-async function changeProject(state, project, { action, confirmation, branch, remote }) {
+async function changeProject(state, project, { action, confirmation, branch, remote, removalBasis }, writerJournal) {
   const { root, home, settings } = project;
   if (action === 'switch') {
     switchBranch(root, branch);
@@ -82,7 +82,15 @@ async function changeProject(state, project, { action, confirmation, branch, rem
     changeRemote(root, remoteName(settings), remote);
     return refresh(project);
   }
-  project.preview = await lifecycle({ root, home, settings: shared(settings), action, confirmation });
+  project.preview = await lifecycle({
+    root,
+    home,
+    settings: shared(settings),
+    action,
+    confirmation,
+    removalBasis,
+    writerJournal,
+  });
   if (action === 'remove') {
     revokeReview(home);
     state.projects.delete(project.id);
@@ -231,9 +239,13 @@ function latestCheckout(action, project) {
 
 async function exclusiveChange(state, project, request) {
   const { root } = project;
-  const writer = existsSync(join(root, '.issues/factory-ui/writer.sqlite')) ? acquireProjectWriter(root) : null;
+  const database = join(root, '.issues/factory-ui/writer.sqlite');
+  const journal = database + '-journal';
+  const existed = existsSync(journal);
+  const writer = existsSync(database) ? acquireProjectWriter(root) : null;
   try {
-    return await changeProject(state, project, request);
+    const writerJournal = createdJournal(writer, existed, journal);
+    return await changeProject(state, project, request, writerJournal);
   } finally {
     writer?.close();
   }
@@ -257,4 +269,9 @@ async function runValidation(project, { action, command, previewDigest }) {
 
 function invalidateReview(project, key) {
   if ([...sharedKeys, 'target', 'remoteName'].includes(key)) revokeReview(project.home);
+}
+
+function createdJournal(writer, existed, journal) {
+  if (!writer || existed || !existsSync(journal)) return;
+  return { path: realpathSync(journal), hash: digest(readFileSync(journal)) };
 }

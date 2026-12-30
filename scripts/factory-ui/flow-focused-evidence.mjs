@@ -18,6 +18,32 @@ export function browserCommand(command) {
   return files.some((file) => /^(?:\.\/)?scripts\/[\w-]+-browser(?:\.check)?\.mjs$/.test(file));
 }
 
+function singleNodeTest([tool, mode, ...args]) {
+  const files = args.filter((arg) => !arg.startsWith('--'));
+  if (tool === 'node' && mode === '--test' && files.length === 1) return files[0];
+}
+
+export function focusedBrowserCoverage(links, commands = []) {
+  requireThat(Array.isArray(links), 'browserCoverage must be an array.');
+  return links.map(({ check, command, test }) => {
+    requireThat(
+      [check, test].every((value) => typeof value === 'string' && value.trim()) &&
+        commands.some((args) => singleNodeTest(args) && JSON.stringify(args) === JSON.stringify(command)),
+      'Link each browser check to an exact test name and a single-file node --test command in focusedTests.'
+    );
+    return { check, command, test };
+  });
+}
+
+export function focusedBrowserPasses({ command = [], caseResults = [], commandExit = 0 }, bytes) {
+  const file = singleNodeTest(command);
+  if (![bytes, commandExit === 0, file].every(Boolean)) return new Set();
+  const passed = observedFocusedPasses(bytes.toString());
+  for (const { name } of caseResults.filter((row) => row.passed !== true)) passed.delete(name);
+  passed.delete(file);
+  return passed;
+}
+
 export const focusedEnvironment = { node: process.version, platform: process.platform, arch: process.arch };
 
 export function focusedReplayKey({ command, environment, timeoutMs }) {

@@ -11,12 +11,13 @@ import {
   readdirSync,
   realpathSync,
   rmdirSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { digest, git, requireThat, writeJson } from './common.mjs';
+
+import { inspectRefs, withCleanupLock } from './cleanup-safety.mjs';
 
 const operations = 'factory.operations.json';
 const ignore = '*\n';
@@ -235,10 +236,20 @@ function deleteHistory({ state, home, file }, confirmation) {
     !state.phase && state.archive && confirmation === 'DELETE FACTORY HISTORY',
     'Remove Factory first and type DELETE FACTORY HISTORY to permanently delete local archives.'
   );
-  rmSync(join(home, 'archives'), { recursive: true, force: true });
+  deleteArchive(state, home);
+  writeJson(file, {});
+}
+
+function deleteArchive(state, home) {
+  requireThat(
+    resolve(state.archive, '..') === join(home, 'archives') && stat(state.archive)?.isDirectory(),
+    'Archive identity changed.'
+  );
+  verify(state.archive, state.manifest);
+  for (const [key, hash] of removalOrder(state.archive)) removeEntry(state.archive, key, hash);
+  removeEmpty(state.archive);
   delete state.archive;
   delete state.manifest;
-  writeJson(file, {});
 }
 
 function plannedFiles({ state, dir, config }) {
@@ -248,6 +259,31 @@ function plannedFiles({ state, dir, config }) {
     stat(config) ? 'Preserve ' + operations : 'Include ' + operations + ' in the first application PR',
   ];
   return plannedWrites;
+}
+
+function removalFiles({ dir, state, writerJournal }) {
+  if (!state.phase) return [];
+  const files = snapshot(dir);
+  if (!writerJournal) return files;
+  return files.filter(([key, hash]) => join(dir, key) !== writerJournal.path || hash !== writerJournal.hash);
+}
+
+function removalReview(ctx, removal) {
+  const { root, state, dir } = ctx;
+  const files = removalFiles(ctx);
+  const tracked = git(root, 'ls-files', '--stage', '-z', '--', state.issuesFolder);
+  const basis = digest(
+    JSON.stringify([root, state, files, tracked, git(root, 'rev-parse', 'HEAD'), inspectRefs(root, []).digest])
+  );
+  removal.push('Keep Git checkouts, branches and pull requests unchanged.');
+  for (const [key, hash] of files) if (hash) removal.push('Verify before removal or retention: ' + join(dir, key));
+  return basis;
+}
+
+function reviewedRemoval(ctx, basis) {
+  const review = preview(ctx);
+  requireThat(basis && review.removalBasis === basis, 'Removal plan changed. Preview Remove Factory again.');
+  remove(ctx);
 }
 
 function preview(ctx) {
@@ -263,7 +299,16 @@ function preview(ctx) {
         'Keep existing and tracked files, remove Factory additions and registration',
       ]
     : ['Remove registration'];
-  return { issuesFolder, initialized: phase === 'ready', archive, plannedWrites, removal };
+  const removalBasis = previewRemoval(ctx, removal);
+  return { removalBasis, issuesFolder, initialized: phase === 'ready', archive, plannedWrites, removal };
+}
+
+function previewRemoval(ctx, removal) {
+  try {
+    return removalReview(ctx, removal);
+  } catch (error) {
+    removal.push('Removal blocked. ' + error.message);
+  }
 }
 
 function installation(root, home) {
@@ -284,11 +329,12 @@ function setup(ctx, action) {
   initialize(ctx, action === 'restore');
 }
 
-export async function lifecycle({ root, home, settings, action, confirmation }) {
+export async function lifecycle({ root, home, settings, action, confirmation, removalBasis, writerJournal }) {
   const ctx = ownership(root, home, settings);
+  ctx.writerJournal = writerJournal;
   if (action === 'preview') return preview(ctx);
   installation(root, home);
-  if (action === 'remove') remove(ctx);
+  if (action === 'remove') withCleanupLock(root, () => reviewedRemoval(ctx, removalBasis));
   else if (action === 'deleteHistory') deleteHistory(ctx, confirmation);
   else setup(ctx, action);
   return preview(ctx);
@@ -310,8 +356,11 @@ function removeLink({ matches, link, text, state, path }) {
 function removeEntry(dir, key, hash) {
   const path = join(dir, key);
   if (key === '.gitignore' && readdirSync(dir).length > 1) return;
-  if (hash !== null) unlinkSync(path);
-  else removeEmpty(path);
+  if (hash !== null) {
+    requireThat(lstatSync(path).isFile(), 'File replaced.');
+    requireThat(digest(readFileSync(path)) === hash, 'File changed during cleanup: ' + key);
+    unlinkSync(path);
+  } else removeEmpty(path);
 }
 
 function issuesDirectory(settings) {

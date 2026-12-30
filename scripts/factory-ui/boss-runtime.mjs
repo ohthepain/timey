@@ -1,6 +1,8 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
+import { savedRoutes } from './route-handoff.mjs';
 import { discoverManualMerge } from './manual-merge.mjs';
 import { runImported } from './import-operations.mjs';
-import { pumpRunCapacity, runQueueStarted } from './flow-run-capacity.mjs';
+import { pumpRunCapacity, pendingPublications } from './flow-run-capacity.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { reportBatchDelivery } from './boss-batch-flow.mjs';
@@ -70,18 +72,28 @@ async function verifyManagedProject({ root, remote, ref, checkout, directory, co
   const latest = await remoteTip({ root }, remote, { branch: ref.slice('refs/heads/'.length) }, signal);
   requireThat(latest === commit, 'The managed target moved before project verification.');
   git(root, 'worktree', 'add', '--detach', checkout, commit);
+  const cleanup = temporaryCleanup(root, checkout, commit);
   try {
     const imported = await runImported(checkout, directory, signal, 'verify', commit);
     return { passed: true, log: imported.report.path };
   } catch (error) {
     return { passed: false, log: error.verificationFailure?.summaries?.[0], error: error.message };
   } finally {
-    git(root, 'worktree', 'remove', '--force', checkout);
+    cleanup();
   }
 }
 
-async function tick(service, { signal, runner, dispatch, openFlows }) {
+function shouldRecoverFlows(service, periodic) {
+  if (periodic || service.flows?.pendingRoutes?.size) return true;
+  return ['flows', 'store-runtime/runner.json'].every((path) => existsSync(join(service.root, '.issues', path)));
+}
+
+async function tick(service, { signal, runner, dispatch, openFlows, periodic }) {
   if (service.serverControl.status().phase !== 'idle') return;
+  dispatch('closures', () => {
+    if (!shouldRecoverFlows(service, periodic)) return;
+    if (existsSync(join(service.root, '.issues/store-runtime/runner.json'))) return openFlows().recoverClosures(signal);
+  });
   const config = bossDeliveryConfig(service.root);
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
@@ -135,10 +147,18 @@ function dispatchTarget(service, config, boss, target, { dispatch, signal, runne
 
 function reconcileTarget(service, config, boss, target) {
   const provider = new StrategyProvider(service.root, config);
-  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError, (entry) => {
-    service.ownServer();
-    return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
-  });
+  return reconcileBossQueue(
+    boss,
+    target,
+    service.projectStores,
+    provider,
+    reportBossError,
+    (entry) => {
+      service.ownServer();
+      return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
+    },
+    service.recoveringSharedMerges
+  );
 }
 
 async function tickTarget(service, config, boss, target, signal, runner, openFlows) {
@@ -230,23 +250,34 @@ function canTickFixer(service, manualFixer) {
   return !manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase);
 }
 
-async function dispatchRunQueue(service, openFlows) {
-  if (!runQueueStarted(service.root) || service.serverControl.status().phase !== 'idle') return;
+async function dispatchRunQueue(service, openFlows, periodic) {
+  if (!shouldRecoverFlows(service, periodic)) return;
+  if (service.serverControl.status().phase !== 'idle') return;
   const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
   await pumpSavedRunQueue(service, openFlows, bossRunQueue(coordination));
 }
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
-  if (!current.value.entries.length && !service.flows?.pendingRoutes?.size) return;
+  const [routes, decisions] = await Promise.all([savedRoutes(queue.store), pendingPublications(queue)]);
+  if (
+    ![current.value.entries.length, service.flows?.pendingRoutes?.size, routes.length, decisions.length].some(Boolean)
+  )
+    return;
   service.ownServer();
-  await pumpRunCapacity(openFlows().runCapacity, current);
+  await pumpRunCapacity(openFlows().runCapacity, current, routes, decisions);
 }
 
 export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Map();
+  service.recoveringSharedMerges = new Set();
+  service.sharedRecoveryActive = (id) => service.recoveringSharedMerges.has(id);
+  service.sharedRecoveryScheduled = () =>
+    !controller.signal.aborted &&
+    service.serverControl.status().phase === 'idle' &&
+    Boolean(bossDeliveryConfig(service.root));
   service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
@@ -258,28 +289,29 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
     return task;
   };
   const { signal } = controller;
-  const runQueue = () => {
+  const runQueue = (periodic = false) => {
     if (signal.aborted) return;
-    void dispatch('run-queue', () => dispatchRunQueue(service, openFlows))
+    dispatch('restore-playbacks', () => service.autoRestart?.resume?.());
+    void dispatch('run-queue', () => dispatchRunQueue(service, openFlows, periodic))
       ?.then(() => service.serverControl.checkForUpdate?.(signal))
       .catch(reportBossError);
   };
   service.wakeBossRunQueue = () => {
     const active = pending.get('run-queue');
-    if (active) void active.then(runQueue);
+    if (active) void active.then(() => runQueue());
     else runQueue();
   };
   const runner = randomUUID();
-  const run = () => {
+  const run = (periodic = false) => {
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
     if (existsSync(join(service.root, '.issues', 'github-issues')))
       dispatch('github-workflows', () => openFlows().syncGitHubWorkflows());
-    dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
+    dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows, periodic }));
     if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };
-  const timer = setInterval(run, 15_000);
+  const timer = setInterval(run, 15_000, true);
   timer.unref();
-  const runTimer = setInterval(runQueue, 5000);
+  const runTimer = setInterval(runQueue, 5000, true);
   runTimer.unref();
   runQueue();
   run();

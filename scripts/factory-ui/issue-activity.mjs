@@ -168,7 +168,7 @@ function idleActivity(ctx) {
 function admissionWait(run, handoff) {
   if ([run.state === 'granted', !run.owner].every(Boolean))
     return { code: 'waiting', detail: 'Run slot granted. Waiting for the block to start.' };
-  if (handoff) return { code: 'waiting', detail: handoff.reason || 'Waiting for admission after Work.' };
+  if (handoff) return { code: 'waiting', detail: handoff.reason || 'Waiting for the next route step.' };
 }
 function terminalActivity({ attempt = {}, row, integrated, implemented, claim }) {
   if (attempt.factoryBlocker) return { code: 'restart', detail: attempt.factoryBlocker.reason };
@@ -308,8 +308,13 @@ export async function readActivityQueue(service, queue, claims = []) {
   if (!stores?.pinnedRead) return { run: await queue.read() };
   return stores.pinnedRead(async ({ coordination }) => {
     const run = await queue.read(coordination);
+    const routes = await coordination.list('route-handoffs/');
     const remoteIds = remoteOwners(run, claims, stores.runnerId);
-    return readRemote(coordination, run, remoteIds);
+    const activity = await readRemote(coordination, run, remoteIds);
+    return {
+      ...activity,
+      routes: routes.map((row) => row.value).filter((route) => route.projectId === stores.projectId),
+    };
   });
 }
 function remoteOwners(run, claims, runnerId) {

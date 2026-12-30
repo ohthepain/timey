@@ -53,7 +53,8 @@ allowance is unknown. Confirmed exhaustion still blocks affected work.
 The person's explicit choice to send a dictated prompt by saying “go” as its
 final word. Every chat excludes the command word from the submitted prompt.
 An empty or whitespace-only prompt sends nothing. A "go" in the middle of the
-dictation is ordinary prompt text.
+dictation is ordinary prompt text. In Project Discuss, saying only “go” after
+restarting dictation on the unchanged dictated draft also inserts ordinary text.
 
 **Local note**:
 A quick project-owned thought or todo saved outside version control. It can be
@@ -468,11 +469,13 @@ branches. Incomplete cleanup can be retried while the issue stays closed.
 
 **Worktree deletion**:
 Removal of an issue's local checkout, independent of its status or closure sequence.
-It discards uncommitted files and preserves the issue, branches, conversations, and retained evidence.
+Both Delete controls keep branches and pull requests. Staged edits, changed files,
+untracked or ignored files and uncertain ownership prevent checkout removal.
 
 **Rewind**:
-Reset of a paused issue run to Start. Factory removes its managed worktrees and
-local and remote branches and closes its draft PRs.
+Reset of a paused issue run to Start. Factory previews the exact checkouts,
+branches and pull requests involved. It keeps work in place if the plan would
+lose files or leave commits without a retained ref.
 
 **Issue archive**:
 A retained collection of issues outside the active views. Archiving preserves

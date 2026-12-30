@@ -599,7 +599,7 @@
         button(panel, 'Preview Remove Factory', () => run('preview'));
         if (!preview) return;
         report(panel, 'Removal plan', preview.removal);
-        if (!project.url)
+        if (!project.url && preview.removalBasis)
           button(panel, 'Remove Factory', () => {
             if (
               confirm(
@@ -609,7 +609,7 @@
                   preview.removal.join('\n')
               )
             )
-              run('remove');
+              run('remove', { removalBasis: preview.removalBasis });
           });
         if (!preview.initialized && preview.archive) {
           append(panel, 'p', 'History available. Choose Restore history or Start fresh in Review.');

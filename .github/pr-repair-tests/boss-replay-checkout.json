@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "name": "Boss replay preserves protected files and removes only clean temporary checkouts",
+  "expectedTests": [
+    "Boss individual Fixed replays only missing checks and retains proof on the delivered tree",
+    "only the original clean temporary checkout can be removed"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss individual Fixed replays only missing checks and retains proof on the delivered tree|only the original clean temporary checkout can be removed)$",
+    "scripts/flow-delivery.check.mjs",
+    "scripts/temporary-checkout.check.mjs"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "52635662034",
+    "jobId": "162887712003",
+    "checkout": "94007d6afe14509548ffc02908b117e07d86e372",
+    "tree": "923306ddfef5cbebeed1faf83d2dae9426e70c9b"
+  }
+}

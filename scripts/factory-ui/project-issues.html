@@ -379,18 +379,16 @@
             const rewindsBatch = preview.issues.some(({ rewind, killedBossBatch }) => rewind && killedBossBatch);
             status.textContent =
               'This permanently deletes the eligible issues and removes them from their masters. Evidence still in use is kept.' +
-              (rewindsIssue
-                ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
-                : '') +
+              (rewindsIssue ? ' Review the listed Rewind actions before deleting.' : '') +
               (rewindsBatch
-                ? ' Rewind discards uncommitted batch changes, removes batch-owned worktrees and branches, and closes open batch PRs. Factory keeps member issues and integration branches needed by retained contributions.'
+                ? ' Review the listed batch Rewind actions before deleting. Factory keeps member issues and integration branches needed by retained contributions.'
                 : '');
             const titles = new Map(issues.map(({ id, title }) => [id, title]));
             const eligible = preview.issues.map(({ id, basis, masterId }) => ({ id, location, basis, masterId }));
             details.innerHTML = `<ul>${preview.issues
               .map(
-                ({ id, masterId, masterTitle, rewind }) =>
-                  `<li>${esc(titles.get(id))}${rewind ? ' · Rewind before deletion' : ''}${masterId ? ` · Removed from ${esc(masterTitle || masterId)}` : ''}</li>`
+                ({ id, masterId, masterTitle, rewind, summary }) =>
+                  `<li>${esc(titles.get(id))}${rewind ? ' · Rewind before deletion<pre>' + esc(summary) + '</pre>' : ''}${masterId ? ` · Removed from ${esc(masterTitle || masterId)}` : ''}</li>`
               )
               .join('')}${preview.blocked
               .map(({ id, reason }) => `<li>${esc(titles.get(id))} · Kept. ${esc(reason)}</li>`)

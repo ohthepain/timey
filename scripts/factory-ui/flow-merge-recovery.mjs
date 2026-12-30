@@ -46,6 +46,7 @@ export async function confirmAttemptFinish(stores, store, owner, receipt) {
     operationId,
     result: input.result,
     mergeTimingTail: input.mergeTimingTail,
+    route: input.route,
   });
   if (store) retireRecoveredPending(store, owner, { operationId });
   await stores.refresh({ issueIds: [owner.issueId] });

@@ -546,8 +546,8 @@ const interruptions = [
   { cut: 'repair push', merge: 'blocked', fenced: true },
   { cut: 'draft', merge: 'blocked', held: true },
   { cut: 'intent', merge: 'blocked', fenced: true },
-  { cut: 'postwrite', merge: 'blocked', landed: true },
-  { cut: 'release failure', merge: 'blocked', landed: true },
+  { cut: 'postwrite', merge: 'blocked', landed: true, fenced: true },
+  { cut: 'release failure', merge: 'blocked', landed: true, fenced: true, owner: true },
   { cut: 'before receipt', merge: 'blocked', landed: true },
   { cut: 'lost confirmation', merge: 'uncertain', landed: true },
   { cut: 'receipt', merge: 'completed', landed: true },
@@ -586,9 +586,12 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
       if (cut === 'repair push') assert.match(m.summary, /Lost repair response/);
       if (cut === 'orphan grant') assert.match(m.summary, /Interrupted after grant/);
     }
+    const mergeAttempts = () => read(state, leader).blocks[3].attempts.map(({ id }) => id);
+    const original = mergeAttempts();
     const observed = await restart628(t, state);
+    assert.deepEqual(mergeAttempts(), original, 'Recovery must not start another Merge');
     assert.equal(lead.events.filter(([e]) => e === 'publish').length, 1);
-    assert.deepEqual(observed.dispatches, []);
+    assert.deepEqual(observed.dispatches, merge === 'uncertain' ? Array(3).fill('shared-member-' + leader) : []);
     assert.equal(observed.held, held ? leader : undefined);
     assert.equal(observed.owner, owner);
     assert.equal(observed.writes, Number(fenced));
