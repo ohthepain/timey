@@ -1274,8 +1274,10 @@ to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or test file changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Local verification
-runs up to four affected records at once, capped by available CPUs. Records with
-more expected cases start first to reduce the wait at the end. Each keeps
+runs up to four affected records at once. Node starts a worker per test file,
+so each record reserves one CPU slot per file. A record larger than the CPU
+budget runs alone. Among records that fit, those with more expected cases
+start first to reduce the wait at the end. Each keeps
 its own timeout, output and expected cases. Retro candidate recovery runs alone.
 Argument errors and missing cases have separate diagnostics, even when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
