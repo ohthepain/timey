@@ -6,6 +6,14 @@ import { successfulInvestigationSource, successfulReportFindings } from './inves
 
 export const blockDefinitionId = (block) => block.definition ?? block.kind;
 
+export function closureAttempt(block, closing) {
+  return block.attempts.findLast(
+    (entry) =>
+      entry.closureId === closing.id &&
+      (block.kind === 'retro' || entry.cleanupGeneration === closing.cleanupGeneration)
+  );
+}
+
 export function modelManifest(output) {
   const manifest = output.match(/(?:^|\n)```flow-result[^\S\r\n]*\r?\n((?:(?!\r?\n```)[\s\S])*?)\r?\n```\s*$/i)?.[1];
   return manifest ? JSON.parse(manifest) : {};

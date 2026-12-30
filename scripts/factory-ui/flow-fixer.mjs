@@ -13,7 +13,7 @@ import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs'
 import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
-import { readSnapshot } from './stores/snapshots.mjs';
+import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 
 const actionsUnavailable = 'GITHUB_ACTIONS_UNAVAILABLE';
 const explicitOperationalCodes = new Set([
@@ -190,10 +190,10 @@ function cachedStore(service) {
 }
 
 function detachedClaims(snapshot) {
-  const { claims = [], issues = [], commands = [] } = snapshot ?? {};
+  const { claims = [], commands = [] } = snapshot ?? {};
   return {
     claims: claims.filter(({ attemptId }) => attemptId),
-    saved: new Map(issues.map(({ id, flow }) => [id, flow])),
+    saved: snapshotIssueIndex(snapshot),
     commands,
   };
 }
@@ -209,7 +209,8 @@ export async function reportDetachedFlowBlockers(flows) {
 
 function reportRunnerClaims(flows, runnerId, claims, saved, commands) {
   for (const claim of claims) {
-    if (claim.runnerId === runnerId) reportDetachedAttempt(flows, claim, saved.get(claim.issueId), commands);
+    if (claim.runnerId !== runnerId) continue;
+    reportDetachedAttempt(flows, claim, saved.get(claim.issueId), commands);
   }
 }
 
@@ -217,8 +218,9 @@ function requestedStop(commands, token) {
   return commands.some((command) => command.ownerToken === token && command.status === 'requested');
 }
 
-function reportDetachedAttempt(flows, claim, flow, commands) {
+function reportDetachedAttempt(flows, claim, issue = {}, commands) {
   if (flows.active.has(claim.issueId)) return;
+  const { flow } = issue;
   const { block, attempt } = detachedAttempt(flows.store, claim, flow);
   if (![attempt, !attempt?.inputRequestedAt, !requestedStop(commands, claim.token)].every(Boolean)) return;
   reportFlowBlocker(

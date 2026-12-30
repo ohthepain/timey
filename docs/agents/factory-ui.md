@@ -82,6 +82,12 @@ The replacement restores saved Flow approval waits and per-issue pauses.
 If the operator paused Factory itself, playing routes resume when they press
 **Play Factory**.
 
+During idle recovery, Factory skips closures with a saved error or a blocked
+Cleanup attempt for the current closure and cleanup generation. A retry or a
+change to the saved flow updates eligibility. Cleanup waiting for a repository
+lock can still resume after restart. Fixer reads saved flows only for local
+attempt claims without an active worker.
+
 After a Retro or Cleanup finishes locally, the Actions list shows the result
 save while Factory retains evidence and confirms the result in shared storage.
 If shared storage is unavailable during that save,
