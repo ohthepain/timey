@@ -334,7 +334,8 @@ export function createFlowObserver(service, options = {}) {
     recovering.set(id, signal);
     retries.cancel(id);
     try {
-      return await connection.read('Merge Resume PR lookup', async () => {
+      const operation = number ? 'Merge Resume PR lookup' : 'Publish Resume branch lookup';
+      return await connection.read(operation, async () => {
         validate();
         const cache = await observePR(flow, number, branch, true);
         signal.throwIfAborted();

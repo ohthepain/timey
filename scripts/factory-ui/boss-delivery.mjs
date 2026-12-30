@@ -994,6 +994,7 @@ function applyDeliveryUpdate(group, patch) {
     'draft',
     'assembly',
     'assemblyRepairs',
+    'pendingAssembly',
     'members',
     'conflicts',
     'activity',
