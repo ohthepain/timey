@@ -292,7 +292,10 @@ time. **Unconfirmed** means Factory lacks current evidence, while **Interrupted*
 means the owning runner has confirmed that the execution is no longer active.
 
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
-request. Find unstarted issues in the left sidebar and select **Start** to
+request. A Boss batch leaves Queue as soon as Factory confirms delivery, even
+while Close is pending. Open the **Boss** folder to find delivered batches.
+
+Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a
 prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to
 inspect each prerequisite. Start it separately if needed. Factory skips the

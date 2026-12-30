@@ -1837,7 +1837,7 @@ class IssueFlows {
       ],
       ...this.issueFolderIndex(folderSettings),
       issues: index,
-      queueEntries: [...queued],
+      queueEntries: outstandingQueueEntries(queued, queues),
       sharedGroups: await sharedQueue(this, queues, index, [selectedOnly, requestOnly].some(Boolean)),
       runCapacity: queues.runCapacity,
     };
@@ -7651,6 +7651,17 @@ function visibleHandoffs(flows, routes) {
     if (!flows.autoplay.has(route.issueId)) pending.set(route.issueId, route);
   }
   return pending;
+}
+
+function outstandingQueueEntries(queued, { mergeTargets, headerFlows }) {
+  for (const batch of mergeTargets.get(bossBatchTarget)?.batches ?? []) {
+    if (batch.delivery) queued.delete(batch.issue);
+  }
+  for (const id of queued.keys()) {
+    const flow = headerFlows.get(id);
+    if (flow?.bossBatch && resolvedDelivery(flow)) queued.delete(id);
+  }
+  return [...queued];
 }
 
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
