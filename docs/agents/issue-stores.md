@@ -228,6 +228,9 @@ Work retains its source issue snapshot as a single evidence file. The
 snapshot's historical file references remain with their original issues.
 Evidence collection retains every verified file path and reuses uploads for
 identical contents of the same media type within a single save.
+Within a Factory process, concurrent evidence collections for one project
+share four upload slots. This leaves room for ownership reads and checkpoints
+in the default ten-connection pool when uploads check the migration gate.
 When an evidence file matches the path, digest, and size already recorded for
 the same S3 store, Factory keeps its existing reference. When a recovery finds
 the same contents at another path, it verifies the stored S3 object before
