@@ -225,6 +225,27 @@ function text(value, empty = false) {
   );
   return value;
 }
+
+function failedCodexTurn({ settings = {}, terminalStatus, chatActivity = [] } = {}) {
+  if (modelAgent(settings.model) !== 'codex') return false;
+  return (
+    terminalStatus === 'failed' ||
+    chatActivity.some((entry) => entry.kind === 'blocked' && entry.text?.startsWith('Codex turn failed'))
+  );
+}
+
+function retryMessage(session, messageId) {
+  const selected = session.messages.find((m) => m.id === messageId);
+  const original = selected?.role === 'assistant' ? session.messages.find((m) => m.id === selected.replyTo) : selected;
+  requireThat(original?.role === 'user', 'Choose the message to retry.');
+  const reply = session.messages.find((m) => m.replyTo === original.id);
+  requireThat(
+    !failedCodexTurn(reply),
+    'Codex already ran this message. Review any changes and send a new message instead of repeating it.'
+  );
+  return original;
+}
+
 function containsMessage(session, id) {
   return [...session.messages, ...session.queue].some((message) => message.id === id);
 }
@@ -1238,12 +1259,9 @@ export class ProjectDiscuss {
       });
     } else if (operation === 'retry') {
       requireThat(!this.active.has(id), 'Stop the active response before retrying.');
+      const original = retryMessage(session, input.messageId);
       if (agentRecovery(this.service.root, session.threadId))
         recoverAgentSession(this.service.root, session.threadId, input.confirmedAgentRecovery);
-      const selected = session.messages.find((m) => m.id === input.messageId);
-      const original =
-        selected?.role === 'assistant' ? session.messages.find((m) => m.id === selected.replyTo) : selected;
-      requireThat(original?.role === 'user', 'Choose the message to retry.');
       const clientId = checkedId(input.clientId || randomUUID());
       if (!containsMessage(session, clientId))
         this.change(id, (s) => {
@@ -1555,6 +1573,8 @@ export class ProjectDiscuss {
         const response = s.messages.find((m) => m.id === responseId);
         response.status = controller.signal.aborted ? 'stopped' : 'failed';
         response.error = error.message;
+        response.attachRejected = error.attachRejected;
+        response.terminalStatus = error.terminalStatus;
         if (error.partialText && !response.text) response.text = stripChatProgress(error.partialText);
         delete response.stream;
         s.paused = true;
