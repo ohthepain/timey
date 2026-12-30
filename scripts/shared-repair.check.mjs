@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { closeRecordAttachmentReader, retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
+import { digest } from './factory-ui/common.mjs';
 import { deliveryExplanation } from './factory-ui/delivery-explanation.mjs';
 import { publishFlowPR } from './factory-ui/flow-delivery.mjs';
 import { writeProjectGitSettings } from './factory-ui/project-git-settings.mjs';
@@ -26,10 +28,14 @@ function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' }).trim();
 }
 
-function replay(t) {
+function evidenceDirectory(prefix) {
   const home = resolve('.issues/evidence');
   mkdirSync(home, { recursive: true });
-  const root = mkdtempSync(join(home, 'shared-pr-'));
+  return mkdtempSync(join(home, prefix));
+}
+
+function replay(t) {
+  const root = evidenceDirectory('shared-pr-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const checkout = join(root, 'issue');
   git(root, 'init', '-q', checkout);
@@ -130,12 +136,11 @@ function resolvePaths(checkout, paths, issue) {
   git(checkout, 'add', '--', ...paths);
 }
 
-async function publish(t, decision) {
+async function publish(t, evidence) {
   const { root, run, workspace, ctx, group } = replay(t);
   const events = [];
   const calls = [];
-  const evidence = [{ key: 'log', path: join(root, 'answer.log') }];
-  writeFileSync(evidence[0].path, question);
+  const decision = Boolean(evidence);
   let saved = false;
   const options = {
     provider: app(events, group),
@@ -206,7 +211,7 @@ async function publish(t, decision) {
 }
 
 test('PR 617 retains both scheduler contributions and the history contribution', async (t) => {
-  const { run, workspace, tree } = await publish(t, false);
+  const { run, workspace, tree } = await publish(t);
   assert.equal(tree, '12f5982c756cd093c307e97ca7dee36eb82c090d');
   const checks = run('show', 'HEAD:' + conflicts[0]);
   assert.match(checks, /automatic fill releases the only Run worker/);
@@ -227,9 +232,24 @@ test('PR 617 retains both scheduler contributions and the history contribution',
 });
 
 test('unanswered #600 leaves only #601 and #602 in the PR', async (t) => {
-  const { tree, group } = await publish(t, true);
+  const directory = evidenceDirectory('shared-decision-');
+  const path = join(directory, 'answer.log');
+  writeFileSync(path, question);
+  const { tree, group, workspace } = await publish(t, [{ key: 'log', path, sha256: digest(question) }]);
   assert.equal(tree, 'a0f340f7a977f243edd93e6363b48603e3ff9753');
   assert.ok(group.conflicts['600']);
+  t.after(() => {
+    assert.equal(existsSync(workspace.checkout), false);
+    const repair = group.assemblyRepairs['600'];
+    assert.equal(repair.question, question);
+    const index = retainProofAttachments(process.cwd(), undefined, directory, 'attempts-attachments.json', repair);
+    const manifest = JSON.parse(readFileSync(index.path, 'utf8'));
+    assert.deepEqual(manifest.gaps, []);
+    const log = closeRecordAttachmentReader(directory, manifest)(repair.evidence[0]);
+    assert.equal(log.status, 'verified');
+    assert.equal(log.bytes.toString(), question);
+    t.diagnostic(JSON.stringify(index));
+  });
 });
 
 function guardScenario(t) {
