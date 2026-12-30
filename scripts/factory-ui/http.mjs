@@ -1369,7 +1369,7 @@ async function read(service, request, response, owner) {
     },
     '/api/native-chat': () => nativeChatStatus(service.root, issue(url.searchParams.get('issue'))),
     '/api/runtime': () => ({ ...runtimeInfo(service), server: service.serverControl.status() }),
-    '/api/server-status': () => service.serverControl.status(),
+    '/api/server-status': () => serverStatus(service),
     '/api/server-heap': () => {
       const { used_heap_size: usedBytes, heap_size_limit: limitBytes } = getHeapStatistics();
       return { usedBytes, limitBytes };
@@ -1813,6 +1813,12 @@ async function runCapacitySettings(service) {
   const store = await ensureProjectCoordination(service);
   const run = store && (await bossRunQueue(store).read());
   return { runCapacity: { limit: run?.limit ?? null } };
+}
+
+async function serverStatus(service) {
+  const status = service.serverControl.status();
+  const check = status.queueBusy && status.supported && !status.hosted;
+  return { ...status, pullBlockedByLocalChanges: check && (await service.autoRestart?.pullBlockedByLocalChanges?.()) };
 }
 
 async function serverActions(service) {

@@ -39,6 +39,11 @@ to verify protected merges and both announcements on a deployed candidate.
 finish. **Pull latest changes** starts checked and remembers your last choice
 in this browser. Clear it to reload the installed checkout without fetching.
 
+While the queue is running work, a banner warns you if an unfinished Git
+operation or unresolved conflicts in the installed checkout block a pull.
+**Dismiss** hides the warning in this page until the queue goes idle or the
+blocker clears. Factory checks again on the next status refresh.
+
 Choose **Cancel restart** while a manual or automatic request is pending,
 draining or blocked. Cancellation stops the restart but leaves any required
 revision in place. The dependent issue waits until Factory runs a revision
