@@ -127,6 +127,9 @@ Projects on the same Timey installation share counts and history across restarts
 **Reset history and counts** clears both after confirmation.
 
 The pulse icon and recorded-turn count open **Codex API requests and usage** in a popup.
+The CPU meter to the right shows busy time divided by total time across all logical
+CPUs on the Factory server, including all processes. Hover for the calculation.
+Visible tabs refresh every four seconds. A dash means there is no recent sample pair.
 Both the Codex and GitHub popups offer Reset to clear their request count and recent
 history for this installation. Codex reset preserves quota information and other
 activity categories; turns already running before reset do not restore old records. Recent Codex turns show
