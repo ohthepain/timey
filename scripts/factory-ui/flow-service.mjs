@@ -256,6 +256,7 @@ import {
   blockDefinitionId,
   blockDetails,
   blockOutputs,
+  closureAttempt,
   definitionIdentity,
   definitionMap,
   deliveryTarget,
@@ -3081,7 +3082,7 @@ class IssueFlows {
     const target = flowTarget(this.service.root);
     for (const issue of this.issues()) {
       if (!issue.closed || this.closureBusy(issue.id)) continue;
-      const runner = this.store.readForIssueList(issue, target)?.closureRunner;
+      const runner = this.store.readForIssueList(issue, target)?.closureRecoveryRunner;
       if (runner !== stores.runnerId) continue;
       if (this.closureRecoveryHeld(issue.id)) continue;
       await stores.refresh({ issueIds: [issue.id] });
@@ -3104,11 +3105,7 @@ class IssueFlows {
     return !flow.blocks.some((block) => {
       if (!['retro', 'cleanup'].includes(block.kind)) return false;
       if (block.kind === 'retro' && closing.skipRetro) return false;
-      const attempt = block.attempts.findLast(
-        (entry) =>
-          entry.closureId === closing.id &&
-          (block.kind === 'retro' || entry.cleanupGeneration === closing.cleanupGeneration)
-      );
+      const attempt = closureAttempt(block, closing);
       if (block.kind === 'cleanup' && waitingCleanup(this.service.root, issueId, attempt)) return false;
       return attempt && (attempt.status !== 'completed' || attempt.stopRequested);
     });
@@ -3187,9 +3184,7 @@ class IssueFlows {
     }
     if (retroAttempt?.status === 'completed' && !closing.skipRetro && !closing.filedRetro)
       return this.finishClosureRetro(retroAttempt, { id, closureId: closing.id, retry, resourceId });
-    const cleanupAttempt = cleanup.attempts.findLast(
-      (attempt) => attempt.closureId === closing.id && attempt.cleanupGeneration === closing.cleanupGeneration
-    );
+    const cleanupAttempt = closureAttempt(cleanup, closing);
     if (cleanupAttempt?.status === 'completed') return this.completeClosure(issue, flow);
     const waitingAttemptId = waitingCleanup(this.service.root, id, cleanupAttempt);
     if (cleanupAttempt && ![retry, waitingAttemptId].some(Boolean)) return;

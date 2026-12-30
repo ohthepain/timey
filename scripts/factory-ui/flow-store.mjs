@@ -4,6 +4,7 @@ import { registeredProjectStores } from './stores/report-access.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import {
   blockDefinitionId,
+  closureAttempt,
   invalidateBlocks,
   latestCurrentAttempt,
   missingMergePR,
@@ -171,6 +172,14 @@ function listBlock(block) {
   return { id, kind, attempts, data };
 }
 
+function closureRecoveryRunner({ closing, blocks }) {
+  if (!closing?.runnerId || closing.error) return;
+  for (const block of blocks) {
+    if (block.kind === 'cleanup' && closureAttempt(block, closing)?.status === 'blocked') return;
+  }
+  return closing.runnerId;
+}
+
 function listFlow(flow) {
   const {
     version,
@@ -198,7 +207,7 @@ function listFlow(flow) {
     discarded,
     bossBatch,
     bossContribution,
-    closureRunner: flow.closing?.runnerId,
+    closureRecoveryRunner: closureRecoveryRunner(flow),
     blocks: flow.blocks.map(listBlock),
     retiredBlocks: confirmation
       ? [

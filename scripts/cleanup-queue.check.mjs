@@ -141,6 +141,9 @@ test('three eligible automatic jobs drain behind an external owner and a fourth 
     JSON.stringify(ids.map((id) => issueCleanupRecord(root, id).results))
   );
   await t.waitFor(() => assert.ok(restarted), { timeout: 5000 });
+  const read = t.mock.method(flows, 'read');
+  await flows.recoverClosures();
+  assert.ok(!read.mock.calls.some(({ arguments: [issue] }) => issue.id === ids[1]));
   assert.equal(readFileSync(file, 'utf8'), 'keep');
   assert.deepEqual(
     paths.map((path) => existsSync(path)),
