@@ -377,7 +377,7 @@ test('preview identifies dirty workspaces and does not infer remote deletion fro
   const checkout = join(directory, id);
   const branch = `codex/issue-${id}`;
   git(f.queue.root, 'worktree', 'add', '-b', branch, checkout, 'HEAD');
-  writeFileSync(join(checkout, 'unsaved.txt'), 'keep this work');
+  for (let i = 0; i < 8; i++) writeFileSync(join(checkout, 'unsaved-' + i + '.txt'), 'keep this work');
   f.service.lifecycleRuns[id] = {
     id: 'saved-work',
     issueId: id,
@@ -398,7 +398,12 @@ test('preview identifies dirty workspaces and does not infer remote deletion fro
   const remote = preview.resources.find((item) => item.kind === 'remote-branch');
   const local = preview.resources.find((item) => item.kind === 'local-branch');
   assert.equal(workspace.eligible, false);
-  assert.match(workspace.reason, /Protected files/);
+  assert.match(workspace.reason, /Protected files: 8 .*first 5/);
+  assert.equal(workspace.protectedFiles.length, 5);
+  assert.doesNotMatch(workspace.reason, /unsaved/);
+  writeFileSync(join(checkout, 'unsaved-7.txt'), 'changed outside the preview');
+  const changed = await previewIssueCleanup(f.service, id, 'fixed');
+  assert.notEqual(changed.resources.find((item) => item.kind === 'workspace').safetyDigest, workspace.safetyDigest);
   assert.equal(remote.state, 'unknown');
   assert.equal(remote.eligible, false);
   assert.match(remote.reason, /temporary lookup failure/);

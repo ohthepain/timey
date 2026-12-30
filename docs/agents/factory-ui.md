@@ -1601,6 +1601,8 @@ details, and the page shows them after closure. Reopening preserves the decision
 in history.
 Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
+If protected files prevent removal, Close shows their count and up to five paths.
+Cleanup rechecks the entire checkout, including files omitted from the preview.
 Submitting Close dismisses the confirmation dialog while Factory saves the
 decision, so you can navigate and queue other issues during that save.
 Work saves each ordered browser result with its attachment index and verified

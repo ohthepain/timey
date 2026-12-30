@@ -157,7 +157,7 @@ test('opening Close uses saved issue context while confirmation still waits for 
   assert.equal(decisions, 1);
 });
 
-async function closureDialogFixture(t) {
+async function closureDialogFixture(t, request) {
   const { JSDOM } = await import('jsdom');
   const { readFileSync } = await import('node:fs');
   const dom = new JSDOM('<dialog><div id="panel"></div><button id="approve"></button><div id="error"></div></dialog>', {
@@ -178,12 +178,49 @@ async function closureDialogFixture(t) {
     panel,
     approve,
     error,
-    request: () => {
-      throw Error('Unexpected cleanup request.');
-    },
+    request:
+      request ??
+      (() => {
+        throw Error('Unexpected cleanup request.');
+      }),
   });
   return { dom, panel, approve, error, ui };
 }
+
+test('Close keeps the reviewed workspace identity without sending the file inventory', async (t) => {
+  const identity = { id: 'workspace-641', kind: 'workspace', name: 'checkout', state: 'checking' };
+  const protectedFiles = Array.from({ length: 800 }, (_, i) => i + 'a'.repeat(100));
+  const resource = {
+    ...identity,
+    state: 'preserved',
+    eligible: false,
+    safetyDigest: 'reviewed',
+    retained: 'refs',
+    protectedFiles,
+    reason: 'Protected files: ' + protectedFiles.join(', '),
+  };
+  const { ui, approve, panel } = await closureDialogFixture(t, async (action) =>
+    action === 'issue-cleanup-identities' ? { resources: [identity] } : { resource }
+  );
+  await ui.open(() => ({
+    issueId: '641',
+    flowRevision: 4,
+    reviewWorkspace: true,
+    closureReasons: [{ id: 'fixed', label: 'Fixed' }],
+  }));
+  await setImmediate();
+  assert.equal(approve.disabled, false);
+  const decision = ui.decision();
+  assert.match(panel.textContent, /Protected files: 800 .*first 5/);
+  assert.equal(panel.querySelectorAll('.cleanup-choice small').length, 6);
+  assert.ok(Buffer.byteLength(JSON.stringify(decision)) < 65536);
+  const [workspace] = decision.cleanup.selectedResources;
+  assert.equal(workspace.safetyDigest, 'reviewed');
+  assert.equal(workspace.retained, 'refs');
+  assert.equal(workspace.eligible, false);
+  assert.equal(workspace.protectedFiles, undefined);
+  assert.equal(workspace.reason, undefined);
+});
 
 test('Close shows attached and removed sub-issues from the saved master', async (t) => {
   const { service, root } = captureFixture(t);

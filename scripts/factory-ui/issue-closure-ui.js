@@ -179,7 +179,7 @@
       async function checkResource(item) {
         try {
           const { resource } = await request('issue-cleanup-resource', { issueId, resourceId: item.id, resolution });
-          updateResource(resource);
+          updateResource(cleanupPreview(resource));
           if (isCurrent()) void loadWorkspaceSize(issueId, resource, updateResource);
         } catch (failure) {
           updateResource({
@@ -240,7 +240,9 @@
               basis: null,
               resolution,
               selected,
-              selectedResources: current.resources.filter((item) => item.mandatory || selected.includes(item.id)),
+              selectedResources: current.resources
+                .filter((item) => item.mandatory || selected.includes(item.id))
+                .map(({ protectedFiles, reason, unpublished, discard, ...snapshot }) => snapshot),
             }
           : null,
       };
@@ -682,6 +684,17 @@
     'remote-branch': (resource) => `Remote branch ${resource.repository}:${resource.name}`,
     chat: (resource) => `Thread ${resource.threadId}`,
   };
+
+  function cleanupPreview(resource) {
+    // A running server may still send the full inventory until its next restart.
+    const files = resource.protectedFiles;
+    if (!files || files.length <= 5) return resource;
+    return {
+      ...resource,
+      protectedFiles: files.slice(0, 5),
+      reason: `Workspace preserved. Protected files: ${files.length} (showing the first 5).`,
+    };
+  }
 
   function protectedItems(resource) {
     return [...(resource.protectedFiles || []), ...(resource.unpublished || [])]

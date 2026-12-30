@@ -1191,7 +1191,7 @@ async function workspaceResource(service, issueId, work) {
     revision: facts.head,
     safetyDigest: facts.snapshot.digest,
     retained: inspectRefs(service.root, []).digest,
-    protectedFiles: facts.snapshot.protectedFiles,
+    protectedFiles: facts.snapshot.protectedFiles?.slice(0, protectedFilePreviewLimit),
     chatThreadIds: chats.map((chat) => chat.threadId),
     chats: chats.map(({ threadId, name, state }) => ({ threadId, name, state })),
     estimatedBytes: facts.exists ? null : 0,
@@ -1203,8 +1203,17 @@ async function workspaceResource(service, issueId, work) {
   };
 }
 
+const protectedFilePreviewLimit = 5;
+
+function checkoutProtection({ protectedFiles, reason }) {
+  const count = protectedFiles?.length;
+  if (!count) return reason;
+  const preview = count > protectedFilePreviewLimit ? ` (showing the first ${protectedFilePreviewLimit})` : '';
+  return `Workspace preserved. Protected files: ${count}${preview}.`;
+}
+
 function workspaceProtection(facts, unavailableChat) {
-  return facts.snapshot.reason || workspaceReason(facts) || unavailableChat?.reason;
+  return checkoutProtection(facts.snapshot) || workspaceReason(facts) || unavailableChat?.reason;
 }
 
 function workspaceFacts(service, issueId, work) {
