@@ -463,12 +463,13 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
     );
   };
   const decode = async (record) => record && { ...record, value: await unpackPayload(record.value) };
+  const legacyActivity = new Map();
   function readActivity(source, keys) {
     assertStore(
       keys.every((key) => validKey(key) && /^(flows|claims)\//.test(key)),
       'Expected flow and claim keys.'
     );
-    return activityRecords(source, keys, unpackPayload);
+    return activityRecords(source, keys, { unpack: unpackPayload, legacyActivity });
   }
   function displayFlow(record, reuse) {
     if (record?.value.encoding !== 'artifact') return decode(record);

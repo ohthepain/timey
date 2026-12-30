@@ -77,13 +77,31 @@ export function withActivity(payload, key, flow) {
   return payload;
 }
 
-function projectedActivity(record, unpack) {
+function projectedActivity(record, context) {
   const { key, revision, value } = record;
   if (!value.ref.sha256) return null;
   const { digest, ...activity } = value.activity ?? {};
   return digest === inputDigest([key, value.ref.sha256, activity])
     ? { key, revision, value: activity }
-    : loadActivity(record, unpack);
+    : legacyProjection(record, context);
+}
+
+async function legacyProjection(record, { unpack, legacyActivity }) {
+  const { key, revision, value } = record;
+  const sha256 = value.ref.sha256;
+  const cached = legacyActivity.get(key);
+  if (cached?.sha256 === sha256) return { key, revision, value: JSON.parse(cached.json) };
+  const result = await loadActivity(record, unpack);
+  rememberActivity(legacyActivity, key, sha256, result.value);
+  return result;
+}
+
+function rememberActivity(legacyActivity, key, sha256, activity) {
+  const json = JSON.stringify(activity);
+  if (Buffer.byteLength(json) <= 8192) {
+    legacyActivity.set(key, { sha256, json });
+    if (legacyActivity.size > 256) legacyActivity.delete(legacyActivity.keys().next().value);
+  }
 }
 
 async function loadActivity(record, unpack) {
@@ -92,14 +110,22 @@ async function loadActivity(record, unpack) {
   return { key, revision, value: key.startsWith('claims/') ? raw : flowActivity(raw) };
 }
 
-function activityRecord(record, unpack) {
+function activityRecord(record, context) {
   if (!record) return null;
-  return record.value.encoding === 'artifact' ? projectedActivity(record, unpack) : loadActivity(record, unpack);
+  return record.value.encoding === 'artifact'
+    ? projectedActivity(record, context)
+    : loadActivity(record, context.unpack);
 }
 
-export async function activityRecords(source, keys, unpack) {
+export async function activityRecords(source, keys, context) {
   const read = source.activityBatch ?? source.getMany;
-  if (!read) return source.readSnapshot((pinned) => activityRecords(pinned, keys, unpack));
+  if (!read) return source.readSnapshot((pinned) => activityRecords(pinned, keys, context));
   const records = await read.call(source, keys);
-  return Promise.all(records.map((record) => activityRecord(record, unpack)));
+  const results = [];
+  const batchSize = 4;
+  for (let i = 0; i < records.length; i += batchSize) {
+    const batch = records.slice(i, i + batchSize);
+    results.push(...(await Promise.all(batch.map((record) => activityRecord(record, context)))));
+  }
+  return results;
 }

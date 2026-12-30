@@ -197,7 +197,7 @@ test('Postgres delivery queue, remote status and warm refresh preserve Flow deta
   );
   await checkRefresh(service, measure);
   await checkFallback(service, measure);
-  await checkDecisions(project, measure);
+  await checkDecisions(service, measure);
 });
 
 async function checkFallback(service, measure) {
@@ -213,9 +213,10 @@ async function checkFallback(service, measure) {
   }
   const missing = await measure('missing and stale', () => queue(service));
   assert.ok(missing > 2 * 1024 * 1024 && missing < 3 * 1024 * 1024);
-  assert.ok((await measure('remote fallback', () => status(service))) > 1024 * 1024);
+  assert.equal(await measure('repeat legacy queue', () => queue(service)), 0);
+  assert.equal(await measure('remote fallback', () => status(service)), 0);
 }
-async function checkDecisions(project, measure) {
+async function checkDecisions({ projectStores: project, connectionString }, measure) {
   const save = (issueId, expectedRevision) =>
     project.saveFlow({
       issueId,
@@ -227,6 +228,15 @@ async function checkDecisions(project, measure) {
   await assert.rejects(save('q1', 1), { code: 'STORE_CLAIMED' });
   await assert.rejects(save('q2', 0), { code: 'STORE_CONFLICT' });
   await save('q0', 1);
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query("UPDATE factory.store_records SET value=value-'activity' WHERE key='flows/q0'");
+  } finally {
+    await client.end();
+  }
+  const [updated] = await project.records.activityRecords(['flows/q0']);
+  assert.equal(updated.value.revision, 2);
   const bytes = await measure('changed', async () => {
     const snapshot = await project.refresh({ issueIds: ['q0'] });
     const master = snapshot.issues.find((issue) => issue.id === 'q0');

@@ -599,7 +599,9 @@ HTTP handler; direct controller callers still perform their own admission.
 Delivery queue observations and remote status use the compact current attempts in
 `stores/providers/activity-records.mjs`. A digest binds the projection to its
 Flow key and artifact hash. Missing or stale projections load the referenced
-history under the same read. Display refresh can reuse a verified local fragment
+history under the same read, in groups of at most four. Each open store caches up to
+256 derived summaries of at most 8 KiB each. Reuse requires the same Flow key
+and artifact hash. Display refresh can reuse a verified local fragment
 when its Flow content matches the pinned artifact hash. After the connection returns to the pool,
 installation skips unchanged reports and Flow files when their digests match.
 A file generation change forces a new digest check. Claims and sequential memberships
