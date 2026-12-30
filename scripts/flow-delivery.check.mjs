@@ -4,7 +4,7 @@ import { designBehavior } from './factory-ui/tutorials.mjs';
 import { childTutorials, closureReviewEntry, updateTutorial } from './factory-ui/closure-review.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -43,6 +43,13 @@ import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+
+const cases = [];
+const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
+
+export function registerFlowDeliveryChecks(part) {
+  for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
+}
 
 function fixture(t, { sourceChange = true } = {}) {
   const f = deliveryFixture(t, { sourceChange });

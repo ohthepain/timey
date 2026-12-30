@@ -73,7 +73,7 @@ const cases = [];
 const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
 
 export function registerFlowExecutorChecks(part) {
-  for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
+  for (let i = part; i < cases.length; i += 3) nodeTest(...cases[i]);
 }
 
 function fixture(t, options = {}) {

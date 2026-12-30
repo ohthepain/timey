@@ -1192,8 +1192,8 @@ app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 
 Node splits the full Factory file list across eleven jobs with `--test-shard`.
-Boss delivery, Boss recovery, Flow executor and Factory UI each use two entry files. Three
-stacked master entry files divide the longest delivery cases across runners.
+Boss delivery, Boss recovery, Flow delivery and Factory UI each use two entry
+files. Flow executor and stacked master use three each.
 Running the original files still runs every case.
 
 Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).

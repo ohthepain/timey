@@ -319,6 +319,7 @@ function repairMatrix(shards) {
     'scripts/boss-batch.check.mjs',
     'scripts/factory-ui.check.mjs',
     'scripts/flow-executor.check.mjs',
+    'scripts/flow-delivery.check.mjs',
   ]);
   const needsBrowser = ({ command }) =>
     command[1] !== '--test' || command.slice(2).some((arg) => !arg.startsWith('--') && !factoryFiles.has(arg));

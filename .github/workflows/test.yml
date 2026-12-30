@@ -142,8 +142,7 @@ jobs:
 
   non-browser-4:
     name: Non-browser tests 5
-    needs: non-browser-app
-    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
+    if: *run-verify
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
@@ -171,7 +170,8 @@ jobs:
 
   non-browser-8:
     name: Non-browser tests 9
-    if: *run-verify
+    needs: non-browser-app
+    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
