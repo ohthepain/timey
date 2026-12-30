@@ -184,6 +184,17 @@ runs:
         }
         JS
 
+    - name: Convert Factory coverage
+      if: startsWith(inputs.suite, 'non-browser-') && inputs.suite != 'non-browser-app'
+      continue-on-error: true
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        root=.issues/evidence/coverage
+        node scripts/verify-ci-coverage.mjs "$root" "$RUNNER_TEMP/factory.v8" "$SUITE"
+        mv "$RUNNER_TEMP/factory.v8" "$root/$SUITE/factory.v8"
+
     - name: Preserve suite evidence
       if: always()
       id: upload

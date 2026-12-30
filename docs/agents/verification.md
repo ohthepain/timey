@@ -1207,7 +1207,10 @@ Each job runs up to three named commands concurrently. Stacked replays use the
 same three entry files with the recorded filter and expected cases. They use
 the runner alone because each can launch three workers. Browser
 commands run separately. Early checks require the repair jobs to pass
-and combine their coverage for Fallow. The required `test` job passes
+and combine their coverage for Fallow. Factory jobs convert their coverage
+in parallel and preserve the original report order and source positions in
+a V8 file. The aggregate job uses the raw reports if conversion fails.
+The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
