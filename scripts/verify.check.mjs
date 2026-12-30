@@ -244,7 +244,7 @@ void test('CI starts all Factory shards alongside early checks and requires ever
   assert.equal(jobs.test.steps.find(({ name }) => name === 'Preserve verification evidence').if, undefined);
   assert.match(jobs.early.if, /BOSS_BATCH_APP_LOGIN/);
   const later = requiredCiSuites.filter((id) => jobs[id].needs === 'non-browser-app');
-  assert.deepEqual(later, ['non-browser-4', 'non-browser-9', 'non-browser-10', 'flow-browser-smoke', 'timey-browser']);
+  assert.deepEqual(later, ['non-browser-9', 'non-browser-10', 'flow-browser-smoke', 'timey-browser']);
   assert.equal(jobs['non-browser-app'].needs, undefined);
   assert.equal(jobs.terraform.needs, undefined);
   assert.equal(jobs.terraform.if, jobs.early.if);

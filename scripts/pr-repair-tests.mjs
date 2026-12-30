@@ -333,7 +333,7 @@ function repairMatrix(shards) {
 }
 
 function repairShards(tests) {
-  const shards = Array.from({ length: Math.min(10, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  const shards = Array.from({ length: Math.min(9, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
   for (const test of tests.toSorted((a, b) => replayWeight(b) - replayWeight(a))) {
     const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
     shard.tests.push(test);

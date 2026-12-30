@@ -385,7 +385,7 @@ test('CI partitions selected repair commands once and propagates a late failure'
   const run = (...args) =>
     spawnSync(process.execPath, [runner, '--base', 'HEAD^', ...args], { cwd: root, encoding: 'utf8' });
   const shards = JSON.parse(run('--ci-plan').stdout);
-  assert.ok(shards.length > 1);
+  assert.equal(shards.length, 9);
   assert.ok(shards.every((shard) => shard.browser));
   for (const { index } of shards) {
     const result = run('--ci-shard', String(index));
@@ -395,7 +395,7 @@ test('CI partitions selected repair commands once and propagates a late failure'
     readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
     commands.map((item) => item.command[2]).sort()
   );
-  writeFileSync(join(root, 'case-10.check.mjs'), "throw Error('regression');");
+  writeFileSync(join(root, 'case-9.check.mjs'), "throw Error('regression');");
   assert.equal(run('--ci-shard', '0').status, 1);
   assert.equal(run('--ci-shard', '999').status, 1);
 });
