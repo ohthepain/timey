@@ -247,14 +247,19 @@ async function runAffected(tests) {
   await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), tests.length) }, worker));
 }
 
-const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
+function replayWeight({ command, expectedTests }) {
+  if (!expectedTests) return 30;
+  if (command.includes('scripts/flow-stacked-master.check.mjs')) return 15 * expectedTests.length;
+  if (command.includes('scripts/boss-batch.check.mjs')) return 4 * expectedTests.length;
+  return 2 + expectedTests.length;
+}
+
 function repairShards(tests) {
-  const shards = Array.from({ length: Math.min(6, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
-  const weight = (test) => test.expectedTests?.length ?? 10;
-  for (const test of tests.toSorted((a, b) => weight(b) - weight(a))) {
+  const shards = Array.from({ length: Math.min(13, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  for (const test of tests.toSorted((a, b) => replayWeight(b) - replayWeight(a))) {
     const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
     shard.tests.push(test);
-    shard.load += weight(test);
+    shard.load += replayWeight(test);
   }
   return shards;
 }
@@ -271,6 +276,7 @@ function selectedRepairs(tests) {
   return shard.tests;
 }
 
+const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
 const tests = selectedRepairs([...legacy, ...recordedTests()]);
 if (!tests.length) {
   console.log('No changed PR repair test plan.');

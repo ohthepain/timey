@@ -371,7 +371,7 @@ void test('concurrent PR repair checks retain independent source snapshots and r
 test('CI partitions selected repair commands once and propagates a late failure', (t) => {
   const { root, git } = gitFixture(t, 'repair-partition-');
   git('commit', '--allow-empty', '-qm', 'base');
-  const commands = Array.from({ length: 8 }, (_, index) => command('case-' + index));
+  const commands = Array.from({ length: 14 }, (_, index) => command('case-' + index));
   plan(root, commands);
   for (const {
     command: [, , file],
@@ -392,9 +392,9 @@ test('CI partitions selected repair commands once and propagates a late failure'
   }
   assert.deepEqual(
     readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
-    commands.map((item) => item.command[2])
+    commands.map((item) => item.command[2]).sort()
   );
-  writeFileSync(join(root, 'case-6.check.mjs'), "throw Error('regression');");
+  writeFileSync(join(root, 'case-13.check.mjs'), "throw Error('regression');");
   assert.equal(run('--ci-shard', '0').status, 1);
   assert.equal(run('--ci-shard', '999').status, 1);
 });

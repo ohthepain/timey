@@ -41,7 +41,7 @@ runs:
       run: pnpm format-check
     - name: Install browser
       id: install-browser
-      if: ${{ !startsWith(inputs.suite, 'non-browser-') }}
+      if: ${{ inputs.suite != 'early' && !startsWith(inputs.suite, 'non-browser-') }}
       shell: bash
       run: |
         started=$(node -p 'Date.now()')
@@ -184,6 +184,16 @@ runs:
         }
         JS
 
+    - name: Convert Factory coverage before aggregation
+      if: startsWith(inputs.suite, 'non-browser-') && inputs.suite != 'non-browser-app'
+      continue-on-error: true
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        root=.issues/evidence/coverage
+        node scripts/verify-ci-coverage.mjs "$root" "$RUNNER_TEMP/istanbul.json" "$SUITE"
+        mv "$RUNNER_TEMP/istanbul.json" "$root/$SUITE/istanbul.json"
     - name: Preserve suite evidence
       if: always()
       id: upload
