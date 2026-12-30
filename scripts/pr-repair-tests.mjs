@@ -249,12 +249,34 @@ async function runRepair(test) {
   console.log('PASS PR repair: ' + test.name);
 }
 
+function affectedQueue(tests, capacity) {
+  return tests
+    .toSorted((a, b) => b.expectedTests.length - a.expectedTests.length)
+    .map((test) => ({
+      test,
+      slots: Math.min(capacity, test.command.slice(2).filter((arg) => !arg.startsWith('-')).length),
+    }));
+}
+
 async function runAffected(tests) {
-  const pending = tests.toSorted((a, b) => b.expectedTests.length - a.expectedTests.length).values();
-  async function worker() {
-    for (const test of pending) await runRepair(test);
+  let free = availableParallelism();
+  const pending = affectedQueue(tests, free);
+  const running = new Set();
+  while (pending.length) {
+    const next = pending.findIndex(({ slots }) => slots <= free);
+    if (next < 0 || running.size >= 4) {
+      await Promise.race(running);
+      continue;
+    }
+    const [{ test, slots }] = pending.splice(next, 1);
+    free -= slots;
+    const task = runRepair(test).finally(() => {
+      free += slots;
+      running.delete(task);
+    });
+    running.add(task);
   }
-  await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), tests.length) }, worker));
+  await Promise.all(running);
 }
 
 function needsProof(named) {

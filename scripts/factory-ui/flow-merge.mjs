@@ -22,6 +22,7 @@ import {
   readBossSuite,
   saveBossCompatibility,
   saveBossSuite,
+  sharedSuiteInputs,
 } from './boss-local-suite.mjs';
 import {
   batchProvider,
@@ -2128,8 +2129,9 @@ function saveCurrentBossSuite(ctx, workspace, state, inputs, evidence) {
 }
 
 function currentBossSuiteInputs(ctx, workspace, state) {
-  if (state.batchFinal && !process.env.FACTORY_IMPORT_ROOT)
-    return bossSuiteInputs(workspace, state.candidate, bossVerificationScope(ctx, state));
+  if (process.env.FACTORY_IMPORT_ROOT) return;
+  if (state.batchFinal) return bossSuiteInputs(workspace, state.candidate, bossVerificationScope(ctx, state));
+  return sharedSuiteInputs(workspace, state.candidate, state.shared?.group);
 }
 
 function bossVerificationScope(ctx, state) {

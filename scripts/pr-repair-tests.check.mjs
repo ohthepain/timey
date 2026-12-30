@@ -251,6 +251,34 @@ void test('affected PR repair replay runs named cases from the staged snapshot',
   assert.match(failed.stderr, /Affected case failed/);
 });
 
+void test('a grouped repair occupying both CPU slots finishes before the next repair starts', (t) => {
+  const { root, git } = gitFixture(t, 'pr-repair-files-');
+  git('commit', '--allow-empty', '-qm', 'Base');
+  const grouped = command('alpha');
+  grouped.command.push('beta.check.mjs');
+  plan(root, [
+    { ...grouped, expectedTests: ['alpha', 'beta'] },
+    { ...command('gamma'), expectedTests: ['gamma'] },
+  ]);
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    writeFileSync(join(root, name + '.check.mjs'), `import {test} from 'node:test';test('${name}',()=>{});`);
+  }
+  writeFileSync(
+    join(root, 'capacity.mjs'),
+    `import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    os.availableParallelism = () => 2;
+    syncBuiltinESMExports();`
+  );
+  git('add', '.');
+  const result = spawnSync(process.execPath, ['--import', './capacity.mjs', runner, '--affected', '--base', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /PASS PR repair: alpha\nRUN PR repair: gamma\n/);
+});
+
 void test('affected repairs overlap and keep passing evidence separate from failed and missing cases', (t) => {
   if (availableParallelism() < 2) return t.skip('Only one available CPU.');
   const { root, git } = gitFixture(t, 'pr-repair-overlap-');

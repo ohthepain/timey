@@ -22,6 +22,7 @@ import {
 } from '../verify-ci-suites.mjs';
 import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from '../browser-scenario-policy.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
+import { deliveryManifest } from './shared-delivery.mjs';
 import { bossCompatibilityArgs, stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
 
 const schema = 1;
@@ -119,6 +120,12 @@ export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
     command: [process.execPath, ...stackVerificationArgs(target, true)],
     affectedReplay: prRepairPaths.some((path) => existsSync(join(checkout, path))),
   });
+}
+
+export function sharedSuiteInputs(workspace, candidate, group) {
+  if (!group?.pr?.pr || group.members.length < 2) return;
+  const manifest = digest(JSON.stringify(deliveryManifest(group)));
+  return bossSuiteInputs(workspace, candidate, ['shared', group.pr.pr, manifest, candidate.head]);
 }
 
 export function bossCompatibilityInputs({ checkout }, { head, tree, target }, scope) {
