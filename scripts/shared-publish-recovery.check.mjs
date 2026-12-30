@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -39,6 +41,7 @@ function interruptUpload(state) {
         if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
         stores.issueArtifacts = original;
         const lead = actors.get(leader);
+        state.interruptedHead = lead.git('rev-parse', 'HEAD');
         for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
         throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
       },
@@ -99,6 +102,11 @@ async function verified(t, state) {
   assert.equal(status, 'completed', summary);
   const lead = state.actors.get(leader);
   assert.equal(result.pr, 608);
+  if (state.interruptedHead) {
+    assert.equal(result.head, state.interruptedHead);
+    assert.equal(lead.pushes[0].head, state.interruptedHead);
+    t.diagnostic('Recovered original assembly ' + result.head);
+  }
   assert.equal(result.head, lead.git('rev-parse', 'HEAD'));
   assert.deepEqual(result.sharedDelivery.members, ids);
   const active = await entries(state);
@@ -142,6 +150,42 @@ for (const mode of ['lead-only', 'restart', 'legacy restart', 'interrupt']) {
       await resume(t, state);
     }
     await verified(t, state);
+  });
+}
+
+for (const mode of ['restart', 'lead-only', 'legacy restart', 'legacy lead-only']) {
+  test('#608 rejects unrelated lead commit on ' + mode, { timeout: 60000 }, async (t) => {
+    const state = await strand(t);
+    const lead = state.actors.get(leader);
+    const group = (await state.boss.store.get(state.boss.key)).value.deliveryGroups[state.initial[0].groupId];
+    assert.equal(group.assembly, undefined);
+    if (mode.startsWith('legacy')) {
+      await state.boss.update((target) => {
+        delete target.deliveryGroups[group.id].pendingAssembly;
+      });
+    }
+    writeFileSync(join(lead.root, 'unselected'), 'unrelated change');
+    lead.git('add', 'unselected');
+    lead.git('commit', '-m', 'Unselected change');
+    const changed = lead.git('rev-parse', 'HEAD');
+    assert.equal(lead.git('status', '--porcelain'), '');
+    let reason;
+    if (mode.endsWith('restart')) {
+      await state.close();
+      await open(t, state);
+      reason = await tick(state).catch((error) => error.message);
+    } else {
+      await resume(t, state);
+    }
+    const attempt = last(state);
+    t.diagnostic(JSON.stringify({ changed, published: lead.events, reason: reason ?? attempt.summary }));
+    assert.deepEqual(lead.pushes, []);
+    assert.deepEqual(lead.events, []);
+    assert.equal(attempt.status, 'blocked');
+    assert.match(reason ?? attempt.summary, /restore.*(assembly|Work)/i);
+    assert.equal(lead.git('rev-parse', 'HEAD'), changed);
+    assert.deepEqual(read(state, leader).blocks[1].attempts[0].result, lead.work);
+    assert.equal((await state.boss.store.list('claims/')).length, 0);
   });
 }
 
