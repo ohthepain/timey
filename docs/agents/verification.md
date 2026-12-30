@@ -1194,7 +1194,9 @@ The remaining two Factory jobs and both browser jobs start when the
 app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 
-Node splits the full Factory file list across eleven jobs with `--test-shard`.
+Node splits the sorted Factory file list across eleven jobs with `--test-shard`.
+Renaming an entry file changes its placement. Check the job timings after
+adding or moving files, especially when two long suites land on the same runner.
 Boss delivery, Boss recovery, Flow delivery and Factory UI each use two entry
 files. Flow executor and stacked master use three each.
 Running the original files still runs every case.
