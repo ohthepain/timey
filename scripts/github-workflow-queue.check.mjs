@@ -152,6 +152,10 @@ test('GitHub closure withdraws a queued Resume and retains the prior blocked att
     await closeProjectStores(service);
   });
   const queue = bossRunQueue(stores.coordination);
+  await flows.syncGitHubWorkflows();
+  const sync = t.mock.method(flows.githubSync, 'syncNow');
+  for (let i = 0; i < 5; i++) await flows.syncGitHubWorkflows(undefined, true);
+  assert.equal(sync.mock.callCount(), 3);
   await queue.configure(1);
   const holder = await queue.grant(await queue.request({ issueId: 'holder' }), flows.runCapacity.session);
   assert.ok(holder);
@@ -171,7 +175,8 @@ test('GitHub closure withdraws a queued Resume and retains the prior blocked att
   Object.assign(github.remote, { state: 'closed', state_reason: 'not_planned', status: { name: 'Not planned' } });
   const notifications = [];
   service.flowChanges = { notify: (topic, id) => notifications.push([topic, id]) };
-  await flows.syncGitHubWorkflows();
+  await flows.syncGitHubWorkflows(undefined, true);
+  assert.equal(sync.mock.callCount(), 4);
   assert.ok(notifications.some(([topic, id]) => topic === 'flow' && id === issueId));
   notifications.length = 0;
   await flows.syncGitHubWorkflows();

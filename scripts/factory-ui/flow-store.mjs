@@ -209,6 +209,11 @@ function listFlow(flow) {
     bossBatch,
     bossContribution,
     closureRecoveryRunner: closureRecoveryRunner(flow),
+    blockedCleanup: Boolean(
+      flow.closing &&
+      !flow.closing.complete &&
+      flow.blocks.some((block) => block.kind === 'cleanup' && closureAttempt(block, flow.closing)?.status === 'blocked')
+    ),
     hasDecision: hasFlowDecision(flow),
     blocks: flow.blocks.map(listBlock),
     retiredBlocks: confirmation

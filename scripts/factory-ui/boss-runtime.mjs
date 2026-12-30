@@ -323,7 +323,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
     const readIssues = () => (issues ??= openFlows().statusIssues());
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal, readIssues));
     if (existsSync(join(service.root, '.issues', 'github-issues')))
-      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows(readIssues()));
+      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows(readIssues(), periodic));
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows, periodic, readIssues }));
     if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };

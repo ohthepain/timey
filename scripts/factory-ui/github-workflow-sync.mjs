@@ -1,3 +1,5 @@
+import { fileGeneration } from './file-read-cache.mjs';
+import { storedIssuePath } from './issue-report-storage.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,6 +23,7 @@ export class GitHubWorkflowSync {
   constructor(flows) {
     this.flows = flows;
     this.pending = new Map();
+    this.polls = new Map();
   }
 
   path(id) {
@@ -76,25 +79,96 @@ export class GitHubWorkflowSync {
     });
   }
 
-  async sync(id) {
-    return this.serialize(id, async () => {
-      const issue = this.flows.issues(id)[0];
-      if (!issue?.github_issue?.workflow || issue.location === 'archive') return;
-      const source = issue.github_issue;
-      const { client, remote } = await connectedIssue(this.flows.service, source);
-      const closed = await this.observe(issue, client, remote);
-      const flow = this.flows.read(issue);
-      const latest = latestProgress(flow);
-      const saved = this.saved(id);
-      const update = await milestone(this.flows, issue, flow, latest);
-      let original;
-      try {
-        original = await this.syncStatus({ issue, client, remote, closed, saved, update });
-      } finally {
-        const marker = `<!-- timey-factory-progress:v1 ${digest(source.id)} -->`;
-        await this.syncComment({ issue, flow, latest, original, marker, client, saved });
-      }
+  async busyIssues(issues) {
+    const store = this.flows.service.projectStores?.coordination;
+    if (!store) return new Set();
+    const [queue, claims] = await Promise.all([
+      this.flows.runCapacity.queue().read(),
+      store.getMany(issues.map(({ id }) => 'claims/' + id)),
+    ]);
+    const busy = new Set(queue.entries.map((entry) => entry.issueId));
+    claims.forEach((claim, i) => {
+      if (claim) busy.add(issues[i].id);
     });
+    return busy;
+  }
+
+  async pollContext(issues, periodic) {
+    let read;
+    const busy = periodic ? await this.busyIssues(issues) : new Set();
+    const linked = new Map(issues.map((issue) => [issue.id, issue]));
+    for (const id of this.polls.keys()) if (!linked.has(id)) this.polls.delete(id);
+    return {
+      linked,
+      periodic,
+      busy,
+      read: (issue) => (read ??= this.flows.prepareView(null, false).readFlow)(issue),
+    };
+  }
+
+  busy(id, poll) {
+    const issue = poll.linked.get(id);
+    const flows = this.flows;
+    return [
+      poll.busy.has(id),
+      flows.active.has(id),
+      flows.closureTasks.has(id),
+      flows.githubClaims.local(issue),
+      flows.pendingRoutes.has(id),
+      flows.store.pendingFlow(id),
+      flows.autoplay.get(id)?.mode === 'playing',
+    ].some(Boolean);
+  }
+
+  idleBasis(id, poll) {
+    if (!poll.periodic || this.busy(id, poll)) return;
+    const flows = this.flows;
+    const report = fileGeneration(storedIssuePath(flows.service.root, id, poll.linked.get(id).location));
+    if (report) return [report, fileGeneration(flows.store.path(id)), fileGeneration(this.path(id))].join('/');
+  }
+
+  priorPoll(id, basis) {
+    const prior = this.polls.get(id);
+    return prior?.basis === basis ? prior : undefined;
+  }
+
+  async sync(id, poll = { periodic: false }) {
+    return this.serialize(id, async () => {
+      const basis = this.idleBasis(id, poll);
+      const prior = this.priorPoll(id, basis);
+      if (prior?.skip > 0) {
+        prior.skip--;
+        return;
+      }
+      this.polls.delete(id);
+      await this.syncNow(id, poll.read);
+      this.schedulePoll(id, poll, basis, prior?.cycles);
+    });
+  }
+
+  schedulePoll(id, poll, basis, previous) {
+    if (!basis || basis !== this.idleBasis(id, poll)) return;
+    const cycles = previous ? Math.min(8, previous * 2) : 1;
+    this.polls.set(id, { basis, cycles, skip: cycles - 1 });
+  }
+
+  async syncNow(id, read = (issue) => this.flows.read(issue)) {
+    const issue = this.flows.issues(id)[0];
+    if (!issue?.github_issue?.workflow || issue.location === 'archive') return;
+    const source = issue.github_issue;
+    const { client, remote } = await connectedIssue(this.flows.service, source);
+    const closed = await this.observe(issue, client, remote);
+    const flow = read(issue);
+    const latest = latestProgress(flow);
+    const saved = this.saved(id);
+    const update = await milestone(this.flows, issue, flow, latest);
+    let original;
+    try {
+      original = await this.syncStatus({ issue, client, remote, closed, saved, update });
+    } finally {
+      const marker = `<!-- timey-factory-progress:v1 ${digest(source.id)} -->`;
+      await this.syncComment({ issue, flow, latest, original, marker, client, saved });
+    }
   }
 
   async syncComment({ issue, flow, latest, original, marker, client, saved }) {

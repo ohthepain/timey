@@ -206,9 +206,17 @@ function disconnectedClaim(boss, entry, claim, active) {
   return !active(entry);
 }
 
+async function deliveryChecks(store, deliveries) {
+  const inactive = deliveries.filter((entry) => entry.groupId && ['paused', 'member'].includes(entry.state));
+  if (!inactive.length) return new Map();
+  const rows = await store.getMany(inactive.map((entry) => 'catalog/' + entry.issue));
+  return new Map(inactive.map((entry, i) => [entry, rows[i]?.value.state]));
+}
+
 async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, localAttemptActive) {
-  const deleted = [];
-  for (const entry of deliveries) {
+  const states = await deliveryChecks(boss.store, deliveries);
+  const deleted = deliveries.filter((entry) => states.get(entry) === 'deleted');
+  for (const entry of deliveries.filter((row) => !['deleted', 'active'].includes(states.get(row)))) {
     try {
       await reconcileDelivery(boss, entry, stores, localAttemptActive);
     } catch (error) {

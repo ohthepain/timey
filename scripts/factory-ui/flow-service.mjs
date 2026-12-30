@@ -3019,6 +3019,7 @@ class IssueFlows {
     const id = batch.issue;
     if (this.active.has(id) || this.closureTasks.has(id)) return;
     const issue = this.selected(id);
+    if (issue.location === 'archive' && this.store.readForIssueList(issue)?.blockedCleanup) return;
     const catalog = this.catalog.read().entries;
     let flow = this.read(issue, catalog);
     if (issue.closed) {
@@ -7084,17 +7085,18 @@ class IssueFlows {
   async syncGitHubAttempt(issue, input) {
     if (issue.github_issue?.workflow && !input.closureId) await this.syncGitHubProgress(issue.id);
   }
-  async syncGitHubProgress(id) {
+  async syncGitHubProgress(id, poll) {
     try {
-      await this.githubSync.sync(id);
+      await this.githubSync.sync(id, poll);
     } catch (error) {
       console.warn('GitHub issue synchronization will retry: ' + redactValue(error.message));
     }
   }
-  async syncGitHubWorkflows(issues = this.statusIssues()) {
-    for (const issue of issues) {
-      if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
-    }
+  async syncGitHubWorkflows(issues = this.statusIssues(), periodic = false) {
+    const linked = issues.filter((issue) => issue.github_issue?.workflow);
+    if (!linked.length) return;
+    const poll = await this.githubSync.pollContext(linked, periodic);
+    for (const issue of linked) await this.syncGitHubProgress(issue.id, poll);
   }
   pauseForGitHubClosure(id, reason) {
     const previous = this.autoplay.get(id);

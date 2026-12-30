@@ -77,9 +77,9 @@ const terminal = new Set(['completed', 'interrupted', 'failed', 'removed']);
 export function pendingPrompts(queue) {
   return queue.entries.filter((entry) => !terminal.has(entry.status));
 }
-export function readPromptQueues(root, issueIds) {
+export function readPromptQueues(root, issueIds, progress) {
   if (!issueIds.size) return [];
-  const progress = readProgress(root);
+  progress ??= readProgress(root);
   return Array.from(issueIds, (id) => readPromptQueue(root, id, progress));
 }
 export function readPromptQueue(root, issueId, progress) {

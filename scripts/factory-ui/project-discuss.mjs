@@ -524,9 +524,17 @@ function unanswered(answered, thread, message) {
   return !answered.has(thread) && requestsAnswer(message);
 }
 
+function bossInboxVersion(store) {
+  return store?.records?.bossMessageVersion?.();
+}
+
 async function refreshBossInput(store, index) {
   try {
+    const version = await bossInboxVersion(store);
+    if ([version, index.bossStore === store, version === index.bossVersion].every(Boolean)) return;
     index.bossInput = await bossInput(store);
+    index.bossStore = store;
+    index.bossVersion = version;
   } catch (error) {
     if (!storeUnavailable(error)) throw error;
   }
