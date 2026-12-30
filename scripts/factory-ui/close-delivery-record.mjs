@@ -1,3 +1,4 @@
+import { recordOutputs } from './cleanup-output.mjs';
 import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { deliveryProofRevisions, proofJson } from './delivery-proof-revisions.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -362,7 +363,16 @@ function attachmentRevision(data, key, expected) {
 export function retainProofAttachments(root, checkout, directory, index, proof, options) {
   const { attachments, gaps } = archiveAttachments(root, checkout, directory, proof, options);
   if (!attachments.length && !gaps.length) return;
+  recordAttachments(checkout, directory, attachments);
   return writeAttachmentIndex(directory, index, attachments, gaps);
+}
+
+function recordAttachments(checkout, directory, attachments) {
+  if (checkout)
+    recordOutputs(
+      checkout,
+      attachments.map(({ source, path, sha256 }) => ({ path: source, retained: join(directory, path), sha256 }))
+    );
 }
 
 function uniqueGaps(gaps) {
@@ -388,7 +398,7 @@ function writeAttachmentIndex(directory, index, attachments, gaps) {
   return { path, sha256: digest(readFileSync(path)), label: 'Retained proof attachments' };
 }
 
-export function retainBrowserResultAttachments(result, original) {
+export function retainBrowserResultAttachments(result, original, checkout) {
   const { candidate, attachmentIndex } = readJson(readFileSync(result.path), result.path) ?? {};
   if (!attachmentIndex?.path) return [];
   const directory = dirname(result.path);
@@ -402,6 +412,7 @@ export function retainBrowserResultAttachments(result, original) {
       layoutRoot: dirname(original),
     }
   );
+  recordAttachments(checkout, directory, attachments);
   result.attachmentIndex = writeAttachmentIndex(
     directory,
     basename(result.path) + '-attachments.json',

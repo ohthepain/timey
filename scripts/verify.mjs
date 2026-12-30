@@ -1,3 +1,4 @@
+import { recordOutputs } from './factory-ui/cleanup-output.mjs';
 import {
   listenerPreflight,
   dependencyPreflight,
@@ -147,11 +148,17 @@ function checkAssessment(name, result) {
     });
   return { passed: result.status === 0 && !result.error };
 }
+const generatedReports = [];
+function writeReport(path, bytes) {
+  writeFileSync(path, bytes);
+  generatedReports.push({ path, sha256: hash(bytes) });
+}
+
 function recordSkippedFallow() {
   const startedAt = new Date().toISOString();
   report.phases.push({ name: 'fallow', startedAt });
   const log = join(reportDir, `${stamp}-fallow.log`);
-  writeFileSync(log, 'Fallow audit skipped. Set TIMEY_FALLOW_ENFORCE=1 to enforce for this verification command.\n');
+  writeReport(log, 'Fallow audit skipped. Set TIMEY_FALLOW_ENFORCE=1 to enforce for this verification command.\n');
   const finishedAt = new Date().toISOString();
   report.checks.push({
     name: 'fallow',
@@ -189,10 +196,11 @@ function browserEvidence(name) {
 function recordCheck(name, command, result, runner) {
   const log = join(reportDir, `${stamp}-${name}.log`);
   const output = [result.stdout, result.stderr, result.error].filter(Boolean).join('');
-  writeFileSync(log, output);
+  writeReport(log, output);
   const { audit, ...details } = assessSelectedCheck(name, result, runner.expectedCases, output);
   const evidence = browserEvidence(name);
-  if (audit) writeFileSync(log + '.json', JSON.stringify(audit, null, 2) + '\n');
+  if (evidence.artifacts) generatedReports.push(...evidence.artifacts);
+  if (audit) writeReport(log + '.json', JSON.stringify(audit, null, 2) + '\n');
   failure ||= !details.passed;
   const check = {
     name,
@@ -322,7 +330,7 @@ async function runAffected(base) {
   if (workChecks) check.outputHash = hash(output);
   if ([prior, /^REUSE PR repair: /m.test(output)].every(Boolean)) {
     check.reusedFrom = { path: prior.path, sha256: prior.sha256 };
-    writeFileSync(check.log, output + '\nOriginal Merge preflight output\n' + prior.output);
+    writeReport(check.log, output + '\nOriginal Merge preflight output\n' + prior.output);
   }
 }
 
@@ -715,7 +723,12 @@ try {
     }
   }
   report.passed = !failure;
-  writeFileSync(join(reportDir, `${stamp}-summary.json`), JSON.stringify(report, null, 2) + '\n');
+  writeReport(join(reportDir, `${stamp}-summary.json`), JSON.stringify(report, null, 2) + '\n');
+  try {
+    recordOutputs(root, generatedReports);
+  } catch (error) {
+    console.warn('Verification output remains protected. Could not save cleanup receipts: ' + error.message);
+  }
   console.log('\nVerification summary: ' + join(reportDir, `${stamp}-summary.json`));
   rmSync(snapshot, { recursive: true, force: true });
 }

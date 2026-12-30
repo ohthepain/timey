@@ -1,3 +1,4 @@
+import { recordOutput } from './cleanup-output.mjs';
 import { integrateGroupWork } from './group-integration.mjs';
 import { reserveIssueBranch } from './issue-branch.mjs';
 import { importedOperations, prepareImportedWorkspace, runImported } from './import-operations.mjs';
@@ -644,7 +645,9 @@ function retainModelFile(workspace, folder, { key, label }, file) {
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });
-  return { path, label, sha256: digest(bytes), ...(key === 'proof' && { originalPath: original }) };
+  const sha256 = digest(bytes);
+  recordOutput(workspace.checkout, original, path, sha256);
+  return { path, label, sha256, ...(key === 'proof' && { originalPath: original }) };
 }
 
 function retainRepairLogs(output, workspace, folder) {
@@ -732,7 +735,7 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
     report.comparison && retain(report.comparison, 'ordered-browser-comparison', 'Ordered replay comparison');
   const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
   const original = realpathSync(resolve(workspace.checkout, report.results));
-  retainBrowserResultAttachments(file, original);
+  retainBrowserResultAttachments(file, original, workspace.checkout);
   if (replay.singleScenario) {
     file.label = 'Focused Work browser proof';
     file.originalPath = original;
@@ -745,7 +748,11 @@ function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained,
     };
   }
   if (comparison)
-    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
+    retainBrowserResultAttachments(
+      comparison,
+      realpathSync(resolve(workspace.checkout, report.comparison)),
+      workspace.checkout
+    );
   retained.evidence.push(...[file, comparison].filter(Boolean));
   return { orderedBrowserReplay: replay, diagnostic: replay.comparisonUnavailable };
 }

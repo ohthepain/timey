@@ -1,3 +1,4 @@
+import { recordOutput } from './factory-ui/cleanup-output.mjs';
 import { moveStoredIssue } from './factory-ui/issue-report-storage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ import {
   startIssueCleanupRetry,
   worktreeCleanupService,
 } from './factory-ui/issue-cleanup.mjs';
-import { git, writeJson } from './factory-ui/common.mjs';
+import { digest, git, writeJson } from './factory-ui/common.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
 import { ProjectWorktreeCleanup } from './factory-ui/project-worktree-cleanup.mjs';
@@ -273,10 +274,15 @@ test('project cleanup applies a reviewed batch and preserves worktrees and branc
 
 test('Delete worktree removes only the checkout and keeps local commits', async (t) => {
   const { queue, service, issue } = fixture(t);
-  const checkout = join(queue.root, '.issues/issue-work', issue.id);
+  const checkout = join(realpathSync(queue.root), '.issues/issue-work', issue.id);
   const branch = `codex/issue-${issue.issueNumber}`;
   git(queue.root, 'worktree', 'add', '-b', branch, checkout, 'HEAD');
   service.lifecycleRuns[issue.id] = { issueId: issue.id, work: { branch, checkout } };
+  const proof = join(checkout, '.issues/evidence/report.json');
+  mkdirSync(join(proof, '..'), { recursive: true });
+  writeFileSync(proof, '{}');
+  recordOutput(checkout, proof, undefined, digest('{}'));
+  service.lifecycleRuns[issue.id].proof = { path: proof, sha256: digest('{}') };
   const input = { issueId: issue.id };
   const expected = deleteIssueWorktree(service, input);
   assert.equal(existsSync(checkout), true);
@@ -290,6 +296,9 @@ test('Delete worktree removes only the checkout and keeps local commits', async 
   await deleteIssueWorktree(service, { ...input, expected: deleteIssueWorktree(service, input) });
   assert.equal(existsSync(checkout), false);
   assert.equal(git(queue.root, 'branch', '--list', branch).trim(), branch);
+  const history = join(queue.root, '.issues/factory-ui/cleanup', issue.id, 'history');
+  const [retained] = JSON.parse(readFileSync(join(history, 'snapshot.json'))).evidence;
+  assert.equal(readFileSync(retained.path, 'utf8'), '{}');
   assert.equal(readQueue(queue.root).issues.find((item) => item.id === issue.id).state, issue.state);
 });
 

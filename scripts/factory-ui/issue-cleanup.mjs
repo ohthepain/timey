@@ -1,3 +1,4 @@
+import { recordOutput } from './cleanup-output.mjs';
 import {
   inspectCheckout,
   inspectRegistration,
@@ -13,6 +14,7 @@ import { flowOwnsIssue } from './flow-ownership.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -291,6 +293,7 @@ function bindBranchReview(service, item) {
   const review = inspectRefs(service.root, [branchDeletion(item)]);
   item.safetyDigest = review.digest;
   item.unpublished = review.unpublished;
+  item.unpublishedCount = review.unpublishedCount;
   if (review.reason) {
     item.reason = review.reason;
     item.eligible = false;
@@ -1209,7 +1212,8 @@ async function workspaceResource(service, issueId, work) {
     revision: facts.head,
     safetyDigest: facts.snapshot.digest,
     retained: inspectRefs(service.root, []).digest,
-    protectedFiles: facts.snapshot.protectedFiles?.slice(0, protectedFilePreviewLimit),
+    protectedFiles: facts.snapshot.protectedFiles,
+    protectedFileCount: facts.snapshot.protectedFileCount,
     chatThreadIds: chats.map((chat) => chat.threadId),
     chats: chats.map(({ threadId, name, state }) => ({ threadId, name, state })),
     state: workspaceState(facts.exists, eligible),
@@ -1219,12 +1223,9 @@ async function workspaceResource(service, issueId, work) {
   };
 }
 
-const protectedFilePreviewLimit = 5;
-
-function checkoutProtection({ protectedFiles, reason }) {
-  const count = protectedFiles?.length;
+function checkoutProtection({ protectedFiles, protectedFileCount: count, reason }) {
   if (!count) return reason;
-  const preview = count > protectedFilePreviewLimit ? ` (showing the first ${protectedFilePreviewLimit})` : '';
+  const preview = count > protectedFiles.length ? ` (showing the first ${protectedFiles.length})` : '';
   return `Workspace preserved. Protected files: ${count}${preview}.`;
 }
 
@@ -1742,8 +1743,9 @@ function retainIssueHistory(service, issueId, workspace) {
   requireThat(issue && existsSync(reportPath), 'Issue history is unavailable; workspace was preserved.');
   const lifecycle = service.lifecycleRuns[issueId] || null;
   const delivery = new DeliveryStore(service.root, issueId).read();
-  const directory = join(service.root, '.issues/factory-ui/cleanup', issueId, 'history');
+  const directory = join(realpathSync(service.root), '.issues/factory-ui/cleanup', issueId, 'history');
   mkdirSync(directory, { recursive: true });
+  requireThat(realpathSync(directory) === directory, 'Unsafe history directory.');
   const savedEvidence = retainWorkspaceEvidence([issue, lifecycle, delivery], workspace, directory);
   const report = readFileSync(reportPath);
   const snapshot = {
@@ -1758,14 +1760,19 @@ function retainIssueHistory(service, issueId, workspace) {
     evidence: savedEvidence,
   };
   const path = join(directory, 'snapshot.json');
-  writeFileSync(path, JSON.stringify(snapshot, null, 2) + '\n', { mode: 0o600 });
-  requireThat(existsSync(path), 'Durable issue history could not be confirmed; workspace was preserved.');
+  writeJson(path, snapshot);
+  requireThat(
+    JSON.stringify(readJson(path)) === JSON.stringify(snapshot),
+    'Durable issue history could not be confirmed; workspace was preserved.'
+  );
 }
 
 function retainWorkspaceEvidence(entries, workspace, directory) {
   const proofs = [];
   entries.forEach((entry) => collectProofs(entry, proofs));
-  return proofs.filter((proof) => proofInsideWorkspace(proof, workspace)).map((proof) => copyProof(proof, directory));
+  return proofs
+    .filter((proof) => proofInsideWorkspace(proof, workspace))
+    .map((proof) => copyProof(proof, directory, workspace));
 }
 
 function collectProofs(value, proofs, visited = new Set()) {
@@ -1792,15 +1799,22 @@ function proofInsideWorkspace(proof, workspace) {
   return path === workspace || path.startsWith(workspace + '/');
 }
 
-function copyProof(proof, directory) {
+function copyProof(proof, directory, workspace) {
   const source = resolve(proof.path);
-  requireThat(
-    existsSync(source) && digest(readFileSync(source)) === proof.sha256,
-    `Required verification evidence is missing or changed: ${proof.path}; workspace was preserved.`
-  );
-  const destination = join(directory, `${digest(source).slice(0, 20)}-${source.split('/').at(-1)}`);
-  writeFileSync(destination, readFileSync(source), { mode: 0o600 });
+  const bytes = verifiedProof(source, proof.sha256);
+  const destination = join(directory, proof.sha256);
+  if (!existsSync(destination)) writeFileSync(destination, bytes, { mode: 0o600, flag: 'wx' });
+  verifiedProof(destination, proof.sha256);
+  recordOutput(workspace, source, destination, proof.sha256);
   return { source: proof.path, path: destination, sha256: proof.sha256 };
+}
+
+function verifiedProof(path, sha256) {
+  const message = 'Required verification evidence is missing or changed: ' + path + '; workspace was preserved.';
+  requireThat(lstatSync(path, { throwIfNoEntry: false })?.isFile() && realpathSync(path) === path, message);
+  const bytes = readFileSync(path);
+  requireThat(digest(bytes) === sha256, message);
+  return bytes;
 }
 
 async function archiveChat(service, item) {

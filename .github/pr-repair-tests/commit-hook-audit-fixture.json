@@ -1,22 +1,24 @@
 {
   "version": 2,
-  "name": "Staged formatter and Git hooks verify the staged snapshot",
+  "name": "Staged formatter, Git hooks and CI failure reporting",
   "expectedTests": [
     "staged formatter checks issue reports from an in-repository snapshot",
     "pre-commit hook blocks introduced dead code even when optional enforcement is disabled",
-    "the pre-merge-commit hook audits a clean automatic merge before Git commits it"
+    "pre-push audits the outgoing commit even after a fast-forward and keeps JSON in evidence",
+    "the pre-merge-commit hook audits a clean automatic merge before Git commits it",
+    "failed checks print assertion details for every failed test in the CI console"
   ],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(staged formatter checks issue reports from an in-repository snapshot|pre-commit hook blocks introduced dead code even when optional enforcement is disabled|the pre-merge-commit hook audits a clean automatic merge before Git commits it)$",
+    "--test-name-pattern=^(staged formatter checks issue reports from an in-repository snapshot|pre-commit hook blocks introduced dead code even when optional enforcement is disabled|pre-push audits the outgoing commit even after a fast-forward and keeps JSON in evidence|the pre-merge-commit hook audits a clean automatic merge before Git commits it|failed checks print assertion details for every failed test in the CI console)$",
     "scripts/verify.check.mjs"
   ],
   "source": {
-    "runId": "50050309450",
-    "jobId": "154295523977",
-    "checkout": "d82b4e58591ac94c0af55ae777fb49d60ee8cc46",
-    "tree": "5aa67613ff1d1b730d80cf83de080140c122b824"
+    "runId": "52846894532",
+    "jobId": "163594427617",
+    "checkout": "9378cd930b784dc1515690447b64ef1fdd20f1dd",
+    "tree": "c6786db1d1ede42e390c6b525b8cbe2bd9eb9c80"
   },
   "environment": {
     "CI": "true"
