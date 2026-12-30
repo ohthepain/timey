@@ -298,7 +298,7 @@ function actionInventory(service) {
   const runs = new Set(service.store.connected);
   for (const run of service.store.runs) if (isActiveRun(run)) runs.add(run.id);
   const flow = flowOperations(service.flows);
-  const cleanup = cleanupActionRecords(service.root).filter((item) => ['preparing', 'running'].includes(item.status));
+  const cleanup = cleanupActionRecords(service);
   const project = basename(service.root);
   const background = [
     ...nativeActionItems(service.codex, project),

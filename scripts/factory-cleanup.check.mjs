@@ -7,7 +7,7 @@ import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import {
   beginIssueCleanup,
-  cleanupActionRecords,
+  recoverCleanupActions,
   deleteIssueWorktree,
   executeIssueCleanup,
   issueCleanupIdentities,
@@ -19,7 +19,7 @@ import {
   startIssueCleanupRetry,
   worktreeCleanupService,
 } from './factory-ui/issue-cleanup.mjs';
-import { git } from './factory-ui/common.mjs';
+import { git, writeJson } from './factory-ui/common.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
 import { ProjectWorktreeCleanup } from './factory-ui/project-worktree-cleanup.mjs';
@@ -512,6 +512,28 @@ test('a slow selected cleanup does not delay another item result', async (t) => 
   await pending;
 });
 
+test('status detects replaced, changed and removed cleanup records after an idle scan', (t) => {
+  const { service, issue } = fixture(t);
+  const control = serverControl(service, null);
+  t.after(() => control.close());
+  const dir = join(service.root, '.issues/factory-ui/cleanup');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, issue.id + '.json');
+  const save = (status) => writeJson(path, { issueId: issue.id, status });
+  const baseline = control.status().actions;
+  save('stopped');
+  assert.equal(control.status().actions, baseline);
+  assert.equal(control.status().actions, baseline);
+  save('running');
+  assert.equal(control.status().actions, baseline + 1);
+  save('complete');
+  assert.equal(control.status().actions, baseline);
+  writeFileSync(path, JSON.stringify({ issueId: issue.id, status: 'preparing' }));
+  assert.equal(control.status().actions, baseline + 1);
+  rmSync(path);
+  assert.equal(control.status().actions, baseline);
+});
+
 test('cleanup action is durable, visible in Actions, and recovered without repeating deletion', async (t) => {
   const f = fixture(t);
   const id = f.issue.id;
@@ -520,7 +542,7 @@ test('cleanup action is durable, visible in Actions, and recovered without repea
   const control = serverControl(f.service, null);
   t.after(() => control.close());
   assert.equal(control.actions().find((item) => item.kind === 'cleanup')?.status, 'preparing');
-  const recovered = cleanupActionRecords(f.queue.root, true).find((item) => item.issueId === id);
+  const recovered = recoverCleanupActions(f.service).find((item) => item.issueId === id);
   assert.equal(recovered.status, 'incomplete');
   assert.equal(recovered.recoveredAfterCrash, true);
   assert.equal(recovered.results[0].status, 'preserved');

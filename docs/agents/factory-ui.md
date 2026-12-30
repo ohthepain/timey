@@ -1494,6 +1494,9 @@ or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
 Every action and temporary chat counted in the header has a row, including
 artifact cleanup, archive deletion, and other operations without an issue link.
+Factory checks issue cleanup files for changes on each status refresh. It reads
+active records every time and skips unchanged history after startup recovery.
+
 Use **Stop** on a running **Artifact cleanup** row to turn off automatic sweeps
 until Factory restarts. Restart and Permanent Delete also ask an active scan
 to stop. The action stays visible until the current storage operation finishes
