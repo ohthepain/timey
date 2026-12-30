@@ -50,12 +50,12 @@ void test('Times only Verify commands and combines Early checks with the repair 
   const repair = runStep(
     suiteSteps.find(({ id }) => id === 'repair'),
     {},
-    'node() { sleep 0.02; }\n'
+    'node() { if [[ $1 == -p ]]; then command node "$@"; return; fi; sleep 0.02; }\n'
   );
   const verify = runStep(
     suiteSteps.find(({ id }) => id === 'verify'),
     {},
-    'node() { sleep 0.02; echo verify-stdout; echo verify-stderr >&2; return 17; }\n'
+    'node() { if [[ $1 == -p ]]; then command node "$@"; return; fi; sleep 0.02; echo verify-stdout; echo verify-stderr >&2; return 17; }\n'
   );
   assert.equal(repair.status, 0);
   assert.equal(verify.status, 17);
@@ -85,6 +85,20 @@ void test('Times only Verify commands and combines Early checks with the repair 
   }
   const timing = suiteSteps.find(({ id }) => id === 'timing');
   assert.equal(timing.if, 'always()');
+  const smoke = runStep(
+    suiteSteps.find(({ id }) => id === 'verify'),
+    { VERIFY_SUITE: 'flow-browser-smoke' },
+    `now=100000
+node() {
+  if [[ $1 == -p ]]; then echo "$now"; else now=120000; fi
+}
+`
+  );
+  assert.equal(smoke.status, 0, smoke.stderr);
+  assert.equal(smoke.output, 'duration-ms=20000\n');
+  const collected = runStep(timing, { REPAIR_DURATION_MS: '', VERIFY_DURATION_MS: String(recorded(smoke)) });
+  assert.equal(collected.status, 0, collected.stderr);
+  assert.equal(collected.output, 'duration-ms=20000\n');
   const both = runStep(timing, { REPAIR_DURATION_MS: '1234', VERIFY_DURATION_MS: '5678' });
   assert.equal(both.status, 0);
   assert.equal(both.output, 'duration-ms=6912\n');
