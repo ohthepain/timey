@@ -105,6 +105,7 @@ import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs'
 import { defaultIssueFolder, readIssueFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
 import { projectAssetStorage, projectAssetStorageStatus } from './project-asset-storage.mjs';
 import { initializeProjectLifecycle, bossProjectName } from './project-settings.mjs';
+import { flowLibrary } from './flow-library.mjs';
 import { readProjectSettingsOverview, changeProjectSettings } from './project-settings-overview.mjs';
 import { readProjectPreferences, saveProjectPreferences } from './project-preferences.mjs';
 import { ProjectHome } from './project-home.mjs';
@@ -160,7 +161,7 @@ async function body(request, maxBytes) {
     '/api/night-discuss-action',
   ].includes(request.url)
     ? 12000000
-    : request.url === '/api/sidebar-files-action'
+    : ['/api/sidebar-files-action', '/api/flow-library'].includes(request.url)
       ? 800000
       : 65536;
   request.setEncoding('utf8');
@@ -759,6 +760,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/releases/preview': () => service.releases.preview(value),
     '/api/releases/confirm': () => service.releases.confirm(value, process.env.FACTORY_PUBLIC_ORIGIN || origin),
     '/api/releases/retry': () => service.releases.retry(value),
+    '/api/flow-library': () => {
+      service.ownServer();
+      return flowLibrary(service.root, value);
+    },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
     '/api/project-preferences': () => saveProjectPreferences(service, value),
@@ -1238,6 +1243,7 @@ async function read(service, request, response, owner) {
       browserLoginAvailable: !service.hosted && !openAiOperator.getStore() && service.reviewMode !== 'preview',
     }),
     '/api/releases': () => service.releases.view(url.searchParams),
+    '/api/flow-library': () => flowLibrary(service.root, { action: 'list' }),
     '/api/project-settings': () => readProjectSettingsOverview(service),
     '/api/project-run-capacity': () => runCapacitySettings(service),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).view(),
@@ -1715,6 +1721,7 @@ function readResource(service, request, response, owner) {
     '/provider-settings-ui.js': 'provider-settings-ui.js',
     '/developer-session-ui.js': 'developer-session-ui.js',
     '/project-publish-ui.js': 'project-publish-ui.js',
+    '/flow-library-ui.js': 'flow-library-ui.js',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
     '/project-settings.css': 'project-settings.css',
