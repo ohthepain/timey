@@ -86,6 +86,22 @@ The report links PRs and issues and shows exclusions, later arrivals, and
 assembly conflicts separately. Missing evidence stays unknown. Restart and
 issue cleanup leave the archived group intact.
 
+Boss checks each active delivery group every 15 seconds, even with no page
+open. The Factory header flags five minutes without progress in Publish or
+Merge. CI, repair and verification get 15 minutes because individual checks
+and repair steps can take longer. These are observation thresholds only.
+Inspect the PR and runner logs before retrying. Ownership and GitHub writes
+stay under the usual delivery rules.
+
+A new phase, assembly commit, candidate, changed check result or completed
+verification step advances the clock. Heartbeats, scheduled polls and page
+refreshes leave it unchanged. Pauses, review waits, quota cooldowns and
+unavailable evidence suspend detection. After an explained wait the full
+threshold applies again. PR delivery history shows the current reason and
+last change. A stall runs from the start of unexplained inactivity until
+progress resumes. Its record includes the issues waiting at detection and
+their queue ages. Runners share one open incident per delivery group.
+
 Keep repairs on that PR. After a pause, reacquire ownership and check the
 current target before resuming. A changed candidate must meet the required
 checks and review rules again. Confirmed delivery requires the selected commits

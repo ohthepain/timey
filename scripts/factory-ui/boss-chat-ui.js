@@ -607,7 +607,7 @@
     return heading;
   }
   function deliveryReport(record) {
-    const { members, selected, omissions } = record;
+    const { members, selected, omissions, progress = [] } = record;
     const article = document.createElement('article');
     const heading = deliveryHeading(record);
     const decision = document.createElement('p');
@@ -615,6 +615,11 @@
       .filter(Boolean)
       .join(' · ');
     article.append(heading, decision, deliveryIssues('Selected', selected), deliveryIssues('Final members', members));
+    progress.forEach((message) => {
+      const line = document.createElement('p');
+      line.textContent = message;
+      article.append(line);
+    });
     const list = document.createElement('ul');
     for (const { issue, phase, reason } of omissions) {
       const row = document.createElement('li');
@@ -641,6 +646,7 @@
 
   function monitorMerge(request) {
     const warning = byId('merge-warning');
+    const heading = warning.querySelector('strong');
     const reasons = byId('merge-reasons');
     const link = byId('merge-report-link');
     const events = byId('merge-events');
@@ -648,14 +654,17 @@
     async function refresh() {
       if (document.hidden || serverControlUI.isWaitingForServer()) return;
       const token = (pending = {});
-      const { warnings } = await request('/api/merge-diagnostics', { signal: AbortSignal.timeout(4500) }).catch(
-        diagnosticsUnavailable
-      );
+      const { warnings, attention = [] } = await request('/api/merge-diagnostics', {
+        signal: AbortSignal.timeout(4500),
+      }).catch(diagnosticsUnavailable);
       if (pending !== token) return;
       pending = null;
-      showWarnings(warnings.join('\n'));
+      showWarnings(warnings, attention);
     }
-    function showWarnings(message) {
+    function showWarnings(warnings, attention) {
+      const label = warnings.length ? 'Merge safety warning' : 'Delivery needs attention';
+      if (heading.textContent !== label) heading.textContent = label;
+      const message = [...warnings, ...attention].join('\n');
       if (message !== reasons.textContent) reasons.textContent = message;
       warning.hidden = !message;
     }

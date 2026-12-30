@@ -1,3 +1,4 @@
+import { observeDeliveryProgress } from './delivery-progress.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { savedRoutes } from './route-handoff.mjs';
 import { discoverManualMerge } from './manual-merge.mjs';
@@ -139,7 +140,10 @@ async function coordinatedTargets(store, { repository, target }) {
 const hasQueue = (target) => target.queue.length || target.deliveries?.length;
 const needsHandoff = (target) => target.handoff || usesBossBatches(target);
 
+const hasDeliveryGroups = ({ deliveryGroups = {} }) => Object.keys(deliveryGroups).length > 0;
+
 function dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows }) {
+  if (hasDeliveryGroups(target)) dispatch('progress/' + target.branch, () => observeDeliveryProgress(boss));
   if (needsHandoff(target))
     dispatch('handoff/' + target.branch, () => tickTarget(service, config, boss, target, signal, runner, openFlows));
   if (hasQueue(target)) dispatch('queue/' + target.branch, () => reconcileTarget(service, config, boss, target));

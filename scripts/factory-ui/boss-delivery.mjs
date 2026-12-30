@@ -1,3 +1,4 @@
+import { refreshProgress, updateProgress } from './delivery-progress.mjs';
 import { checkRegistration, holdMember } from './delivery-playback.mjs';
 import { selectionRecord, noteRegistration, observeSelection, recordPublication } from './delivery-explanation.mjs';
 import {
@@ -229,6 +230,7 @@ function changeTarget(read, scope, change, store, runs) {
   const result = change(target, runs);
   noteCarryoverWork(target, runs);
   const now = store.now();
+  refreshProgress(target, now);
   refreshBossWaits(target, now, runs);
   refreshFillDeadline(target, now);
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
@@ -969,6 +971,7 @@ function recordDelivery(target, request, patch, now) {
     recordPublication(group, patch.beforePublish);
   }
   applyDeliveryUpdate(group, patch);
+  updateProgress(target, group, patch, now);
   if ([group.receipt, !group.members.length].some(Boolean)) completeDelivery(target, group, now);
   return group;
 }
@@ -1688,6 +1691,7 @@ export async function saveSharedObservation(boss, read, group, claim, observatio
     delete group.recovery;
     Object.assign(group, observation, { activity: 'Delivered', failingChecks: [] });
     const now = boss.store.now();
+    updateProgress(target, group, {}, now);
     finishAttempt(target, attempt, { result: group.receipt }, now);
     completeDelivery(target, group, now);
     archiveReceipt({ recordDelivery: true }, group, checks, effects);
