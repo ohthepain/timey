@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { destination, runner, config } from './delivery-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
+import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { definitionMap } from './factory-ui/flow-block-data.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
@@ -39,8 +42,9 @@ async function open(t, state) {
   service.guard = () => {};
   const stores = await ensureProjectStores(service, { fresh: true });
   const run = async (ctx) => {
-    assert.equal(ctx.block.kind, 'publish');
     const actor = state.actors.get(ctx.issue.id);
+    if (ctx.block.kind === 'merge') return merge628(service, ctx, actor, state);
+    assert.equal(ctx.block.kind, 'publish');
     return withDeliverySlot(service, ctx, actor.workspace, actor.options, async (opts) => {
       const outcome = await publishFlowPR(service, ctx, actor.workspace, state.root, opts);
       if (state.loseResult) {
@@ -52,7 +56,7 @@ async function open(t, state) {
   };
   const flows = (service.flows = createIssueFlows(service, {
     executor: { run, close() {} },
-    observer: { observe: async () => ({}) },
+    observer: { observe: async () => ({}), discover: async () => ({ pr: { number: state.pr, state: 'open' } }) },
   }));
   flows.deliveryProvider = (flow) => state.actors.get(flow.issueId).options.provider;
   let closed = false;
@@ -75,10 +79,10 @@ function last(state, id = leader) {
   return read(state, id).blocks[2].attempts.at(-1);
 }
 
-async function start({ flows }, id) {
+async function start({ flows }, id, index = 2) {
   const issue = flows.selected(id);
   const flow = flows.read(issue);
-  const block = flow.blocks[2];
+  const block = flow.blocks[index];
   const catalog = flows.catalog.read().entries;
   const attempt = flows.makeAttempt(flow, issue, block, catalog);
   const controller = new AbortController();
@@ -91,7 +95,7 @@ async function start({ flows }, id) {
     attempt.id,
     controller,
     input,
-    definitionMap(catalog).get('publish')
+    definitionMap(catalog).get(block.kind)
   );
 }
 
@@ -150,11 +154,11 @@ function interruptUpload(state) {
   };
 }
 
-async function strand(t, loseResult = false) {
+async function prepareGroup(t, pr) {
   const shared = destination(t);
   shared.pr = 608;
   configureFixtureBranch(shared.root, 'dev');
-  const state = { root: shared.root, actors: new Map() };
+  const state = { root: shared.root, actors: new Map(), pr };
   await open(t, state);
   shared.coordination = state.stores.coordination;
   await state.boss.setMaxIssuesPerPr(4);
@@ -178,14 +182,22 @@ async function strand(t, loseResult = false) {
       snapshot.filter((e) => e.status === 'owned').map((e) => e.issue),
       ids
     );
-    return publish(...args);
+    const result = await publish(...args);
+    result.number = pr;
+    result.html_url = 'https://github.com/test/delivery/pull/' + pr;
+    return result;
   };
+  return state;
+}
+async function strand(t, loseResult = false) {
+  const state = await prepareGroup(t, 608);
   state.loseResult = loseResult;
   if (!loseResult) interruptUpload(state);
+  await launchGroup(state);
   await initialAttempts(t, state, loseResult);
   return state;
 }
-async function initialAttempts(t, state, loseResult) {
+async function launchGroup(state) {
   for (const id of ids) {
     await start(state, id);
     await waitFor(async () => (await entries(state)).some((e) => e.issue === id) || !state.flows.active.has(id));
@@ -195,6 +207,8 @@ async function initialAttempts(t, state, loseResult) {
     );
   }
   await settle(state);
+}
+async function initialAttempts(t, state, loseResult) {
   const initial = await entries(state);
   assert.equal(new Set(initial.map((e) => e.claim)).size, 4);
   assert.deepEqual(
@@ -385,4 +399,239 @@ async function previousRelease(t, state) {
     before.slice(1).map((e) => e.attempt),
     after.slice(1).map((e) => e.attempt)
   );
+}
+
+async function merge628(service, ctx, actor, state) {
+  const workspace = { ...actor.workspace, pr: 628 };
+  if (state.cut === 'before slot transfer') throw Error('Interrupted before slot transfer');
+  if (state.cut === 'draft')
+    actor.options.provider.inspect = async () => {
+      throw Error('Draft inspection unavailable');
+    };
+  const outcome = await withDeliverySlot(service, ctx, workspace, actor.options, async () => {
+    const result = await protectedMerge(state, actor, ctx.attempt.id);
+    if (['before receipt', 'release failure'].includes(state.cut)) throw Error('Interrupted before receipt');
+    return result;
+  });
+  if (state.cut === 'lost confirmation') throw Object.assign(Error('Lost Merge confirmation'), { uncertain: true });
+  return outcome;
+}
+
+async function protectedMerge(state, actor, attempt) {
+  const { boss, cut } = state;
+  const result = last(state).result;
+  const { head, pr } = result;
+  const target = actor.workspace.base;
+  const identity = { head, pr, target };
+  assert.equal(await boss.admission(leader, attempt), true);
+  let landed;
+  try {
+    if (cut === 'draft') throw Error('Repair stopped: draft interrupted');
+    if (cut === 'admission') throw Error('Interrupted after admission');
+    await boss.grant(attempt, identity);
+    if (['prewrite', 'orphan grant'].includes(cut)) throw Error('Interrupted after grant');
+    if (cut === 'repair push') {
+      await boss.beginUpdate(attempt, { operation: 'push', ...identity });
+      throw Error('Lost repair response');
+    }
+    await boss.markWrite(attempt, identity);
+    if (cut === 'intent') throw Error('Interrupted after write intent');
+    const tree = actor.git('rev-parse', head + '^{tree}');
+    const revision = actor.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
+    state.revision = revision;
+    const provider = actor.options.provider;
+    Object.assign(await provider.inspect(), {
+      state: 'closed',
+      merged_at: new Date().toISOString(),
+      merge_commit_sha: revision,
+    });
+    if (cut === 'postwrite') throw Error('Lost merge response');
+    provider.gh = async () =>
+      JSON.stringify({ sha: revision, tree: { sha: tree }, parents: [{ sha: target }, { sha: head }] });
+    landed = { ...result, revision, target, checks: [] };
+    return { result: landed };
+  } finally {
+    if (!['release failure', 'orphan grant'].includes(cut))
+      await boss.finish(attempt, landed ? { result: landed } : { paused: true, uncertain: true });
+  }
+}
+
+async function runCheckpoint({ flows }) {
+  const service = flows.service;
+  const stop = startBossRuntime(service, () => flows, true);
+  try {
+    await waitFor(() => !service.bossBusy());
+    await settle({ flows });
+  } finally {
+    stop();
+  }
+}
+
+async function restart628(t, state) {
+  await state.close();
+  await open(t, state);
+  const { flows, boss, stores } = state;
+  assert.equal(flows.issues().length, 4);
+  for (const id of state.interrupted) {
+    const saved = last(state, id);
+    assert.equal(saved.status, 'uncertain', saved.summary);
+    assert.equal(saved.result.pr, 628);
+  }
+  const claims = await boss.store.list('claims/');
+  assert.equal(claims.length, state.interrupted.length + Number(state.cut === 'lost confirmation'));
+  t.diagnostic('Restart claims ' + claims.length);
+  if (state.cut === 'released claims') {
+    assert.equal(claims.length, 3);
+    for (const claim of claims) await boss.store.release(claim.value, randomUUID());
+  }
+  if (['three missing', 'all saved', 'released claims'].includes(state.cut)) {
+    await runCheckpoint(state);
+    assert.equal(await flows.runCapacity.queue()?.find(leader), undefined);
+    assert.equal(read(state, leader).blocks[3].attempts.length, 0);
+  }
+  const dispatches = [];
+  for (let i = 0; i < 3; i++) {
+    await pumpRunCapacity(flows.runCapacity);
+    const pending = [];
+    flows.recoverSharedMembers((key, run) => {
+      dispatches.push(key);
+      pending.push(run());
+    }, new AbortController().signal);
+    await Promise.all(pending);
+    await settle(state);
+    const target = (await boss.store.get(boss.key)).value;
+    await reconcileBossQueue(
+      boss,
+      target,
+      stores,
+      state.actors.get(leader).options.provider,
+      (e) => {
+        throw e;
+      },
+      () => false
+    );
+  }
+  const saved = await entries(state);
+  const target = (await boss.store.get(boss.key)).value;
+  t.diagnostic(
+    JSON.stringify({
+      owner: Boolean(target.owner),
+      writes: Object.keys(target.writes).length,
+      queue: target.queue.map((e) => e.state),
+    })
+  );
+  const admitted = await boss.requestDelivery({ issueId: 'next', attempt: 'next', blockId: 'publish', solo: true });
+  t.diagnostic(JSON.stringify({ dispatches, states: saved.map((e) => e.state), admitted }));
+  return {
+    admitted,
+    dispatches,
+    owner: Boolean(target.owner),
+    writes: Object.keys(target.writes).length,
+    held: saved.find((e) => e.state === 'held')?.issue,
+  };
+}
+
+const interruptions = [
+  { cut: 'three missing', missing: ids.slice(1), held: true },
+  { cut: 'released claims', missing: ids.slice(1), held: true },
+  { cut: 'one missing', missing: ids.slice(3), held: true },
+  { cut: 'two missing', missing: ids.slice(2), held: true },
+  { cut: 'all saved', held: true },
+  { cut: 'lead missing', missing: [leader] },
+  { cut: 'none saved', missing: ids },
+  { cut: 'before slot transfer', merge: 'blocked', held: true },
+  { cut: 'admission', merge: 'blocked' },
+  { cut: 'prewrite', merge: 'blocked' },
+  { cut: 'orphan grant', merge: 'blocked', owner: true },
+  { cut: 'repair push', merge: 'blocked', fenced: true },
+  { cut: 'draft', merge: 'blocked', held: true },
+  { cut: 'intent', merge: 'blocked', fenced: true },
+  { cut: 'postwrite', merge: 'blocked', landed: true },
+  { cut: 'release failure', merge: 'blocked', landed: true },
+  { cut: 'before receipt', merge: 'blocked', landed: true },
+  { cut: 'lost confirmation', merge: 'uncertain', landed: true },
+  { cut: 'receipt', merge: 'completed', landed: true },
+];
+for (const { cut, missing = [], held = false, merge, landed = false, owner = false, fenced = false } of interruptions) {
+  test('#628 restart characterizes ' + cut, { timeout: 60000 }, async (t) => {
+    const state = await prepareGroup(t, 628);
+    state.cut = cut;
+    state.interrupted = missing;
+    const finish = state.stores.finishAttempt.bind(state.stores);
+    state.stores.finishAttempt = async (owner, input) => {
+      if (missing.includes(owner.issueId)) throw Error('Lost Publish confirmation');
+      return finish(owner, input);
+    };
+    await launchGroup(state);
+    for (const id of ids) {
+      const a = last(state, id);
+      assert.equal(a.status, state.interrupted.includes(id) ? 'uncertain' : 'completed', a.summary);
+      assert.equal(a.result.pr, 628);
+      if (missing.includes(id)) assert.equal(a.confirmationFailure.status, 'completed');
+      assert.equal(read(state, id).blocks[3].attempts.length, 0);
+    }
+    const lead = state.actors.get(leader);
+    const group = (await state.boss.store.get(state.boss.key)).value.deliveryGroups[(await entries(state))[0].groupId];
+    assert.equal(group.pr.pr, 628);
+    assert.deepEqual(group.members, ids);
+    assert.equal(group.pr.head, lead.git('rev-parse', 'HEAD'));
+    if (merge) {
+      await start(state, leader, 3);
+      await settle(state);
+      const m = read(state, leader).blocks[3].attempts.at(-1);
+      t.diagnostic(m.status + ' ' + m.summary);
+      assert.equal(m.status, merge, m.summary);
+      assert.equal(Boolean(state.revision), landed, m.summary);
+      if (cut === 'draft') assert.match(m.summary, /Draft inspection unavailable/);
+      if (cut === 'repair push') assert.match(m.summary, /Lost repair response/);
+      if (cut === 'orphan grant') assert.match(m.summary, /Interrupted after grant/);
+    }
+    const observed = await restart628(t, state);
+    assert.equal(lead.events.filter(([e]) => e === 'publish').length, 1);
+    assert.deepEqual(observed.dispatches, []);
+    assert.equal(observed.held, held ? leader : undefined);
+    assert.equal(observed.owner, owner);
+    assert.equal(observed.writes, Number(fenced));
+    assert.equal(observed.admitted, !held && !fenced && !owner);
+    if (cut === 'all saved' || cut === 'three missing') await compareSavedPlayback(t, state);
+  });
+}
+
+test(
+  '#628 restart before Boss saves the PR leaves a paused group when the publication receipt was lost',
+  { timeout: 60000 },
+  async (t) => {
+    const state = await prepareGroup(t, 628);
+    state.loseResult = true;
+    await launchGroup(state);
+    await initialAttempts(t, state, true);
+    await state.close();
+    await open(t, state);
+    assert.equal(state.flows.issues().length, ids.length);
+    const prior = last(state);
+    assert.equal(prior.publicationReceipt, undefined);
+    await tick(state);
+    assert.equal(last(state).id, prior.id);
+    assert.equal((await entries(state))[0].state, 'paused');
+    const result = await resume(t, state);
+    assert.equal(result.status, 'completed', result.summary);
+    assert.equal(result.result.pr, 628);
+    assert.deepEqual(result.result.sharedDelivery.members, ids);
+    for (const id of ids) assert.deepEqual(last(state, id).result, result.result);
+    assert.equal(state.actors.get(leader).events.filter(([e]) => e === 'publish').length, 1);
+  }
+);
+
+async function compareSavedPlayback(t, state) {
+  const { flows } = state;
+  flows.observer.observe = async () => ({ pr: { number: 628, branch: config.target, state: 'open' } });
+  await flows.resumeRestartPlaybacks([[leader, { mode: 'playing', runId: randomUUID() }]]);
+  await pumpRunCapacity(flows.runCapacity);
+  await waitFor(() => read(state, leader).blocks[3].attempts.length || flows.autoplay.get(leader)?.mode === 'paused');
+  await settle(state);
+  const attempt = read(state, leader).blocks[3].attempts.at(-1);
+  t.diagnostic(
+    JSON.stringify({ playback: flows.autoplay.get(leader), merge: attempt?.status, summary: attempt?.summary })
+  );
+  assert.ok(attempt, flows.autoplay.get(leader)?.reason ?? 'A saved playback should reach Merge');
 }
