@@ -1,3 +1,4 @@
+import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
 import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
@@ -354,9 +355,48 @@ function memberResult(service, ctx, workspace, group, options) {
   };
 }
 
-async function leadDelivery(ctx, workspace, options, execute, boss, request, group) {
-  const dispatch = await deliveryDispatch(ctx, group, request, boss);
-  const protectedOptions = protectDeliveryWrites(options, dispatch);
+function routeBlock({ attempts, ...block }) {
+  const latest = attempts.at(-1);
+  if (block.kind !== 'publish') return { block, latest };
+  const { id, status, stopRequested, pauseRequestedAt, invalidatedAt, cancelledByEdit } = latest ?? {};
+  return { block, id, status, stopRequested, pauseRequestedAt, invalidatedAt, cancelledByEdit };
+}
+
+function publicationRoute(service, ctx, issueId) {
+  const { flows } = service;
+  const issue = flows ? flows.selected(issueId) : ctx.issue;
+  const flow = flows ? flows.read(issue) : ctx.flow;
+  requireThat(
+    [!issue.closed, issue.state !== 'needs-approval'].every(Boolean),
+    'Review approval before publishing ' + issueId + '.'
+  );
+  return inputDigest({
+    blocks: flow.blocks.map(routeBlock),
+    target: deliveryTarget(flow),
+    branch: flow.workspace?.branch,
+    destination: flow.destination,
+    decisions: flow.decisions,
+  });
+}
+
+function publicationRetry(service, ctx, group, shared) {
+  if (ctx.block.kind !== 'publish') return;
+  const members = service.flows ? group.members : [ctx.issue.id];
+  const routes = new Map(members.map((id) => [id, publicationRoute(service, ctx, id)]));
+  return async () => {
+    await service.projectStores.refresh?.({ issueIds: group.members });
+    for (const id of group.members) {
+      if (!routes.has(id)) continue;
+      requireThat(
+        routes.get(id) === publicationRoute(service, ctx, id),
+        'The route or verification changed. Review the current approval before publishing ' + id + '.'
+      );
+    }
+    await shared.revalidate();
+  };
+}
+
+async function leadDelivery(service, ctx, workspace, options, execute, boss, request, group) {
   const update = async (patch) => {
     await boss.updateDelivery(request, patch);
     Object.assign(group, patch);
@@ -369,6 +409,9 @@ async function leadDelivery(ctx, workspace, options, execute, boss, request, gro
       visible = await beforePublish(boss, group);
     },
   };
+  const retry = publicationRetry(service, ctx, group, shared);
+  const dispatch = await deliveryDispatch(ctx, group, request, boss, retry);
+  const protectedOptions = protectDeliveryWrites(options, dispatch);
   await options.restoreAssembly();
   const outcome = await runWithDraftGuard(protectedOptions, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)
@@ -448,7 +491,7 @@ async function saveVerification(update, verificationMs) {
 async function executeGroup(service, ctx, workspace, execution, execute, boss, request, group) {
   return [group.receipt, group.leader !== request.issueId].some(Boolean)
     ? await memberResult(service, ctx, workspace, group, execution)
-    : await leadDelivery(ctx, workspace, execution, execute, boss, request, group);
+    : await leadDelivery(service, ctx, workspace, execution, execute, boss, request, group);
 }
 
 async function restoreSelectedFollowers(service, ctx, boss, request, group) {

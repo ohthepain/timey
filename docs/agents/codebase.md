@@ -60,6 +60,11 @@ and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR update
 
 `flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
 records the selected group, branch limit, active owner and delivery metrics.
+If a queue arrival races PR creation, `route-playback.mjs` rebuilds the guarded
+dispatch up to twice. It preserves the original selection and playback decisions.
+Publish checks the current routes, verification, GitHub state and delivery slot
+again before committing. Once GitHub receives a write, `flow-delivery.mjs`
+checks the observed PR against the authorized publication before accepting it.
 At each checkpoint, `boss-reconcile.mjs` distinguishes permanent deletion from
 missing and migrating issues. `boss-deletion.mjs` retires unowned reservations
 after outstanding writes clear. It preserves a shared selection while any

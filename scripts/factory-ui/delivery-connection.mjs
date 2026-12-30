@@ -8,9 +8,9 @@ import { blockerRepairPolicy, infrastructureFailure, permissionFailure } from '.
 const timeoutMs = 30000;
 const backoff = Array.from({ length: blockerRepairPolicy.infrastructureRetries }, (_, index) => 1000 * 2 ** index);
 
-function transportFailure(error) {
+export function transportFailure(error) {
   if (
-    [transientDatabase(error), error.deliveryRecovery].some(Boolean) ||
+    [transientDatabase(error), error.deliveryRecovery, error.deliveryNotDispatched].some(Boolean) ||
     ['AbortError', 'MergeRefConflict'].includes(error.name) ||
     permissionFailure(error)
   )

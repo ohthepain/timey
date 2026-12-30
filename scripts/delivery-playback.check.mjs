@@ -10,7 +10,6 @@ import { createCoordination, inputDigest } from './factory-ui/stores/coordinatio
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-
 import { postgresFixture } from './factory-postgres-fixture.mjs';
 import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
 
@@ -461,7 +460,7 @@ for (const change of ['arrival', 'confirmation', 'verification', 'destination'])
         attempt: 'publish-619',
         candidate: { branch: 'queued', commit: 'C', tree: 'T' },
       });
-      if (change === 'confirmation') ctx.flow.blocks.splice(1, 0, { kind: 'confirm', id: 'approve', attempts: [] });
+      if (change === 'confirmation') ctx.flow.blocks.splice(1, 0, { kind: 'close', id: 'confirm-close', attempts: [] });
       if (change === 'verification') work[0].confirmationFailure = 'Review verification';
       if (change === 'destination') actor.advance();
     });
