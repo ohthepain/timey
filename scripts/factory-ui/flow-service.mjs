@@ -668,6 +668,14 @@ function nextRouteBlock(issue, flow) {
   return flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
 }
 
+function deliveryResumeKind(service, issue, flow) {
+  if (flow.bossBatch || flow.bossContribution) return;
+  const kind = nextRouteBlock(issue, flow)?.kind;
+  const workspace = flowWorkspace(service, flow);
+  if (flowPullRequestNumber(flow, workspace)) return kind === 'merge' ? kind : undefined;
+  if (kind === 'publish' && workspace?.branch && readProjectGitSettings(service.root)) return kind;
+}
+
 function blockPauseResult(block, attempt) {
   if (attempt.status === 'stopped') return block.label + ' paused. Resume to continue from saved progress.';
   if (attempt.status === 'completed') return block.label + ' finished before pausing.';
@@ -2255,13 +2263,13 @@ class IssueFlows {
     if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true, recovery });
     requireMergeObservation(issue.id, linked, observed, workspace?.branch);
-    if (merging && linked && !flow.bossContribution && !observed.pr.mergedAt) {
+    if (merging && observed.pr && !flow.bossContribution && !observed.pr.mergedAt) {
       requireThat(
         observed.pr.branch === deliveryTarget(flow).branch,
         'The PR target changed. Reconcile the PR on GitHub.'
       );
       requireThat(observed.pr.state === 'open', 'The linked PR is no longer open.');
-      if (admission) {
+      if (linked && admission) {
         this.requireActionRevision(admission, flow);
         this.requireActionRevision(admission, this.read(issue));
         resolveMergeFailures(admission, linked, observed.remoteObservedAt);
@@ -4174,13 +4182,8 @@ class IssueFlows {
     const { entries: catalog } = this.catalog.read();
     if (input.action === 'play') {
       const flow = this.read(issue, catalog);
-      if (
-        !flow.bossBatch &&
-        !flow.bossContribution &&
-        nextRouteBlock(issue, flow)?.kind === 'merge' &&
-        flowPullRequestNumber(flow, flowWorkspace(this.service, flow))
-      )
-        return this.resumeMerge(issue, flow, input, deletionOptions);
+      const kind = deliveryResumeKind(this.service, issue, flow);
+      if (kind) return this.resumeDelivery(issue, flow, input, deletionOptions, kind);
     }
     assertStoreState(!input.sharedResume, 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
     const flow = await this.actionFlow(issue, input, catalog);
@@ -4199,7 +4202,7 @@ class IssueFlows {
     this.groups.requireScopeStable(issue.id);
     return latestCurrentAttempt(block);
   }
-  async resumeMerge(issue, flow, input, deletionOptions) {
+  async resumeDelivery(issue, flow, input, deletionOptions, kind) {
     const id = issue.id;
     const pending = this.mergeResumes.get(id);
     assertStoreState(
@@ -4227,13 +4230,13 @@ class IssueFlows {
     };
     this.mergeResumes.set(id, resume);
     try {
-      resume.task = this.prepareMergeResume(issue, { ...input, revision }, controller.signal, deletionOptions);
+      resume.task = this.prepareDeliveryResume(issue, { ...input, revision }, controller.signal, deletionOptions, kind);
       return await resume.task;
     } finally {
       if (this.mergeResumes.get(id) === resume) this.mergeResumes.delete(id);
     }
   }
-  async prepareMergeResume(issue, input, signal, deletionOptions) {
+  async prepareDeliveryResume(issue, input, signal, deletionOptions, kind) {
     const id = issue.id;
     const playback = this.autoplay.get(id);
     await guardSharedResume(this, this.read(issue), input);
@@ -4257,7 +4260,7 @@ class IssueFlows {
     this.requireActionRevision(input, current);
     signal.throwIfAborted();
     requireThat(
-      this.autoplay.get(id) === playback && nextRouteBlock(selected, current)?.kind === 'merge',
+      this.autoplay.get(id) === playback && deliveryResumeKind(this.service, selected, current) === kind,
       'Playback changed. Resume again.'
     );
     const guard = await guardSharedResume(this, current, input);
@@ -6973,7 +6976,7 @@ class IssueFlows {
       !['playing', 'waiting'].includes(this.autoplay.get(flow.issueId)?.mode)
     ) {
       resume.controller.abort();
-      this.pause(flow.issueId, 'Merge Resume stopped.');
+      this.pause(flow.issueId, 'Delivery Resume stopped.');
       return { stopping: false };
     }
     const active = this.active.get(flow.issueId);

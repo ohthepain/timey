@@ -80,7 +80,7 @@ function document(source) {
   return { fields: header ? parse(header[1]) : {}, body, section };
 }
 
-function extension(base, root, declared, legacyPath) {
+function extensionName(base, declared, legacyPath) {
   const legacy = base.section('User extensions').replace(/^`([^`]+)`$/, '$1');
   if (!declared && legacy) {
     requireThat(
@@ -89,6 +89,11 @@ function extension(base, root, declared, legacyPath) {
     );
     declared = legacyPath;
   }
+  return declared;
+}
+
+function extension(base, root, name, legacyPath) {
+  const declared = extensionName(base, name, legacyPath);
   if (!root || !declared) return null;
   let path = root;
   for (const part of declared.split('/')) {
@@ -144,13 +149,24 @@ export function validateFlowNodes(value, catalog) {
   return blocks;
 }
 
-function loadDefinition(path, id, root, catalog) {
-  const base = document(readMarkdown(path));
+function definitionDocument(path, draft) {
+  return document(draft?.source ?? readMarkdown(path));
+}
+
+function definitionPrompts(base, appended) {
+  return [promptSection(base), appended && (promptSection(appended) || appended.body.trim())].filter(Boolean);
+}
+
+function loadDefinition(path, id, root, catalog, draft) {
+  const base = definitionDocument(path, draft);
   const data = definitionData.parse(base.fields);
   const { blocks, extension: declared, ...fields } = data;
-  const appended = extension(base, root, declared, extensionDirectory + '/definitions/' + id + '.md');
+  const appended =
+    draft?.extension !== undefined
+      ? document(draft.extension)
+      : extension(base, root, declared, extensionDirectory + '/definitions/' + id + '.md');
   const projectBlocks = appended && projectDefinition.parse(appended.fields ?? {}).blocks;
-  const prompts = [promptSection(base), appended && (promptSection(appended) || appended.body.trim())].filter(Boolean);
+  const prompts = definitionPrompts(base, appended);
   let effectiveBlocks = projectBlocks ?? blocks;
   for (const node of effectiveBlocks.filter(({ block }) => ['target', 'verify'].includes(block)).reverse())
     effectiveBlocks = withoutBlock(effectiveBlocks, node);
@@ -161,6 +177,36 @@ function loadDefinition(path, id, root, catalog) {
     prompt: prompts.join('\n\n'),
     checksum: digest(JSON.stringify([definition, prompts.map(promptContent)])),
   };
+}
+
+export function definitionEditorSource(source, id) {
+  const base = document(source);
+  const data = definitionData.parse(base.fields);
+  return {
+    extension: extensionName(base, data.extension, extensionDirectory + '/definitions/' + id + '.md'),
+    routeYaml: stringify({ blocks: base.fields.blocks }),
+  };
+}
+
+function existingExtension(entry) {
+  if (entry.path) return definitionEditorSource(readMarkdown(entry.path), entry.id).extension;
+}
+
+export function previewLibraryDefinition(root, entry, text, catalog) {
+  try {
+    const draft = entry.user ? { source: text } : { extension: text };
+    if (entry.user) {
+      const existing = existingExtension(entry);
+      requireThat(definitionEditorSource(text, entry.id).extension === existing, 'Keep the existing extension path.');
+    }
+    return loadDefinition(entry.path, entry.id, root, catalog, draft);
+  } catch (error) {
+    throw Error(firstIssue(error));
+  }
+}
+
+export function replacesRoute(source) {
+  return document(source).fields?.blocks !== undefined;
 }
 
 function readDefaults(root) {

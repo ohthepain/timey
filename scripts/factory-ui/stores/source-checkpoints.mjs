@@ -16,7 +16,7 @@ function committed(checkout) {
   return { head: git(checkout, 'rev-parse', 'HEAD'), tree: git(checkout, 'rev-parse', 'HEAD^{tree}') };
 }
 
-export async function createSourceCheckpoint({ checkout, artifacts, projectId, base }) {
+export async function createSourceCheckpoint({ checkout, artifacts, projectId, base, uploadRecovery }) {
   const candidate = committed(checkout);
   const originalBase = git(
     checkout,
@@ -33,8 +33,17 @@ export async function createSourceCheckpoint({ checkout, artifacts, projectId, b
     const body = readFileSync(bundle);
     verifyBundleHead(checkout, bundle, candidate.head);
     const incrementalBody = createIncrementalBundle(checkout, directory, candidate.head, originalBase);
-    const artifact = await artifacts.put({ body, mediaType: bundleMediaType });
-    const incremental = incrementalBody && (await artifacts.put({ body: incrementalBody, mediaType: bundleMediaType }));
+    const upload = (body, purpose) => {
+      uploadRecovery?.signal?.throwIfAborted();
+      return artifacts.put({
+        body,
+        mediaType: bundleMediaType,
+        checkpoint: uploadRecovery && { ...uploadRecovery, purpose },
+      });
+    };
+    const artifact = await upload(body, 'full');
+    const incremental = incrementalBody && (await upload(incrementalBody, 'incremental'));
+    uploadRecovery?.signal?.throwIfAborted();
     assertStoreState(
       committed(checkout).head === candidate.head,
       'STORE_CHECKPOINT_CHANGED',

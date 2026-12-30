@@ -21,6 +21,7 @@ export function infrastructureFailure(error) {
 
 function terminalInfrastructure(error) {
   return [
+    error.code === 'ARTIFACT_UPLOAD_FAILED',
     permissionFailure(error),
     /invalid protocol/i.test(error.message),
     permanentAuthenticationFailure(error),

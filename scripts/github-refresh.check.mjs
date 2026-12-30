@@ -41,8 +41,9 @@ test('idle HTTP views retain GitHub state; Refresh and edits read current facts'
   const { url, cookie } = await startFactoryHttp(t, service);
   const get = async (path) => {
     const response = await fetch(url + path, { headers: { cookie } });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    return JSON.parse(body);
   };
   const endpoint = '/api/flow?issue=' + id;
   const initial = await get(endpoint);
