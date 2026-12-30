@@ -274,6 +274,9 @@ async function runShard(tests) {
 
 // Serial seconds for long replays in Verify run 52775422944. These affect placement only.
 const replaySeconds = new Map([
+  ['Work Markdown reloads when run without the folder capture predecessor', 7],
+  ['Flow issue list, inbox chat, and storage workflows', 51],
+  ['Work Markdown reloads headings and lists without changing layout, drafts or actions', 27],
   ['automatic-shared-pr-reversion', 27],
   ['boss-batch-043f056a-protected-retry', 20],
   ['boss-batch-0a45cb00-factory', 54],
@@ -299,9 +302,13 @@ const replaySeconds = new Map([
   ['stacked-night-run-detachment', 36],
 ]);
 
+function replayId(test) {
+  return test[recordPath] ? posix.basename(test[recordPath], '.json') : test.name;
+}
+
 function replayWeight(test) {
-  if (!test.expectedTests) return 80;
-  const id = posix.basename(test[recordPath] ?? '', '.json');
+  const id = replayId(test);
+  if (!test.expectedTests) return 3 * (replaySeconds.get(id) ?? 27);
   return runnerWeight(replaySeconds.get(id) ?? 6, test.command.includes(stackedFile));
 }
 

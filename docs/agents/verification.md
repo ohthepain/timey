@@ -1200,8 +1200,10 @@ files. Flow executor and stacked master use three each.
 Running the original files still runs every case.
 
 Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).
-It allows six seconds for other named replays and 80 seconds for unfiltered
-commands, which run alone. Stacked replays get 40% extra weight because
+It estimates six seconds for unknown named replays and 27 seconds for unknown
+unfiltered commands. Unfiltered commands such as browser replays get three
+times their measured or estimated duration because they occupy all three
+worker slots. Stacked replays get 40% extra weight because
 they use the runner alone. This leaves room for short commands after the
 faster stacked replays that [finished early](https://github.com/ohthepain/timey/actions/runs/52793408689).
 These estimates only affect placement. A runner
