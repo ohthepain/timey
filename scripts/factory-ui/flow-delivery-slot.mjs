@@ -461,6 +461,16 @@ async function restoreSelectedFollowers(service, ctx, boss, request, group) {
       group.members.length > 1,
       group.resumedAt,
     ].every(Boolean)
-  )
+  ) {
+    if (group.pendingAssembly) {
+      const lead = group.selected.find((item) => item.issue === group.leader);
+      requireThat(
+        [group.pendingAssembly, lead.candidate].some(
+          ({ commit, tree }) => commit === request.candidate.commit && tree === request.candidate.tree
+        ),
+        'Restore the selected assembly before resuming Publish.'
+      );
+    }
     await recoverFollowers(service.flows, boss, group, ctx.signal);
+  }
 }

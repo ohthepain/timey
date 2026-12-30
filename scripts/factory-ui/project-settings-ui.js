@@ -4,6 +4,7 @@
     ['general', 'General'],
     ['setup', 'Setup guide'],
     ['issues', 'Issues'],
+    ['flow', 'Flow'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
     ['git', 'Git'],
@@ -294,7 +295,8 @@
         [...content.querySelectorAll('[data-settings-form]')].flatMap((element) => [...new FormData(element)])
       );
     const snapshot = () => JSON.stringify([values(), [...resetPrompts]]);
-    const dirty = () => baseline !== snapshot();
+    let library;
+    const dirty = () => (library ? library.dirty() : baseline !== snapshot());
     function showError(message = '') {
       error.textContent = message;
       error.hidden = !message;
@@ -1268,6 +1270,7 @@
       'git-storage': renderNamedConnections,
       issues: renderIssues,
       app: renderApp,
+      flow: () => '<div data-flow-library></div>',
       lifecycle: renderLifecycle,
       git: renderGit,
       github: renderGitHub,
@@ -1297,6 +1300,7 @@
       const section = sectionPage();
       document.getElementById('settings-page-title').textContent = pageLabels.get(page) ?? pageLabels.get(section);
       content.innerHTML = renderers[page]();
+      if (page === 'flow') library = window.createFlowLibrary(content.firstElementChild, data, esc, post, changed);
       clearTimeout(loginTimer);
       if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);
       if (page === 'asset-storage') {
@@ -1417,6 +1421,8 @@
       { preserveScroll = false, scrollTop = view.querySelector('.settings-body').scrollTop } = {}
     ) {
       const ticket = ++sequence;
+      view.toggleAttribute('data-editing-flows', value === 'flow');
+      library = null;
       page = value;
       resetPrompts.clear();
       showError();
@@ -1427,6 +1433,7 @@
       const endpoints = {
         providers: '/api/ai-providers',
         app: '/api/project-app',
+        flow: '/api/flow-library',
         issues: '/api/folder-settings?project=true',
         prompts: '/api/project-preferences',
         hotkeys: '/api/project-preferences',
@@ -1464,6 +1471,7 @@
       notifySaved();
     }
     function save() {
+      if (library) return library.save();
       if (busy || !form()) return false;
       if (!dirty() && page !== 'github') {
         notifySaved();

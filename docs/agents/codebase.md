@@ -1487,6 +1487,11 @@ definition.
 
 `factory-ui/flow-definitions.mjs` loads Markdown flow definitions and project
 defaults, computes the definition checksum, and writes exported definitions.
+Settings → Flow uses `factory-ui/flow-library-ui.js` and `factory-ui/flow-library.mjs`
+to inspect, preview and save project Markdown through the same catalogs.
+A definition extension adds prompt text and inherits the route unless its YAML
+supplies `blocks`, which replaces the whole route. Duplicate creates a user file
+without sharing the source extension. Reset removes the selected extension after confirmation.
 An optional `skill` on a block entry becomes that block’s explicit skill.
 `factory-ui/flow-builder.mjs` runs one optional prompt or skill in a temporary
 discussion to produce the block list. The controller applies the list or

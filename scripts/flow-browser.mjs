@@ -244,6 +244,7 @@ const assets = [
   'folder-settings-ui.js',
   'provider-settings-ui.js',
   'openai-connection-ui.js',
+  'flow-library-ui.js',
   'project-settings-ui.js',
   'developer-session-ui.js',
   'project-asset-storage-ui.js',

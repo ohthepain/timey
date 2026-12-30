@@ -56,6 +56,14 @@ When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.
 
+If a shared assembly upload to S3 times out, Factory checks the stored size
+and SHA-256 before sending the bundle again. It allows three attempts with
+backoff and stops on denied access or corrupt content. In Queue, open **Why?**
+on the paused group to see which checkpoint failed. Use **Open lead** and
+resume that issue after restoring access. Resume retries a timed-out GitHub
+branch lookup even when the lead has no linked PR number. A failed lookup
+blocks publication until Factory can check for an existing PR.
+
 If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose
 confirmed finish released its claim. Boss also checks for interrupted uploads
@@ -63,6 +71,11 @@ and stale ownership failures after restart. A stopped issue, changed Work or
 another owner blocks the group. Review the named issue before retrying the
 lead. Factory checks an existing PR against the saved assembly before recording
 the result for every member.
+
+Before uploading the assembly checkpoint, Factory records the assembly commit
+and tree. After an interruption, the lead checkout must match that assembly
+or the selected lead Work. If neither matches, preserve unrelated commits
+on a separate branch and restore the selected Work before retrying Publish.
 
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination. If a contribution conflicts with the assembled

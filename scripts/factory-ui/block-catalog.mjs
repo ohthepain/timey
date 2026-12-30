@@ -1,6 +1,6 @@
 import { skillEntries, markdownSkillEntries, readSkillExtension, personalSkillExtension } from './skill-list.mjs';
 import { copyFileSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, basename, join, relative } from 'node:path';
 import MarkdownIt from 'markdown-it';
 import { digest } from './common.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
@@ -396,6 +396,11 @@ export class BlockCatalog {
     } catch (error) {
       if (error.code !== 'ENOENT') errors.push(error.message);
     }
+    const draft = this.options.draft;
+    if (draft && dirname(draft.path) === directory) {
+      const id = basename(draft.path, '.md');
+      if (!ids.includes(id)) ids.push(id);
+    }
     return { directory, ids, entries: this.#settings.get(directory) ?? {} };
   }
 
@@ -408,7 +413,7 @@ export class BlockCatalog {
     const path = join(directory, id + '.md');
     const cached = this.#cache.get(path);
     try {
-      const text = source(path);
+      const text = this.options.draft?.path === path ? this.options.draft.text : source(path);
       if (text === null) return null;
       if (text === cached?.text) return cached.value;
       const value = isExtension ? extensionContent(path, text, id) : content(path, text, false, id);

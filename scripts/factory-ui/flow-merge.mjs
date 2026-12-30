@@ -72,7 +72,7 @@ import {
   workFocusedCommands,
 } from './flow-focused-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
-import { commandLogError } from './flow-command-error.mjs';
+import { focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
 import {
   deliveryConnection,
@@ -1262,14 +1262,17 @@ function acknowledgePRHead(state, pr) {
 function requireReviewChecks(replays) {
   const failed = replays.find(({ exit }) => exit !== 0);
   if (!failed) return;
-  const { command, exit, log, record } = failed;
-  const reason = exit === 124 ? 'timed out' : 'failed';
-  const diagnostic = log && commandLogError(log.path).original;
-  throw repairableBlocker(
-    'ci-failure',
-    [`Focused check ${reason}: ${command.join(' ')}`, diagnostic].filter(Boolean).join('\n'),
-    [log, record].filter(Boolean)
-  );
+  const reason = failed.exit === 124 ? 'timed out' : 'failed';
+  throw focusedCheckBlocker(failed, 'Focused check ' + reason);
+}
+
+function focusedCheckBlocker({ command, commandExit, log, record }, summary) {
+  const { original, operationCode } = focusedCheckDiagnostic(command, commandExit, log?.path);
+  const message = [summary + ': ' + command.join(' '), original].filter(Boolean).join('\n');
+  const evidence = [log, record].filter(Boolean);
+  if (operationCode || commandExit === null)
+    return Object.assign(Error(message), { code: 'CHECK_UNAVAILABLE', evidence });
+  return repairableBlocker('ci-failure', message, evidence);
 }
 
 function candidateReview(ctx, workspace, state, candidate, root) {
@@ -1541,11 +1544,9 @@ function requireFailedReplayPass(ctx, candidate, failed, replay) {
 }
 
 function focusedReplayFailure(candidate, replay, check, failed) {
-  const error = repairableBlocker(
-    'ci-failure',
-    `Focused repair check failed on ${candidate.head.slice(0, 12)}: ${replay.command.join(' ')}`,
-    [replay.log, replay.record].filter(Boolean)
-  );
+  const summary = `Focused repair check failed on ${candidate.head.slice(0, 12)}`;
+  const error = focusedCheckBlocker(replay, summary);
+  error.blockerKey = summary + ': ' + replay.command.join(' ');
   if (flowBrowserCommand(replay.command) && replay.commandExit === 0)
     error.recheck = (input) => recheckBrowserFailure(replay, check, input);
   error.retainedChecks = failed.map((required) =>
