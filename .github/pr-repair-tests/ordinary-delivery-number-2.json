@@ -1,20 +1,22 @@
 {
   "version": 2,
-  "name": "Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target",
+  "name": "Ordinary and preserved master publication routes",
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target$",
+    "--test-name-pattern=^(?:Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target|Preserved master verifies the combined tree before one publication)$",
     "scripts/flow-executor.check.mjs"
   ],
-  "expectedTests": ["Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target"],
+  "expectedTests": [
+    "Ordinary Work, Publish and Merge follow number_2 despite a legacy dev target",
+    "Preserved master verifies the combined tree before one publication"
+  ],
   "environment": {
     "CI": "true"
   },
   "source": {
-    "runId": "51978828608",
-    "jobId": "160710745895",
-    "checkout": "c9d7478aa3eea2e09ac8c7118a4cab8ba22c1313",
-    "tree": "db77842f58a0468fe4f1bb94394d84ea4c97ddbb"
+    "attemptId": "075a036a-ee50-48b5-aee8-4c686f9cd46a",
+    "checkout": "80bdee2ffef94acec1a828ac6a143e786561d87f",
+    "tree": "99eb73da600cf3ea2e1c6be8c78c37ddce15b178"
   }
 }

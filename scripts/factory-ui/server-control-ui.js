@@ -18,6 +18,7 @@ const serverControlUI = (() => {
     paused: { action: 'play', label: 'Play Factory', status: 'Paused', pending: 'Starting…' },
   };
   let waitingForServer = false;
+  let localChangesWarning = 'clear';
   let state = null,
     busy = false,
     requestedPlayback = null;
@@ -94,6 +95,7 @@ const serverControlUI = (() => {
     refreshOpenActions(value, request, actionsChanged);
     state = value;
     showAutoRestart(value.autoRestart, request);
+    showLocalChangesWarning(value);
     const count = element.querySelector('[data-server-count]');
     if (count) {
       count.textContent = counts(state);
@@ -157,6 +159,21 @@ const serverControlUI = (() => {
   }
   function restartBannerVisible(restart) {
     return restart && restart.phase !== 'pending';
+  }
+  function warningState(blocked) {
+    if (blocked === false) return 'clear';
+    if (blocked && localChangesWarning === 'clear') return 'visible';
+    return localChangesWarning;
+  }
+  function showLocalChangesWarning({ pullBlockedByLocalChanges, autoRestart }) {
+    const banner = document.getElementById('local-changes-banner');
+    if (!banner) return;
+    localChangesWarning = warningState(pullBlockedByLocalChanges);
+    banner.hidden = localChangesWarning !== 'visible' || Boolean(restartBannerVisible(autoRestart));
+    banner.querySelector('button').onclick = () => {
+      localChangesWarning = 'dismissed';
+      banner.hidden = true;
+    };
   }
   function showAutoRestart(restart, request) {
     const banner = document.getElementById('auto-restart-banner');

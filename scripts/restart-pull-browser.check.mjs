@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
+import { join } from 'node:path';
+import { createBossAutoRestart } from './factory-ui/boss-auto-restart.mjs';
+import { git } from './factory-ui/common.mjs';
+import { commit, fixture } from './factory-pull-fixture.mjs';
 import { captureTutorial } from './capture-tutorial.mjs';
 import { flowChromeFixture } from './flow-chrome-fixture.mjs';
 
@@ -157,4 +161,48 @@ test('Restart server remembers pull choice and distinguishes publication approva
     '.issues/evidence/restart-browser.json',
     JSON.stringify({ walkthroughs: recordings.map((recording) => ({ ...recording, command })) })
   );
+});
+
+test('a blocked pull warns only while work runs and stays dismissed until idle', async (t) => {
+  const { service, server, browser } = await flowChromeFixture(t);
+  const { checkout, revision } = fixture(t);
+  service.runtimeIdentity = { checkout, revision, branch: 'release' };
+  service.autoRestart = createBossAutoRestart(service);
+  const status = service.serverControl.status;
+  service.serverControl.status = () => ({ ...status(), supported: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const warning = page.getByText('you have local changes - restart cannot pull', { exact: true });
+  async function refresh(count) {
+    const response = page.waitForResponse((res) => res.url().endsWith('/api/server-status'));
+    service.flowChanges.notify('actions');
+    const value = await (await response).json();
+    await page
+      .getByText(count + (count === 1 ? ' open action' : ' open actions'), { exact: true })
+      .waitFor({ state: 'attached' });
+    return value.pullBlockedByLocalChanges;
+  }
+  service.store.connected.add('run');
+  writeFileSync(join(checkout, 'notes'), 'local');
+  await page.goto('http://127.0.0.1:' + server.address().port + '/');
+  await page.getByText('1 open action', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await warning.isVisible(), false);
+  git(checkout, 'stash', 'push');
+  commit(checkout, 'notes', 'incoming');
+  assert.throws(() => git(checkout, 'stash', 'apply'));
+  assert.equal(await refresh(1), true);
+  await warning.waitFor();
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  service.store.connected.add('second');
+  assert.equal(await refresh(2), true);
+  assert.equal(await warning.isVisible(), false);
+  service.store.connected.clear();
+  assert.equal(await refresh(0), false);
+  assert.equal(await warning.isVisible(), false);
+  service.store.connected.add('run');
+  assert.equal(await refresh(1), true);
+  await warning.waitFor();
+  git(checkout, 'add', 'notes');
+  assert.equal(await refresh(1), false);
+  await warning.waitFor({ state: 'hidden' });
 });

@@ -270,7 +270,40 @@ function requirePublication(ctx, group) {
   );
 }
 
-export async function deliveryDispatch(ctx, group, request, boss) {
+function creationBasis(target, current, expected) {
+  const { selection, ...publication } = current;
+  const entries = current.members.map((issue) =>
+    target.deliveries.find((entry) => entry.groupId === current.id && entry.issue === issue)
+  );
+  requireCurrent(entries.every(Boolean));
+  const decisions = expected.filter(({ key }) => key.startsWith('route-playback/'));
+  const { repository, branch, owner } = target;
+  return inputDigest({ repository, branch, owner, publication, entries, decisions });
+}
+
+function requireRetryableConflict(error, basis, remaining) {
+  if (!basis || error.code !== 'STORE_CONFLICT') throw error;
+  if (!remaining) {
+    error.message = 'The delivery queue kept changing. Review the selected group and retry Publish.';
+    throw error;
+  }
+}
+
+async function commitDispatch(store, prepare, revalidate, original, remaining = 2) {
+  const { id, expected, writes, basis } = await prepare();
+  if (original) {
+    requireCurrent(basis === original);
+    await revalidate();
+  }
+  try {
+    return await store.commit(id, expected, writes);
+  } catch (error) {
+    requireRetryableConflict(error, basis, remaining);
+    return commitDispatch(store, prepare, revalidate, basis, remaining - 1);
+  }
+}
+
+export async function deliveryDispatch(ctx, group, request, boss, revalidate = () => {}) {
   if (request.merging) requirePublication(ctx, group);
   const store = boss.store;
   const checks = await memberDecisions(store, group.members);
@@ -280,7 +313,7 @@ export async function deliveryDispatch(ctx, group, request, boss) {
   );
   if ([request.merging, admitted].every(Boolean)) requireCurrent(isDeepStrictEqual(admitted, checks));
   const keys = [boss.key, 'claims/' + request.issueId];
-  return async (write, operation) => {
+  async function prepare(operation) {
     const [target, claim] = await store.getMany(keys);
     const current = requireGroup(target?.value, group, request);
     boss.checkDeliveryClaim(claim, request);
@@ -290,12 +323,24 @@ export async function deliveryDispatch(ctx, group, request, boss) {
     const receipt = { id, operation, groupId: group.id, attempt: request.attempt, claim: request.claim, checks };
     const writes = [{ key: 'delivery-dispatch/' + id, value: receipt }];
     expected.push({ key: writes[0].key, revision: null });
+    let basis;
     if (operation === 'GitHub PR creation') {
+      basis = creationBasis(target.value, current, expected);
       current.publicationPending = true;
       writes.push({ key: boss.key, value: target.value });
     }
     ctx.signal.throwIfAborted();
-    await store.commit(id, expected, writes);
+    return { id, expected, writes, basis };
+  }
+  return async (write, operation) => {
+    await commitDispatch(
+      store,
+      () => prepare(operation),
+      async () => {
+        await revalidate();
+        ctx.signal.throwIfAborted();
+      }
+    );
     return write();
   };
 }

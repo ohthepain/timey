@@ -1052,6 +1052,14 @@ The Boss batch delivery and recovery cases run in
 separate Node processes in the aggregate suite. The original
 `scripts/boss-batch.check.mjs` entry point still runs both groups and accepts
 the saved focused test patterns.
+
+When a shared PR resumes Merge, Factory can reuse the completed full local suite
+from a valid attempt on that same PR. The lead, members, selected commits and
+required checks must match, along with the candidate commit, tree, target,
+runner and environment. Factory checks the summary, logs and browser artifacts
+again. Missing or changed evidence requires a fresh run. Member checks,
+GitHub checks and merge approval remain separate.
+
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
@@ -1266,9 +1274,19 @@ to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or test file changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Local verification
-runs up to four affected records at once, capped by available CPUs. Records with
-more expected cases start first to reduce the wait at the end. Each keeps
+runs up to four affected records at once. Node starts a worker per test file,
+so each record reserves one CPU slot per file. A record larger than the CPU
+budget runs alone. Among records that fit, those with more expected cases
+start first to reduce the wait at the end. Each keeps
 its own timeout, output and expected cases. Retro candidate recovery runs alone.
+For a shared PR with multiple members, Merge keeps the passing preflight
+summary and log digests for that attempt. The full suite rechecks the commit,
+tree, comparison base, tools, execution settings and ordered repair records.
+Each record keeps its position, source, command and required case names even
+when two labels match. The full affected log includes the original output and
+marks reused records. Missing or changed proof runs the checks again. A Retro
+record that used candidate recovery runs again under the ordinary suite reporter.
+Saved reporters keep their own command and case checks.
 Argument errors and missing cases have separate diagnostics, even when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.

@@ -22,6 +22,7 @@ import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
 import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
+import { configureFixtureIdentity } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -38,7 +39,7 @@ import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
-import { bossSuiteInputs, readBossSuite, saveBossSuite } from './factory-ui/boss-local-suite.mjs';
+import { bossSuiteInputs, readBossSuite, saveBossSuite, sharedSuiteInputs } from './factory-ui/boss-local-suite.mjs';
 import { bossClosureProof, bossContributionProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
@@ -78,8 +79,7 @@ async function fixture(t, { withLockfile = false, destination = target } = {}) {
   const root = mkdtempSync(join(evidence, 'boss-batch-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, 'init', '-b', destination);
-  git(root, 'config', 'user.name', 'Boss batch fixture');
-  git(root, 'config', 'user.email', 'boss@example.invalid');
+  configureFixtureIdentity(root, 'Boss batch fixture', 'boss@example.invalid');
   writeFileSync(join(root, '.gitignore'), '.issues/\nnode_modules/\n');
   git(root, 'add', '.gitignore');
   if (withLockfile) {
@@ -397,6 +397,7 @@ async function runMerge(f, world, pr, id, runs, setup) {
   const folder = join(f.root, '.issues', 'evidence', id);
   mkdirSync(folder, { recursive: true });
   return mergeFlowPR(service, ctx, pr, folder, {
+    shared: setup?.shared,
     provider: world.provider,
     execute: world.execute,
     mergeDelay: setup?.mergeDelay ?? (() => {}),
@@ -4865,6 +4866,83 @@ function savedSuiteFixture(t) {
     readBossSuite(workspace, head, suiteInputs, attempts);
   return { checkout, attempt, originalInputs, inputs, save, read };
 }
+
+test('Shared Merge retries interrupted member checks without repeating the completed suite', async (t) => {
+  const f = await fixture(t, { destination: 'dev' });
+  const world = repositoryWorld(f.root, f.destination);
+  const pr = pullRequest(f, world, 'lead', 42, published[0]);
+  const head = git(pr.checkout, 'rev-parse', 'HEAD');
+  const tree = git(pr.checkout, 'rev-parse', 'HEAD^{tree}');
+  const members = [pr.issue, 'member'];
+  const group = {
+    id: 'delivery',
+    leader: pr.issue,
+    branch: f.destination,
+    repository,
+    members,
+    pr: { pr: pr.number, head },
+    selected: members.map((issue) => ({ issue, candidate: { commit: head, tree, checks: [testCommand] } })),
+  };
+  const runs = [];
+  let checks = 0;
+  const execute = world.execute;
+  world.execute = (input) => {
+    if (input.command !== 'node') return execute(input);
+    checks++;
+    throw Error('Member check interrupted');
+  };
+  const retry = (id, previous) =>
+    runMerge(f, world, pr, id, runs, {
+      shared: {
+        group,
+        async update(patch) {
+          Object.assign(group, patch);
+        },
+      },
+      workResult: { focusedTests: [] },
+      verifySuite: (candidate) => passingFullSuite(candidate),
+      previous,
+    });
+  await assert.rejects(retry('first', []), /Member check interrupted/);
+  await assert.rejects(retry('second', [{ id: 'first', status: 'stopped' }]), /Member check interrupted/);
+  assert.equal(checks, 2);
+  assert.deepEqual(
+    runs.map((run) => run.kind),
+    ['full']
+  );
+});
+
+test('Shared Merge resumes a passed suite only for the same PR, candidate and member checks', (t) => {
+  const { root: checkout } = captureFixture(t);
+  const base = git(checkout, 'rev-parse', 'HEAD');
+  const head = addChange(checkout, 'shared.txt');
+  const workspace = { checkout, base };
+  const candidate = { head, tree: git(checkout, 'rev-parse', 'HEAD^{tree}'), target: base };
+  const group = {
+    id: 'delivery',
+    leader: 'a',
+    repository,
+    branch: 'dev',
+    members: ['a', 'b'],
+    pr: { pr: 42 },
+    selected: ['a', 'b'].map((issue) => ({
+      issue,
+      candidate: { commit: head, tree: candidate.tree, checks: [testCommand] },
+    })),
+  };
+  const inputs = (changes = {}) => sharedSuiteInputs(workspace, candidate, { ...group, ...changes });
+  const evidence = passingFullSuite({ ...candidate, workspace });
+  saveBossSuite(workspace, head, inputs(), 'original', evidence);
+  const resume = (changes) => readBossSuite(workspace, head, inputs(changes), ['original', 'resume']);
+  assert.equal(resume()?.attempt, 'original');
+  assert.equal(resume({ pr: { pr: 43 } }), undefined);
+  assert.equal(resume({ members: ['a', 'c'] }), undefined);
+  assert.equal(resume({ leader: 'b' }), undefined);
+  assert.equal(inputs({ members: ['a'] }), undefined);
+  assert.equal(inputs({ pr: null }), undefined);
+  group.selected[1].candidate.checks.push(['node', '--test', 'extra.mjs']);
+  assert.equal(resume(), undefined);
+});
 
 test('Boss suite reuse requires a complete summary and unchanged retained files', (t) => {
   const { attempt, save, read } = savedSuiteFixture(t);

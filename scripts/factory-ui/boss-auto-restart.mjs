@@ -6,7 +6,12 @@ import { promisify } from 'node:util';
 import { redactValue } from './activity.mjs';
 import { recordAutoRestartAnnouncement } from './boss-chat.mjs';
 import { cleanEnvironment, git, readJson, requireThat, writeJson } from './common.mjs';
-import { applyFactoryUpdate, containsFactoryRevision, fetchFactoryUpdate } from './factory-source-update.mjs';
+import {
+  applyFactoryUpdate,
+  containsFactoryRevision,
+  fetchFactoryUpdate,
+  pullBlockedByLocalChanges,
+} from './factory-source-update.mjs';
 import { readAutoRestartSetting, readUpdateSetting } from './project-settings.mjs';
 import { preparePull } from './factory-pull.mjs';
 import { installation, restartCheckouts } from './restart-checkout.mjs';
@@ -566,6 +571,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     status,
     cancel,
     checkForUpdate,
+    pullBlockedByLocalChanges: () => pullBlockedByLocalChanges(identity.checkout),
     updateProblem: () => (updateError && updateEnabled() ? updateError : null),
   };
 }

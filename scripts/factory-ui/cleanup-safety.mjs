@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -32,6 +33,7 @@ const operations = [
   'sequencer',
 ];
 
+const cleanupOwner = new AsyncLocalStorage();
 const cleanupQueues = new Map();
 const cleanupLock = (root) => join(commonDir(root), 'factory-cleanup.lock');
 
@@ -46,17 +48,23 @@ function tryAcquireLock(lock) {
 }
 
 export function withCleanupLock(root, action) {
-  const release = tryAcquireLock(cleanupLock(root));
+  const lock = cleanupLock(root);
+  const release = tryAcquireLock(lock);
   if (!release) throw Error('Another cleanup is in progress. Check the repository cleanup lock.');
+  const owner = { lock };
+  const finish = () => {
+    owner.lock = null;
+    release();
+  };
   let result;
   try {
-    result = action();
+    result = cleanupOwner.run(owner, action);
   } catch (error) {
-    release();
+    finish();
     throw error;
   }
-  if (result instanceof Promise) return result.finally(release);
-  release();
+  if (result instanceof Promise) return result.finally(finish);
+  finish();
   return result;
 }
 
@@ -99,11 +107,18 @@ function leaveQueue(lock, queue, turn) {
   else if (index === 0) queue[0].resolve();
 }
 
+function cleanupQueue(lock) {
+  if (cleanupOwner.getStore()?.lock === lock)
+    throw Error('Another cleanup is in progress. Check the repository cleanup lock.');
+  const queue = cleanupQueues.get(lock) || [];
+  cleanupQueues.set(lock, queue);
+  return queue;
+}
+
 export async function withQueuedCleanupLock(root, action, { signal, onWaiting, onAcquired } = {}) {
   signal?.throwIfAborted();
   const lock = cleanupLock(root);
-  const queue = cleanupQueues.get(lock) || [];
-  cleanupQueues.set(lock, queue);
+  const queue = cleanupQueue(lock);
   const turn = Promise.withResolvers();
   queue.push(turn);
   try {

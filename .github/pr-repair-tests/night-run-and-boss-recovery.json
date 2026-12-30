@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Night Run recovery, Boss Merge failure evidence and Close provenance",
+  "timeoutMs": 240000,
   "command": [
     "node",
     "--test",

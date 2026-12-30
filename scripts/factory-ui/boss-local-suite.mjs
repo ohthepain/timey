@@ -22,6 +22,7 @@ import {
 } from '../verify-ci-suites.mjs';
 import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from '../browser-scenario-policy.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
+import { deliveryManifest } from './shared-delivery.mjs';
 import { bossCompatibilityArgs, stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
 
 const schema = 1;
@@ -119,6 +120,12 @@ export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
     command: [process.execPath, ...stackVerificationArgs(target, true)],
     affectedReplay: prRepairPaths.some((path) => existsSync(join(checkout, path))),
   });
+}
+
+export function sharedSuiteInputs(workspace, candidate, group) {
+  if (!group?.pr?.pr || group.members.length < 2) return;
+  const manifest = digest(JSON.stringify(deliveryManifest(group)));
+  return bossSuiteInputs(workspace, candidate, ['shared', group.pr.pr, manifest, candidate.head]);
 }
 
 export function bossCompatibilityInputs({ checkout }, { head, tree, target }, scope) {
@@ -304,4 +311,29 @@ export function readBossCompatibility(workspace, inputs, attempts) {
   if (!inputs) return;
   const path = compatibilityReceipt(workspace, inputs);
   return readVerification(workspace, path, { inputs }, attempts, (report) => completeCompatibility(report, inputs));
+}
+
+export function affectedProof(workspace, candidate, evidence) {
+  try {
+    const { head, tree, target } = candidate;
+    const inputs = verificationInputs(workspace.checkout, { head, tree, target });
+    const path = evidence.find(({ key }) => key === 'report')?.path;
+    if (![inputs, path].every(Boolean)) return;
+    const proof = verificationFiles(workspace, path, (report) =>
+      [
+        report.revision === head,
+        report.base === target,
+        report.snapshot_tree === tree,
+        report.checkpoint === 'work',
+        report.passed === true,
+        complete(report),
+        passedPhase(report, 'affected-compatibility'),
+        report.checks.some(({ name }) => name === 'affected-compatibility'),
+        report.checks.every((check) => completedCheck(check, true)),
+      ].every(Boolean)
+    );
+    return { inputs, ...proof };
+  } catch {
+    return;
+  }
 }

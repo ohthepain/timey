@@ -6,6 +6,25 @@ import { cleanEnvironment, git, requireThat } from './common.mjs';
 const exec = promisify(execFile);
 const operations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
 
+const operationPaths = ['rev-parse', '--path-format=absolute', ...operations.flatMap((name) => ['--git-path', name])];
+const hasOperation = (paths) =>
+  paths
+    .trim()
+    .split('\n')
+    .some((path) => existsSync(path));
+
+export async function pullBlockedByLocalChanges(checkout) {
+  const options = { cwd: checkout, env: cleanEnvironment(), timeout: 2000 };
+  try {
+    const paths = await exec('git', operationPaths, options);
+    if (hasOperation(paths.stdout)) return true;
+    const conflicts = await exec('git', ['ls-files', '--unmerged'], options);
+    return Boolean(conflicts.stdout);
+  } catch {
+    return undefined;
+  }
+}
+
 export function containsFactoryRevision(checkout, revision, head) {
   try {
     git(checkout, 'merge-base', '--is-ancestor', revision, head);
@@ -36,7 +55,7 @@ export function upstream(checkout) {
 
 export function requireIdleGit(checkout) {
   requireThat(
-    !operations.some((name) => existsSync(git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', name))),
+    !hasOperation(git(checkout, ...operationPaths)),
     'Finish the Git operation in the Factory checkout before updating.'
   );
 }

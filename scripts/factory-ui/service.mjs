@@ -249,7 +249,7 @@ export class FactoryUI {
       implementation: checklistView(queue, issue, runs),
       siteReview: this.siteReviews.view(queue, issue, owner),
       modelSelection: readIssueModelSettings(this.root, issue.id),
-      cleanup: issueCleanupRecord(this.root, issue.id),
+      cleanup: issueCleanupRecord(this.root, issue.id, this),
     };
   }
   lifecycleStatus(queue, issue, runs) {

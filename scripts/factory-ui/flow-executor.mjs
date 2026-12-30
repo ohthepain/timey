@@ -1840,7 +1840,7 @@ async function runCommand(service, ctx, options) {
       }
     }
     const cleanupService = workspace ? worktreeCleanupService(service, ctx.issue.id, workspace, ctx.flow) : service;
-    const previous = issueCleanupRecord(service.root, ctx.issue.id);
+    const previous = issueCleanupRecord(service.root, ctx.issue.id, service);
     const queue = {
       waitingAttemptId: ctx.input.waitingAttemptId,
       signal: ctx.signal,
@@ -1859,7 +1859,12 @@ async function runCommand(service, ctx, options) {
           );
     const complete = result.status === 'complete';
     return {
-      ...commandResult(service, ctx, result, complete ? 'Cleanup complete.' : 'Cleanup needs attention.'),
+      ...commandResult(
+        service,
+        ctx,
+        result,
+        complete ? 'Cleanup complete.' : result.reason || 'Cleanup needs attention.'
+      ),
       status: complete ? 'completed' : 'blocked',
     };
   }
