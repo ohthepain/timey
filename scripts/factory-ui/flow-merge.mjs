@@ -17,6 +17,7 @@ import { recoverBossProof } from './boss-recovered-proof.mjs';
 import {
   bossCompatibilityInputs,
   bossSuiteInputs,
+  affectedProof,
   readBossCompatibility,
   readBossSuite,
   saveBossCompatibility,
@@ -1925,6 +1926,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
     requireCleanCandidate(workspace, head);
     state.evidence.push(...check.evidence);
     state.projectChecks = check.evidence;
+    state.affected = sharedPreflight(workspace, state);
     await verificationStep(state.shared, identity, 'preflight-complete');
     state.checked = identity;
   } catch (error) {
@@ -2172,9 +2174,20 @@ function recordBossSuiteReuse(ctx, state, saved, folder) {
   ctx.onProgress('Reusing the completed Boss local suite from ' + saved.head.slice(0, 12) + '.\n', true);
 }
 
+function sharedPreflight(workspace, state) {
+  if (combinedDelivery(state)) return affectedProof(workspace, state.candidate, state.projectChecks);
+}
+
+function batchWorkspace(workspace, state) {
+  const result = { ...workspace, base: state.candidate.target };
+  if (state.affected && JSON.stringify(state.affected) === JSON.stringify(sharedPreflight(workspace, state)))
+    result.affected = state.affected.report;
+  return result;
+}
+
 async function runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder) {
   const candidate = state.candidate;
-  const verificationWorkspace = { ...workspace, base: candidate.target };
+  const verificationWorkspace = batchWorkspace(workspace, state);
   let early;
   const startRepair = (error) => {
     early ??= beginBatchRepair(service, ctx, workspace, error, options, state);

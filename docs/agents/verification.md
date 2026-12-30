@@ -1267,6 +1267,14 @@ and run the required named Node cases before the delivery suite. Local verificat
 runs up to four affected records at once, capped by available CPUs. Records with
 more expected cases start first to reduce the wait at the end. Each keeps
 its own timeout, output and expected cases. Retro candidate recovery runs alone.
+For a shared PR with multiple members, Merge keeps the passing preflight
+summary and log digests for that attempt. The full suite rechecks the commit,
+tree, comparison base, tools, execution settings and ordered repair records.
+Each record keeps its position, source, command and required case names even
+when two labels match. The full affected log includes the original output and
+marks reused records. Missing or changed proof runs the checks again. A Retro
+record that used candidate recovery runs again under the ordinary suite reporter.
+Saved reporters keep their own command and case checks.
 Argument errors and missing cases have separate diagnostics, even when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.
