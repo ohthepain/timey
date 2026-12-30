@@ -1141,7 +1141,7 @@ class IssueFlows {
   issues(
     selectedId,
     snapshot = this.service.projectStores && readSnapshot(this.service.root),
-    { includeArchive = Boolean(selectedId), display = false } = {}
+    { includeArchive = Boolean(selectedId), display = false, metadataOnly = false } = {}
   ) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
@@ -1160,9 +1160,11 @@ class IssueFlows {
         const id = basename(path, '.md');
         const home = homes?.get(id);
         if (homes && (!home || (home.location && home.location !== location))) continue;
-        const { content, value: metadata } = display
-          ? this.displayReports.read(path)
-          : this.reportHeaders.readWithContent(path);
+        const { content, value: metadata } = metadataOnly
+          ? { value: this.reportHeaders.read(path) }
+          : display
+            ? this.displayReports.read(path)
+            : this.reportHeaders.readWithContent(path);
         issues.push({
           ...metadata,
           id,
@@ -3758,14 +3760,16 @@ class IssueFlows {
   }
   decisionChats() {
     const target = flowTarget(this.service.root);
-    const issues = this.issues();
+    const issues = this.issues(undefined, undefined, { metadataOnly: true });
     const chats = [];
+    let readIndexFlow;
     for (const issue of issues) {
       if (issue.closed || issue.location === 'archive') continue;
       const flow = this.store.readForIssueList(issue, target);
       if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
       if (this.groups.masterId(issue.id, issues)) continue;
-      const [decision] = flowDecisions(this.read(issue), issue, issues);
+      readIndexFlow ??= this.prepareView(null, false).readIndexFlow;
+      const [decision] = flowDecisions(readIndexFlow(issue), issue, issues);
       if (decision)
         chats.push({ owner: issue.id, title: issue.title, input: { id: decision.id, attemptId: decision.attemptId } });
     }

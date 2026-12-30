@@ -71,7 +71,7 @@ export class ProjectHome {
       folderError,
       focuses: investigationFocuses,
       prompts: investigationPrompts,
-      investigations: this.investigations.view(folderSnapshot),
+      investigations: this.investigations.view(),
       automateMe: this.automateMe.view(),
     };
   }

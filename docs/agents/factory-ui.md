@@ -939,7 +939,8 @@ claims and queued work without notifying the list again about the same pause.
 Flow caches a compact copy of each saved flow for list and sidebar rows.
 It keeps status, graph previews and delivery information, omitting detailed
 logs, evidence and Cleanup resource lists. A changed or replaced file is read
-again. The selected issue and actions still use the full flow.
+again. The investigation list and decision inbox use issue headers and
+compact Flow records. The selected issue and actions still use the full flow.
 
 When Flow builds the issue list, grouping checks share one copy of lifecycle
 progress for that request. Later requests read current progress.
