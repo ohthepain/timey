@@ -38,7 +38,11 @@ function example(t) {
     'Deliver application'
   );
   const settings = { issuesFolder: '.issues', build: 'make' };
-  const run = (action, confirmation) => lifecycle({ root, home, settings, action, confirmation });
+  const run = async (action, confirmation) => {
+    const ctx = { root, home, settings };
+    const review = action === 'remove' ? await lifecycle({ ...ctx, action: 'preview' }) : null;
+    return lifecycle({ ...ctx, action, confirmation, removalBasis: confirmation ?? review?.removalBasis });
+  };
   return { root, home, run, settings, issues: join(root, '.issues'), config: join(root, 'factory.operations.json') };
 }
 
@@ -103,6 +107,8 @@ test('incomplete archive blocks restore and permanent deletion requires explicit
   assert.equal(existsSync(issues), false);
   await assert.rejects(run('deleteHistory', 'yes'), /DELETE FACTORY HISTORY/);
   assert.ok(existsSync(archive));
+  await assert.rejects(run('deleteHistory', 'DELETE FACTORY HISTORY'), /incomplete/);
+  writeFileSync(join(archive, 'run'), 'log');
   await run('deleteHistory', 'DELETE FACTORY HISTORY');
   assert.equal(existsSync(archive), false);
 });
@@ -115,7 +121,8 @@ test('refuse directory traversal and linked files before destructive cleanup', a
   await run('initialize');
   const link = join(issues, 'link');
   symlinkSync(join(root, 'application'), link);
-  await assert.rejects(run('remove'), /symlinks/);
+  assert.match((await run('preview')).removal.join(' '), /symlinks/);
+  await assert.rejects(run('remove'), /Removal plan changed/);
   assert.equal(readFileSync(link, 'utf8'), 'delivered');
   unlinkSync(link);
   await run('remove');
@@ -156,4 +163,17 @@ test('tracked content and untracked pre-existing records survive removal', async
   await run('remove');
   assert.equal(readFileSync(join(issues, 'note'), 'utf8'), 'private');
   assert.equal(git(root, 'status', '--porcelain'), 'A  .issues/tracked\n?? .issues/note');
+});
+
+test('Remove Factory refuses late changes and preserves nested worktrees', async (t) => {
+  const { run, issues, root } = example(t);
+  const { removalBasis } = await run('initialize');
+  writeFileSync(join(issues, '.env'), 'local');
+  await assert.rejects(run('remove', removalBasis), /plan changed/);
+  const checkout = join(issues, 'checkout');
+  git(root, 'worktree', 'add', '-qb', 'retained', checkout);
+  assert.equal((await run('preview')).removalBasis, undefined);
+  await assert.rejects(run('remove'), /plan changed/);
+  assert.equal(readFileSync(join(issues, '.env'), 'utf8'), 'local');
+  assert.equal(git(checkout, 'branch', '--show-current'), 'retained');
 });

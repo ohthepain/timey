@@ -36,7 +36,7 @@ import { FlowStore, newFlow, editFlow, makeBlock } from './factory-ui/flow-store
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import { createFlowObserver } from './factory-ui/flow-observer.mjs';
-import { discardResources, planDiscard } from './factory-ui/flow-discard.mjs';
+import { discardResources, planDiscard, discardReview } from './factory-ui/flow-discard.mjs';
 import { updateIssueBranch } from './factory-ui/flow-update-branch.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { humanGuard } from './factory-ui/guard.mjs';
@@ -884,7 +884,19 @@ test('Rewind removes a paused run checkout and branch, then starts with a fresh 
   await act('pause');
   await assert.rejects(act('discard-work'), /Confirm discarding/);
   assert.equal(existsSync(checkout), true);
-  await act('discard-work', { confirmed: true });
+  const review = await act('discard-work', { preview: true });
+  assert.match(review.summary, /unsaved.txt/);
+  await assert.rejects(act('discard-work', { confirmed: true, basis: review.basis }), /unsaved.txt/);
+  assert.equal(readFileSync(join(checkout, 'unsaved.txt'), 'utf8'), 'discard me');
+  rmSync(join(checkout, 'unsaved.txt'));
+  const clean = await act('discard-work', { preview: true });
+  assert.ok(clean.summary.includes(branch));
+  writeFileSync(join(checkout, 'later.txt'), 'survive');
+  await assert.rejects(act('discard-work', { confirmed: true, basis: clean.basis }), /rewind plan changed/);
+  assert.equal(readFileSync(join(checkout, 'later.txt'), 'utf8'), 'survive');
+  rmSync(join(checkout, 'later.txt'));
+  const fresh = await act('discard-work', { preview: true });
+  await act('discard-work', { confirmed: true, basis: fresh.basis });
   const reset = flows.read(issue);
   assert.equal(existsSync(checkout), false);
   assert.equal(git('branch', '--list', branch), '');
@@ -1004,6 +1016,16 @@ test('Rewind closes the stack draft before deleting its checked remote branches 
     blocks: [{ kind: 'work', attempts: [{ id: 'master-attempt' }] }],
   };
   const plan = await planDiscard(flows, issue, flow);
+  const { summary } = discardReview(plan);
+  assert.match(summary, /Close PR #17/);
+  assert.ok(summary.includes(repository.full_name) && summary.includes(head));
+  const draft = join(root, '.issues/issue-work', trial.slice('codex/'.length), 'late.txt');
+  writeFileSync(draft, 'late edit');
+  await assert.rejects(discardResources(flows, issue, flow, plan), /worktree changed/);
+  assert.deepEqual(calls, []);
+  assert.equal(pr.state, 'open');
+  assert.equal(readFileSync(draft, 'utf8'), 'late edit');
+  rmSync(draft);
   await assert.rejects(discardResources(flows, issue, flow, plan), /Interrupted after closing the draft/);
   assert.deepEqual(calls, [child, 'closed draft']);
   await discardResources(flows, issue, flow, plan);

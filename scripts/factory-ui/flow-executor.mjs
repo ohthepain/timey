@@ -1936,7 +1936,8 @@ async function runCommand(service, ctx, options) {
     requireThat(workspace?.checkout, 'No managed checkout is recorded for this issue.');
     const cleanupService = worktreeCleanupService(service, ctx.issue.id, workspace);
     const remove = options.deleteWorktree || deleteIssueWorktree;
-    const expected = await remove(cleanupService, { issueId: ctx.issue.id });
+    const expected = ctx.input.expected;
+    requireThat(expected?.snapshot, 'Review the worktree before confirming deletion.');
     ctx.signal.throwIfAborted();
     const result = await remove(cleanupService, {
       issueId: ctx.issue.id,

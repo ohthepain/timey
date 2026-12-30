@@ -282,7 +282,13 @@ import {
 import { buildFlowStructure } from './flow-builder.mjs';
 import { attachReadyDelivery } from './flow-delivery-slot.mjs';
 import { createFlowObserver, flowTarget, flowWorkspace } from './flow-observer.mjs';
-import { discardResources, planDiscard, resetDiscardedFlow } from './flow-discard.mjs';
+import {
+  discardResources,
+  planDiscard,
+  resetDiscardedFlow,
+  discardReview,
+  requireDiscardReview,
+} from './flow-discard.mjs';
 import {
   createFlowExecutor,
   executeCommand,
@@ -2651,7 +2657,7 @@ class IssueFlows {
       return this.recordClosureDecision(issue, { id: randomUUID() }, input, artifact, true);
     }
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
-      ['local-branch', 'remote-branch'].includes(item.kind)
+      ['local-branch', 'remote-branch', 'workspace'].includes(item.kind)
     );
     flow.closing = {
       runnerId: this.service.projectStores?.runnerId,
@@ -3745,6 +3751,12 @@ class IssueFlows {
     await this.requireActionOwnership(input);
     const waiting = this.autoplay.get(input.issueId);
     this.groups.requireScopeStable(input.issueId);
+    if (input.action === 'discard-work' && input.preview === true) {
+      const issue = this.selected(input.issueId);
+      const flow = this.read(issue);
+      this.requireActionRevision(input, flow);
+      return discardReview(await planDiscard(this, issue, flow), input.preserve === true);
+    }
     try {
       // Investigation sessions wait for a concrete attempt. start() waits for their internal Run ticket.
       if (
@@ -3940,7 +3952,7 @@ class IssueFlows {
       flow.closing.complete = false;
       flow.closing.cleanupGeneration = randomUUID();
       flow.closing.branches = (input.cleanup?.selectedResources || []).filter((item) =>
-        ['local-branch', 'remote-branch'].includes(item.kind)
+        ['local-branch', 'remote-branch', 'workspace'].includes(item.kind)
       );
       delete flow.closing.error;
       closureBlocks(flow, catalog);
@@ -4907,7 +4919,7 @@ class IssueFlows {
     const cleanupService = worktreeCleanupService(this.service, issue.id, workspace);
     if (!expected) return deleteIssueWorktree(cleanupService, { issueId: issue.id });
     this.pauseAutoplay(issue.id, 'Worktree deletion requested.');
-    await deleteIssueWorktree(cleanupService, { issueId: issue.id, expected, checkoutOnly: true });
+    await deleteIssueWorktree(cleanupService, { issueId: issue.id, expected });
     return this.view(issue.id);
   }
   dispatchWorktreeAction(issue, flow, input) {
@@ -4917,10 +4929,10 @@ class IssueFlows {
   }
   async discardWork(issue, flow, input) {
     requireThat(input.confirmed === true, 'Confirm discarding the paused issue run.');
-    await this.rewindIssueRun(issue, flow);
+    await this.rewindIssueRun(issue, flow, { basis: input.basis });
     return this.view(issue.id);
   }
-  async rewindIssueRun(issue, flow, { deleting = false, grouping = false, reservation } = {}) {
+  async rewindIssueRun(issue, flow, { deleting = false, grouping = false, reservation, basis } = {}) {
     const deletingKilledBatch = deleting && isKilledBossBatch(flow);
     requireThat(
       !issue.closed &&
@@ -4956,9 +4968,11 @@ class IssueFlows {
       await guard?.();
       if (this.service.projectStores && !owner)
         await this.requireAvailableClaim({ action: 'discard-work', issueId: issue.id, revision: flow.revision });
-      if (!flow.discarding) {
-        flow.discarding = foreign ? { id: operationId } : await planDiscard(this, issue, flow, owner);
-        if (operationId) flow.discarding.id = operationId;
+      if (!flow.discarding || !reservation) {
+        const plan = foreign ? { id: operationId } : await planDiscard(this, issue, flow, owner);
+        if (!foreign && !options.preserve) requireDiscardReview(plan, basis);
+        plan.id = operationId ?? flow.discarding?.id ?? plan.id;
+        flow.discarding = plan;
         flow = await this.store.save(flow, flow.revision, { owner });
       }
       if (!foreign) await discardResources(this, issue, flow, flow.discarding, options);

@@ -1,3 +1,4 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import {
   activeReview,
   checkRepository,
@@ -255,6 +256,7 @@ export async function validateProject({ root, home, settings, signal, trial }) {
   if (!trial) revokeReview(home);
   ctx.checkout = join(ctx.folder, 'checkout');
   git(root, 'worktree', 'add', '--detach', ctx.checkout, base);
+  const cleanup = temporaryCleanup(root, ctx.checkout, base);
   try {
     setupFile(ctx, text);
     const report = await run({ ...ctx, text, base }, trial ? { trial } : 'setup');
@@ -262,7 +264,7 @@ export async function validateProject({ root, home, settings, signal, trial }) {
     if (report.mode === 'setup') approve(home, review, report);
     return report;
   } finally {
-    git(root, 'worktree', 'remove', '--force', ctx.checkout);
+    cleanup();
   }
 }
 

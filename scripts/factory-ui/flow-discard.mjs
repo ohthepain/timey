@@ -1,11 +1,12 @@
+import { inspectCheckout, inspectRefs, removeCheckout, deleteLocalRef, withCleanupLock } from './cleanup-safety.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { cleanEnvironment, git, requireThat } from './common.mjs';
+import { cleanEnvironment, digest, git, requireThat } from './common.mjs';
 import { conversationState, saveConversationState } from './conversation-store.mjs';
 import { deliveryTarget, requestBlock } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
@@ -239,7 +240,7 @@ function mergedOutsideResource(pr, resource, branch) {
 
 function openPRSummary(pr) {
   if (pr?.state !== 'open') return null;
-  return { number: pr.number, draft: pr.draft };
+  return { number: pr.number, draft: pr.draft, base: pr.base.ref };
 }
 
 async function inspectRemote(flows, flow, resource, remoteHead) {
@@ -481,26 +482,84 @@ export async function planDiscard(flows, issue, flow, owner) {
     remote,
     owned.map(({ branch }) => branch)
   );
+  const resources = await reviewOwned(flows, flow, owned, local, attached, live);
+  for (const resource of resources) {
+    if (resource.registered) resource.snapshot = inspectCheckout(root, resource.checkout, resource.branch);
+  }
   return {
     id: randomUUID(),
     runner: activeRunner(service) ?? root,
     remote,
-    resources: await reviewOwned(flows, flow, owned, local, attached, live),
+    resources,
+    retention: inspectRefs(root, deletionRefs(resources, remote)),
   };
 }
 
-function preserveConversation(root, { checkout, issueId, child }) {
-  if (child) return;
-  const from = join(checkout, '.issues/conversations', issueId);
-  if (!existsSync(from)) return;
-  const to = join(root, '.issues/conversations', issueId);
-  requireThat(!existsSync(to), 'The issue conversation exists in two places. Reconcile it before discarding work.');
-  mkdirSync(dirname(to), { recursive: true });
-  renameSync(from, to);
+function deletionRefs(resources, remote) {
+  const result = [];
+  for (const resource of resources.filter((item) => !item.keepBranch)) {
+    const { branch, local } = resource;
+    if (local) result.push({ branch, revision: local });
+    if (resource.remote) result.push({ branch, remote, revision: resource.remote.head });
+  }
+  return result;
+}
+
+function describeRemote(lines, resource, action) {
+  const { remote, branch } = resource;
+  if (!remote) return;
+  lines.push(action + ' remote ' + remote.repository + ' ' + heads + branch + ' at ' + remote.head);
+  const pr = remote.pr;
+  if (!pr) return;
+  const consequence = shouldClosePR(pr, resource) ? 'Close' : 'Delete the source branch of';
+  lines.push(consequence + ' PR #' + pr.number + ' targeting ' + pr.base);
+}
+
+function protectedFileLines(snapshot) {
+  return (snapshot?.protectedFiles ?? []).map((path) => 'Protected file ' + path);
+}
+
+function branchAction(preserve, keepBranch) {
+  return preserve || keepBranch ? 'Keep' : 'Delete';
+}
+function describeResource(resource, preserve) {
+  const { branch, checkout, registered, snapshot, local, keepBranch } = resource;
+  const action = branchAction(preserve, keepBranch);
+  const lines = [];
+  if (registered) lines.push((preserve ? 'Keep' : 'Remove') + ' checkout ' + checkout);
+  if (local) lines.push(action + ' local ' + heads + branch + ' at ' + local);
+  describeRemote(lines, resource, action);
+  return lines.concat(protectedFileLines(snapshot));
+}
+
+function reviewBlockers(plan) {
+  return [plan.retention.reason, ...plan.resources.map((resource) => resource.snapshot?.reason)]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function discardReview(plan, preserve = false) {
+  const { resources, retention, remote, runner } = plan;
+  const blocked = preserve ? '' : reviewBlockers(plan);
+  const lines = resources.flatMap((resource) => describeResource(resource, preserve));
+  const commits = retention.unpublished.map((sha) => 'Unpublished commit ' + sha);
+  if (blocked) lines.unshift('Rewind blocked. ' + blocked);
+  return {
+    basis: digest(JSON.stringify({ resources, retention, remote, runner })),
+    summary: lines.concat(commits).join('\n') || 'No worktrees, branches or PRs to remove.',
+    blocked,
+  };
+}
+
+export function requireDiscardReview(plan, basis) {
+  const review = discardReview(plan);
+  requireThat(!plan.resources.length || review.basis === basis, 'The rewind plan changed. Review it again.');
+  requireThat(!review.blocked, review.summary);
 }
 
 function sameReviewedPR(pr, remote) {
-  return pr.number === remote.pr?.number && pr.draft === remote.pr?.draft;
+  const reviewed = remote.pr;
+  return reviewed && pr.number === reviewed.number && pr.draft === reviewed.draft && pr.base.ref === reviewed.base;
 }
 
 async function confirmedPRClose(provider, remote, pr) {
@@ -545,7 +604,7 @@ async function deleteRemoteBranch(flows, plan, branch, actual) {
   );
 }
 
-async function removeRemote(flows, flow, plan, resource, actual) {
+async function removeRemote(flows, flow, plan, resource, actual, recheck) {
   if (!actual) return;
   const { branch, remote } = resource;
   requireThat(remote?.head === actual, 'The remote branch changed. Review the run before retrying.');
@@ -555,8 +614,10 @@ async function removeRemote(flows, flow, plan, resource, actual) {
   assertFlowRemote({ checkout: root }, plan.remote, remote.repository);
   assertFlowRemote({ checkout: root }, plan.remote, remote.repository, 'fetch');
   const pr = await lookupFlowPR(provider, branch);
+  await recheck(branch, actual);
   await closeReviewedPR(provider, remote, resource, pr, actual);
   requireThat(!mergedOutsideResource(pr, resource, deliveryTarget(flow).branch), 'The run PR merged during cleanup.');
+  await recheck();
   if (!resource.keepBranch) await deleteRemoteBranch(flows, plan, branch, actual);
 }
 
@@ -593,22 +654,38 @@ function discardOrder(resources) {
   return resources.toSorted((a, b) => Number(Boolean(b.child)) - Number(Boolean(a.child)));
 }
 
-function removeLocal(root, resource, current) {
-  if (current.registered) removeManagedCheckout(root, resource);
-  if (current.local && !resource.keepBranch) git(root, 'update-ref', '-d', heads + resource.branch, current.local);
+function confirmRetention(root, plan) {
+  const retention = inspectRefs(root, deletionRefs(plan.resources, plan.remote));
+  requireThat(
+    !retention.reason || retention.reason === plan.retention.reason,
+    'Commit reachability changed. Review the rewind again.'
+  );
+  requireThat(plan.retention.digest === retention.digest, 'Retained refs changed. Review the rewind again.');
 }
 
-function removeManagedCheckout(root, resource) {
-  if (resource.preserveConversation !== false) preserveConversation(root, resource);
-  git(root, 'worktree', 'remove', '--force', '--', resource.checkout);
+function confirmLocalPlan(root, plan) {
+  confirmRetention(root, plan);
+  for (const resource of plan.resources) {
+    if (!currentWorkspace(root, resource).registered) continue;
+    const current = inspectCheckout(root, resource.checkout, resource.branch);
+    requireThat(current.digest === resource.snapshot.digest, 'The worktree changed after review.');
+  }
 }
 
-function deleteLocals(root, ordered) {
-  for (const resource of ordered) removeLocal(root, resource, currentWorkspace(root, resource));
+function deleteDiscardedBranch(root, resource, revision) {
+  if (!resource.keepBranch) deleteLocalRef(root, resource.branch, revision);
+}
+function deleteLocals(root, plan, ordered) {
+  for (const resource of ordered) {
+    confirmLocalPlan(root, plan);
+    const current = currentWorkspace(root, resource);
+    if (current.registered) removeCheckout(root, resource.checkout, resource.snapshot);
+    if (current.local) deleteDiscardedBranch(root, resource, current.local);
+  }
 }
 
-async function deleteRemotes(flows, flow, plan, ordered, live) {
-  for (const resource of ordered) await removeRemote(flows, flow, plan, resource, live.get(resource.branch));
+async function deleteRemotes(flows, flow, plan, ordered, live, recheck) {
+  for (const resource of ordered) await removeRemote(flows, flow, plan, resource, live.get(resource.branch), recheck);
 }
 
 function expectedRunner(service, root) {
@@ -619,7 +696,11 @@ function discardBranches(resources) {
   return resources.filter(({ keepBranch }) => !keepBranch).map(({ branch }) => branch);
 }
 
-export async function discardResources(flows, issue, flow, plan, { owner, preserve, guard = () => {} } = {}) {
+export async function discardResources(flows, issue, flow, plan, options = {}) {
+  return withCleanupLock(flows.service.root, () => applyDiscard(flows, issue, flow, plan, options));
+}
+
+async function applyDiscard(flows, issue, flow, plan, { owner, preserve, guard = () => {} }) {
   const { service } = flows;
   const root = realpathSync(service.root);
   requireThat(plan.runner === expectedRunner(service, root), 'Resume discard on its original runner.');
@@ -629,24 +710,31 @@ export async function discardResources(flows, issue, flow, plan, { owner, preser
     plan.remote,
     plan.resources.map(({ branch }) => branch)
   );
-  await confirmPlan(service, issue, flow, root, plan, live, owner);
-  // Child drafts target the stack branch. Close them before deleting their base.
+  const recheck = async (branch, actual) => {
+    await guard();
+    if (branch) {
+      const remote = await remoteHeads(flows, plan.remote, [branch]);
+      requireThat(remote.get(branch) === actual, 'The remote branch changed before PR closure.');
+    }
+    await confirmPlan(service, issue, flow, root, plan, live, owner);
+    confirmLocalPlan(root, plan);
+  };
   const ordered = discardOrder(plan.resources);
+  await recheck();
   if (preserve) {
     requireThat(
       !live.size && !ordered.some((r) => r.remote),
       'Remote work appeared. Reconcile before retrying grouping.'
     );
-    await guard();
-    removePreserved(root, ordered);
     return;
   }
-  await guard();
-  await deleteRemotes(flows, flow, plan, ordered, live);
+  const blocked = reviewBlockers(plan);
+  requireThat(!blocked, blocked);
+  await deleteRemotes(flows, flow, plan, ordered, live, recheck);
   const removed = discardBranches(plan.resources);
   requireThat(!(await remoteHeads(flows, plan.remote, removed)).size, 'Remote branch deletion was not confirmed.');
-  await guard();
-  deleteLocals(root, ordered);
+  await recheck();
+  deleteLocals(root, plan, ordered);
 }
 
 function clearConversationFlow(root, issueId) {
@@ -707,18 +795,4 @@ export function resetDiscardedFlow(root, flow, { retainHistory = false } = {}) {
   clearAttempts(flow);
   const request = requestBlock(flow);
   request.data = requestData(request);
-}
-
-function removePreserved(root, ordered) {
-  for (const resource of ordered) {
-    const current = currentWorkspace(root, resource);
-    if (current.registered) {
-      requireThat(
-        !git(resource.checkout, 'status', '--porcelain', '--untracked-files=all'),
-        'Commit new changes before grouping.'
-      );
-      git(root, 'worktree', 'remove', '--', resource.checkout);
-    }
-    if (current.local) git(root, 'update-ref', '-d', heads + resource.branch, current.local);
-  }
 }

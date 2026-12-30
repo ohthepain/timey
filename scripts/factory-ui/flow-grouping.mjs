@@ -225,10 +225,11 @@ export class FlowGrouping {
     return started;
   }
   async rewindCandidates(candidates, confirmations) {
-    for (const candidate of this.requireConsent(candidates, confirmations)) await this.rewindCandidate(candidate);
+    for (const candidate of this.requireConsent(candidates, confirmations))
+      await this.rewindCandidate(candidate, confirmations);
   }
 
-  async rewindCandidate(candidate) {
+  async rewindCandidate(candidate, confirmations) {
     const issue = this.flows.selected(candidate.id);
     const flow = this.flows.read(issue);
     requireThat(
@@ -239,7 +240,10 @@ export class FlowGrouping {
     const reset =
       candidate.rewind === 'request'
         ? await this.flows.store.save(resetDiscardedWork(flow, randomUUID()), flow.revision)
-        : await this.flows.rewindIssueRun(issue, flow, { grouping: true });
+        : await this.flows.rewindIssueRun(issue, flow, {
+            grouping: true,
+            basis: confirmations.find((item) => item.issueId === issue.id)?.basis,
+          });
     candidate.flowRevision = reset.revision;
     delete candidate.rewind;
   }

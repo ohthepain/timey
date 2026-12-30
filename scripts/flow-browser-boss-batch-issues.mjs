@@ -1,6 +1,6 @@
 import { checkDeletionGate, verifyDeleted } from './flow-browser-deletion-gate.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { prepareBatchWorkspace, publishBatchIssue } from './factory-ui/boss-batch-flow.mjs';
@@ -318,19 +318,20 @@ async function checkKilledBatchDeletion(page, service, boss, poll) {
   const cleanup = page.getByRole('button', { name: 'Cleanup and Delete', exact: true });
   await cleanup.click();
   const dialog = page.getByRole('dialog', { name: 'Permanently delete issue' });
-  await dialog.getByText(/Rewind discards uncommitted batch changes/).waitFor();
-  await dialog.getByText(/Rewind before deletion/).waitFor();
+  await dialog.locator('#folder-delete-blocked summary').click();
+  await dialog.getByText(/uncommitted-batch-repair.txt/).waitFor();
+  assert.equal(await dialog.locator('#folder-delete-confirm').isVisible(), false);
   await dialog.locator('#folder-delete-dismiss').click();
   assert.ok(await stores.readIssue(batch.id));
   assert.equal(readFileSync(draft, 'utf8'), 'Unfinished repair.\n');
   assert.equal(git(root, 'rev-parse', finalBranch), tip);
 
+  unlinkSync(draft);
   git(root, 'worktree', 'lock', finalCheckout);
   await cleanup.click();
-  await confirmPermanentDelete(page, dialog);
-  const kept = await permanentDeleteAction(page, batch.title, 'completed');
-  await kept.card.getByText(/shared, locked, or checked out at a different path/).waitFor();
-  await kept.close();
+  await dialog.locator('#folder-delete-blocked summary').click();
+  await dialog.getByText(/shared, locked, or checked out at a different path/).waitFor();
+  await dialog.locator('#folder-delete-dismiss').click();
   assert.ok(await stores.readIssue(batch.id));
   assert.equal(existsSync(finalCheckout), true);
   git(root, 'worktree', 'unlock', finalCheckout);

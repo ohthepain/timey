@@ -1,3 +1,4 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { requirePR } from './github-failure.mjs';
@@ -40,7 +41,7 @@ import {
   startingPoint,
   upstreamBlocks,
 } from './flow-block-data.mjs';
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -1501,8 +1502,9 @@ async function replayDeliveredChecks(
 ) {
   await requireDeliveredTree(ctx, workspace, folder, { head, tree }, execute, repository);
   const { checkout } = workspace;
-  const detached = join(folder, 'delivered-proof-checkout');
+  const detached = mkdtempSync(join(folder, 'delivered-proof-checkout-'));
   git(checkout, 'worktree', 'add', '--detach', detached, head);
+  const cleanup = temporaryCleanup(checkout, detached, head);
   try {
     await ensureWorkDependencies(ctx, detached, folder, execute);
     requireThat(
@@ -1520,7 +1522,7 @@ async function replayDeliveredChecks(
       { onReplay }
     );
   } finally {
-    git(checkout, 'worktree', 'remove', '--force', detached);
+    cleanup();
   }
 }
 

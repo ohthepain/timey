@@ -1,5 +1,6 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import { ensureFinalBatchDependencies } from './flow-verification.mjs';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { git, requireThat } from './common.mjs';
 import { commitIdentity } from './flow-merge-identity.mjs';
@@ -73,19 +74,16 @@ export async function repairAssembly(context) {
   const parent = join(service.root ?? workspace.checkout, '.issues');
   mkdirSync(parent, { recursive: true });
   const checkout = mkdtempSync(join(parent, 'assembly-'));
+  git(workspace.checkout, 'worktree', 'add', '--detach', checkout, record.head);
+  const cleanup = temporaryCleanup(workspace.checkout, checkout, record.head);
   try {
-    git(workspace.checkout, 'worktree', 'add', '--detach', checkout, record.head);
-    try {
-      if (
-        existsSync(join(git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'), 'pre-commit')) &&
-        existsSync(join(checkout, 'pnpm-lock.yaml'))
-      )
-        await ensureFinalBatchDependencies(context.ctx, checkout, context.folder, context.options.execute);
-      return await repairInWorktree(context, { checkout, branch: '', base: record.head });
-    } finally {
-      git(workspace.checkout, 'worktree', 'remove', '--force', checkout);
-    }
+    if (
+      existsSync(join(git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'), 'pre-commit')) &&
+      existsSync(join(checkout, 'pnpm-lock.yaml'))
+    )
+      await ensureFinalBatchDependencies(context.ctx, checkout, context.folder, context.options.execute);
+    return await repairInWorktree(context, { checkout, branch: '', base: record.head });
   } finally {
-    rmSync(checkout, { recursive: true, force: true });
+    cleanup();
   }
 }

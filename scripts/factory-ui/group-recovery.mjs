@@ -119,6 +119,9 @@ async function validateChild(session, child) {
 async function inspectLocal(session, child, issue, flow) {
   if (child.integrity && session.op.runner === session.op.origin) await inspectAgain(session, child, issue, flow);
 }
+function confirmedBasis(input, id) {
+  return input.confirmedRewinds?.find((item) => item.issueId === id)?.basis;
+}
 async function rewind(session, child) {
   const { flows, op } = session;
   await validateChild(session, child);
@@ -140,6 +143,7 @@ async function rewind(session, child) {
   };
   return flows.rewindIssueRun(issue, flow, {
     grouping: true,
+    basis: confirmedBasis(op.input, issue.id),
     reservation: { owner, foreign, operationId: op.operationId, preserve: Boolean(child.integrity), guard },
   });
 }

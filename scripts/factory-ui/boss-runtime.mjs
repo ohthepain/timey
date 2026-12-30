@@ -1,3 +1,4 @@
+import { temporaryCleanup } from './temporary-checkout.mjs';
 import { savedRoutes } from './route-handoff.mjs';
 import { discoverManualMerge } from './manual-merge.mjs';
 import { runImported } from './import-operations.mjs';
@@ -71,13 +72,14 @@ async function verifyManagedProject({ root, remote, ref, checkout, directory, co
   const latest = await remoteTip({ root }, remote, { branch: ref.slice('refs/heads/'.length) }, signal);
   requireThat(latest === commit, 'The managed target moved before project verification.');
   git(root, 'worktree', 'add', '--detach', checkout, commit);
+  const cleanup = temporaryCleanup(root, checkout, commit);
   try {
     const imported = await runImported(checkout, directory, signal, 'verify', commit);
     return { passed: true, log: imported.report.path };
   } catch (error) {
     return { passed: false, log: error.verificationFailure?.summaries?.[0], error: error.message };
   } finally {
-    git(root, 'worktree', 'remove', '--force', checkout);
+    cleanup();
   }
 }
 

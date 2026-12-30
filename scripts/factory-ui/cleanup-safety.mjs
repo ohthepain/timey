@@ -1,0 +1,303 @@
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  rmdirSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { cleanEnvironment, git, requireThat } from './common.mjs';
+import { execFileSync } from 'node:child_process';
+
+const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const commonDir = (root) => realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
+const operations = [
+  'locked',
+  'index.lock',
+  'HEAD.lock',
+  'MERGE_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'BISECT_START',
+  'sequencer',
+];
+
+function acquireLock(root) {
+  const lock = join(commonDir(root), 'factory-cleanup.lock');
+  try {
+    mkdirSync(lock);
+  } catch (error) {
+    if (error.code === 'EEXIST') throw Error('Another cleanup is in progress. Check the repository cleanup lock.');
+    throw error;
+  }
+  return () => rmdirSync(lock);
+}
+
+export function withCleanupLock(root, action) {
+  const release = acquireLock(root);
+  let result;
+  try {
+    result = action();
+  } catch (error) {
+    release();
+    throw error;
+  }
+  if (result instanceof Promise) return result.finally(release);
+  release();
+  return result;
+}
+
+function gitData(root, args, input) {
+  return execFileSync('git', ['-C', root, '--no-replace-objects', ...args], {
+    encoding: 'utf8',
+    env: cleanEnvironment(),
+    input,
+    stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function retainedRefs(root, deletions) {
+  const removed = new Set(deletions.filter((item) => !item.remote).map((item) => 'refs/heads/' + item.branch));
+  return gitData(root, [
+    'for-each-ref',
+    '--format=%(refname)%09%(objectname)%09%(symref)',
+    'refs/heads/',
+    'refs/tags/',
+    'refs/factory/grouping/',
+  ])
+    .split('\n')
+    .filter(Boolean)
+    .map((row) => row.split('\t'))
+    .filter(([name, , symbolic]) => !symbolic && !removed.has(name));
+}
+
+export function inspectRefs(root, deletions) {
+  const retained = retainedRefs(root, deletions);
+  const tips = [...new Set(deletions.map((item) => item.revision))];
+  const basis = digest([commonDir(root), retained]);
+  if (!tips.length) return { digest: basis, unpublished: [], reason: null };
+  try {
+    requireThat(
+      tips.every((tip) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)),
+      'Missing commit.'
+    );
+    const input = [...tips, ...retained.map(([, sha]) => '^' + sha), ''].join('\n');
+    const unpublished = gitData(root, ['rev-list', '--stdin'], input).split('\n').filter(Boolean);
+    return {
+      digest: basis,
+      unpublished,
+      reason: unpublished.length
+        ? 'Unpublished commits would lose their last retained ref: ' + unpublished.join(', ')
+        : null,
+    };
+  } catch {
+    return { digest: basis, unpublished: tips, reason: 'Cannot verify retained history for ' + tips.join(', ') };
+  }
+}
+
+function registrations(root) {
+  return git(root, 'worktree', 'list', '--porcelain', '-z')
+    .split('\0\0')
+    .filter(Boolean)
+    .map((record) =>
+      Object.fromEntries(
+        record
+          .split('\0')
+          .filter(Boolean)
+          .map((field) => {
+            const [key, ...value] = field.split(' ');
+            return [key, value.join(' ')];
+          })
+      )
+    );
+}
+
+export function deleteLocalRef(root, branch, revision) {
+  const ref = 'refs/heads/' + branch;
+  git(root, 'check-ref-format', ref);
+  requireThat(!registrations(root).some((row) => row.branch === ref), 'Branch is attached to a worktree.');
+  const review = inspectRefs(root, [{ branch, revision }]);
+  requireThat(!review.reason, review.reason);
+  const retained = retainedRefs(root, [{ branch }]);
+  requireThat(digest([commonDir(root), retained]) === review.digest, 'Retained refs changed.');
+  const input = retained.map(([name, sha]) => 'option no-deref\nverify ' + name + ' ' + sha);
+  input.push('option no-deref', 'delete ' + ref + ' ' + revision, '');
+  gitData(root, ['update-ref', '--stdin'], input.join('\n'));
+}
+
+function blob(path, info, algorithm) {
+  const hash = createHash(algorithm).update('blob ' + info.size + '\0');
+  if (info.isSymbolicLink()) return hash.update(readlinkSync(path, { encoding: 'buffer' })).digest('hex');
+  requireThat(info.isFile(), 'Special file in checkout: ' + path);
+  const fd = openSync(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(Math.min(65536, info.size + 1));
+    let size;
+    while ((size = readSync(fd, buffer))) hash.update(buffer.subarray(0, size));
+    return hash.digest('hex');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function trackedFiles(root, head) {
+  return new Map(
+    gitData(root, ['ls-tree', '-rz', head])
+      .split('\0')
+      .filter(Boolean)
+      .map((row) => {
+        const tab = row.indexOf('\t');
+        return [row.slice(tab + 1), row.slice(0, tab)];
+      })
+  );
+}
+
+function inventory(state, dir = '') {
+  for (const name of readdirSync(join(state.path, dir)).sort()) {
+    const key = join(dir, name);
+    if (key === '.git') continue;
+    const path = join(state.path, key);
+    const info = lstatSync(path);
+    if (info.isDirectory()) inventory(state, key);
+    else inspectFile(state, key, path, info);
+  }
+}
+
+function inspectFile(state, key, path, info) {
+  const mode = info.isSymbolicLink() ? '120000' : info.mode & 0o111 ? '100755' : '100644';
+  const value = mode + ' blob ' + blob(path, info, state.algorithm);
+  state.entries.push([key, value, info.mode]);
+  if (state.expected.get(key) !== value) state.files.add(key);
+  state.expected.delete(key);
+}
+
+function contents(root, path, head, admin, missing) {
+  const staged = gitData(root, ['--git-dir=' + admin, 'diff-index', '--cached', '--name-only', '-z', head, '--']);
+  const state = {
+    path,
+    entries: [],
+    files: new Set(staged.split('\0').filter(Boolean)),
+    algorithm: head.length === 40 ? 'sha1' : 'sha256',
+  };
+  if (!missing) {
+    state.expected = trackedFiles(root, head);
+    inventory(state);
+    for (const key of state.expected.keys()) state.files.add(key);
+  }
+  return {
+    protectedFiles: [...state.files],
+    bytes: digest(state.entries),
+    index: digest(readFileSync(join(admin, 'index'))),
+  };
+}
+
+function adminDirectory(common, path) {
+  const base = join(common, 'worktrees');
+  const matches = readdirSync(base)
+    .map((name) => join(base, name))
+    .filter((dir) => readFileSync(join(dir, 'gitdir'), 'utf8').trimEnd() === join(path, '.git'));
+  requireThat(matches.length === 1, 'Missing or ambiguous worktree registration.');
+  return matches[0];
+}
+
+function verifyLocation(path, admin, common) {
+  requireThat(!lstatSync(path).isSymbolicLink() && lstatSync(join(path, '.git')).isFile(), 'Substituted worktree.');
+  requireThat(
+    realpathSync(git(path, 'rev-parse', '--show-toplevel')) === path &&
+      commonDir(path) === common &&
+      realpathSync(git(path, 'rev-parse', '--absolute-git-dir')) === admin,
+    'Worktree repository changed.'
+  );
+}
+
+function identifier(path) {
+  const { dev, ino, birthtimeMs } = lstatSync(path);
+  return [path, dev, ino, birthtimeMs];
+}
+
+function registeredRow(root, path, branch) {
+  const rows = registrations(root);
+  const row = rows.find((item) => item.worktree === path);
+  requireThat(row && row !== rows[0] && row.HEAD, 'Missing or moved linked worktree.');
+  verifyBranch(rows, row, branch);
+  return row;
+}
+
+function verifyBranch(rows, row, branch) {
+  const ref = branch === null ? undefined : 'refs/heads/' + branch;
+  requireThat(
+    row.branch === ref && (ref ? rows.filter((item) => item.branch === ref).length === 1 : 'detached' in row),
+    'Shared or changed worktree branch.'
+  );
+}
+function registration(root, path, branch, missing) {
+  const row = registeredRow(root, path, branch);
+  const common = commonDir(root);
+  const admin = adminDirectory(common, path);
+  requireThat(
+    !operations.some((name) => stat(join(admin, name))) && !('locked' in row),
+    'Worktree is locked or has an operation in progress.'
+  );
+  if (missing) requireMissing(row, path);
+  else verifyLocation(path, admin, common);
+  const identity = digest([identifier(common), identifier(admin), missing ? path : identifier(path), branch]);
+  return { admin, identity, head: row.HEAD };
+}
+
+function requireMissing(row, path) {
+  requireThat(!stat(path) && 'prunable' in row, 'The checkout is no longer missing.');
+}
+
+function protection(root, head, branch, files) {
+  if (files.length) return 'Protected files: ' + files.join(', ');
+  if (branch !== null) return null;
+  return inspectRefs(root, [{ revision: head, remote: true }]).reason;
+}
+
+function inspect(root, checkout, branch, missing) {
+  try {
+    const path = missing ? resolve(checkout) : realpathSync(checkout);
+    requireThat(!stat(checkout)?.isSymbolicLink(), 'Worktree path is a symbolic link.');
+    const { admin, identity, head } = registration(root, path, branch, missing);
+    const data = contents(root, path, head, admin, missing);
+    const reason = protection(root, head, branch, data.protectedFiles);
+    return {
+      identity,
+      head,
+      branch,
+      missing,
+      protectedFiles: data.protectedFiles,
+      reason,
+      digest: digest([identity, head, data]),
+    };
+  } catch (error) {
+    return { branch, missing, protectedFiles: [], reason: 'Cannot safely remove ' + checkout + ': ' + error.message };
+  }
+}
+
+export function inspectCheckout(root, path, branch) {
+  return inspect(root, path, branch, false);
+}
+
+export function inspectRegistration(root, path, branch) {
+  return inspect(root, path, branch, true);
+}
+
+export function removeCheckout(root, path, snapshot) {
+  requireThat(snapshot?.digest, 'Review this checkout again.');
+  requireThat(!snapshot.reason, snapshot.reason);
+  const current = inspect(root, path, snapshot.branch, snapshot.missing);
+  requireThat(!current.reason, current.reason);
+  requireThat(current.digest === snapshot.digest, 'The checkout changed after review.');
+  git(root, 'worktree', 'remove', '--', path);
+}

@@ -1,3 +1,4 @@
+import { withCleanupLock } from './cleanup-safety.mjs';
 import { randomUUID } from 'node:crypto';
 import { startBackgroundAction } from './server-action-inventory.mjs';
 import { requireThat } from './common.mjs';
@@ -294,7 +295,9 @@ export class ProjectRemoteBranchCleanup {
       entries.map(({ name }) => `${preview.repository}:${name}`).join(', ')
     );
     try {
-      return await applyBatch(this.provider(config), config, preview, entries);
+      return await withCleanupLock(this.service.root, () =>
+        applyBatch(this.provider(config), config, preview, entries)
+      );
     } finally {
       this.action = null;
     }

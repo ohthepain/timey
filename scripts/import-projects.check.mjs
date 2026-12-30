@@ -111,7 +111,7 @@ test('empty registry, primary checkout protections and independent active projec
   }
   const history = join(root, '.issues', 'example-run.json');
   writeFileSync(history, '{"example":"saved"}');
-  await call('remove', { id });
+  await reviewedRemoval(call, id);
   assert.ok(!existsSync(history));
   await call('import', { root });
   await call('restore', { id });
@@ -296,7 +296,7 @@ test('Setup keeps local settings intact while reconciling explicit overrides', a
   assert.equal(updated.settings.test, 'exit 1');
   await call('initialize', { id });
   await assert.rejects(call('validate', { id, previewDigest }));
-  await call('remove', { id });
+  await reviewedRemoval(call, id);
   assert.equal(git(root, 'status', '--porcelain'), status);
   assert.equal(readFileSync(file, 'utf8'), contents);
 });
@@ -318,7 +318,7 @@ test('removal before delivery revokes pending settings and reimport restores onl
   writeFileSync(history, 'retained');
   const local = join(root, 'factory.operations.json');
   writeFileSync(local, '{"test":"true"}');
-  await call('remove', { id });
+  await reviewedRemoval(call, id);
   assert.ok(!existsSync(approval));
   assert.ok(existsSync(validated.validation.path));
   await call('import', { root });
@@ -330,3 +330,9 @@ test('removal before delivery revokes pending settings and reimport restores onl
   assert.equal(readFileSync(history, 'utf8'), 'retained');
   assert.equal(readFileSync(local, 'utf8'), '{"test":"true"}');
 });
+
+async function reviewedRemoval(call, id) {
+  const { projects } = await call('preview', { id });
+  const { removalBasis } = projects.find((project) => project.id === id).preview;
+  await call('remove', { id, removalBasis });
+}

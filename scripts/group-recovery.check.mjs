@@ -92,8 +92,8 @@ async function checkRetry(t, stage) {
   for (const { id, head, workspace, proof } of originals) {
     const flow = next.read(next.selected(id));
     assert.equal(flow.revision, 4);
-    assert.equal(existsSync(workspace.checkout), false);
-    assert.equal(git('branch', '--list', workspace.branch), '');
+    assert.equal(readFileSync(proof, 'utf8'), '{"passed":true}');
+    assert.equal(git('rev-parse', workspace.branch), head);
     const manifest = master.flow.preservedContributions.find((m) => m.id === id);
     assert.equal(git('rev-parse', manifest.ref), head);
     assert.equal(git('rev-parse', head + '^{tree}'), manifest.tree);

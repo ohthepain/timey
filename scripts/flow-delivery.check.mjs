@@ -2031,8 +2031,8 @@ function bossCloseReplayExecutor(calls, output) {
     }
     const revision = git(cwd, 'rev-parse', 'HEAD');
     const tree = git(cwd, 'rev-parse', 'HEAD^{tree}');
-    calls.push({ command: [command, ...args], cwd, revision, tree });
     const destination = environment?.TIMEY_FLOW_BROWSER_OUTPUT;
+    calls.push({ command: [command, ...args], cwd, revision, tree, destination });
     if (destination) {
       mkdirSync(destination, { recursive: true });
       writeFileSync(
@@ -2085,7 +2085,12 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   for (const { cwd, revision, tree } of calls) {
     assert.deepEqual({ commit: revision, tree }, revisions.delivered);
     assert.notEqual(cwd, revisions.checkout);
-    assert.equal(existsSync(cwd), false);
+    assert.equal(git(cwd, 'rev-parse', 'HEAD'), revision);
+    assert.equal(readFileSync(join(cwd, 'node_modules/.pnpm/lock.yaml'), 'utf8'), 'lockfileVersion: 9.0\n');
+    assert.equal(
+      JSON.parse(readFileSync(join(cwd, '.issues/evidence/dependency-recovery.json'), 'utf8')).status,
+      'ready'
+    );
   }
   assert.equal(digest(readFileSync(batch.path)), batch.sha256);
   const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
@@ -2094,6 +2099,7 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   const [, focused, browser] = record.featureProof.current.checks;
   assert.equal(focused.status, 'passed');
   assert.equal(browser.status, 'passed');
+  assert.equal(digest(readFileSync(join(calls[1].destination, 'results.json'))), browser.replay.results.sha256);
   for (const file of [focused.replay.log, browser.replay.log, browser.replay.results]) {
     assert.equal(file.issueId, id);
     assert.ok(closed.accepted_result.evidence.some(({ sha256 }) => sha256 === file.sha256));

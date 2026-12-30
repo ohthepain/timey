@@ -246,13 +246,22 @@ test('project cleanup applies a reviewed batch and preserves worktrees and branc
   writeProgress(root, { issueId: issue.id, work: { branch: 'cleanup-claimed', checkout: claimed } });
   const selection = [merged, unmerged, approvedUnmerged, changed, claimed, restored].map((path) => ({
     id: byPath.get(path).id,
-    deleteBranch: path !== unmerged,
+    deleteBranch: path === merged || path === changed,
   }));
-  const { results } = cleanup.apply({ id: preview.id, selected: selection });
-  const statuses = new Map(results.map(({ path, status }) => [path, status]));
-  for (const path of [merged, unmerged, approvedUnmerged]) assert.equal(statuses.get(path), 'removed');
-  for (const path of [changed, claimed, restored]) assert.equal(statuses.get(path), 'skipped');
-  assert.equal(git(root, 'branch', '--list', 'cleanup-merged', 'cleanup-approved-unmerged'), '');
+  assert.match(byPath.get(approvedUnmerged).branchReason, /unpublished/);
+  assert.throws(() => cleanup.apply({ id: preview.id, selected: selection }), /new preview/);
+  assert.match(git(root, 'branch', '--list', 'cleanup-merged'), /cleanup-merged/);
+  const fresh = cleanup.preview('refs/heads/cleanup-base');
+  const selected = fresh.entries
+    .filter((item) => [merged, unmerged, approvedUnmerged].includes(item.path))
+    .map(({ id, path }) => ({ id, deleteBranch: path === merged }));
+  const { results } = cleanup.apply({ id: fresh.id, selected });
+  assert.ok(
+    results.every((item) => item.status === 'removed'),
+    JSON.stringify(results)
+  );
+  assert.equal(git(root, 'branch', '--list', 'cleanup-merged'), '');
+  assert.match(git(root, 'branch', '--list', 'cleanup-approved-unmerged'), /cleanup-approved-unmerged/);
   assert.match(git(root, 'branch', '--list', 'cleanup-unmerged'), /cleanup-unmerged/);
   assert.equal(existsSync(existing), true);
   assert.equal(existsSync(join(restored, 'preserve.txt')), true);
@@ -262,7 +271,7 @@ test('project cleanup applies a reviewed batch and preserves worktrees and branc
   assert.throws(() => cleanup.apply({ id: preview.id, selected: selection }), /new preview/);
 });
 
-test('Delete worktree removes the issue checkout and local branch while the issue is open', async (t) => {
+test('Delete worktree removes only the checkout and keeps local commits', async (t) => {
   const { queue, service, issue } = fixture(t);
   const checkout = join(queue.root, '.issues/issue-work', issue.id);
   const branch = `codex/issue-${issue.issueNumber}`;
@@ -273,36 +282,39 @@ test('Delete worktree removes the issue checkout and local branch while the issu
   assert.equal(existsSync(checkout), true);
   const dirty = join(checkout, 'unsaved.txt');
   writeFileSync(dirty, 'retain this work');
-  await assert.rejects(deleteIssueWorktree(service, { ...input, expected }), /Unsaved/);
+  assert.throws(() => deleteIssueWorktree(service, { ...input, expected }), /Worktree changed/);
   assert.equal(existsSync(dirty), true);
   git(checkout, 'add', 'unsaved.txt');
   git(checkout, 'commit', '-m', 'New local work');
   assert.throws(() => deleteIssueWorktree(service, { ...input, expected }), /Worktree changed/);
   await deleteIssueWorktree(service, { ...input, expected: deleteIssueWorktree(service, input) });
   assert.equal(existsSync(checkout), false);
-  assert.equal(git(queue.root, 'branch', '--list', branch), '');
+  assert.equal(git(queue.root, 'branch', '--list', branch).trim(), branch);
   assert.equal(readQueue(queue.root).issues.find((item) => item.id === issue.id).state, issue.state);
 });
 
-test('checkout-only deletion discards local edits and retains the branch for later work', async (t) => {
+test('checkout-only deletion preserves drafts and local conversations in place', async (t) => {
   const { queue, service, issue } = fixture(t);
   const checkout = join(realpathSync(queue.root), '.issues/issue-work', issue.id);
   const branch = `codex/issue-${issue.issueNumber}`;
   git(queue.root, 'worktree', 'add', '-b', branch, checkout, 'HEAD');
   service.lifecycleRuns[issue.id] = { issueId: issue.id, work: { branch, checkout } };
-  writeFileSync(join(checkout, 'draft.txt'), 'Discard this draft');
+  writeFileSync(join(checkout, 'draft.txt'), 'Keep this draft');
   const conversation = join('.issues/conversations', issue.id);
   mkdirSync(join(checkout, conversation), { recursive: true });
   writeFileSync(join(checkout, conversation, 'messages.jsonl'), 'Saved conversation\n');
   const input = { issueId: issue.id, checkoutOnly: true };
   const expected = deleteIssueWorktree(service, input);
-  await deleteIssueWorktree(service, { ...input, expected });
-  assert.equal(existsSync(checkout), false);
+  assert.ok(expected.snapshot.protectedFiles.includes('draft.txt'));
+  writeFileSync(join(checkout, 'draft.txt'), 'Revised draft');
+  assert.throws(() => deleteIssueWorktree(service, { ...input, expected }), /Worktree changed/);
+  await assert.rejects(
+    deleteIssueWorktree(service, { ...input, expected: deleteIssueWorktree(service, input) }),
+    /Protected files/
+  );
   assert.equal(git(queue.root, 'rev-parse', branch), expected.revision);
-  assert.equal(readFileSync(join(queue.root, conversation, 'messages.jsonl'), 'utf8'), 'Saved conversation\n');
-  restoreDetachedWorktree(queue.root, issue.id, { branch, checkout });
-  assert.equal(git(checkout, 'rev-parse', 'HEAD'), expected.revision);
-  assert.equal(existsSync(join(checkout, 'draft.txt')), false);
+  assert.equal(readFileSync(join(checkout, conversation, 'messages.jsonl'), 'utf8'), 'Saved conversation\n');
+  assert.equal(readFileSync(join(checkout, 'draft.txt'), 'utf8'), 'Revised draft');
 });
 
 test('Cleanup checks a saved unloaded chat before removing its worktree', async (t) => {
@@ -333,8 +345,10 @@ test('Cleanup checks a saved unloaded chat before removing its worktree', async 
   status = 'notLoaded';
   resumedStatus = 'idle';
   await deleteIssueWorktree(service, { ...input, expected });
-  assert.equal(archived, true);
+  assert.equal(archived, false);
   assert.equal(existsSync(checkout), false);
+  restoreDetachedWorktree(queue.root, issue.id, { branch, checkout: expected.path });
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), expected.revision);
 });
 
 test('Delete worktree can clear a missing checkout after an old disconnected strategy attempt', async (t) => {
@@ -352,7 +366,7 @@ test('Delete worktree can clear a missing checkout after an old disconnected str
   service.store.connected.delete('old');
   await deleteIssueWorktree(service, { ...input, expected });
   assert.doesNotMatch(git(queue.root, 'worktree', 'list', '--porcelain'), new RegExp(branch));
-  assert.equal(git(queue.root, 'branch', '--list', branch), '');
+  assert.equal(git(queue.root, 'branch', '--list', branch).trim(), branch);
 });
 
 test('preview identifies dirty workspaces and does not infer remote deletion from a lookup failure', async (t) => {
@@ -384,7 +398,7 @@ test('preview identifies dirty workspaces and does not infer remote deletion fro
   const remote = preview.resources.find((item) => item.kind === 'remote-branch');
   const local = preview.resources.find((item) => item.kind === 'local-branch');
   assert.equal(workspace.eligible, false);
-  assert.match(workspace.reason, /Unsaved/);
+  assert.match(workspace.reason, /Protected files/);
   assert.equal(remote.state, 'unknown');
   assert.equal(remote.eligible, false);
   assert.match(remote.reason, /temporary lookup failure/);
@@ -680,13 +694,13 @@ test('delivered issue cleanup rechecks and removes only the selected branch, wor
   let remoteRevision = branchRevision;
   const remoteCalls = [];
   f.service.cleanupProvider = () => ({
-    gh: async (args) => {
-      if (args.includes('--method')) {
-        assert.equal(args[2], 'DELETE');
-        remoteCalls.push('delete');
-        remoteRevision = null;
-        return '';
-      }
+    deleteBranchWithLease: async (name, revision) => {
+      assert.equal(name, branch);
+      assert.equal(revision, remoteRevision);
+      remoteCalls.push('delete');
+      remoteRevision = null;
+    },
+    gh: async () => {
       if (!remoteRevision) throw Object.assign(Error('HTTP 404'), { githubStatus: 404 });
       return JSON.stringify({ object: { sha: remoteRevision } });
     },
@@ -711,4 +725,39 @@ test('delivered issue cleanup rechecks and removes only the selected branch, wor
     result.cleanup.results.map((item) => item.kind).sort(),
     ['remote-branch', 'workspace', 'local-branch', 'chat'].sort()
   );
+});
+
+test('Close and Retry preserve an ignored file added after review before any branch deletion', async (t) => {
+  const {
+    queue: { root },
+    service,
+    issue: { id },
+  } = fixture(t);
+  markClosed(root, id);
+  const branch = 'codex/issue-' + id;
+  const checkout = join(realpathSync(root), '.issues/issue-work', id);
+  git(root, 'worktree', 'add', '-b', branch, checkout, 'HEAD');
+  const revision = git(checkout, 'rev-parse', 'HEAD');
+  const config = { provider: 'github', repository: 'fixture/timey', remote: 'origin', target: 'main' };
+  service.lifecycleRuns[id] = { issueId: id, work: { checkout, branch, config } };
+  let deletions = 0;
+  service.cleanupProvider = () => ({
+    gh: async () => JSON.stringify({ object: { sha: revision } }),
+    deleteBranchWithLease: async () => {
+      deletions++;
+    },
+  });
+  git(checkout, 'config', 'core.excludesFile', join(root, 'ignore-env'));
+  writeFileSync(join(root, 'ignore-env'), '.env\n');
+  const { resources } = await previewIssueCleanup(service, id, 'obsolete');
+  assert.equal(resources.filter((item) => item.eligible).length, 3);
+  writeFileSync(join(checkout, '.env'), 'protected');
+  assert.equal(git(checkout, 'status', '--porcelain'), '');
+  const saved = await runFlowCleanup(service, id, 'obsolete', resources);
+  assert.equal(saved.status, 'incomplete');
+  const { cleanup } = await retryIssueCleanup(service, id, saved);
+  assert.equal(cleanup.status, 'incomplete');
+  assert.equal(deletions, 0);
+  assert.equal(git(root, 'rev-parse', branch), revision);
+  assert.equal(readFileSync(join(checkout, '.env'), 'utf8'), 'protected');
 });

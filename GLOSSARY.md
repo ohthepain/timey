@@ -469,11 +469,13 @@ branches. Incomplete cleanup can be retried while the issue stays closed.
 
 **Worktree deletion**:
 Removal of an issue's local checkout, independent of its status or closure sequence.
-It discards uncommitted files and preserves the issue, branches, conversations, and retained evidence.
+Both Delete controls keep branches and pull requests. Staged edits, changed files,
+untracked or ignored files and uncertain ownership prevent checkout removal.
 
 **Rewind**:
-Reset of a paused issue run to Start. Factory removes its managed worktrees and
-local and remote branches and closes its draft PRs.
+Reset of a paused issue run to Start. Factory previews the exact checkouts,
+branches and pull requests involved. It keeps work in place if the plan would
+lose files or leave commits without a retained ref.
 
 **Issue archive**:
 A retained collection of issues outside the active views. Archiving preserves
