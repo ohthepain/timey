@@ -174,6 +174,7 @@ import {
 } from './issue-report-storage.mjs';
 import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
+import { readProgress } from '../factory-progress.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { createBlockFeedback, flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
 import { masterRunCommentary } from './master-run-progress.mjs';
@@ -1249,10 +1250,10 @@ class IssueFlows {
     resolveFolder = resolveFolderSettings,
     issues = this.issues(),
     owned,
-    allowRewind = false
+    { allowRewind = false, progress } = {}
   ) {
     if (!allowRewind && this.groups.hasStarted(flow)) return false;
-    if (!this.groups.candidate(issue, flow, issues)) return false;
+    if (!this.groups.candidate(issue, flow, issues, progress)) return false;
     const claimed =
       owned ??
       (this.service.projectStores &&
@@ -1297,7 +1298,7 @@ class IssueFlows {
     const needsInitialReport = id && !this.issues(id).length;
     return this.service.sharedIssues.refreshInBackground(Boolean(needsInitialReport));
   }
-  indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim }) {
+  indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim, progress }) {
     const masterId = this.groups.masterId(issue.id, issues);
     const activeBlock = flow.blocks.find((block) =>
       ['running', 'stopping', 'in-progress'].includes(block.attempts.at(-1)?.status)
@@ -1344,7 +1345,7 @@ class IssueFlows {
       folderLocked: Boolean(flow.folderLocked),
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
-      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim)),
+      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim), { progress }),
       groupingConfirmation:
         !active && !activeBlock && this.groups.groupingRewind(flow) === 'confirm'
           ? { issueId: issue.id, revision: flow.revision, title: issue.title }
@@ -1668,11 +1669,18 @@ class IssueFlows {
   indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     const target = queues.mergeTargets.get(bossBatchTarget);
     const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
+    const progress = readProgress(this.service.root);
     queues.headerFlows = new Map();
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
       queues.headerFlows.set(issue.id, flow);
-      const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
+      const row = this.indexIssue(issue, flow, {
+        issues,
+        resolveFolder,
+        badgeIndex,
+        claim: claims.get(issue.id),
+        progress,
+      });
       const batch = queues.headerBatches.get(issue.id);
       if (batch) row.queueBatch = batch;
       row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
@@ -7060,13 +7068,19 @@ class IssueFlows {
       if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
     }
   }
+  pauseForGitHubClosure(id, reason) {
+    const previous = this.autoplay.get(id);
+    if (previous?.mode === 'paused' && previous.userPaused && previous.reason === reason && !this.pendingRoutes.has(id))
+      return;
+    this.pause(id, reason);
+    this.autoplay.get(id).userPaused = true;
+  }
   async stopForGitHubClosure(id) {
     const reason = 'GitHub closed this issue. Partial work and evidence are retained.';
     await this.runCapacity.cancel(id);
     const active = this.active.get(id);
     if (!active && this.autoplay.get(id)?.reason === reason && !this.service.projectStores) return;
-    this.pause(id, reason);
-    this.autoplay.get(id).userPaused = true;
+    this.pauseForGitHubClosure(id, reason);
     this.service.fixer?.control(id, 'stop');
     if (active) {
       if (!active.controller.signal.aborted && active.purpose !== 'closure')

@@ -938,7 +938,10 @@ Open a repository issue in Factory to use the normal approval and Start controls
 Factory refreshes the issue body and comments before each attempt and pins the
 inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
-approval in place.
+approval in place. Repeated checks of an unchanged GitHub closure still reconcile
+claims and queued work without notifying the list again about the same pause.
+When Flow builds the issue list, grouping checks share one copy of lifecycle
+progress for that request. Later requests read current progress.
 
 Every GitHub issue run verifies ownership before starting. With **Issue coordination**
 set to PostgreSQL, Factory stores the claim in the project's Coordination store

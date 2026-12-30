@@ -28,9 +28,9 @@ export class IssuePromptScheduler {
     this.timer = setInterval(() => this.tick(), 1500);
     this.timer.unref();
   }
-  read(id) {
+  read(id, progress) {
     this.known.add(id);
-    return readPromptQueue(this.service.root, id);
+    return readPromptQueue(this.service.root, id, progress);
   }
   knownQueues() {
     return readPromptQueues(this.service.root, this.known);
@@ -111,10 +111,11 @@ export class IssuePromptScheduler {
     if (this.manager.tasks.has(queue.issueId) || queue.native) return;
     if (queue.entries.some((entry) => entry.status === 'waiting')) this.manager.resumePending(queue.issueId);
   }
-  activeTurn(id) {
+  activeTurn(id, progress) {
     const active = this.manager.active.get(id);
     if (active) return chatTurn(active);
-    const threadId = this.service.lifecycleRuns[id]?.workThreadId || conversationState(this.service.root, id).threadId;
+    const threadId =
+      this.service.lifecycleRuns[id]?.workThreadId || conversationState(this.service.root, id, progress).threadId;
     return this.factoryTurn(id, threadId);
   }
   factoryTurn(id, threadId) {
@@ -128,8 +129,8 @@ export class IssuePromptScheduler {
       runId: this.service.lifecycleRuns[id]?.work?.runId,
     };
   }
-  view(id) {
-    const queue = this.read(id);
+  view(id, progress) {
+    const queue = this.read(id, progress);
     const entries = pendingPrompts(queue);
     const operation = operationView(queue.operation, this.owner);
     return {
@@ -137,7 +138,7 @@ export class IssuePromptScheduler {
       entries,
       operation,
       status: queueStatus(queue.paused, operation, entries),
-      activeTurn: this.activeTurn(id),
+      activeTurn: this.activeTurn(id, progress),
     };
   }
   async beforeFactory(id) {
