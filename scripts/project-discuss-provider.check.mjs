@@ -34,7 +34,7 @@ function fixture(t, hook = async () => {}, { useProjectTools = false, ...provide
       calls.push({ method, params });
       if (method === 'skills/list') return { data: [{ skills }] };
       if (method === 'thread/start') return { thread: { id: 'thread' } };
-      if (method === 'thread/read') return { thread: { id: 'thread', status: { type: this.status || 'idle' } } };
+      if (method === 'thread/read') return { thread: { id: params.threadId, status: { type: this.status || 'idle' } } };
       if (method === 'thread/resume' && this.status === 'notLoaded') this.status = this.resumedStatus ?? 'idle';
       return {};
     },
@@ -723,4 +723,53 @@ test('design skills resolve project overrides for implicit discovery and explici
   assert.ok(!(await f.provider.skills()).some((s) => s.name === 'audit'));
   save({});
   assert.match((await f.provider.skills()).find((s) => s.name === 'audit').content, /CRO specialist/);
+});
+
+function failedChat(t) {
+  const f = fixture(t);
+  Object.assign(f.session, { threadId: 'thread', turnId: 'failed-turn' });
+  const last = { id: 'failed-turn', status: 'failed', error: { message: 'Provider refused the request' } };
+  const thread = { id: 'thread', status: { type: 'systemError' }, turns: [last] };
+  const call = f.connection.call.bind(f.connection);
+  f.connection.status = 'systemError';
+  f.connection.call = async (method, params) => {
+    if (method === 'thread/read' && params.includeTurns) return { thread };
+    return call(method, params);
+  };
+  return { ...f, thread, last, send: () => f.provider.turn(f.session, f.message, f.context) };
+}
+
+test('a follow-up resumes the exact failed Codex turn on its original thread', async (t) => {
+  const f = failedChat(t);
+  await f.send();
+  assert.deepEqual(
+    f.calls.filter((c) => c.method === 'provider/turn').map((c) => c.params.threadId),
+    ['thread']
+  );
+});
+
+test('uncertain or concurrent Codex work blocks recovery without submitting a prompt', async (t) => {
+  for (const change of [
+    (f) => delete f.session.turnId,
+    (f) => (f.session.toolReceipts = { 'failed-turn:call': { status: 'dispatching' } }),
+    (f) => (f.session.approvals = [{ requestId: 'open' }]),
+    (f) => (f.message.retryOf = 'accepted'),
+    (f) => (f.thread.id = 'other'),
+    (f) => (f.last.id = 'different'),
+    (f) => f.thread.turns.push({ id: 'new', status: 'completed' }),
+    (f) => f.thread.turns.unshift({ id: 'busy', status: 'inProgress' }),
+    (f) => (f.last.status = 'inProgress'),
+    (f) => delete f.last.error,
+    (f) => delete f.thread.turns,
+    (f) => (f.thread.status.type = 'active'),
+    (f) => (f.thread.status.type = 'notLoaded'),
+    (f) => f.connection.requests.set('pending', { params: { threadId: 'thread' } }),
+    (f) => f.connection.turns.set('thread', {}),
+  ]) {
+    const f = failedChat(t);
+    change(f);
+    await assert.rejects(f.send, /check|wait|stop|review|refresh/i, String(change));
+    assert.ok(!f.calls.some((c) => c.method === 'provider/turn'), String(change));
+    assert.equal(f.session.threadId, 'thread');
+  }
 });

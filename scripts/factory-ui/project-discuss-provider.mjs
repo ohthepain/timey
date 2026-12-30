@@ -153,6 +153,37 @@ function steerText(session, message) {
 
 const missingRollout = Symbol('missingRollout');
 
+const unconfirmedThread =
+  'The original project conversation is not confirmed idle. Check the latest turn in Codex, wait for any work to finish and send a new message. Do not repeat failed instructions.';
+
+function matchesTurnWithError(turn, turnId) {
+  const message = turn?.error?.message;
+  if (typeof message !== 'string' || !message.trim()) return false;
+  return turn.id === turnId;
+}
+
+function attachedStatus(thread, threadId) {
+  requireThat(thread?.id === threadId, unconfirmedThread);
+  const status = thread.status?.type;
+  requireThat(['idle', 'systemError'].includes(status), unconfirmedThread);
+  return status;
+}
+
+function unsentMessage({ retryOf }, messages) {
+  return !retryOf || messages.some((m) => m.replyTo === retryOf && m.attachRejected);
+}
+
+function confirmedFailure(thread, { threadId, turnId }) {
+  attachedStatus(thread, threadId);
+  if (!Array.isArray(thread.turns)) return false;
+  const latest = thread.turns.at(-1);
+  return [
+    latest?.status === 'failed',
+    matchesTurnWithError(latest, turnId),
+    thread.turns.every((turn) => ['completed', 'failed', 'interrupted'].includes(turn?.status)),
+  ].every(Boolean);
+}
+
 function hostedProjectChat(session) {
   return [
     !session.ownership,
@@ -496,8 +527,8 @@ class ProjectDiscussProvider {
       );
     }
   }
-  readThread(threadId) {
-    return this.connection.call('thread/read', { threadId, includeTurns: false });
+  readThread(threadId, includeTurns = false) {
+    return this.connection.call('thread/read', { threadId, includeTurns });
   }
   async readHandoffThread(session) {
     await this.connection.ready();
@@ -634,13 +665,45 @@ class ProjectDiscussProvider {
     connection.approvalReviewers?.set(session.threadId, 'auto_review');
   }
   async resumeForAttach(session, params) {
-    const response = await this.resumeAndRead(session, params);
-    if (response === missingRollout) return this.retainHandoff(session);
+    const fresh = unsentMessage(this.active.message, session.messages);
+    try {
+      const response = await this.resumeAndRead(session, params);
+      if (response === missingRollout) return this.retainHandoff(session);
+      const { thread } = response;
+      const status = attachedStatus(thread, session.threadId);
+      if (status !== 'idle') {
+        requireThat(fresh, unconfirmedThread);
+        await this.confirmFailedTurn(session);
+      }
+      this.retainContextPath(thread.path);
+    } catch (error) {
+      error.attachRejected = fresh;
+      throw error;
+    }
+  }
+  async confirmFailedTurn(session) {
+    const { threadId, turnId, toolReceipts = {}, approvals = [] } = session;
     requireThat(
-      response.thread.status?.type === 'idle',
-      'The original project conversation is not confirmed idle. Stop or reconcile it before retrying.'
+      sessionProvider(threadId) === 'codex' && typeof turnId === 'string' && turnId.trim(),
+      unconfirmedThread
     );
-    this.retainContextPath(response.thread.path);
+    const response = await this.readThread(threadId, true).catch((error) => {
+      throw Error(unconfirmedThread + ' ' + error.message, { cause: error });
+    });
+    const pending = [...this.connection.requests.values()].some((request) => request.params.threadId === threadId);
+    const uncertainTool = Object.entries(toolReceipts).some(
+      ([key, receipt]) => key.startsWith(turnId + ':') && receipt?.status !== 'completed'
+    );
+    requireThat(
+      [
+        confirmedFailure(response?.thread, session),
+        !this.connection.turns.has(threadId),
+        !pending,
+        !uncertainTool,
+        !approvals.length,
+      ].every(Boolean),
+      unconfirmedThread
+    );
   }
   async startThread(session, settings, params) {
     const { connection } = this;
