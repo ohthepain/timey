@@ -164,7 +164,7 @@ test('completed Flow capture replay observes a peer deletion without recreating 
     readSnapshot(f.root).issues.some(({ id }) => id === saved.id),
     false
   );
-  await assert.rejects(f.stores.readIssue(saved.id), { code: 'STORE_MIGRATING' });
+  await assert.rejects(f.stores.readIssue(saved.id), { code: 'STORE_DELETED' });
 });
 
 test('capture rejects a source issue deleted by another runner before publication', async (t) => {

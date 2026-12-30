@@ -1,3 +1,4 @@
+import { retireDeletedDeliveries } from './boss-deletion.mjs';
 import { legacyIntent, reconcileSharedMerge } from './shared-merge-observation.mjs';
 import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
@@ -192,6 +193,7 @@ async function reconcileDelivery(boss, entry, stores, localAttemptActive) {
   const claim = await boss.store.get('claims/' + entry.issue);
   if (claim) {
     if (!disconnectedClaim(boss, entry, claim.value, localAttemptActive)) return;
+    await stores.readIssue(entry.issue);
   } else {
     const issue = await stores.readIssue(entry.issue);
     if (publishedSlot(issue, entry, boss.scope.branch)) return;
@@ -205,14 +207,16 @@ function disconnectedClaim(boss, entry, claim, active) {
 }
 
 async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, localAttemptActive) {
+  const deleted = [];
   for (const entry of deliveries) {
     try {
       await reconcileDelivery(boss, entry, stores, localAttemptActive);
     } catch (error) {
-      if (error.code === 'STORE_ISSUE_MISSING') await boss.releaseDelivery(entry.attempt);
+      if (error.code === 'STORE_DELETED') deleted.push(entry);
       else onError(error);
     }
   }
+  await retireDeletedDeliveries(boss, deleted, localAttemptActive, onError);
 }
 
 export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive, recovering) {
