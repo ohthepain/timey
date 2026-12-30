@@ -751,6 +751,9 @@ test('a follow-up resumes the exact failed Codex turn on its original thread', a
 test('uncertain or concurrent Codex work blocks recovery without submitting a prompt', async (t) => {
   for (const change of [
     (f) => delete f.session.turnId,
+    (f) => (f.session.toolReceipts = { 'failed-turn:call': { status: 'dispatching' } }),
+    (f) => (f.session.approvals = [{ requestId: 'open' }]),
+    (f) => (f.message.retryOf = 'accepted'),
     (f) => (f.thread.id = 'other'),
     (f) => (f.last.id = 'different'),
     (f) => f.thread.turns.push({ id: 'new', status: 'completed' }),
