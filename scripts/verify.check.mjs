@@ -243,12 +243,18 @@ void test('CI starts all Factory shards alongside early checks and requires ever
   assert.ok(gate >= 0 && gate < steps.indexOf('Download suite evidence'));
   assert.equal(jobs.test.steps.find(({ name }) => name === 'Preserve verification evidence').if, undefined);
   assert.match(jobs.early.if, /BOSS_BATCH_APP_LOGIN/);
+  const later = requiredCiSuites.filter((id) => jobs[id].needs === 'non-browser-app');
+  assert.equal(later.length, 8);
+  assert.equal(jobs['non-browser-app'].needs, undefined);
   for (const suite of requiredCiSuites) {
     const { name } = ciSuites[suite];
     const inputs = jobs[suite].steps.at(-1).with;
     assert.equal(jobs[suite].name, name);
-    if (suite !== 'early') assert.equal(jobs[suite].needs, undefined);
-    assert.equal(jobs[suite].if, jobs.early.if);
+    if (suite !== 'early' && !later.includes(suite)) assert.equal(jobs[suite].needs, undefined);
+    assert.equal(
+      jobs[suite].if,
+      later.includes(suite) ? "${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}" : jobs.early.if
+    );
     assert.equal(inputs.suite === '${{ github.job }}' ? suite : inputs.suite, suite);
     assert.equal(inputs.base, '${{ env.AUDIT_BASE }}');
     assert.match(jobs[suite].outputs['artifact-id'], /steps\.verify\.outputs\.artifact-id/);

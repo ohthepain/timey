@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,7 +11,7 @@ import { parseAst, transformWithOxc } from 'vite';
 import { ciSuites } from './verify-ci-suites.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const [input, output, prepare] = process.argv.slice(2);
+const [input, output] = process.argv.slice(2);
 const suiteResults = JSON.parse(process.env.SUITES || '{}');
 const readJson = (filename) => JSON.parse(readFileSync(filename, 'utf8'));
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -115,24 +115,16 @@ function suiteSnapshot(directory) {
   return snapshot;
 }
 
-function collectRuntime(name, directory, snapshot, checks) {
-  const path = join(directory, 'istanbul.json');
-  if (ciSuites[name].factoryShard && existsSync(path)) {
-    if (mergeCoverage(readJson(path), snapshot)) return 'Collected';
-  }
-  return mergeRuntimeCoverage(
-    directory,
-    snapshot,
-    checks.some((check) => check.endsWith('-browser'))
-  );
-}
-
 async function collectSuite(name, checks) {
   const directory = join(input, name);
   const snapshot = suiteSnapshot(directory);
   if (!snapshot) return name === 'early' ? 'Optional' : 'Missing';
   if (checks.includes('tests')) return mergeVitestCoverage(directory, snapshot);
-  return collectRuntime(name, directory, snapshot, checks);
+  return mergeRuntimeCoverage(
+    directory,
+    snapshot,
+    checks.some((check) => check.endsWith('-browser'))
+  );
 }
 
 async function addUncoveredSources() {
@@ -148,16 +140,6 @@ async function addUncoveredSources() {
       await convertScript(file, source, [], undefined, root);
     }
   }
-}
-
-if (prepare) {
-  const directory = join(input, prepare);
-  const snapshot = suiteSnapshot(directory);
-  if (!snapshot || !ciSuites[prepare].factoryShard) throw Error('Expected a Factory coverage snapshot.');
-  const status = await mergeRuntimeCoverage(directory, snapshot, false);
-  if (status !== 'Collected') throw Error(status);
-  writeFileSync(output, JSON.stringify(coverage));
-  process.exit(0);
 }
 
 const rows = [];

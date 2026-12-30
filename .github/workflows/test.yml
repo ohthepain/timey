@@ -134,21 +134,24 @@ jobs:
 
   non-browser-3:
     name: Non-browser tests 3
-    if: *run-verify
+    needs: non-browser-app
+    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
 
   non-browser-4:
     name: Non-browser tests 5
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
 
   non-browser-5:
     name: Non-browser tests 6
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
@@ -162,21 +165,24 @@ jobs:
 
   non-browser-7:
     name: Non-browser tests 8
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
 
   non-browser-8:
     name: Non-browser tests 9
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
 
   non-browser-9:
     name: Non-browser tests 10
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
@@ -214,7 +220,8 @@ jobs:
 
   flow-browser-smoke:
     name: Factory browser smoke
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
@@ -231,7 +238,8 @@ jobs:
 
   timey-browser:
     name: Timey browser
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}

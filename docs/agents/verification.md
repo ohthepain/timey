@@ -1185,9 +1185,14 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub starts eleven Factory Node jobs, Vitest and build, Factory browser smoke,
-Timey browser and PR repair planning together. Node splits the full Factory
-file list with `--test-shard`. The Boss delivery, Flow executor, Factory UI and stacked master entry files
+Verify starts the app tests and build, five longer Factory jobs, Terraform
+and PR repair planning together. That leaves room for up to 13 repair jobs on
+20 runners. The other six Factory jobs and both browser jobs start when the
+app job finishes, even if it fails. They stay out of Boss contribution runs
+when the app job is skipped.
+
+Node splits the full Factory file list across eleven jobs with `--test-shard`.
+The Boss delivery, Flow executor, Factory UI and stacked master entry files
 each register alternating cases. Running the original files still runs every case.
 
 Verify distributes selected PR repairs across up to 13 runners.
@@ -1195,8 +1200,7 @@ The scheduler estimates relative work from the case count. It gives more
 weight to browser replays, stacked master and Boss batch cases, which took
 longer in [the scheduling trial](https://github.com/ohthepain/timey/actions/runs/52771881002). Each runner
 keeps the recorded commands intact. Early checks require the repair jobs to pass
-and combine their coverage for Fallow. Factory jobs convert V8 coverage to
-Istanbul in parallel. The aggregate job can use the raw files if conversion fails. The required `test` job passes
+and combine their coverage for Fallow. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
