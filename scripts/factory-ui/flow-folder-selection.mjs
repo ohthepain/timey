@@ -85,9 +85,9 @@ export class FlowFolderSelection {
     });
   }
 
-  eligible(issue, flow) {
+  eligible(issue, flow, idle = this.idle(issue, flow)) {
     return (
-      this.idle(issue, flow) &&
+      idle &&
       !['in-progress', 'in-review', 'ready-for-commit', 'resolved'].includes(issue.state) &&
       !flowWorkspace(this.flows.service, flow) &&
       !hasBlockHistory(flow) &&
@@ -95,7 +95,7 @@ export class FlowFolderSelection {
     );
   }
 
-  idle(issue, flow) {
+  idle(issue, flow, displayFlow) {
     const service = this.flows.service;
     return (
       !issue.closed &&
@@ -103,7 +103,7 @@ export class FlowFolderSelection {
       !flow.closing &&
       !['playing', 'waiting'].includes(this.flows.autoplay.get(issue.id)?.mode) &&
       !service.issueChats?.active?.has(issue.id) &&
-      !issueHasActiveWork(service, issue.id)
+      !issueHasActiveWork(service, issue.id, displayFlow)
     );
   }
 

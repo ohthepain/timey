@@ -338,6 +338,28 @@ export function rebuildRoute(flow, type, definition, nodes, catalog) {
   return flow;
 }
 
+function parseIndexFlow(content, path) {
+  const flow = JSON.parse(content);
+  validateSavedFlow(flow, basename(dirname(path)));
+  if (flow.closing) delete flow.closing.groupProof;
+  for (const block of [...flow.blocks, ...(flow.retiredBlocks ?? [])]) {
+    for (const attempt of block.attempts ?? []) trimIndexAttempt(attempt);
+  }
+  return flow;
+}
+
+function trimIndexAttempt(attempt) {
+  delete attempt.details;
+  delete attempt.chatActivity;
+  delete attempt.output;
+  delete attempt.evidence;
+  delete attempt.evidenceGaps;
+  delete attempt.systemPrompt;
+  delete attempt.result?.preview;
+  delete attempt.result?.selectedResources;
+  delete attempt.result?.groupProof;
+}
+
 export class FlowStore {
   constructor(root, { ownerForIssue, onSaved } = {}) {
     this.root = root;
@@ -346,6 +368,9 @@ export class FlowStore {
     this.staged = new Map();
     this.flushes = new Map();
     this.readCache = new FileReadCache((content) => JSON.parse(content));
+    this.indexCache = new FileReadCache(parseIndexFlow, 16 * 1024 * 1024, {
+      measure: (flow) => Buffer.byteLength(JSON.stringify(flow)),
+    });
     this.listCache = new FileReadCache(
       (content, path) => {
         const saved = JSON.parse(content);
@@ -364,15 +389,21 @@ export class FlowStore {
   read(issue, target, catalog) {
     return this.readExisting(issue, target) ?? newFlow(issue, target, catalog);
   }
+  readForIndex(issue, target, catalog) {
+    return this.#readCached(issue, target, this.indexCache) ?? newFlow(issue, target, catalog);
+  }
   readExisting(issue, target) {
+    return this.#readCached(issue, target, this.readCache);
+  }
+  #readCached(issue, target, cache) {
     const pending = this.pendingFlow(issue.id);
     if (pending) return structuredClone(pending.flow);
     const path = this.path(issue.id);
     if (!existsSync(path)) {
-      this.readCache.forget(path);
+      cache.forget(path);
       return;
     }
-    const record = this.readCache.read(path);
+    const record = cache.read(path);
     validateSavedFlow(record, issue.id);
     const flow = migrateFlow(record, target);
     if (staleObservedMerge(flow)) delete flow.merged;
