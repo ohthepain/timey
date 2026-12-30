@@ -1477,7 +1477,14 @@ lets active blocks finish and keeps waiting requests in place. Chats, permission
 replies, and saving or ending a temporary chat remain available. Factory saves
 Play and Pause for this runner and restores that choice on restart.
 
-A server restart holds new actions while current work finishes. The header
+A server restart holds new actions while current work finishes. A playing
+Publish PR or Merge route can give up its slot between polls for merge capacity
+or GitHub checks. Factory saves the stopped attempt and retries that block on
+the replacement after rechecking the route and attempt. Queue position can
+change. Paused routes stay paused. Active writes, manual single-block runs and
+Night Runs still drain normally.
+
+The header
 shows the restart status separately from Play or Pause. You can list Git branches
 in the Destination dialog during the wait. Saving a new branch requires Factory
 to admit changes again. The replacement clears the restart drain once it starts

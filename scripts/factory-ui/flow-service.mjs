@@ -682,6 +682,28 @@ function blockPauseResult(block, attempt) {
   return attempt.summary || 'Check the saved attempt before resuming.';
 }
 
+class DeliveryRestart extends Error {}
+
+function checkDeliveryRestart(flows, issueId, block, attempt, route) {
+  const active = flows.active.get(issueId);
+  const playback = flows.autoplay.get(issueId);
+  if (
+    ![
+      flows.service.autoRestart?.active?.()?.phase === 'draining',
+      ['publish', 'merge'].includes(block.kind),
+      active?.attemptId === attempt.id,
+      playback === route,
+      playback?.mode === 'playing',
+      playback?.playbackGeneration === attempt.playbackGeneration,
+      !active?.confirmingMerge,
+      !active?.controller.signal.aborted,
+      !attempt.nightRunId,
+    ].every(Boolean)
+  )
+    return;
+  throw new DeliveryRestart('Saved the delivery wait for Factory restart.');
+}
+
 function needsRetry(attempt) {
   return ['failed', 'blocked', 'stopped'].includes(attempt?.status);
 }
@@ -6360,7 +6382,10 @@ class IssueFlows {
               continuing: input.action === 'continue',
               actionsRecoveryResume: Boolean(input[recoveryPlayback]?.blocker?.githubActionsRecovery),
               actionsRecoveryPaused: () => Boolean(this.autoplay.get(issue.id)?.userPaused),
-              waitAtCheckpoint: (reason, wait) => this.runCapacity.checkpoint(runSlot, controller.signal, reason, wait),
+              waitAtCheckpoint: (reason, wait) =>
+                this.runCapacity.checkpoint(runSlot, controller.signal, reason, () =>
+                  wait(() => checkDeliveryRestart(this, issue.id, block, attempt, input[routePlayback]))
+                ),
               tools,
               onWorkSource: (phase, observation) =>
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
@@ -6477,6 +6502,15 @@ class IssueFlows {
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
+        if (error instanceof DeliveryRestart) {
+          current.status = 'stopped';
+          current.restartWait = true;
+          current.summary = error.message;
+          current.endedAt = new Date().toISOString();
+          current.evidence = this.failureEvidence(error.evidence || current.evidence);
+          outcome = current;
+          return;
+        }
         current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
         const { commandSummary = error.message } = error;
         current.summary =
@@ -6535,6 +6569,8 @@ class IssueFlows {
     if (outcome?.pauseRequestedAt && this.autoplay.get(issue.id)?.userPaused)
       this.pause(issue.id, blockPauseResult(block, outcome));
     await this.finishGitHubAttempt(issue, block, outcome);
+    if (outcome?.restartWait && outcome.status === 'stopped')
+      return this.finishRestartWait(issue, block, outcome, input);
     const handoff = this.prepareRouteHandoff(issue.id, block, outcome);
     this.releaseActiveBlock(issue.id, attemptId);
     await this.syncGitHubAttempt(issue, input);
@@ -6554,6 +6590,20 @@ class IssueFlows {
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
       if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
     }
+  }
+  async finishRestartWait(issue, block, outcome, input) {
+    const playback = this.autoplay.get(issue.id);
+    try {
+      await this.store.flush(issue.id);
+      if (!(await completionCurrent(this.service.projectStores, this.read(issue), outcome))) return;
+      if (playback?.mode !== 'playing' || this.autoplay.get(issue.id) !== playback) return;
+      playback.retry = { blockId: block.id, attemptId: outcome.id, restartWait: true };
+    } finally {
+      this.releaseActiveBlock(issue.id, outcome.id);
+    }
+    await this.syncGitHubAttempt(issue, input);
+    if (!this.service.autoRestart.active() && this.autoplay.get(issue.id) === playback)
+      await this.advanceAutoplay(issue.id);
   }
   prepareRouteHandoff(issueId, block, outcome) {
     const route = routeDecision(this, issueId, block, outcome);
