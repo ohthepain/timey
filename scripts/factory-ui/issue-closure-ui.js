@@ -180,7 +180,6 @@
         try {
           const { resource } = await request('issue-cleanup-resource', { issueId, resourceId: item.id, resolution });
           updateResource(resource);
-          if (isCurrent()) void loadWorkspaceSize(issueId, resource, updateResource);
         } catch (failure) {
           updateResource({
             ...item,
@@ -201,15 +200,6 @@
         session.checking = session.resources.some((item) => item.state === 'checking');
         session.updateApproval();
       }
-    }
-
-    async function loadWorkspaceSize(issueId, resource, updateResource) {
-      if (resource.kind !== 'workspace' || resource.sizeStatus !== 'pending') return;
-      const updateSize = ({ estimatedBytes, sizeStatus }) =>
-        updateResource({ id: resource.id, estimatedBytes, sizeStatus });
-      await request('issue-cleanup-workspace-size', { issueId, resourceId: resource.id })
-        .then(({ resource: size }) => updateSize(size))
-        .catch(() => updateSize({ estimatedBytes: null, sizeStatus: 'unavailable' }));
     }
 
     function renderCleanup(resources) {
@@ -678,7 +668,7 @@
     unknown: 'Status unknown; preserved',
   };
   const resourceLabel = {
-    workspace: (resource) => `Workspace ${resource.name} · ${resource.branch || ''} · ${workspaceEstimate(resource)}`,
+    workspace: (resource) => [`Workspace ${resource.name}`, resource.branch].filter(Boolean).join(' · '),
     'remote-branch': (resource) => `Remote branch ${resource.repository}:${resource.name}`,
     chat: (resource) => `Thread ${resource.threadId}`,
   };
@@ -713,16 +703,5 @@
     if (resource.kind !== 'workspace' || !resource.chats?.length) return '';
     const count = resource.chats.length;
     return `<small>Linked issue chats (${count}).</small>`;
-  }
-
-  function formatBytes(bytes) {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    const tier = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-    return `${(bytes / 1024 ** tier).toFixed(tier ? 1 : 0)} ${units[tier]}`;
-  }
-  function workspaceEstimate(resource) {
-    if (Number.isFinite(resource.estimatedBytes)) return `about ${formatBytes(resource.estimatedBytes)}`;
-    return resource.sizeStatus === 'pending' ? 'size estimate pending' : 'size estimate unavailable';
   }
 })();
