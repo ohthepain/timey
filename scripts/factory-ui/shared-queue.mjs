@@ -128,7 +128,7 @@ function intervention({ id, row, attempt = {} }) {
 
 function progress(members, attention) {
   const pending = members.filter((member) => !member.done);
-  if (!pending.length) return { status: 'Merge complete' };
+  if (!pending.length) return;
   const active = pending.find((member) => member.recovering);
   const progress = 'Merged · ' + (members.length - pending.length) + '/' + members.length + ' confirmed';
   if (attention) return { ...attention, status: progress + ' · ' + attention.status };
@@ -184,6 +184,7 @@ async function projectGroup(ctx, group) {
   const { id, leader, pr, conflicts } = group;
   const members = [leader, ...group.members.filter((issue) => issue !== leader)];
   const detail = await guidance(ctx, group);
+  if (!detail) return;
   return {
     id,
     leader,
@@ -210,7 +211,7 @@ export async function sharedQueue(flows, queues, index, partial) {
     group.members.some((id) => rows.has(id) && rows.get(id).status !== 'closed')
   );
   const selected = await Promise.all(visible.map((group) => projectGroup(ctx, group)));
-  return [...selected, ...waiting];
+  return [...selected.filter(Boolean), ...waiting];
 }
 
 function addSelected(groups, { deliveryGroups = {} }, slots) {

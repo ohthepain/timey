@@ -308,6 +308,10 @@ means the owning runner has confirmed that the execution is no longer active.
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
 request. A Boss batch leaves Queue as soon as Factory confirms delivery, even
 while Close is pending. Open the **Boss** folder to find delivered batches.
+Shared PRs stay in Queue during recovery so you can see which issues still
+need attention. Once Factory confirms the merge for every member, the group
+leaves Queue even if the issues are still open. You can still find the PR
+in **Boss** under **PR delivery history**.
 
 Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a

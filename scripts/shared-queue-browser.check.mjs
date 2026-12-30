@@ -190,7 +190,7 @@ async function paused({ data, page, screen, stage }) {
   ]);
 }
 
-async function recovery({ data, stage }) {
+async function recovery({ data, stage, page, screen }) {
   const { group, flows, target, attempts, leader, second, third } = data;
   flows.service.sharedRecoveryActive = () => true;
   await stage('checking', 'Checking GitHub');
@@ -214,7 +214,12 @@ async function recovery({ data, stage }) {
   attempts(third).push(done);
   await stage('member failure', 'Inspect Merge #2');
   attempts(second).push(done);
-  await stage('complete', 'Merge complete');
+  await page.reload();
+  await page.locator(`.issue-row[data-issue="${second}"]`).first().waitFor({ state: 'attached' });
+  assert.equal(await screen.locator('[data-shared-group]').count(), 0);
+  const rows = group.members.map((id) => ({ id, status: 'merged' }));
+  assert.deepEqual(await sharedQueue(flows, data.queues, rows), []);
+  assert.deepEqual(target.deliveryArchive, { [inputDigest([leader, leader])]: group.id });
 }
 
 test('Queue follows a shared PR from provisional selection through recovery', async (t) => {
