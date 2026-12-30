@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Boss replay preserves protected files and removes only clean temporary checkouts",
+  "name": "Boss replay verifies dependencies before cleanup, retains proof and protects unsafe checkouts",
   "expectedTests": [
     "Boss individual Fixed replays only missing checks and retains proof on the delivered tree",
     "only the original clean temporary checkout can be removed"
@@ -16,9 +16,9 @@
     "CI": "true"
   },
   "source": {
-    "runId": "52635662034",
-    "jobId": "162887712003",
-    "checkout": "94007d6afe14509548ffc02908b117e07d86e372",
-    "tree": "923306ddfef5cbebeed1faf83d2dae9426e70c9b"
+    "runId": "52845346826",
+    "jobId": "163589134311",
+    "checkout": "9c85c0e6d8684562a48888dc5287536be8bf8900",
+    "tree": "19e2cfaed68abaf6f789eeb26be70ae4a3682234"
   }
 }

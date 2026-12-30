@@ -2039,7 +2039,8 @@ function bossCloseReplayExecutor(calls, output) {
     const revision = git(cwd, 'rev-parse', 'HEAD');
     const tree = git(cwd, 'rev-parse', 'HEAD^{tree}');
     const destination = environment?.TIMEY_FLOW_BROWSER_OUTPUT;
-    calls.push({ command: [command, ...args], cwd, revision, tree, destination });
+    const call = { command: [command, ...args], cwd, revision, tree };
+    calls.push(call);
     if (destination) {
       mkdirSync(destination, { recursive: true });
       writeFileSync(
@@ -2051,6 +2052,7 @@ function bossCloseReplayExecutor(calls, output) {
           files: [],
         })
       );
+      call.resultsDigest = digest(readFileSync(join(destination, 'results.json')));
     }
     writeFileSync(log, output);
     return output;
@@ -2070,7 +2072,17 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
         started.resolve();
         await finish.promise;
       }
-      return execute(operation);
+      const output = await execute(operation);
+      if (operation.command !== 'pnpm') {
+        const { cwd } = operation;
+        assert.equal(git(cwd, 'rev-parse', 'HEAD'), revisions.delivered.commit);
+        assert.equal(readFileSync(join(cwd, 'node_modules/.pnpm/lock.yaml'), 'utf8'), 'lockfileVersion: 9.0\n');
+        assert.equal(
+          JSON.parse(readFileSync(join(cwd, '.issues/evidence/dependency-recovery.json'), 'utf8')).status,
+          'ready'
+        );
+      }
+      return output;
     },
   });
   const closing = decideIssueAndCleanup(f.service, input);
@@ -2092,12 +2104,7 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   for (const { cwd, revision, tree } of calls) {
     assert.deepEqual({ commit: revision, tree }, revisions.delivered);
     assert.notEqual(cwd, revisions.checkout);
-    assert.equal(git(cwd, 'rev-parse', 'HEAD'), revision);
-    assert.equal(readFileSync(join(cwd, 'node_modules/.pnpm/lock.yaml'), 'utf8'), 'lockfileVersion: 9.0\n');
-    assert.equal(
-      JSON.parse(readFileSync(join(cwd, '.issues/evidence/dependency-recovery.json'), 'utf8')).status,
-      'ready'
-    );
+    assert.equal(existsSync(cwd), false);
   }
   assert.equal(digest(readFileSync(batch.path)), batch.sha256);
   const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
@@ -2106,10 +2113,12 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   const [, focused, browser] = record.featureProof.current.checks;
   assert.equal(focused.status, 'passed');
   assert.equal(browser.status, 'passed');
-  assert.equal(digest(readFileSync(join(calls[1].destination, 'results.json'))), browser.replay.results.sha256);
+  assert.equal(calls[1].resultsDigest, browser.replay.results.sha256);
   for (const file of [focused.replay.log, browser.replay.log, browser.replay.results]) {
     assert.equal(file.issueId, id);
-    assert.ok(closed.accepted_result.evidence.some(({ sha256 }) => sha256 === file.sha256));
+    const retained = closed.accepted_result.evidence.find(({ sha256 }) => sha256 === file.sha256);
+    assert.ok(retained);
+    assert.equal(digest(readFileSync(retained.path)), file.sha256);
   }
 });
 
