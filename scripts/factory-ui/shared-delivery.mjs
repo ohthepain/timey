@@ -134,7 +134,7 @@ export async function assembleDelivery(service, ctx, workspace, options, folder)
     }
     members.push(item.issue);
   }
-  await saveAssembly(service.projectStores, workspace, group, update, members, conflicts);
+  await saveAssembly(service.projectStores, workspace, ctx, options, members, conflicts);
   options.relatedIssues = members;
   return repairEvidence(group);
 }
@@ -284,9 +284,11 @@ async function assembleMember(context, group, item) {
   git(workspace.checkout, 'merge', '--no-edit', '--no-overwrite-ignore', commit);
 }
 
-async function saveAssembly(stores, workspace, group, update, members, conflicts) {
+async function saveAssembly(stores, workspace, ctx, options, members, conflicts) {
+  const { group, update } = options.shared;
   if (group.pr) return;
   const { commit, tree } = commitIdentity(workspace, 'HEAD');
+  if (stores.issueArtifacts) await update({ pendingAssembly: { commit, tree } });
   const checkpoint =
     stores.issueArtifacts &&
     (await createSourceCheckpoint({
@@ -294,12 +296,51 @@ async function saveAssembly(stores, workspace, group, update, members, conflicts
       base: workspace.base,
       projectId: stores.projectId,
       artifacts: await stores.issueArtifacts(group.leader),
+      uploadRecovery: {
+        signal: ctx.signal,
+        beforeUpload: async () => {
+          await options.authorizeMembers?.(members);
+          await options.deliverySlot();
+        },
+        onUploadFailure: async (message, retryDelay) => {
+          await ctx.onProgress?.(message + '\n', true);
+          if (!retryDelay) await update({ pendingAssembly: { commit, tree, message, attempt: ctx.attempt.id } });
+        },
+      },
     }));
-  await update({ members, conflicts, assembly: { commit, tree, checkpoint }, activity: 'Publishing' });
+  await update({
+    members,
+    conflicts,
+    pendingAssembly: null,
+    assembly: { commit, tree, checkpoint },
+    activity: 'Publishing',
+  });
+}
+
+export function requirePublishHead(workspace, group) {
+  if (group.pr || group.selected.length === 1) return;
+  const selected = group.selected[0].candidate;
+  const assembly = group.pendingAssembly ?? group.assembly;
+  const head = commitIdentity(workspace, 'HEAD');
+  requireThat(
+    [
+      git(workspace.checkout, 'branch', '--show-current') === selected.branch,
+      [selected, assembly].filter(Boolean).some(({ commit, tree }) => commit === head.commit && tree === head.tree),
+    ].every(Boolean),
+    'Restore the selected Work commit ' +
+      selected.commit +
+      ' on ' +
+      selected.branch +
+      ' before retrying shared Publish.'
+  );
 }
 
 export async function restoreAssembly(stores, workspace, group) {
-  if (!group.assembly) return;
+  requirePublishHead(workspace, group);
+  if (group.assembly && !group.pendingAssembly) await restoreSavedAssembly(stores, workspace, group);
+}
+
+async function restoreSavedAssembly(stores, workspace, group) {
   const { checkout } = workspace;
   const selected = group.selected[0].candidate;
   requireThat(workspace.branch === selected.branch, 'Restore the original shared PR branch to resume delivery.');
@@ -340,25 +381,39 @@ export async function checkDeliveryMembers(service, group) {
   if ([!service.flows, group.selected.length === 1].some(Boolean)) return;
   for (const { issue, candidate } of group.selected) {
     if (!group.members.includes(issue)) continue;
-    await checkMember(service.flows, issue, candidate);
+    await checkMember(service.flows, issue, candidate, group);
   }
 }
 
-async function checkMember(flows, id, candidate) {
+async function checkMember(flows, id, candidate, group) {
   const [issue] = flows.issues(id);
   requireThat(issue && !issue.closed, 'Shared PR member ' + id + ' is no longer open.');
   const flow = flows.read(issue);
-  if (candidate.workHead) requireCurrentWork(flow, id, candidate.workHead);
+  if (!group.pr) requirePublishMember(issue, flow, group, flows.autoplay);
+  if (candidate.workHead) requireCurrentWork(flow, id, candidate);
   await flows.requireWorkDependencies(issue, flow);
   await requireMemberOwner(flows, issue, candidate.owner);
 }
 
-function requireCurrentWork(flow, id, head) {
+function requirePublishMember({ id, state }, flow, group, autoplay) {
+  requireThat(
+    state !== 'needs-approval' && !autoplay?.get(id)?.userPaused,
+    'Review approval or pause for ' + id + ' before publishing.'
+  );
+  requireThat(deliveryTarget(flow).branch === group.branch, 'Restore the selected destination for ' + id + '.');
+}
+
+function requireCurrentWork(flow, id, candidate) {
   const work = flow.blocks.findLast((item) => item.kind === 'work');
   requireThat(work, 'Missing Work for ' + id + '.');
-  const { status, result } = latestCurrentAttempt(work) ?? {};
+  const { id: attempt, status, result = {} } = latestCurrentAttempt(work) ?? {};
   requireThat(
-    status === 'completed' && result?.head === head,
+    [
+      status === 'completed',
+      result.head === candidate.workHead,
+      !candidate.workAttempt || attempt === candidate.workAttempt,
+      [candidate.workHead !== candidate.commit, !result.tree, result.tree === candidate.tree].some(Boolean),
+    ].every(Boolean),
     'Work changed for ' + id + '. Reconcile before delivering.'
   );
 }

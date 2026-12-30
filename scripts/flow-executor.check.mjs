@@ -3476,9 +3476,9 @@ test('Work binds grouped Daily recordings to the attached children and passing c
   await assert.rejects(f.run('work'), /must match a focused Work check/);
 });
 
-async function groupedTutorialFixture(t, includeHeadings, timeout = false) {
+async function groupedTutorialFixture(t, includeHeadings, runSecond, file = 'scripts/inline.check.mjs') {
   const command = ['node', '--test', 'scripts/capture-tutorial.check.mjs'];
-  const second = ['node', '--test', 'scripts/inline.check.mjs'];
+  const second = ['node', '--test', file];
   const focusedTests = [command, second];
   const children = [headingsChild, { id: 'sort', title: 'Sort entries' }, { id: 'storage', title: 'Store logs' }];
   const tutorialRequirements = children.map(({ id }) =>
@@ -3504,10 +3504,7 @@ async function groupedTutorialFixture(t, includeHeadings, timeout = false) {
   const f = mergeFixture(t, {
     browser({ args, log, environment }) {
       if (args.at(-1) === second.at(-1)) {
-        if (timeout) {
-          writeFileSync(log, 'TimeoutError: waiting for inline editor exceeded 30000ms.\n1 test failed\n');
-          throw Object.assign(Error('Check failed'), { exitCode: 1 });
-        }
+        if (runSecond) return runSecond(log);
         return writeFileSync(log, 'ok 1 - inline editor\n');
       }
       assert.deepEqual(args, command.slice(1));
@@ -3553,8 +3550,83 @@ async function groupedTutorialFixture(t, includeHeadings, timeout = false) {
   return { f, head };
 }
 
+for (const diagnostic of ['', 'HTTP 401', 'HTTP 403', 'permission denied', 'ENOTFOUND', 'ETIMEDOUT', 'TAP HTTP 403']) {
+  test('Merge dispatches one repair for a focused assertion with ' + (diagnostic || 'no diagnostic'), async (t) => {
+    const events = [];
+    const assertion = 'This flow changed. Refresh before saving this edit.';
+    const { f } = await groupedTutorialFixture(
+      t,
+      true,
+      (log) => {
+        events.push('check');
+        if (events.length > 1) return writeFileSync(log, 'ok 1 - Merge dispatch\n');
+        const info = diagnostic && '# PR #42 fixture failed: ' + diagnostic + ' password=ghp_fixture\n';
+        const failure = diagnostic.startsWith('TAP')
+          ? `not ok 1 - Merge dispatch\n  ---\n  error: '${assertion}'\n  code: 'ERR_ASSERTION'\n  ...\n`
+          : '✖ Merge dispatch\n  AssertionError [ERR_ASSERTION]: ' + assertion + '\n';
+        writeFileSync(log, info + failure);
+        throw Object.assign(Error('Check failed'), { exitCode: 1 });
+      },
+      'scripts/github-quota-guard.check.mjs'
+    );
+    const turn = f.connection.turn.bind(f.connection);
+    f.connection.turn = async (...args) => {
+      events.push('repair');
+      const { failure, evidence } = JSON.parse(args[2]);
+      assert.match(failure, /node --test scripts\/github-quota-guard\.check\.mjs/);
+      assert.ok(failure.includes(assertion));
+      const log = evidence.find(({ label }) => label === 'Focused Merge check output');
+      const retained = readFileSync(log.path, 'utf8');
+      assert.ok(retained.includes(diagnostic));
+      if (diagnostic) assert.match(retained, /\[redacted\]/);
+      assert.doesNotMatch(failure + retained, /ghp_fixture/);
+      const { checkout } = f.flow.workspace;
+      writeFileSync(join(checkout, 'source.txt'), 'Repaired dispatch.\n');
+      f.git('-C', checkout, 'commit', '-am', 'Repair dispatch');
+      return turn(...args);
+    };
+    t.after(() => t.diagnostic(JSON.stringify(events)));
+    const prepared = await f.run('merge', humanFirstMerge);
+    assert.deepEqual(events, ['check', 'repair', 'check']);
+    assert.equal(prepared.status, 'blocked');
+    assert.ok(!f.observations.some(({ operation }) => operation === 'merge'));
+    const merged = await approveMerge(f, prepared);
+    assert.equal(merged.result.revision, 'actual-merge');
+    assert.equal(events.filter((event) => event === 'repair').length, 1);
+  });
+}
+
+for (const reason of [
+  'HTTP 403',
+  'listen EACCES: permission denied',
+  'getaddrinfo ENOTFOUND',
+  'connect ETIMEDOUT',
+  'getaddrinfo EAI_AGAIN',
+]) {
+  test('Merge stops a focused operation failure without repair or retry: ' + reason, async (t) => {
+    let checks = 0;
+    const { f } = await groupedTutorialFixture(t, true, (log) => {
+      checks++;
+      const output = reason.includes('EAI_AGAIN')
+        ? `not ok 1 - lookup\n  ---\n  error: '${reason}'\n  code: 'EAI_AGAIN'\n  ...\n`
+        : 'Error: ' + reason + '\n';
+      writeFileSync(log, output);
+      throw Object.assign(Error('Check failed'), { exitCode: 1 });
+    });
+    const turns = () => f.calls.filter(({ method }) => method === 'turn').length;
+    const before = turns();
+    await assert.rejects(f.run('merge'), (error) => error.message.includes(reason));
+    assert.equal(checks, 1);
+    assert.equal(turns(), before);
+    assert.deepEqual(f.observations, []);
+  });
+}
+
 test('Merge reports a focused timeout and keeps successful Daily recordings', async (t) => {
-  const { f } = await groupedTutorialFixture(t, true, true);
+  const { f } = await groupedTutorialFixture(t, true, (log) => {
+    writeFileSync(log, 'TimeoutError: waiting for inline editor exceeded 30000ms.\n1 test failed\n');
+    throw Object.assign(Error('Check failed'), { exitCode: 1 });
+  });
   await assert.rejects(f.run('merge'), (error) => {
     assert.match(error.message, /node --test scripts\/inline\.check\.mjs/);
     assert.match(error.message, /TimeoutError: waiting for inline editor/);

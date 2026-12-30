@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 
-async function fixture(t) {
+async function fixture(t, branch = 'dev') {
   const evidence = join(process.cwd(), '.issues/evidence');
   await mkdir(evidence, { recursive: true });
   const root = await mkdtemp(join(evidence, 'fill-'));
@@ -16,7 +17,7 @@ async function fixture(t) {
   const now = () => new Date(Date.UTC(2026, 11, 28) + elapsed).toISOString();
   async function restart() {
     const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'fill' });
-    return new BossDelivery(createCoordination(recordStore(records, null), { now }), 'example/project', 'dev');
+    return new BossDelivery(createCoordination(recordStore(records, null), { now }), 'example/project', branch);
   }
   return { boss: await restart(), restart, at: (ms) => (elapsed = ms), now };
 }
@@ -29,6 +30,44 @@ function publish(issueId) {
     candidate: { branch: issueId, commit: issueId, tree: issueId },
   };
 }
+
+async function releaseAfterCutoff(t, branch) {
+  const { boss, at, now } = await fixture(t, branch);
+  await boss.enable({ batching: branch === 'number_2' });
+  await scheduleMorning(boss, {
+    id: '12345678-1234-1234-1234-123456789012',
+    local: '2026-12-28T00:01',
+    timeZone: 'UTC',
+    fullSuite: false,
+  });
+  const holder = { ...publish('A'), solo: true };
+  const waiting = publish('B');
+  assert.ok(await boss.requestDelivery(holder));
+  assert.equal(await boss.requestDelivery(waiting), false);
+  const deadline = async () => (await boss.store.get(boss.key)).value.fillDeadline;
+  assert.equal(await deadline(), undefined);
+  at(61000);
+  await boss.updateDelivery(holder, { receipt: { revision: 'done' } });
+  return { boss, waiting, at, now, deadline: await deadline() };
+}
+
+test('a batch target starts a 30-second fill window when the slot opens after cutoff', async (t) => {
+  const { boss, waiting, at, now, deadline } = await releaseAfterCutoff(t, 'number_2');
+  assert.equal(deadline, Date.parse(now()) + 30000);
+  at(90999);
+  assert.deepEqual(await boss.pollDelivery(waiting), { admitted: false, retryMs: 1 });
+  at(91000);
+  assert.ok(await boss.requestDelivery(waiting));
+  const group = await boss.deliveryGroup(waiting);
+  assert.deepEqual(group.members, ['B']);
+  assert.equal(group.admittedAt, now());
+});
+
+test('ordinary targets release the slot without starting a fill window after cutoff', async (t) => {
+  const { boss, waiting, deadline } = await releaseAfterCutoff(t, 'dev');
+  assert.equal(deadline, undefined);
+  await assert.rejects(boss.requestDelivery(waiting), { code: 'BOSS_CUTOFF' });
+});
 
 test('arrival, leader exit, retry, restart and polls preserve the first deadline', async (t) => {
   const { boss, restart, at, now } = await fixture(t);

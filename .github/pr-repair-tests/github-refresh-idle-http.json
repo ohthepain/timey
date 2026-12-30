@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "idle HTTP views retain GitHub state; Refresh and edits read current facts",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^idle HTTP views retain GitHub state; Refresh and edits read current facts$",
+    "scripts/github-refresh.check.mjs"
+  ],
+  "source": {
+    "attemptId": "a36063e4-090f-4b5a-91a6-b6b3216c3e76",
+    "checkout": "90dcc7ecea387d6db01156d9e7820612674b7836",
+    "tree": "aa9c7718da0b3678857943cd2bca8c1707ef2087"
+  },
+  "expectedTests": ["idle HTTP views retain GitHub state; Refresh and edits read current facts"]
+}

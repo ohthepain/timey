@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, link, unlink, readdir, lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { recoverCheckpointUpload } from './checkpoint-upload.mjs';
 import { Readable } from 'node:stream';
 import {
   S3Client,
@@ -97,10 +98,11 @@ class ArtifactStore {
     this.config = config;
     this.root = options.root;
   }
-  async put({ body, mediaType = 'application/octet-stream', purpose, verify = false, reuse = false }) {
+  async put({ body, mediaType = 'application/octet-stream', purpose, verify = false, reuse = false, checkpoint }) {
     const bytes = await bodyBytes(body);
     requireArtifact(typeof mediaType === 'string' && mediaType.length < 256, 'Choose a valid artifact media type.');
     const ref = reference(this, digest(bytes), bytes.length, mediaType, purpose);
+    if (checkpoint && this.kind === 's3') return this.uploadCheckpoint(ref, bytes, checkpoint);
     try {
       if (reuse && (await this.hasVerifiedObject(ref))) return ref;
       if (verify) await this.writeVerified(ref, bytes);
@@ -265,16 +267,22 @@ class S3Artifacts extends ArtifactStore {
     requireArtifact(this.bucket && this.region, 'Configure the artifact bucket and its region.');
     this.prefix = String(config.prefix || 'factory/artifacts').replace(/^\/+|\/+$/g, '');
     this.client = options.s3Client || new S3Client({ region: this.region });
+    this.checkpointClient = options.s3Client || new S3Client({ region: this.region, maxAttempts: 1 });
     this.registerUpload = options.registerUpload;
     this.withUpload = options.withUpload;
   }
-  async send(command, { cached, conflictReadback = false } = {}) {
+  request(command, operation, checkpoint) {
+    if (!checkpoint) return this.client.send(command);
+    checkpoint.operation = operation;
+    return this.checkpointClient.send(command, { abortSignal: checkpoint.signal });
+  }
+  async send(command, { cached, conflictReadback = false, checkpoint } = {}) {
     const operation = command.constructor.name.replace(/Command$/, '');
     const s3Kind = conflictReadback ? 'conflict-readback' : undefined;
     const record = beginActivity('s3', operation, { project: this.projectId, store: this.id, s3Kind });
     let metadata;
     try {
-      const result = await this.client.send(command);
+      const result = await this.request(command, operation, checkpoint);
       metadata = result?.$metadata;
       const body = operation === 'GetObject' ? Buffer.from(await result.Body.transformToByteArray()) : null;
       record('Completed', s3Transfer(metadata?.attempts ?? 1, body?.byteLength, command.input.ContentLength));
@@ -325,18 +333,19 @@ class S3Artifacts extends ArtifactStore {
     if (head) requireArtifact(Number(head.ContentLength) === upload.bytes, 'The S3 artifact size changed.');
     return head;
   }
-  async hasVerifiedObject(ref) {
+  async hasVerifiedObject(ref, checkpoint) {
     const head = await this.send(
       new HeadObjectCommand({
         Bucket: this.bucket,
         Key: this.objectKey(ref),
         ChecksumMode: 'ENABLED',
-      })
+      }),
+      { checkpoint }
     ).catch(skipMissingS3);
     if (!head) return false;
     requireArtifact(Number(head.ContentLength) === ref.bytes, 'The S3 artifact size changed.', 'ARTIFACT_CORRUPT');
     const expected = Buffer.from(ref.sha256, 'hex').toString('base64');
-    if (head.ChecksumSHA256 !== expected) verified(ref, await this.read(ref));
+    if (checkpoint || head.ChecksumSHA256 !== expected) verified(ref, await this.read(ref, { checkpoint }));
     return true;
   }
   bucketVersioning() {
@@ -451,30 +460,45 @@ class S3Artifacts extends ArtifactStore {
   async writeVerified(ref, bytes) {
     return this.write(ref, bytes, true);
   }
+  async uploadCheckpoint(ref, bytes, options) {
+    const checkpoint = { ...options };
+    await this.protectedWrite(ref, () =>
+      recoverCheckpointUpload({
+        ref,
+        checkpoint,
+        inspect: () => this.hasVerifiedObject(ref, checkpoint),
+        put: () => this.writeObject(ref, bytes, false, checkpoint),
+      })
+    );
+    return ref;
+  }
   async write(ref, bytes, verify = false) {
+    return this.protectedWrite(ref, () => this.writeObject(ref, bytes, verify));
+  }
+  async protectedWrite(ref, write) {
     const upload = this.describeUpload(ref);
-    const write = () => this.writeObject(ref, bytes, upload.objectKey, verify);
     if (this.withUpload) return this.withUpload(upload, write);
     await this.registerUpload?.(upload);
     return write();
   }
-  async writeObject(ref, bytes, objectKey, verify) {
+  async writeObject(ref, bytes, verify, checkpoint) {
     try {
       await this.send(
         new PutObjectCommand({
           Bucket: this.bucket,
-          Key: objectKey,
+          Key: this.objectKey(ref),
           Body: bytes,
           ContentType: ref.mediaType,
           ContentLength: ref.bytes,
           IfNoneMatch: '*',
           ChecksumSHA256: Buffer.from(ref.sha256, 'hex').toString('base64'),
           Metadata: { sha256: ref.sha256 },
-        })
+        }),
+        { checkpoint }
       );
     } catch (error) {
       if (!conditionalPutConflict(error)) throw error;
-      return verified(ref, await this.read(ref, { conflictReadback: true }));
+      return verified(ref, await this.read(ref, { conflictReadback: true, checkpoint }));
     }
     if (verify) verified(ref, await this.read(ref));
   }
