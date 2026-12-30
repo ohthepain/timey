@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Times only Verify commands and combines Early checks with the repair step",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Times only Verify commands and combines Early checks with the repair step$",
+    "scripts/verify-ci-timing.check.mjs"
+  ],
+  "expectedTests": ["Times only Verify commands and combines Early checks with the repair step"],
+  "source": {
+    "runId": "52676397489",
+    "jobId": "163020165757",
+    "checkout": "2e56b67afbfec38905129ea1b3a26c660ec315d8",
+    "tree": "80a662dee0aba85a9247af2229fcd0650d83cf1f"
+  }
+}

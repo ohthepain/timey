@@ -60,6 +60,12 @@ and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR update
 
 `flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
 records the selected group, branch limit, active owner and delivery metrics.
+At each checkpoint, `boss-reconcile.mjs` distinguishes permanent deletion from
+missing and migrating issues. `boss-deletion.mjs` retires unowned reservations
+after outstanding writes clear. It preserves a shared selection while any
+member survives. Once all catalog entries confirm deletion, the same transaction
+removes the reservations and saves their history under `boss/retired-deliveries/`
+without issuing a merge receipt.
 `shared-delivery.mjs` assembles selected Work commits and verifies the landed
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
@@ -1485,6 +1491,11 @@ definition.
 
 `factory-ui/flow-definitions.mjs` loads Markdown flow definitions and project
 defaults, computes the definition checksum, and writes exported definitions.
+Settings → Flow uses `factory-ui/flow-library-ui.js` and `factory-ui/flow-library.mjs`
+to inspect, preview and save project Markdown through the same catalogs.
+A definition extension adds prompt text and inherits the route unless its YAML
+supplies `blocks`, which replaces the whole route. Duplicate creates a user file
+without sharing the source extension. Reset removes the selected extension after confirmation.
 An optional `skill` on a block entry becomes that block’s explicit skill.
 `factory-ui/flow-builder.mjs` runs one optional prompt or skill in a temporary
 discussion to produce the block list. The controller applies the list or

@@ -138,7 +138,10 @@ test('automatic manual merge discovery across runners and restart', async (t) =>
   const queue = runners[0].runCapacity.queue();
   for (const issueId of ['473-issue', '500-issue', 'unrelated'])
     await queue.request({ issueId, kind: 'route', blockId: 'merge', runId: issueId });
+  await runners[0].runCapacity.grant(queue, await queue.find('unrelated'));
   const unrelated = await queue.find('unrelated');
+  assert.equal(unrelated.state, 'queued');
+  assert.match(unrelated.reason, /Cannot check prerequisites/);
   const read = async (id) => (await stores.readIssue(id)).flow;
   const original = await read('473-issue');
   const blocked = await read('497-issue');

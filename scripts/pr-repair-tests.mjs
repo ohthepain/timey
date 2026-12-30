@@ -1,6 +1,9 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { availableParallelism } from 'node:os';
+import { text } from 'node:stream/consumers';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
@@ -123,12 +126,28 @@ function replay(test, [command, ...args]) {
   return replayNamed(test, command, args, env, timeout, hasNodeReporter(args, saved.NODE_OPTIONS));
 }
 
-function recoverableRecord(test, savedReporter) {
-  return candidate && test[recordPath] === records + '/retro-merge-retry.json' && !savedReporter;
+function recoveryCandidate(test, savedReporter) {
+  return candidate && !savedReporter && test[recordPath] === records + '/retro-merge-retry.json';
 }
 
-async function replayNamed(test, command, args, env, timeout, savedReporter) {
-  const { expectedTests } = test;
+async function runAffectedCommand(name, command, args, env, timeout, savedReporter) {
+  const child = spawn(command, args, { env, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const [[status], stdout, stderr] = await Promise.all([
+      once(child, 'close'),
+      text(child.stdout),
+      text(child.stderr),
+    ]);
+    process.stderr.write('Output PR repair: ' + name + '\n');
+    if (!savedReporter) process.stderr.write(stderr);
+    const error = child.killed ? Error(`Repair timed out after ${timeout}ms`) : undefined;
+    return { status, stdout, stderr, error };
+  } catch (error) {
+    return { error };
+  }
+}
+
+function namedArguments(args, savedReporter) {
   const reporters = savedReporter
     ? []
     : [
@@ -137,18 +156,24 @@ async function replayNamed(test, command, args, env, timeout, savedReporter) {
         `--test-reporter=${caseReporter}`,
         '--test-reporter-destination=stdout',
       ];
-  if (recoverableRecord(test, savedReporter)) {
+  return [...reporters, ...args];
+}
+
+async function replayNamed(test, command, args, env, timeout, savedReporter) {
+  const { expectedTests } = test;
+  const commandArgs = namedArguments(args, savedReporter);
+  if (recoveryCandidate(test, savedReporter)) {
     const { replayRetro } = await import('./retro-replay.mjs');
-    return replayRetro(JSON.parse(candidate), command, [...reporters, ...args], env, (names) =>
-      missingCases(expectedTests, names)
-    );
+    return replayRetro(JSON.parse(candidate), command, commandArgs, env, (names) => missingCases(expectedTests, names));
   }
-  const result = spawnSync(command, [...reporters, ...args], {
-    stdio: savedReporter ? ['inherit', 'pipe', 'pipe'] : ['inherit', 'pipe', 'inherit'],
-    encoding: 'utf8',
-    timeout,
-    env,
-  });
+  const result = affected
+    ? await runAffectedCommand(test.name, command, commandArgs, env, timeout, savedReporter)
+    : spawnSync(command, commandArgs, {
+        stdio: savedReporter ? ['inherit', 'pipe', 'pipe'] : ['inherit', 'pipe', 'inherit'],
+        encoding: 'utf8',
+        timeout,
+        env,
+      });
   return verifyNamedResult(result, expectedTests, savedReporter);
 }
 
@@ -193,29 +218,55 @@ function validArguments(test) {
   }
 }
 
+function announceRepair(test) {
+  console.log('RUN PR repair: ' + test.name);
+  if (test.source) {
+    const { runId, jobId, attemptId, checkout, tree } = test.source;
+    const source = attemptId ? `Factory attempt ${attemptId}` : `run ${runId}, job ${jobId}`;
+    console.log(`Source ${source}, checkout ${checkout}, tree ${tree}`);
+  }
+}
+
+async function runRepair(test) {
+  announceRepair(test);
+  const result = await replay(test, test.command);
+  if (result.error || result.status !== 0) {
+    console.error('FAIL PR repair: ' + test.name);
+    if (result.error) console.error(result.error.message);
+    process.exitCode = 1;
+    return result;
+  }
+  console.log('PASS PR repair: ' + test.name);
+}
+
+async function runAffected(tests) {
+  const pending = tests.toSorted((a, b) => b.expectedTests.length - a.expectedTests.length).values();
+  async function worker() {
+    for (const test of pending) await runRepair(test);
+  }
+  await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), tests.length) }, worker));
+}
+
 const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
 const tests = [...legacy, ...recordedTests()];
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {
   const valid = tests.filter(validArguments);
-  for (const test of valid) {
-    // Work verifies named cases. Browser sequences and nested Work checkpoints have delivery entry points.
-    if (affected && !test.expectedTests) continue;
-    console.log('RUN PR repair: ' + test.name);
-    if (test.source) {
-      const { runId, jobId, attemptId, checkout, tree } = test.source;
-      const source = attemptId ? `Factory attempt ${attemptId}` : `run ${runId}, job ${jobId}`;
-      console.log(`Source ${source}, checkout ${checkout}, tree ${tree}`);
+  if (affected) {
+    // Retro rechecks the candidate index and owns cancellation during its retry.
+    const named = valid.filter((test) => test.expectedTests);
+    const retro = named.findIndex((test) => recoveryCandidate(test));
+    if (retro < 0) await runAffected(named);
+    else {
+      await runAffected(named.slice(0, retro));
+      await runRepair(named[retro]);
+      await runAffected(named.slice(retro + 1));
     }
-    const result = await replay(test, test.command);
-    if (result.error || result.status !== 0) {
-      console.error('FAIL PR repair: ' + test.name);
-      if (result.error) console.error(result.error.message);
-      if (!affected) process.exit(result.status || 1);
-      process.exitCode = 1;
-      continue;
+  } else {
+    for (const test of valid) {
+      const failure = await runRepair(test);
+      if (failure) process.exit(failure.status || 1);
     }
-    console.log('PASS PR repair: ' + test.name);
   }
 }

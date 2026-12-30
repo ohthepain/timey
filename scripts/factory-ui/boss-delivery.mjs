@@ -813,11 +813,14 @@ function registerCandidate(entry, candidate, solo) {
     );
 }
 
+function deliveryCutoff(target, now) {
+  return !usesBossBatches(target) && (target.cutoff || atMorningCutoff(target, now));
+}
+
 function deliveryOpen(target, now) {
   if ([target.hold, suspendAdmission(target)].some(Boolean)) return false;
-  if (usesBossBatches(target)) return true;
-  assertStoreState(!target.cutoff && !atMorningCutoff(target, now), 'BOSS_CUTOFF', 'Morning cutoff paused delivery.');
-  return !tooLateForDelivery(target, now);
+  assertStoreState(!deliveryCutoff(target, now), 'BOSS_CUTOFF', 'Morning cutoff paused delivery.');
+  return usesBossBatches(target) || !tooLateForDelivery(target, now);
 }
 
 function batchable(entry) {
@@ -834,7 +837,7 @@ function refreshFillDeadline(target, now) {
     delete target.fillDeadline;
     return;
   }
-  if ([target.fillDeadline, target.cutoff, atMorningCutoff(target, now)].some(Boolean)) return;
+  if ([target.fillDeadline, deliveryCutoff(target, now)].some(Boolean)) return;
   if (deliveryOpen(target, now)) target.fillDeadline = Date.parse(now) + 30_000;
 }
 
@@ -992,8 +995,10 @@ function applyDeliveryUpdate(group, patch) {
     'pr',
     'publicationPending',
     'draft',
+    'pendingAssembly',
     'assembly',
     'assemblyRepairs',
+    'pendingAssembly',
     'members',
     'conflicts',
     'activity',

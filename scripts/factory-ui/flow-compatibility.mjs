@@ -8,7 +8,7 @@ import { readCompatibilityPlan, retainCompatibilityPlan } from './compatibility-
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
-import { commandLogError } from './flow-command-error.mjs';
+import { commandLogError, focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
@@ -385,11 +385,13 @@ export async function runCompatibilityNode(ctx, workspace, folder, record, execu
 
 function compatibilityNodeResult(record, log, files, error) {
   const output = readFileSync(log, 'utf8');
+  const diagnostic = error ? focusedCheckDiagnostic(record.command, error.exitCode, log) : {};
   const reasons = error
-    ? compatibilityFailureReasons(record, log, output, error)
+    ? compatibilityFailureReasons(record, diagnostic.original, output, error)
     : [nodeOutputReason(record, output)].filter(Boolean);
   return {
     ...record,
+    operationCode: diagnostic.operationCode,
     exit: error ? error.exitCode : 0,
     passed: !reasons.length,
     log,
@@ -398,8 +400,8 @@ function compatibilityNodeResult(record, log, files, error) {
   };
 }
 
-function compatibilityFailureReasons(record, log, output, error) {
-  const diagnostic = commandLogError(log).original || `Node check exited with ${error.exitCode}.`;
+function compatibilityFailureReasons(record, original, output, error) {
+  const diagnostic = original || `Node check exited with ${error.exitCode}.`;
   if (!isWorkCheckpoint(record.command)) return [diagnostic];
   return [checkpointFailure(output, error), diagnostic];
 }
@@ -451,9 +453,10 @@ function lastFailure(checks) {
 
 function compatibilityReport(folder, report, evidence) {
   const attempt = lastFailure(report.checks);
-  const storageFailure = attempt && diskExhausted(attempt);
-  if (storageFailure)
+  if (attempt && diskExhausted(attempt)) {
+    attempt.operationCode = 'ENOSPC';
     attempt.reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
+  }
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
   const file = {
@@ -464,13 +467,13 @@ function compatibilityReport(folder, report, evidence) {
   };
   const artifacts = [...evidence, file];
   if (!attempt) return artifacts;
-  throw compatibilityFailure(attempt, artifacts, path, storageFailure);
+  throw compatibilityFailure(attempt, artifacts, path);
 }
 
-function compatibilityFailure({ name, command, reasons, log }, artifacts, path, storageFailure) {
-  if (storageFailure) {
+function compatibilityFailure({ name, command, reasons, log, operationCode }, artifacts, path) {
+  if (operationCode) {
     return Object.assign(Error([...reasons, name, command.join(' ')].join('\n')), {
-      code: 'ENOSPC',
+      code: operationCode,
       evidence: artifacts,
     });
   }

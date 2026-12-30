@@ -373,6 +373,8 @@ The Chromium install repair check replays the setup step with a simulated apt fe
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It uses disposable PostgreSQL accounts to check that only a designated signed-in account sees the Factory link. It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.
+The account fixture keeps Vite errors in the logs and disables the development
+overlay so a connection reset during reload cannot block the account menu.
 The job retains `timey-factory-return.json` with the tested commit, tree, and browser
 observations. The aggregate check verifies the artifact hash and its commit and tree.
 
@@ -1038,7 +1040,11 @@ The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
 Stacked Work runs the same Factory browser smoke scenarios as Verify.
-Final Boss batch verification also runs its targeted browser preflights.
+Final Boss batch verification checks listener startup first. After startup passes,
+it runs the targeted browser preflights in separate output directories, with
+one worker per three available CPUs and at least one worker. A failure stops
+new preflights. Verification waits for active checks to finish and keeps their
+evidence before reporting the failure. All preflights must pass before delivery.
 The browser fixtures use local Git remotes and simulate GitHub behavior.
 The included-issues scenario in the broad suite seeds its 101 contributions
 in bounded store transactions.
@@ -1083,6 +1089,14 @@ and abort using a disposable real conflict. Publish PR requires a clean commit.
 Merge syncs the issue branch with Destination, checks local formatting and Fallow
 against that revision, and pushes the candidate after its focused checks pass.
 GitHub checks and reviews apply to the exact PR head.
+
+For focused `node --test` failures, Merge uses the reported assertion to
+request a repair and keeps the redacted log as evidence. Simulated permission
+and network diagnostics in test output do not block that request. A failed
+launch or an explicit listener, permission or connection error stops the check.
+`pnpm run test:factory:merge-diagnostics` exercises dispatch, rechecks,
+approval, Resume and repair limits with disposable repositories.
+
 In a Merge attempt, open **Artifacts** and inspect **Merge timing** to see
 candidate verification, repair handoffs, publication and push results, GitHub
 readiness, and confirmation. Each observation carries its attempt and, when
@@ -1251,8 +1265,11 @@ that it is queued before checking the saved queue and allowing the first Merge
 to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or test file changed. They validate replay arguments
-and run the required named Node cases before the delivery suite. Argument errors
-and missing cases have separate diagnostics, including when Node exits zero
+and run the required named Node cases before the delivery suite. Local verification
+runs up to four affected records at once, capped by available CPUs. Records with
+more expected cases start first to reduce the wait at the end. Each keeps
+its own timeout, output and expected cases. Retro candidate recovery runs alone.
+Argument errors and missing cases have separate diagnostics, even when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
