@@ -302,12 +302,13 @@ const replaySeconds = new Map([
 function replayWeight(test) {
   if (!test.expectedTests) return 80;
   const id = posix.basename(test[recordPath] ?? '', '.json');
-  return runnerWeight(replaySeconds.get(id) ?? 6);
+  return runnerWeight(replaySeconds.get(id) ?? 6, test.command.includes(stackedFile));
 }
 
-function runnerWeight(seconds) {
+function runnerWeight(seconds, stacked) {
   // Reserve a full runner for the longest multi-process replays when slots permit.
-  return seconds >= 100 ? 200 : seconds;
+  if (seconds >= 80) return 200;
+  return stacked ? 1.5 * seconds : seconds;
 }
 
 function repairMatrix(shards) {

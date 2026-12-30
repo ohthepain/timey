@@ -367,8 +367,7 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
   terraform:
-    needs: non-browser-app
-    if: *after-app
+    if: *run-verify
     name: Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15

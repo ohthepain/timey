@@ -1185,9 +1185,9 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-Verify starts the app tests and build, nine Factory jobs
-and PR repair planning together. That leaves room for up to ten repair jobs on
-20 runners. The remaining two Factory jobs, Terraform and both browser jobs start when the
+Verify starts the app tests and build, nine Factory jobs, Terraform
+and PR repair planning together. It schedules up to ten repair jobs.
+The remaining two Factory jobs and both browser jobs start when the
 app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 
@@ -1198,8 +1198,9 @@ Running the original files still runs every case.
 
 Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).
 It allows six seconds for other named replays and 80 seconds for unfiltered
-commands, which run alone. Replays that took at least 100 seconds
+commands, which run alone. Replays that took at least 80 seconds
 get a weight of 200 to keep other work off those runners when possible.
+Shorter stacked replays get 50% extra weight because they run alone.
 These estimates only affect placement. A runner
 installs Chromium unless all its commands use known non-browser Factory tests.
 Each job runs up to three named commands concurrently. Stacked replays use the

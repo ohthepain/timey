@@ -246,8 +246,8 @@ void test('CI starts all Factory shards alongside early checks and requires ever
   const later = requiredCiSuites.filter((id) => jobs[id].needs === 'non-browser-app');
   assert.deepEqual(later, ['non-browser-4', 'non-browser-9', 'flow-browser-smoke', 'timey-browser']);
   assert.equal(jobs['non-browser-app'].needs, undefined);
-  assert.equal(jobs.terraform.needs, 'non-browser-app');
-  assert.equal(jobs.terraform.if, jobs['non-browser-4'].if);
+  assert.equal(jobs.terraform.needs, undefined);
+  assert.equal(jobs.terraform.if, jobs.early.if);
   for (const suite of requiredCiSuites) {
     const { name } = ciSuites[suite];
     const inputs = jobs[suite].steps.at(-1).with;
