@@ -373,6 +373,8 @@ The Chromium install repair check replays the setup step with a simulated apt fe
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It uses disposable PostgreSQL accounts to check that only a designated signed-in account sees the Factory link. It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.
+The account fixture keeps Vite errors in the logs and disables the development
+overlay so a connection reset during reload cannot block the account menu.
 The job retains `timey-factory-return.json` with the tested commit, tree, and browser
 observations. The aggregate check verifies the artifact hash and its commit and tree.
 
