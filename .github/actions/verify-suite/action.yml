@@ -189,6 +189,7 @@ runs:
       id: upload
       uses: actions/upload-artifact@v4
       with:
+        compression-level: 1
         name: verification-suite-${{ inputs.suite }}-${{ github.run_attempt }}
         path: |
           .issues/evidence/

@@ -1185,9 +1185,9 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-Verify starts the app tests and build, ten Factory jobs, Terraform
-and PR repair planning together. That leaves room for up to eight repair jobs on
-20 runners. The remaining Factory job and both browser jobs start when the
+Verify starts the app tests and build, nine Factory jobs, Terraform
+and PR repair planning together. That leaves room for up to nine repair jobs on
+20 runners. The remaining two Factory jobs and both browser jobs start when the
 app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 
@@ -1196,8 +1196,10 @@ Boss delivery, Flow executor and Factory UI each use two entry files. Three
 stacked master entry files divide the longest delivery cases across runners.
 Running the original files still runs every case.
 
-Verify estimates repair time from case counts and gives more weight to browser,
-stacked master and Boss batch replays based on [measured timings](https://github.com/ohthepain/timey/actions/runs/52775422944).
+Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).
+It allows eight seconds for other named replays and 80 seconds for unfiltered
+commands, which run alone. These estimates only affect placement. A runner
+installs Chromium unless all its commands use known non-browser Factory tests.
 Each job runs up to three named commands concurrently. Stacked replays use the
 same three entry files with the recorded filter and expected cases. They run one
 command at a time to avoid concurrent writes to the same proof files. Browser

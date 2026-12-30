@@ -371,7 +371,7 @@ void test('concurrent PR repair checks retain independent source snapshots and r
 test('CI partitions selected repair commands once and propagates a late failure', (t) => {
   const { root, git } = gitFixture(t, 'repair-partition-');
   git('commit', '--allow-empty', '-qm', 'base');
-  const commands = Array.from({ length: 9 }, (_, index) => command('case-' + index));
+  const commands = Array.from({ length: 10 }, (_, index) => command('case-' + index));
   plan(root, commands);
   for (const {
     command: [, , file],
@@ -386,6 +386,7 @@ test('CI partitions selected repair commands once and propagates a late failure'
     spawnSync(process.execPath, [runner, '--base', 'HEAD^', ...args], { cwd: root, encoding: 'utf8' });
   const shards = JSON.parse(run('--ci-plan').stdout);
   assert.ok(shards.length > 1);
+  assert.ok(shards.every((shard) => shard.browser));
   for (const { index } of shards) {
     const result = run('--ci-shard', String(index));
     assert.equal(result.status, 0, result.stderr);
@@ -394,7 +395,7 @@ test('CI partitions selected repair commands once and propagates a late failure'
     readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
     commands.map((item) => item.command[2]).sort()
   );
-  writeFileSync(join(root, 'case-8.check.mjs'), "throw Error('regression');");
+  writeFileSync(join(root, 'case-9.check.mjs'), "throw Error('regression');");
   assert.equal(run('--ci-shard', '0').status, 1);
   assert.equal(run('--ci-shard', '999').status, 1);
 });
@@ -419,6 +420,8 @@ test('CI applies the saved filter and requires cases from every stacked entry fi
       test('unselected', () => { throw Error('filter lost'); });`
     );
   }
+  const matrix = spawnSync(process.execPath, [runner, '--ci-plan'], { cwd: root, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(matrix.stdout), [{ index: 0, count: 1, browser: false }]);
   const run = () => spawnSync(process.execPath, [runner, '--ci-shard', '0'], { cwd: root, encoding: 'utf8' });
   const result = run();
   assert.equal(result.status, 0, result.stderr);

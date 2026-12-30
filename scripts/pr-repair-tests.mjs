@@ -271,15 +271,50 @@ async function runShard(tests) {
   );
 }
 
-function replayWeight({ command, expectedTests }) {
-  if (!expectedTests) return 80;
-  if (command.includes(stackedFile)) return 15 * expectedTests.length;
-  if (command.includes('scripts/boss-batch.check.mjs')) return 4 * expectedTests.length;
-  return 3 + expectedTests.length;
+// Serial seconds for long replays in Verify run 52775422944. These affect placement only.
+const replaySeconds = new Map(
+  Object.entries({
+    'automatic-shared-pr-reversion': 27,
+    'boss-batch-0a45cb00-factory': 54,
+    'boss-batch-factory-verification-fixtures': 27,
+    'boss-merge-local-target-conflict': 40,
+    'close-pr-source-identity': 31,
+    'inbox-boss-individual-close': 37,
+    'merge-feature-replay-close': 29,
+    'night-run-and-boss-recovery': 87,
+    'ordered-work-replay-target-conflict': 29,
+    'ordinary-delivery-number-2': 35,
+    'play-stacked-delivery': 194,
+    'play-stacked-retry': 69,
+    'retro-merge-retry': 44,
+    'shared-playback-night-delivery': 106,
+    'shared-playback-night-retry': 116,
+    'stacked-night-run-detachment': 36,
+  })
+);
+
+function replayWeight(test) {
+  if (!test.expectedTests) return 80;
+  const id = posix.basename(test[recordPath] ?? '', '.json');
+  return replaySeconds.get(id) ?? 8;
+}
+
+function repairMatrix(shards) {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const factoryFiles = new Set([
+    ...scripts['test:factory'].split(' ').filter((arg) => arg.endsWith('.check.mjs')),
+    stackedFile,
+    'scripts/boss-batch.check.mjs',
+    'scripts/factory-ui.check.mjs',
+    'scripts/flow-executor.check.mjs',
+  ]);
+  const needsBrowser = ({ command }) =>
+    command[1] !== '--test' || command.slice(2).some((arg) => !arg.startsWith('--') && !factoryFiles.has(arg));
+  return shards.map(({ tests }, index) => ({ index, count: tests.length, browser: tests.some(needsBrowser) }));
 }
 
 function repairShards(tests) {
-  const shards = Array.from({ length: Math.min(8, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  const shards = Array.from({ length: Math.min(9, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
   for (const test of tests.toSorted((a, b) => replayWeight(b) - replayWeight(a))) {
     const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
     shard.tests.push(test);
@@ -290,7 +325,7 @@ function repairShards(tests) {
 
 function selectedRepairs(tests) {
   if (args.includes('--ci-plan')) {
-    console.log(JSON.stringify(repairShards(tests).map((shard, index) => ({ index, count: shard.tests.length }))));
+    console.log(JSON.stringify(repairMatrix(repairShards(tests))));
     process.exit(0);
   }
   const index = args.indexOf('--ci-shard');
