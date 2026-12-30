@@ -1185,9 +1185,12 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-Verify starts the app tests and build, nine Factory jobs, Terraform
-and PR repair planning together. It schedules up to ten repair jobs.
-The remaining two Factory jobs and both browser jobs start when the
+Verify starts the app tests and build, eight Factory jobs, Terraform
+and PR repair planning together. The planner needs the candidate files
+and Git history for path comparisons, so it omits historical file contents.
+Once planning finishes, ten repair jobs fit alongside the first ten jobs on
+a pool of 20 runners.
+The remaining three Factory jobs and both browser jobs start when the
 app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 

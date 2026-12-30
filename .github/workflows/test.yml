@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -186,7 +187,8 @@ jobs:
 
   non-browser-10:
     name: Non-browser tests 11
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
