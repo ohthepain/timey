@@ -548,6 +548,7 @@ function saveInterruptedCleanup(service, record, error, queue) {
   delete record.waitingAttemptId;
   interruptCleanup(record, safeError(error));
   if (current) persistCleanup(service, record);
+  queue?.signal?.throwIfAborted();
 }
 
 function ownsCleanup(service, record) {

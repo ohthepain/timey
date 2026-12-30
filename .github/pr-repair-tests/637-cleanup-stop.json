@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Stop cancels automatic Cleanup while another writer owns the repository lock",
+  "command": ["node", "--test", "scripts/cleanup-wait-browser.check.mjs"],
+  "expectedTests": ["Stop cancels automatic Cleanup while another writer owns the repository lock"],
+  "source": {
+    "attemptId": "641ad347-0c8a-4a9e-9ddf-b65eebac5f7a",
+    "checkout": "eaba5d752b734d80cf0dcb7b84de6ed5ecd828d2",
+    "tree": "c0f7461042d7e8b45c74f99118d4da700e9b51cd"
+  }
+}
