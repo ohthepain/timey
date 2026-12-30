@@ -1,3 +1,4 @@
+import { progressHistory } from './delivery-progress.mjs';
 const reasons = new Map(
   Object.entries({
     registration: 'Awaiting delivery registration',
@@ -163,7 +164,7 @@ function decisionFields(selection = {}) {
     trigger: selection.trigger === 'automatic' ? 'Automatic Publish' : reasonLabel(selection.trigger),
   };
 }
-export function deliveryExplanation(group) {
+export function deliveryExplanation(group, now) {
   const { repository, branch, admittedAt, metrics } = group;
   const record = {
     repository,
@@ -171,6 +172,7 @@ export function deliveryExplanation(group) {
     admittedAt,
     metrics,
     pr: pullRequest(group),
+    progress: progressHistory(group, now),
     ...decisionFields(group.selection),
   };
   const selected = Array.isArray(group.selected) ? group.selected.map((item) => item.issue) : [];

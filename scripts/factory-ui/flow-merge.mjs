@@ -1,3 +1,5 @@
+import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
+import { inputDigest } from './stores/coordination.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { deliveryManifest, requireSelectedCommits } from './shared-delivery.mjs';
 import { checkImportTarget } from './import-review.mjs';
@@ -50,6 +52,7 @@ import {
   runBossCompatibility,
   runStackVerification,
   verificationTiming,
+  workVerificationScript,
 } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import {
@@ -410,6 +413,7 @@ async function repairCurrentCandidate(service, ctx, workspace, error, options, s
     await state.shared.update({
       repairs: state.shared.group.repairs + 1,
       activity: 'Repairing checks',
+      progress: { phase: 'Repair', marker: inputDigest([tree, state.comparisonTarget]) },
       failingChecks: [error.message.slice(0, 240)],
     });
   ctx.onPhase(error.conflict ? 'conflict' : 'repair');
@@ -738,6 +742,7 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
   const identity = { ...timingOf(state.candidate), pr: pr.number };
   state.timing.mark('merge-gate', { ...identity, gate: 'confirmation' });
   if (state.prepareOnly || (state.workflow.policy === 'human-first' && !approval)) {
+    await deliveryWait(state.shared, 'review');
     return {
       status: 'blocked',
       summary: 'PR #' + pr.number + ' passed its checks. Approve merging it into ' + pr.base.ref + '.',
@@ -952,13 +957,15 @@ async function readMergeReadiness(ctx, workspace, provider, pr, state) {
       requireThat(actual, 'The existing PR is no longer available.');
       return provider.ready(actual, workspace.branch, head, { waitForChecks: true });
     });
+    await readinessStep(state, readiness.checks);
     await observeOwnerChecks(ctx, state, identity, readiness.checks);
     observeReadiness(state, identity, readiness.checks);
     return { readiness };
   } catch (readinessError) {
+    const checks = readinessError.observedChecks ?? readinessError.githubChecks;
+    await readinessStep(state, checks, readinessError);
     if (!['STRATEGY_PENDING', 'target-outdated', 'target-conflict', 'ci-failure'].includes(readinessError.code))
       throw readinessError;
-    const checks = readinessError.observedChecks ?? readinessError.githubChecks;
     await observeOwnerChecks(ctx, state, identity, checks);
     observeReadiness(state, identity, checks);
     return { readinessError };
@@ -1046,12 +1053,15 @@ async function resolveHostedRetry(ctx, provider, pr, state, original, retry) {
 }
 
 async function retainRetryFailure(ctx, provider, pr, state, retry) {
-  observeReadiness(state, retry.identity, retry.error.observedChecks ?? retry.error.githubChecks);
+  const checks = retry.error.observedChecks ?? retry.error.githubChecks;
+  await readinessStep(state, checks, retry.error);
+  observeReadiness(state, retry.identity, checks);
   await retainHostedFailure(ctx, provider, pr, state, retry.error, retry.identity);
   throw observedMergeBlocker(retry.error);
 }
 
-function recoveredHostedReadiness(ctx, state, retry) {
+async function recoveredHostedReadiness(ctx, state, retry) {
+  await readinessStep(state, retry.readiness.checks);
   observeReadiness(state, retry.identity, retry.readiness.checks);
   ctx.onProgress('GitHub failed-job rerun passed the required check gate.\n', true);
   return retry.readiness;
@@ -1356,6 +1366,7 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
         ordered: state.orderedBrowserReplays,
       });
     const result = await state.timing.measure('focused-replay', { ...identity, command }, run, focusedBrowserTiming);
+    await verificationStep(state.shared, head, command);
     results.push(result);
     retainBrowserEvidence(state, result, exact);
   }
@@ -1478,6 +1489,7 @@ async function prepareCommandEvidence(
     timing: state.timing,
     target: state.comparisonTarget,
   })) {
+    await verificationStep(state.shared, candidate.head, replay.command);
     bindReplayOrigin(replay, repair);
     replays.push(replay);
     state.evidence.push(...[replay.log, replay.record, ...replay.files].filter(Boolean));
@@ -1887,6 +1899,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
   checkImportTarget(deliveryTarget(ctx.flow).branch);
   const identity = head + ':' + target;
   if (state.checked === identity) return;
+  await verificationStep(state.shared, identity, 'preflight');
   ctx.onPhase('verification', { pr: state.pr?.number });
   const folder = join(state.folder, 'audit-' + head + '-' + target);
   const auditWorkspace = { ...workspace, base: target };
@@ -1911,6 +1924,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
     requireCleanCandidate(workspace, head);
     state.evidence.push(...check.evidence);
     state.projectChecks = check.evidence;
+    await verificationStep(state.shared, identity, 'preflight-complete');
     state.checked = identity;
   } catch (error) {
     throw mergeCandidateAuditFailure(error, head);
@@ -2976,7 +2990,7 @@ async function runMergeAttempt(service, ctx, workspace, folder, options) {
     const provider = flowDeliveryProvider(service, ctx, workspace, options);
     const repair = await authorizeBossRepairMerge(service, ctx, provider);
     const boss = mergeCoordinator(service, provider.config.repository, ctx.flow);
-    const connection = deliveryConnection(ctx, options.mergeDelay, boss);
+    const connection = deliveryConnection(ctx, options.mergeDelay, boss, options.shared);
     requireRejoinCoordinator(ctx.flow, boss);
     return withBossAdmission(
       service,
@@ -3068,6 +3082,9 @@ function timeMergeCommands(options, timing) {
         started = true;
         timing.mark('first-command-start');
       }
+      const { args = [] } = input;
+      if (options.shared && args[0] === workVerificationScript)
+        return observeSuite(options.shared, options.execute, input);
       return options.execute(input);
     },
   };
@@ -3300,7 +3317,10 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
   } catch (error) {
     retainMergeFailure(error, state.pr, provider.config.repository, evidence());
     retainLiveRequirements(error, state);
-    if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
+    if (error.deliveryRecovery) {
+      await deliveryWait(state.shared, 'unavailable');
+      return pauseMergeForConnection(error, state.pr, state.ci.saved());
+    }
     throw error;
   }
 }

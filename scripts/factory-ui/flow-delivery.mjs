@@ -145,7 +145,7 @@ export function observePublicationPR(provider, ctx, options, branch, number) {
 }
 
 function publicationConnection(ctx, options) {
-  return options.connection ?? deliveryConnection(ctx, options.publicationDelay);
+  return options.connection ?? deliveryConnection(ctx, options.publicationDelay, undefined, options.shared);
 }
 
 export async function flowRemoteBranches(provider) {

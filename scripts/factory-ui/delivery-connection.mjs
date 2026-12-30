@@ -1,3 +1,4 @@
+import { deliveryWait } from './delivery-signals.mjs';
 import { transientDatabase } from './stores/availability.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { redactValue } from './activity.mjs';
@@ -79,7 +80,8 @@ function protectUpdate(boss, attempt, operation, request) {
 export function deliveryConnection(
   { signal = new AbortController().signal, onProgress = () => {}, waitAtCheckpoint, attempt },
   wait = delay,
-  boss
+  boss,
+  shared
 ) {
   async function retry(operation, request, uncertain = () => false, index = 0) {
     signal.throwIfAborted();
@@ -97,6 +99,7 @@ export function deliveryConnection(
 
   async function waitForQuota(error) {
     signal.throwIfAborted();
+    if (shared) await deliveryWait(shared, 'cooldown', new Date(error.retryAt).toISOString());
     onProgress(error.message + '\n', true);
     const pause = () => wait(Math.max(1, error.retryAt - Date.now()), undefined, { signal });
     if (waitAtCheckpoint) await waitAtCheckpoint(error.message, pause);
