@@ -347,8 +347,12 @@ launches workers, merges code or accepts issues.
 reopening, with current report/evidence guards and preserved historical outcomes.
 `factory-ui/issue-cleanup.mjs` returns saved resource identities immediately for
 the close dialog, checks resources independently, persists cleanup as an Action,
-and rechecks each selected resource before removal/archive. Interrupted actions are
-retained for identity reconciliation before retry. Issue
+and rechecks each selected resource before removal/archive. If execution throws,
+Cleanup saves the reason and completed results. The issue view, Actions and
+restart drain reconcile a running record only when the latest Cleanup attempt
+has ended and no owner remains. Older records without an attempt ID must fit
+inside that attempt’s time window. Recovery preserves unchecked resources.
+Retry checks their identities again. Issue
 closure also archives eligible idle issue chats while preserving active or unknown
 threads. It keeps
 durable per-resource outcomes outside the removable workspace and supports retry

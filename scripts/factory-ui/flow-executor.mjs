@@ -1840,14 +1840,20 @@ async function runCommand(service, ctx, options) {
       }
     }
     const cleanupService = workspace ? worktreeCleanupService(service, ctx.issue.id, workspace, ctx.flow) : service;
-    const previous = issueCleanupRecord(service.root, ctx.issue.id);
+    cleanupService.cleanupAttemptId = ctx.attempt.id;
+    const previous = issueCleanupRecord(service.root, ctx.issue.id, service);
     const result =
       !ctx.input.freshCleanup && previous?.status === 'incomplete' && previous.closure?.at === ctx.issue.closure?.at
         ? (await retryIssueCleanup(cleanupService, ctx.issue.id, previous, ctx.input.resourceId)).cleanup
         : await runFlowCleanup(cleanupService, ctx.issue.id, ctx.flow.closing.resolution, ctx.flow.closing.branches);
     const complete = result.status === 'complete';
     return {
-      ...commandResult(service, ctx, result, complete ? 'Cleanup complete.' : 'Cleanup needs attention.'),
+      ...commandResult(
+        service,
+        ctx,
+        result,
+        complete ? 'Cleanup complete.' : result.reason || 'Cleanup needs attention.'
+      ),
       status: complete ? 'completed' : 'blocked',
     };
   }
