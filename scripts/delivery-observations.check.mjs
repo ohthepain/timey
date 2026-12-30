@@ -68,6 +68,10 @@ test('shared completed Work explains visible waits without treating an idle flow
     reasons.map((reason, i) => ({ issue: issues[i].id, reason, completedAt }))
   );
   assert.equal(await completedCandidates(service, { ...scope, repository: 'fixture/other' }), null);
+  assert.equal(
+    await completedCandidates({ root, projectStores: { coordination: projectStores.coordination } }, scope),
+    null
+  );
   projectStores.listIssues = async () => {
     throw Error('unavailable');
   };

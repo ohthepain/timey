@@ -1,6 +1,6 @@
 import { bossRunKey } from './boss-run-queue.mjs';
-import { blockDefinitionId, deliveryTarget, flowPullRequestNumber, latestCurrentAttempt } from './flow-block-data.mjs';
-import { flowHumanInput } from './flow-human-input.mjs';
+import { blockDefinitionId, deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
+import { publicationFacts } from './stores/providers/activity-records.mjs';
 import { groupReportMetadata } from './issue-group-metadata.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { readProjectGitSettings } from './project-git-settings.mjs';
@@ -45,10 +45,10 @@ function queueWait(dependencies, state) {
 
 function publicationReason(flow, report, attempt = {}) {
   const { result = {} } = attempt;
-  if ([flowPullRequestNumber(flow, flow.workspace), result.pr].some(Boolean)) return 'existing';
+  const { hasPullRequest, waitingReview } = flow.publication ?? publicationFacts(flow);
+  if ([hasPullRequest, result.pr].some(Boolean)) return 'existing';
   const metadata = groupReportMetadata(report);
-  if ([metadata.state === 'needs-approval', flowHumanInput(flow)?.kind === 'pr-review'].some(Boolean))
-    return 'approval';
+  if ([metadata.state === 'needs-approval', waitingReview].some(Boolean)) return 'approval';
   return registrationState(flow, metadata, attempt);
 }
 function observationReason({ flow, report }, run, claim, paused) {
@@ -78,15 +78,26 @@ function observations({ issues, claims }, runs, scope, flows) {
   return rows;
 }
 
+async function openActivity(view) {
+  const issues = await view.listCatalogReports({ location: 'open' });
+  const flows = await view.records.activityRecords(issues.map(({ id }) => 'flows/' + id));
+  return issues.map(({ id, report }, index) => ({ id, report, flow: flows[index]?.value }));
+}
+
+function queueState(view) {
+  const issues = view.listCatalogReports ? openActivity(view) : view.listIssues({ location: 'open' });
+  return Promise.all([issues, view.displayClaims(), view.coordination.get(bossRunKey)]);
+}
+
+function readQueue(project) {
+  return project.pinnedRead ? project.pinnedRead(queueState) : queueState(project);
+}
+
 export async function completedCandidates({ root, projectStores, flows }, { repository, branch }) {
   try {
     const config = readProjectGitSettings(root);
     if (config?.repository.toLowerCase() !== repository.toLowerCase()) return null;
-    const [issues, claims, run] = await Promise.all([
-      projectStores.listIssues({ location: 'open' }),
-      projectStores.displayClaims(),
-      projectStores.coordination.get(bossRunKey),
-    ]);
+    const [issues, claims, run] = await readQueue(projectStores);
     return observations(
       { issues, claims },
       run?.value.entries ?? [],

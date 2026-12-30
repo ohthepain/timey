@@ -128,12 +128,29 @@ function sameStoredFile(file, storeId, ref = {}) {
   return ref.storeId === storeId && ref.sha256 === file.sha256 && ref.bytes === file.bytes;
 }
 
-function evidenceUploader(artifacts) {
+const projectUploads = new Map();
+const maxEvidenceUploads = 4;
+
+async function putEvidence(root, artifacts, input) {
+  const queue = projectUploads.get(root) ?? { active: 0, waiting: [] };
+  projectUploads.set(root, queue);
+  if (queue.active === maxEvidenceUploads) await new Promise((resume) => queue.waiting.push(resume));
+  else queue.active++;
+  try {
+    return await artifacts.put(input);
+  } finally {
+    const next = queue.waiting.shift();
+    if (next) next();
+    else if (--queue.active === 0) projectUploads.delete(root);
+  }
+}
+
+function evidenceUploader(root, artifacts) {
   const uploads = new Map();
   return (file, body) => {
     const mediaType = media[extname(file.path)] || 'application/octet-stream';
     const key = JSON.stringify([file.sha256, mediaType]);
-    if (!uploads.has(key)) uploads.set(key, artifacts.put({ body, mediaType, reuse: true }));
+    if (!uploads.has(key)) uploads.set(key, putEvidence(root, artifacts, { body, mediaType, reuse: true }));
     return uploads.get(key);
   };
 }
@@ -187,7 +204,7 @@ export async function collectEvidence({
   const manifest = { version: 1, originId, root: resolve(root), files: [], gaps: [] };
   const tasks = references(flow, null, root);
   const seen = new Set();
-  const upload = evidenceUploader(artifacts);
+  const upload = evidenceUploader(manifest.root, artifacts);
   const retained = new Map(previousFiles.filter(({ ref }) => ref).map((file) => [fileIdentity(file), file.ref]));
   async function collect(reference) {
     const identity = reference.path + '\0' + (reference.sha256 || '');
