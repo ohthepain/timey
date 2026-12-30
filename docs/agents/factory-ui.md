@@ -1589,6 +1589,12 @@ under the checkout's `.issues/evidence/` folder and hashes files that have no
 recorded digest.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
 Cleanup**. Cleanup can also be retried from its block.
+Automatic Cleanup waits its turn across all worktrees of the same Git repository.
+While it shows **Waiting for the repository cleanup lock**, choose **Stop** to
+cancel that job. Other repositories proceed independently. Factory waits for
+the lock owner to release it and rechecks the saved selection before removal.
+A planned restart drains active jobs. A replacement can resume a saved wait
+for the same closure. Interrupted mutations still require review.
 Cleanup can remove a clean Stacked Master worktree when its registered path
 and branch match the original Work attempt recorded on the issue.
 The Retro checkbox starts with the saved Request setting for Fixed and starts

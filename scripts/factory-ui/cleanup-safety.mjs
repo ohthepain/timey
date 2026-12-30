@@ -12,6 +12,7 @@ import {
   rmdirSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { execFileSync } from 'node:child_process';
 
@@ -31,19 +32,22 @@ const operations = [
   'sequencer',
 ];
 
-function acquireLock(root) {
-  const lock = join(commonDir(root), 'factory-cleanup.lock');
+const cleanupQueues = new Map();
+const cleanupLock = (root) => join(commonDir(root), 'factory-cleanup.lock');
+
+function tryAcquireLock(lock) {
   try {
     mkdirSync(lock);
   } catch (error) {
-    if (error.code === 'EEXIST') throw Error('Another cleanup is in progress. Check the repository cleanup lock.');
+    if (error.code === 'EEXIST') return null;
     throw error;
   }
   return () => rmdirSync(lock);
 }
 
 export function withCleanupLock(root, action) {
-  const release = acquireLock(root);
+  const release = tryAcquireLock(cleanupLock(root));
+  if (!release) throw Error('Another cleanup is in progress. Check the repository cleanup lock.');
   let result;
   try {
     result = action();
@@ -54,6 +58,64 @@ export function withCleanupLock(root, action) {
   if (result instanceof Promise) return result.finally(release);
   release();
   return result;
+}
+
+async function waitForTurn(turn, signal) {
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', turn.resolve, { once: true });
+  try {
+    await turn.promise;
+  } finally {
+    signal?.removeEventListener('abort', turn.resolve);
+  }
+}
+
+async function runQueueHead(root, lock, action, { signal, onWaiting, onAcquired }) {
+  signal?.throwIfAborted();
+  let release = tryAcquireLock(lock);
+  let interval = 250;
+  while (!release) {
+    onWaiting?.();
+    onWaiting = undefined;
+    await delay(interval, undefined, { signal });
+    signal?.throwIfAborted();
+    release = tryAcquireLock(lock);
+    interval = Math.min(interval * 2, 5000);
+  }
+  try {
+    requireThat(cleanupLock(root) === lock, 'The cleanup repository changed while waiting.');
+    onAcquired?.();
+    signal?.throwIfAborted();
+    return await action();
+  } finally {
+    release();
+  }
+}
+
+function leaveQueue(lock, queue, turn) {
+  const index = queue.indexOf(turn);
+  queue.splice(index, 1);
+  if (!queue.length) cleanupQueues.delete(lock);
+  else if (index === 0) queue[0].resolve();
+}
+
+export async function withQueuedCleanupLock(root, action, { signal, onWaiting, onAcquired } = {}) {
+  signal?.throwIfAborted();
+  const lock = cleanupLock(root);
+  const queue = cleanupQueues.get(lock) || [];
+  cleanupQueues.set(lock, queue);
+  const turn = Promise.withResolvers();
+  queue.push(turn);
+  try {
+    if (queue.length > 1) {
+      onWaiting?.();
+      onWaiting = undefined;
+      await waitForTurn(turn, signal);
+    }
+    return await runQueueHead(root, lock, action, { signal, onWaiting, onAcquired });
+  } finally {
+    leaveQueue(lock, queue, turn);
+  }
 }
 
 function gitData(root, args, input) {
