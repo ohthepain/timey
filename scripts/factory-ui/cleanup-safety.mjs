@@ -12,11 +12,14 @@ import {
   realpathSync,
   rmdirSync,
 } from 'node:fs';
+import { dependencyFiles, safeLink } from './cleanup-dependencies.mjs';
+import { readOutputs, checkRetainedOutputs } from './cleanup-output.mjs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { execFileSync } from 'node:child_process';
 
+const previewLimit = 5;
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const commonDir = (root) => realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
@@ -162,7 +165,7 @@ export function inspectRefs(root, deletions) {
   const retained = retainedRefs(root, deletions);
   const tips = [...new Set(deletions.map((item) => item.revision))];
   const basis = digest([commonDir(root), retained]);
-  if (!tips.length) return { digest: basis, unpublished: [], reason: null };
+  if (!tips.length) return { digest: basis, unpublished: [], unpublishedCount: 0, reason: null };
   try {
     requireThat(
       tips.every((tip) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)),
@@ -172,13 +175,19 @@ export function inspectRefs(root, deletions) {
     const unpublished = gitData(root, ['rev-list', '--stdin'], input).split('\n').filter(Boolean);
     return {
       digest: basis,
-      unpublished,
+      unpublished: unpublished.slice(0, previewLimit),
+      unpublishedCount: unpublished.length,
       reason: unpublished.length
-        ? 'Unpublished commits would lose their last retained ref: ' + unpublished.join(', ')
+        ? 'Unpublished commits would lose their last retained ref: ' + examples(unpublished)
         : null,
     };
   } catch {
-    return { digest: basis, unpublished: tips, reason: 'Cannot verify retained history for ' + tips.join(', ') };
+    return {
+      digest: basis,
+      unpublished: tips.slice(0, previewLimit),
+      unpublishedCount: tips.length,
+      reason: 'Cannot verify retained history for ' + examples(tips),
+    };
   }
 }
 
@@ -212,8 +221,13 @@ export function deleteLocalRef(root, branch, revision) {
   gitData(root, ['update-ref', '--stdin'], input.join('\n'));
 }
 
+function examples(items) {
+  const sample = items.slice(0, previewLimit).join(', ');
+  return items.length > previewLimit ? items.length + ' (first ' + previewLimit + '): ' + sample : sample;
+}
+
 function blob(path, info, algorithm) {
-  const hash = createHash(algorithm).update('blob ' + info.size + '\0');
+  const hash = algorithm ? createHash(algorithm).update('blob ' + info.size + '\0') : createHash('sha256');
   if (info.isSymbolicLink()) return hash.update(readlinkSync(path, { encoding: 'buffer' })).digest('hex');
   requireThat(info.isFile(), 'Special file in checkout: ' + path);
   const fd = openSync(path, 'r');
@@ -250,12 +264,33 @@ function inventory(state, dir = '') {
   }
 }
 
+function inspectGenerated(state, key, path, info, receipt) {
+  const [hash, mode] = receipt;
+  const actual = blob(path, info, null);
+  state.entries.push([key, actual, info.mode]);
+  if (actual !== hash || mode !== info.mode) state.files.add(key);
+}
+
 function inspectFile(state, key, path, info) {
+  if (info.isSymbolicLink() && !safeLink(state.path, path)) state.files.add(key);
+  const receipt = state.generated.get(key);
+  if (receipt) return inspectGenerated(state, key, path, info, receipt);
+  inspectGitFile(state, key, path, info);
+}
+
+function inspectGitFile(state, key, path, info) {
   const mode = info.isSymbolicLink() ? '120000' : info.mode & 0o111 ? '100755' : '100644';
   const value = mode + ' blob ' + blob(path, info, state.algorithm);
   state.entries.push([key, value, info.mode]);
   if (state.expected.get(key) !== value) state.files.add(key);
   state.expected.delete(key);
+}
+
+function generatedFiles(path, admin, expected, outputs) {
+  const files = dependencyFiles(path, admin);
+  for (const { key, sha256, mode } of outputs) files.set(key, [sha256, mode]);
+  for (const key of expected.keys()) files.delete(key);
+  return files;
 }
 
 function contents(root, path, head, admin, missing) {
@@ -268,11 +303,15 @@ function contents(root, path, head, admin, missing) {
   };
   if (!missing) {
     state.expected = trackedFiles(root, head);
+    const outputs = readOutputs(admin);
+    state.generated = generatedFiles(path, admin, state.expected, outputs);
     inventory(state);
+    checkRetainedOutputs(path, admin, outputs, state.files);
     for (const key of state.expected.keys()) state.files.add(key);
   }
   return {
-    protectedFiles: [...state.files],
+    protectedFiles: [...state.files].slice(0, previewLimit),
+    protectedFileCount: state.files.size,
     bytes: digest(state.entries),
     index: digest(readFileSync(join(admin, 'index'))),
   };
@@ -335,8 +374,8 @@ function requireMissing(row, path) {
   requireThat(!stat(path) && 'prunable' in row, 'The checkout is no longer missing.');
 }
 
-function protection(root, head, branch, files) {
-  if (files.length) return 'Protected files: ' + files.join(', ');
+function protection(root, head, branch, { protectedFiles, protectedFileCount }) {
+  if (protectedFileCount) return 'Protected files: ' + protectedFileCount + ' (' + protectedFiles.join(', ') + ')';
   if (branch !== null) return null;
   return inspectRefs(root, [{ revision: head, remote: true }]).reason;
 }
@@ -347,13 +386,14 @@ function inspect(root, checkout, branch, missing) {
     requireThat(!stat(checkout)?.isSymbolicLink(), 'Worktree path is a symbolic link.');
     const { admin, identity, head } = registration(root, path, branch, missing);
     const data = contents(root, path, head, admin, missing);
-    const reason = protection(root, head, branch, data.protectedFiles);
+    const reason = protection(root, head, branch, data);
     return {
       identity,
       head,
       branch,
       missing,
       protectedFiles: data.protectedFiles,
+      protectedFileCount: data.protectedFileCount,
       reason,
       digest: digest([identity, head, data]),
     };

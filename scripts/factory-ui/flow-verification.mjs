@@ -1,11 +1,13 @@
 import { runImported } from './import-operations.mjs';
 import { execFileSync } from 'node:child_process';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { beginDependencyReceipt } from './cleanup-dependencies.mjs';
+import { recordOutput } from './cleanup-output.mjs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyPreflight, hasVerificationPreflightError, workspacePackages } from '../verify-preflight.mjs';
-import { git, requireThat } from './common.mjs';
+import { git, requireThat, digest } from './common.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
 
@@ -46,12 +48,22 @@ async function installWorkDependencies(
   preflight = dependencyPreflight
 ) {
   const path = dependencyRecoveryPath(checkout);
+  const fresh = !lstatSync(path, { throwIfNoEntry: false });
   const record = recovery ?? { retryLimit: dependencyRetryLimit, attempts: [], status: 'installing' };
   const check = () => preflight(checkout, checkout, workspacePackages(checkout));
   while (record.attempts.length < record.retryLimit) {
-    if (await runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, check)) return;
+    const saveReceipt = beginDependencyReceipt(checkout);
+    if (await runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, check)) {
+      finishInstallation(saveReceipt, fresh, checkout, path, record);
+      return;
+    }
   }
   throw Error(`Dependency recovery exhausted its ${record.retryLimit}-attempt limit. See ${path}.`);
+}
+
+function finishInstallation(saveReceipt, fresh, checkout, path, record) {
+  saveReceipt?.();
+  if (fresh) recordOutput(checkout, path, undefined, digest(JSON.stringify(record, null, 2) + '\n'));
 }
 
 async function runDependencyInstallAttempt(ctx, checkout, folder, execute, path, record, check) {
