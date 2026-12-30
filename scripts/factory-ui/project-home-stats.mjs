@@ -1,7 +1,7 @@
 import { FileReadCache } from './file-read-cache.mjs';
 import { basename } from 'node:path';
 import { parse } from 'yaml';
-import { listStoredIssues } from './issue-report-storage.mjs';
+import { compactReportHeader, listStoredIssues } from './issue-report-storage.mjs';
 import { projectReportingDays, projectReportingZone } from './project-reporting-days.mjs';
 import { fixedClosureReviews } from './closure-review.mjs';
 import { savedIssueNumbers } from './issue-numbers.mjs';
@@ -9,10 +9,10 @@ import { savedIssueNumbers } from './issue-numbers.mjs';
 const reportCaches = new Map();
 const reportingCaches = new Map();
 
-function reportMetadata(content, path) {
+function reportMetadata(content, path, compact = false) {
   const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
   if (!header) throw Error('The issue report ' + basename(path) + ' needs valid metadata.');
-  return parse(header);
+  return parse(compact ? compactReportHeader(header) : header);
 }
 
 function cachedReports(root, caches, createCache) {
@@ -38,7 +38,7 @@ export function projectIssueRecords(root) {
 }
 
 function reportingFields(content, path) {
-  const { title, created, closure, closure_history, github_issue } = reportMetadata(content, path) ?? {};
+  const { title, created, closure, closure_history, github_issue } = reportMetadata(content, path, true) ?? {};
   return structuredClone({
     title,
     created,

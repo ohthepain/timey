@@ -203,12 +203,20 @@ function decisionData(attempt) {
 function decisionSummary(attempt) {
   return [text(attempt.summary), text(attempt.input?.message)].filter(Boolean).join(' ');
 }
-function blockDecision(block, issue, issues) {
+function pendingJudgment(block) {
   const attempt = pendingAttempt(block);
   if (!attempt) return;
   const summary = decisionSummary(attempt);
   const decision = decisionData(attempt);
-  if (!needsJudgment(attempt, summary, decision)) return;
+  if (needsJudgment(attempt, summary, decision)) return { attempt, summary, decision };
+}
+export function hasFlowDecision(flow) {
+  return flow.blocks.some(pendingJudgment);
+}
+function blockDecision(block, issue, issues) {
+  const pending = pendingJudgment(block);
+  if (!pending) return;
+  const { attempt, summary, decision } = pending;
   const { children, candidates } = affectedChildren(issue, attempt, summary, strings(decision.childIds), issues);
   return decisionPrompt(block, attempt, summary, decision, children, candidates);
 }

@@ -8,7 +8,7 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock } from './factory-ui/flow-store.mjs';
 import { ProjectInvestigations } from './factory-ui/project-investigations.mjs';
 import { ProjectHome } from './factory-ui/project-home.mjs';
-import { projectHomeStats } from './factory-ui/project-home-stats.mjs';
+import { projectHomeStats, projectIssueRecords } from './factory-ui/project-home-stats.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { conversationMessages } from './factory-ui/conversation-store.mjs';
 import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
@@ -265,13 +265,15 @@ test('legacy compatibility, statistics include archived creations and unique his
   );
   writeFileSync(
     join(root, '.issues/archive/20261115-archived.md'),
-    '---\ntitle: Archived\ncreated: 2026-11-15T00:00:00Z\nstate: closed\nclosure:\n  at: 2026-11-15T00:00:00Z\n---\n'
+    '---\ntitle: Archived\ncreated: 2026-11-15T00:00:00Z\nstate: closed\naccepted_result:\n  revision: abcdef1234567890abcdef1234567890abcdef12\n  evidence:\n    - retained\nclosure:\n  at: 2026-11-15T00:00:00Z\n---\n'
   );
   writeFileSync(
     join(root, '.issues/20261001-old.md'),
     '---\ntitle: Old\ncreated: 2026-10-01T00:00:00Z\nstate: backlog\n---\n'
   );
   const stats = projectHomeStats(root, '2026-11-18T12:00:00Z', '2026-11-01T00:00:00Z');
+  const archived = projectIssueRecords(root).find((entry) => entry.location === 'archive');
+  assert.deepEqual(archived.accepted_result.evidence, ['retained']);
   assert.equal(stats.created, 2);
   assert.equal(stats.closed, 2);
   assert.equal(stats.total, 3);

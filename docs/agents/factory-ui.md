@@ -936,6 +936,16 @@ inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place. Repeated checks of an unchanged GitHub closure still reconcile
 claims and queued work without notifying the list again about the same pause.
+
+Each 15-second Boss recovery cycle shares one issue list across restart,
+closure, shared delivery and GitHub checks. Restart checks load the full Flow
+only for potential Factory blockers. Reporting and status reads skip generated
+accepted results. Full reports retain that evidence.
+
+Project Home polls every 20 seconds while idle and every two seconds during
+active Home operations. Local Notes reuses the project root for the server
+session and reads the current notes on each request.
+
 Flow caches a compact copy of each saved flow for list and sidebar rows.
 It keeps status, graph previews and delivery information, omitting detailed
 logs, evidence and Cleanup resource lists. A changed or replaced file is read

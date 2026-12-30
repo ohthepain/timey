@@ -1,4 +1,5 @@
 import { ownedMergeAttempt, mergeCheckpointBasis, rebaseMergeCheckpoint } from './merge-checkpoint.mjs';
+import { hasFlowDecision } from './flow-decisions.mjs';
 import { FileReadCache } from './file-read-cache.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { sameOwner } from './stores/coordination.mjs';
@@ -208,6 +209,7 @@ function listFlow(flow) {
     bossBatch,
     bossContribution,
     closureRecoveryRunner: closureRecoveryRunner(flow),
+    hasDecision: hasFlowDecision(flow),
     blocks: flow.blocks.map(listBlock),
     retiredBlocks: confirmation
       ? [

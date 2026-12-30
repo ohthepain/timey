@@ -28,8 +28,8 @@ function recoveryReporter(store, request) {
     });
 }
 
-async function openRequests(store, controller) {
-  for (const request of await controller.pendingBossRestarts()) {
+async function openRequests(store, controller, issues) {
+  for (const request of await controller.pendingBossRestarts(issues)) {
     const record = await store.get('operations/' + encodeURIComponent(request.id));
     if (!record) await store.operation(request.id, factoryRecoveryKind, request);
     await recoveryReporter(store, request)('request', 'Restart required for issue ' + request.issueId);
@@ -106,7 +106,7 @@ async function failRecovery(store, record, report, { message, evidence = [] }) {
 }
 
 export async function processBossRestarts(store, controller, operations) {
-  await openRequests(store, controller);
+  await openRequests(store, controller, operations.readIssues?.());
   const pending = await store.listPendingOperations((record) => {
     const operation = record.value;
     if (

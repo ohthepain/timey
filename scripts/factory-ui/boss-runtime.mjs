@@ -93,16 +93,17 @@ function shouldRecoverFlows(service, periodic) {
   return ['flows', 'store-runtime/runner.json'].every((path) => existsSync(join(service.root, '.issues', path)));
 }
 
-async function tick(service, { signal, runner, dispatch, openFlows, periodic }) {
+async function tick(service, { signal, runner, dispatch, openFlows, periodic, readIssues }) {
   if (service.serverControl.status().phase !== 'idle') return;
   dispatch('closures', () => {
     if (!shouldRecoverFlows(service, periodic)) return;
-    if (existsSync(join(service.root, '.issues/store-runtime/runner.json'))) return openFlows().recoverClosures(signal);
+    if (existsSync(join(service.root, '.issues/store-runtime/runner.json')))
+      return openFlows().recoverClosures(signal, readIssues);
   });
   const config = bossDeliveryConfig(service.root);
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
-  dispatch('shared-members', () => openFlows().recoverSharedMembers(dispatch, signal));
+  dispatch('shared-members', () => openFlows().recoverSharedMembers(dispatch, signal, readIssues()));
   dispatch('manual-merge', () => discoverManualMerge(openFlows(), config.repository, signal));
   dispatch('status-requests', () => resumeBossRequests(coordination));
   dispatch('asset-cleanup', () =>
@@ -117,11 +118,12 @@ async function tick(service, { signal, runner, dispatch, openFlows, periodic }) 
   }
 }
 
-async function tickRestarts(service, openFlows, url, signal) {
+async function tickRestarts(service, openFlows, url, signal, readIssues) {
   if (!bossDeliveryConfig(service.root)) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
   const controller = openFlows();
   return processBossRestarts(coordination, controller, {
+    readIssues,
     runnerId: service.projectStores.runnerId,
     canAdvance: () => service.serverControl.status().phase === 'idle',
     advanceRepair: (request, report) => advanceBossRepair(controller, request, report),
@@ -317,10 +319,12 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   };
   const runner = randomUUID();
   const run = (periodic = false) => {
-    if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
+    let issues;
+    const readIssues = () => (issues ??= openFlows().statusIssues());
+    if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal, readIssues));
     if (existsSync(join(service.root, '.issues', 'github-issues')))
-      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows());
-    dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows, periodic }));
+      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows(readIssues()));
+    dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows, periodic, readIssues }));
     if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };
   const timer = setInterval(run, 15_000, true);

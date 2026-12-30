@@ -100,6 +100,16 @@ export function moveStoredIssue(root, id, from, to, { expectedContent } = {}) {
   }
 }
 
+export function compactReportHeader(header) {
+  const start = header.search(/^accepted_result:\r?\n  revision: [a-f0-9]{40}\r?$/m);
+  if (start < 0) return header;
+  const body = header.slice(start + 'accepted_result:'.length);
+  const next = body.search(/^[^\s]/m);
+  const rest = next < 0 ? '' : body.slice(next);
+  const compact = header.slice(0, start) + rest;
+  return /(^|\s)\*[\w-]/m.test(compact) ? header : compact;
+}
+
 export function reportMetadata(content) {
   const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   return frontmatter ? parse(frontmatter[1]) : null;

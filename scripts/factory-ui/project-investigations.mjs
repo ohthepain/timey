@@ -111,7 +111,7 @@ export class ProjectInvestigations {
   view() {
     if (!this.flows) return [...this.sessions.values()].toReversed().map((session) => structuredClone(session));
     return this.flows
-      .issues(undefined, undefined, { metadataOnly: true })
+      .statusIssues()
       .filter((issue) => issue.location === 'open' && isInvestigation(issue, this.flows.store.readForIssueList(issue)))
       .map((issue) => {
         const saved = [...this.sessions.values()].findLast((session) => session.issueId === issue.id);

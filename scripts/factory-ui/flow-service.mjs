@@ -165,6 +165,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import {
   changedMetadata,
+  compactReportHeader,
   deletePendingIssueReport,
   listStoredIssues,
   renameStoredIssue,
@@ -581,10 +582,10 @@ function readCommandError(path) {
   }
 }
 
-function issueReportMetadata(content, path) {
+function issueReportMetadata(content, path, compact = false) {
   const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
   requireThat(header, `The issue report ${basename(path)} has no valid metadata.`);
-  const metadata = parse(header);
+  const metadata = parse(compact ? compactReportHeader(header) : header);
   requireThat(metadata && typeof metadata.title === 'string', `The issue report ${basename(path)} needs a title.`);
   return structuredClone(metadata);
 }
@@ -1092,6 +1093,13 @@ class IssueFlows {
     this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
+    this.statusHeaders = new FileReadCache(
+      (content, path) => issueReportMetadata(content, path, true),
+      8 * 1024 * 1024,
+      {
+        measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
+      }
+    );
     this.reportHeaders = new FileReadCache(issueReportMetadata, 32 * 1024 * 1024, {
       measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
     });
@@ -1161,7 +1169,7 @@ class IssueFlows {
         const home = homes?.get(id);
         if (homes && (!home || (home.location && home.location !== location))) continue;
         const { content, value: metadata } = metadataOnly
-          ? { value: this.reportHeaders.read(path) }
+          ? { value: this.statusHeaders.read(path) }
           : display
             ? this.displayReports.read(path)
             : this.reportHeaders.readWithContent(path);
@@ -2873,20 +2881,25 @@ class IssueFlows {
     await this.saveEdit(flow, new Set([request.id]));
     return this.view(issue.id);
   }
-  pendingBossRestarts() {
+  statusIssues() {
+    return this.issues(undefined, undefined, { metadataOnly: true });
+  }
+  pendingBossRestarts(issues = this.statusIssues()) {
     const runnerId = this.service.projectStores?.runnerId;
     const target = flowTarget(this.service.root);
-    return this.issues().flatMap((issue) => {
+    return issues.flatMap((issue) => {
       if (issue.closed || this.active.has(issue.id) || !existsSync(this.store.path(issue.id))) return [];
+      const row = this.store.readForIssueList(issue, target);
+      if (!row?.blocks.some((block) => block.attempts.some((attempt) => attempt.factoryBlocker))) return [];
       const flow = this.store.read(issue, target);
       return flow.blocks.flatMap(
         (block) => factoryRestartRequest(issue, flow, block, latestCurrentAttempt(block), runnerId) ?? []
       );
     });
   }
-  recoverSharedMembers(dispatch, signal) {
+  recoverSharedMembers(dispatch, signal, issues = this.statusIssues()) {
     const target = flowTarget(this.service.root);
-    for (const issue of this.issues()) {
+    for (const issue of issues) {
       if (issue.closed) continue;
       try {
         const row = this.store.readForIssueList(issue, target);
@@ -3098,10 +3111,10 @@ class IssueFlows {
     await this.store.save(current, current.revision);
     return this.advanceClosure(id, retry, resourceId);
   }
-  async recoverClosures(signal) {
+  async recoverClosures(signal, readIssues = () => this.statusIssues()) {
     const stores = await ensureProjectStores(this.service);
     const target = flowTarget(this.service.root);
-    for (const issue of this.issues()) {
+    for (const issue of readIssues()) {
       if (!issue.closed || this.closureBusy(issue.id)) continue;
       const runner = this.store.readForIssueList(issue, target)?.closureRecoveryRunner;
       if (runner !== stores.runnerId) continue;
@@ -3760,13 +3773,13 @@ class IssueFlows {
   }
   decisionChats() {
     const target = flowTarget(this.service.root);
-    const issues = this.issues(undefined, undefined, { metadataOnly: true });
+    const issues = this.statusIssues();
     const chats = [];
     let readIndexFlow;
     for (const issue of issues) {
       if (issue.closed || issue.location === 'archive') continue;
       const flow = this.store.readForIssueList(issue, target);
-      if (!flow || !flow.blocks.some(hasPossibleDecision)) continue;
+      if (!flow?.hasDecision || !flow.blocks.some(hasPossibleDecision)) continue;
       if (this.groups.masterId(issue.id, issues)) continue;
       readIndexFlow ??= this.prepareView(null, false).readIndexFlow;
       const [decision] = flowDecisions(readIndexFlow(issue), issue, issues);
@@ -7078,8 +7091,8 @@ class IssueFlows {
       console.warn('GitHub issue synchronization will retry: ' + redactValue(error.message));
     }
   }
-  async syncGitHubWorkflows() {
-    for (const issue of this.issues()) {
+  async syncGitHubWorkflows(issues = this.statusIssues()) {
+    for (const issue of issues) {
       if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
     }
   }
