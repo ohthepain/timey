@@ -712,6 +712,7 @@ lifecycle Markdown. `issue-decision.mjs` keeps accepted fixes separate from
 explicit user decisions to stop work; `factory-completion.mjs` preserves the
 closure record without marking unfinished stages complete. `issue-cleanup.mjs`
 retains cleanup previews and partial results under `.issues/factory-ui/cleanup/`.
+Close checks workspace safety without scanning the checkout for its size.
 
 `factory-ui/closure-review.mjs` stores a report and review status per closure
 under `.issues/closure-review/`. The issue's closure ID confirms the record,

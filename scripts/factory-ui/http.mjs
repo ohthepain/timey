@@ -148,7 +148,6 @@ import {
   issueHasActiveWork,
   previewIssueCleanup,
   previewIssueCleanupResource,
-  previewIssueCleanupWorkspaceSize,
   startIssueCleanupRetry,
 } from './issue-cleanup.mjs';
 async function body(request, maxBytes) {
@@ -337,7 +336,6 @@ const cachedIssueActions = new Set([
   '/api/issue-cleanup-preview',
   '/api/issue-cleanup-identities',
   '/api/issue-cleanup-resource',
-  '/api/issue-cleanup-workspace-size',
   '/api/issue-report-reveal',
 ]);
 
@@ -841,12 +839,6 @@ async function mutation(service, path, value, onStorageProgress, origin) {
         value.issueId,
         value.resourceId,
         value.resolution
-      ),
-    '/api/issue-cleanup-workspace-size': () =>
-      previewIssueCleanupWorkspaceSize(
-        value.flow ? flows(service).cleanupContext(value.issueId) : service,
-        value.issueId,
-        value.resourceId
       ),
     '/api/issue-cleanup-retry': () => startIssueCleanupRetry(service, value.issueId, value.resourceId || null),
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
