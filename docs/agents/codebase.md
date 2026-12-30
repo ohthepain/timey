@@ -600,6 +600,17 @@ Flow persists
 observed PR changes in the background and shows merged issues read-only immediately.
 Flow actions reuse the fresh admission already performed by the authenticated
 HTTP handler; direct controller callers still perform their own admission.
+Delivery queue observations and remote status use the compact current attempts in
+`stores/providers/activity-records.mjs`. A digest binds the projection to its
+Flow key and artifact hash. Missing or stale projections load the referenced
+history under the same read, in groups of at most four. Each open store caches up to
+256 derived summaries of at most 8 KiB each. Reuse requires the same Flow key
+and artifact hash. Display refresh can reuse a verified local fragment
+when its Flow content matches the pinned artifact hash. After the connection returns to the pool,
+installation skips unchanged reports and Flow files when their digests match.
+A file generation change forces a new digest check. Claims and sequential memberships
+still come from coordination records. Detail and mutation reads use full Flows.
+
 The Git record provider reads listing contents with `cat-file --batch` in groups
 of at most 128 records and reuses those raw records across prefixes within a pinned snapshot.
 Later snapshots rediscover the remote revision and read its records independently.
