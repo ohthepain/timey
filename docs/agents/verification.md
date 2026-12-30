@@ -1052,6 +1052,14 @@ The Boss batch delivery and recovery cases run in
 separate Node processes in the aggregate suite. The original
 `scripts/boss-batch.check.mjs` entry point still runs both groups and accepts
 the saved focused test patterns.
+
+When a shared PR resumes Merge, Factory can reuse the completed full local suite
+from a valid attempt on that same PR. The lead, members, selected commits and
+required checks must match, along with the candidate commit, tree, target,
+runner and environment. Factory checks the summary, logs and browser artifacts
+again. Missing or changed evidence requires a fresh run. Member checks,
+GitHub checks and merge approval remain separate.
+
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its

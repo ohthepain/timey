@@ -1,4 +1,5 @@
 import { seedContribution } from './group-contribution-fixture.mjs';
+import { configureFixtureIdentity } from './git-fixture.mjs';
 import { startProject } from './factory-startup-fixture.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { flowTarget } from './factory-ui/flow-observer.mjs';
@@ -77,8 +78,7 @@ function fixture(t, options = {}) {
       stdio: 'pipe',
     }).trim();
   git('init', '-b', 'dev');
-  git('config', 'user.name', 'Flow test');
-  git('config', 'user.email', 'flow@example.invalid');
+  configureFixtureIdentity(root, 'Flow test', 'flow@example.invalid');
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
   writeFileSync(join(root, 'source.txt'), 'Initial source.\n');
   writeFileSync(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
