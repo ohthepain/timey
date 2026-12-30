@@ -5,7 +5,7 @@ import { blockDefinitionId, deliveryTarget, flowPullRequestNumber, latestCurrent
 import { flowHumanInput } from './flow-human-input.mjs';
 import { savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { recoveryHeld, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
-import { requireMemberOwner, requireSelectedCommits } from './shared-delivery.mjs';
+import { requireMemberOwner, requirePublishHead } from './shared-delivery.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 
 export const sharedPublish = Symbol('sharedPublish');
@@ -121,16 +121,8 @@ function requireWork(flow, candidate, group, leader) {
     !git(workspace.checkout, 'status', '--porcelain'),
     'Restore the clean selected branch before retrying Publish.'
   );
-  if (!selectedCheckout(workspace, candidate)) requireAssembly(workspace, group, leader);
-}
-
-function requireAssembly(workspace, group, leader) {
-  requireThat(leader, 'Restore the selected Work checkout before retrying Publish.');
-  if (!group.assembly) return requireSelectedCommits(workspace, group, 'HEAD');
-  requireThat(
-    selectedCheckout(workspace, { ...group.assembly, branch: workspace.branch }),
-    'Restore the selected assembly before retrying Publish.'
-  );
+  if (leader) return requirePublishHead(workspace, group);
+  requireThat(selectedCheckout(workspace, candidate), 'Restore the selected Work checkout before retrying Publish.');
 }
 
 function requireBlockedPublish(block, entry, leader) {

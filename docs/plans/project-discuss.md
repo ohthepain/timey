@@ -120,7 +120,11 @@ If Codex refuses to reopen a saved conversation because it already has a writer,
 Discuss shows the lock and identifies the ChatGPT desktop app when Factory can
 verify that it holds the lock. Factory retries reopening the same conversation
 for about 90 seconds before asking for an explicit Retry. Stop cancels the wait.
-Only a successful reopen and an idle thread allow the saved message to start.
+After reopening, Discuss normally requires an idle thread. If Codex reports
+a system error, Discuss checks that the latest turn matches the saved turn ID,
+failed with an error and has no pending work or decisions. Send a new message
+to continue on that thread. Retry can resend a message rejected before it
+started. It cannot repeat a confirmed failed Codex turn.
 
 ## Review retros
 

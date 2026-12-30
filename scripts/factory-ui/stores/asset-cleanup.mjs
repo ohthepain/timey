@@ -56,9 +56,10 @@ async function clearLocations(project, uploads) {
   }
 }
 
-async function retainedUploads(project, registry, uploads, indexed) {
+async function retainedUploads(project, registry, uploads, indexed, signal) {
   const retained = new Set();
   const scanned = await collectAssetReferences(project, uploads, {
+    signal,
     skipStoreId: indexed ? project.records.id : undefined,
     onReference(_owner, sha256) {
       retained.add(sha256);
@@ -72,6 +73,7 @@ async function retainedUploads(project, registry, uploads, indexed) {
     }
   }
   for (const { value } of uploads) {
+    signal?.throwIfAborted();
     const savedLocal = await registry.list('asset-references/' + assetIdentity(value) + '/', ({ value }) =>
       ['report', 'discussion-attachment'].includes(value.owner[0]) && value.owner[1] !== project.runnerId
         ? true
@@ -82,10 +84,10 @@ async function retainedUploads(project, registry, uploads, indexed) {
   return retained;
 }
 
-async function claimAvailableUploads(registry, stores, candidates, owner) {
+async function claimAvailableUploads(registry, stores, candidates, owner, signal) {
   const selected = [];
   for (const entry of candidates) {
-    if (selected.length >= sweepLimit) break;
+    if (signal?.aborted || selected.length >= sweepLimit) break;
     for (const store of stores) {
       if (!(await store.matchesRegisteredUpload(entry.value))) continue;
       const claimed = await claimUploadDeletion(registry, entry, owner);
@@ -223,25 +225,32 @@ async function cleanupGateOpen(project) {
   return true;
 }
 
-async function scanCandidates(project, registry, cutoff) {
-  const uploads = await registry.list('artifact-uploads/');
+async function scanCandidates(project, registry, cutoff, signal) {
+  const uploads = await registry.list('artifact-uploads/', ({ value }) => {
+    signal?.throwIfAborted();
+    const { bucket, objectKey, sha256, bytes, released } = value;
+    return { value: { bucket, objectKey, sha256, bytes, released } };
+  });
   if (!uploads.length) return [];
-  if (!(await reconcileAssetReferences(project, registry, uploads, randomUUID())))
+  if (!(await reconcileAssetReferences(project, registry, uploads, randomUUID(), signal)))
     throw Error('Artifact cleanup could not verify retained reports or attachments.');
-  const retained = await referencedAssetIdentities(registry);
-  return (await registry.list('artifact-uploads/')).filter(
-    (entry) => eligible(entry, cutoff) && !retained.has(assetIdentity(entry.value))
-  );
+  const retained = await referencedAssetIdentities(registry, signal);
+  return registry.list('artifact-uploads/', (entry) => {
+    signal?.throwIfAborted();
+    if (eligible(entry, cutoff) && !retained.has(assetIdentity(entry.value))) return entry;
+  });
 }
 
-async function recheckClaims(project, registry, claimed, indexed) {
+async function recheckClaims(project, registry, claimed, indexed, signal) {
   try {
+    signal?.throwIfAborted();
     if (!(await project.coordination.get('project/migration')))
       return await retainedUploads(
         project,
         registry,
         claimed.map(({ entry }) => entry),
-        indexed
+        indexed,
+        signal
       );
   } catch (error) {
     await releaseUnstarted(registry, claimed);
@@ -261,9 +270,9 @@ async function readyUploads(registry, claimed, retained) {
   return ready;
 }
 
-async function automaticCandidates(project, registry, now, indexed) {
+async function automaticCandidates(project, registry, now, indexed, signal) {
   if (indexed) return registry.releasedArtifactUploads(sweepLimit);
-  return scanCandidates(project, registry, now - uploadQuietMs);
+  return scanCandidates(project, registry, now - uploadQuietMs, signal);
 }
 
 export async function eligibleAutomaticUpload(project, registry, { sha256, bytes }, now = Date.now()) {
@@ -280,17 +289,28 @@ function selectedCandidates(candidates, only) {
   return candidates.filter(({ key, revision }) => key === only.key && revision === only.revision);
 }
 
-async function sweep(project, registry, stores, { now, session, onProgress, only, authorize }) {
+async function sweep(project, registry, stores, { now, session, onProgress, only, authorize, signal }) {
   if (!(await cleanupGateOpen(project))) return 0;
   const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
-  const candidates = selectedCandidates(await automaticCandidates(project, registry, now, indexed), only);
-  const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
-  if (!claimed.length) return 0;
-  const retained = await recheckClaims(project, registry, claimed, indexed);
+  const candidates = selectedCandidates(await automaticCandidates(project, registry, now, indexed, signal), only);
+  signal?.throwIfAborted();
+  const claimed = await claimAvailableUploads(
+    registry,
+    stores,
+    candidates,
+    { runnerId: project.runnerId, session },
+    signal
+  );
+  if (!claimed.length) {
+    signal?.throwIfAborted();
+    return 0;
+  }
+  const retained = await recheckClaims(project, registry, claimed, indexed, signal);
   if (!retained) return 0;
   const ready = await readyUploads(registry, claimed, retained);
-  if (authorize && !(await authorize())) {
+  if ((authorize && !(await authorize())) || signal?.aborted) {
     await releaseUnstarted(registry, ready);
+    signal?.throwIfAborted();
     return 0;
   }
   onProgress?.({ removed: 0, failed: 0, total: ready.length });
@@ -323,11 +343,11 @@ const activeSweeps = new WeakMap();
 export async function collectS3Uploads(
   project,
   registry,
-  { now = Date.now(), session, onProgress, only, authorize } = {}
+  { now = Date.now(), session, onProgress, only, authorize, signal } = {}
 ) {
   const stores = s3Stores(project);
   if (!stores.length || activeSweeps.has(registry)) return 0;
-  const pending = sweep(project, registry, stores, { now, session, onProgress, only, authorize });
+  const pending = sweep(project, registry, stores, { now, session, onProgress, only, authorize, signal });
   activeSweeps.set(registry, pending);
   try {
     return await pending;

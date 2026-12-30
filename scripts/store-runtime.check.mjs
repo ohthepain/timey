@@ -1,3 +1,5 @@
+import { controlServerAction } from './factory-ui/server-action.mjs';
+import { serverControl } from './factory-ui/server-control.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
@@ -7,6 +9,7 @@ import { gitFixture } from './git-fixture.mjs';
 import { ensureIssueNumbers } from './factory-ui/issue-numbers.mjs';
 import {
   cleanProjectAssetUploads,
+  cleanReleasedIssueUploads,
   ensureProjectStores,
   closeProjectStores,
   hydrateProjectEvidence,
@@ -440,13 +443,110 @@ void test('unused configured remote stores are lazy, while local edits become re
   assert.match(readFileSync(join(drafts, readdirSync(drafts)[0]), 'utf8'), /Local draft/);
 });
 
-void test('routine Flow checkpoints avoid S3 scans of retained history', async (t) => {
+async function cleanupFixture(t) {
   const f = fixture(t);
   const { revision, ...config } = readStoreConfig(f.root);
   const s3 = { id: 'assets', label: 'S3 fixture', kind: 's3', bucket: 's3-fixture', region: 'us-east-1' };
   writeStoreConfig(f.root, { ...config, stores: [...config.stores, s3] }, { expectedRevision: revision });
   const stores = await ensureProjectStores(f.service, { fresh: true });
   const registry = stores.assetUploadRegistry();
+  return { f, config, s3, stores, registry };
+}
+
+async function interruptedSweep(t, holdScan) {
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const {
+    f: { service },
+    stores,
+    registry,
+    s3,
+  } = await cleanupFixture(t);
+  writeFileSync(
+    join(service.root, '.issues/triage-labels.md'),
+    '| Role | State | Next |\n| ready-for-repro | investigate | closed |\n| closed | closed | — |\n'
+  );
+  service.discussions = { sessions: new Map() };
+  service.codex = { requests: new Map() };
+  const restarted = Promise.withResolvers();
+  const control = (service.serverControl = serverControl(service, restarted.resolve));
+  t.after(() => control.close());
+  const deletes = [];
+  const object = { bucket: s3.bucket, objectKey: 'queued', sha256: digest('queued'), bytes: 6 };
+  await registry.registerArtifactUpload(object, { released: true });
+  stores.artifactStores.set(s3.id, {
+    kind: 's3',
+    matchesRegisteredUpload: () => true,
+    async removeRegisteredUploads(uploads) {
+      deletes.push(...uploads.map(({ objectKey }) => objectKey));
+      return new Map([['queued', null]]);
+    },
+  });
+  const entered = Promise.withResolvers();
+  let scans = 0;
+  stores.records.retainedPayloads = async ({ onRecord }) => {
+    if (++scans === holdScan) {
+      entered.resolve();
+      await Promise.race([
+        release.promise,
+        delay(4000, undefined, { ref: false }).then(() => assert.fail('Scan never released')),
+      ]);
+    }
+    onRecord({ key: 'unrelated', refs: [] });
+  };
+  const pending = cleanProjectAssetUploads(service, { idleOnly: true });
+  await Promise.race([entered.promise, pending.then(() => assert.fail('Sweep finished without scanning'))]);
+  const [action] = control.actions();
+  assert.equal(action.canStop, true);
+  assert.equal(action.kind, 'asset-cleanup');
+  return { service, control, action, pending, release, restarted, registry, deletes };
+}
+
+void test('Stop releases fresh cleanup claims, keeps queued objects and suspends automatic retries', async (t) => {
+  const { service, control, action, pending, release, registry, deletes } = await interruptedSweep(t, 2);
+  await assert.rejects(
+    controlServerAction(service, { runId: action.id + '-stale', operation: 'stop' }),
+    /no longer available/
+  );
+  await controlServerAction(service, { runId: action.id, operation: 'stop' });
+  assert.equal(control.actions()[0].status, 'stopping');
+  assert.equal(control.status().actions, 1);
+  release.resolve();
+  assert.equal(await pending, 0);
+  assert.equal(control.status().actions, 0);
+  assert.equal(control.actions()[0].status, 'stopped');
+  assert.equal(await cleanProjectAssetUploads(service, { idleOnly: true }), 0);
+  const [queued] = await registry.list('artifact-uploads/');
+  assert.equal(queued.value.deletingBy, undefined);
+  assert.deepEqual(deletes, []);
+});
+
+void test('Restart drains a blocked artifact scan before handing off the server', { timeout: 8000 }, async (t) => {
+  const { control, pending, release, restarted, deletes } = await interruptedSweep(t, 1);
+  control.request(false);
+  while (control.actions()[0]?.status !== 'stopping') await delay(20);
+  assert.equal(control.status().phase, 'draining');
+  release.resolve();
+  assert.equal(await pending, 0);
+  await restarted.promise;
+  assert.equal(control.status().actions, 0);
+  assert.deepEqual(deletes, []);
+});
+
+void test('Permanent Delete gets its released object after the background scan yields', async (t) => {
+  const { service, control, pending, release, registry, deletes } = await interruptedSweep(t, 2);
+  const [queued] = await registry.list('artifact-uploads/');
+  const removal = cleanReleasedIssueUploads(service, [queued.key]);
+  assert.equal(control.actions()[0].status, 'stopping');
+  release.resolve();
+  assert.equal(await pending, 0);
+  assert.equal(await removal, 1);
+  assert.deepEqual(deletes, ['queued']);
+  assert.deepEqual(await registry.list('artifact-uploads/'), []);
+});
+
+void test('routine Flow checkpoints avoid S3 scans of retained history', async (t) => {
+  const { f, config, s3, stores, registry } = await cleanupFixture(t);
   const objects = new Map();
   const reads = [];
   const artifacts = await openArtifactStore(s3, {

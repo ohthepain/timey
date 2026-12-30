@@ -23,6 +23,7 @@ export async function startTimeyApp(root, accounts) {
     mode: accounts ? 'test' : 'development',
     server: {
       host: '127.0.0.1',
+      hmr: accounts ? { overlay: false } : undefined,
       watch: { ignored: ['**/.issues/**'] },
       port: accounts?.port ?? 0,
       strictPort: Boolean(accounts),

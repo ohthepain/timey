@@ -10,7 +10,16 @@ import { groupingClaim } from './group-reservation.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { digest, git, readJson, requireThat, writeJson } from './common.mjs';
@@ -862,20 +871,51 @@ function inheritedCleanupValues(previous, now) {
   return { created: previous.created || now, results: previous.results || [] };
 }
 
-export function cleanupActionRecords(root, recover = false, service = { root }) {
-  const directory = join(root, '.issues/factory-ui/cleanup');
+function activeCleanupRecord(service, path, unchanged, startup) {
+  if (unchanged) return null;
+  const record = readJson(path);
+  if (!isActiveCleanup(record)) return null;
+  if (basename(path) === record.issueId + '.json') reconcileCleanup(service, record, startup);
+  return record;
+}
+
+function isActiveCleanup(record) {
+  return ['preparing', 'running'].includes(record.status);
+}
+
+function cleanupFiles(directory) {
   if (!existsSync(directory)) return [];
-  return readdirSync(directory)
-    .filter((name) => /^[a-zA-Z0-9_-]{1,100}\.json$/.test(name))
-    .map((name) => {
-      const record = readJson(join(directory, name));
-      if (name === record.issueId + '.json') reconcileCleanup(service, record, recover);
-      return record;
-    });
+  return readdirSync(directory).filter((name) => /^[a-zA-Z0-9_-]{1,100}\.json$/.test(name));
+}
+
+export function recoverCleanupActions(service) {
+  service.inactiveCleanupFiles = new Map();
+  return scanCleanupActions(service, true);
+}
+
+export function cleanupActionRecords(service) {
+  return scanCleanupActions(service, false).filter(isActiveCleanup);
+}
+
+function scanCleanupActions(service, startup) {
+  const previous = service.inactiveCleanupFiles ?? new Map();
+  const directory = join(service.root, '.issues/factory-ui/cleanup');
+  const inactive = new Map();
+  const actions = [];
+  for (const name of cleanupFiles(directory)) {
+    const path = join(directory, name);
+    const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+    const version = [dev, ino, size, mtimeNs, ctimeNs].join(':');
+    const record = activeCleanupRecord(service, path, previous.get(name) === version, startup);
+    if (record) actions.push(record);
+    else inactive.set(name, version);
+  }
+  service.inactiveCleanupFiles = inactive;
+  return actions;
 }
 
 function reconcileCleanup(service, record, startup) {
-  if (!['preparing', 'running'].includes(record.status)) return;
+  if (!isActiveCleanup(record)) return;
   let recovered;
   try {
     recovered = recoverStoppedCleanup(service, record, startup);

@@ -48,7 +48,7 @@ import { decisionBasis } from './recorded-result.mjs';
 import { runtimeInfo } from './runtime.mjs';
 import { resumeDelivery } from './delivery-integration.mjs';
 import { redactValue } from './activity.mjs';
-import { cleanupActionRecords, issueCleanupRecord } from './issue-cleanup.mjs';
+import { recoverCleanupActions, issueCleanupRecord } from './issue-cleanup.mjs';
 
 import { createSiteReviews } from './site-review.mjs';
 import { createDiscussions } from './discussion.mjs';
@@ -144,7 +144,7 @@ export class FactoryUI {
     this.lifecycleRuns = loadLifecycles(this.root);
     this.lifecycleTasks = new Map();
     this.issueCleanupTasks = new Map();
-    cleanupActionRecords(this.root, true);
+    recoverCleanupActions(this);
     this.workerTools = () => sharedChatTools(this);
     this.workerConnections = new Map();
     this.codex = projectCodexConnection(this);

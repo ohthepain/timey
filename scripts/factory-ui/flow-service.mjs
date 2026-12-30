@@ -668,10 +668,40 @@ function nextRouteBlock(issue, flow) {
   return flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
 }
 
+function deliveryResumeKind(service, issue, flow) {
+  if (flow.bossBatch || flow.bossContribution) return;
+  const kind = nextRouteBlock(issue, flow)?.kind;
+  const workspace = flowWorkspace(service, flow);
+  if (flowPullRequestNumber(flow, workspace)) return kind === 'merge' ? kind : undefined;
+  if (kind === 'publish' && workspace?.branch && readProjectGitSettings(service.root)) return kind;
+}
+
 function blockPauseResult(block, attempt) {
   if (attempt.status === 'stopped') return block.label + ' paused. Resume to continue from saved progress.';
   if (attempt.status === 'completed') return block.label + ' finished before pausing.';
   return attempt.summary || 'Check the saved attempt before resuming.';
+}
+
+class DeliveryRestart extends Error {}
+
+function checkDeliveryRestart(flows, issueId, block, attempt, route) {
+  const active = flows.active.get(issueId);
+  const playback = flows.autoplay.get(issueId);
+  if (
+    ![
+      flows.service.autoRestart?.active?.()?.phase === 'draining',
+      ['publish', 'merge'].includes(block.kind),
+      active?.attemptId === attempt.id,
+      playback === route,
+      playback?.mode === 'playing',
+      playback?.playbackGeneration === attempt.playbackGeneration,
+      !active?.confirmingMerge,
+      !active?.controller.signal.aborted,
+      !attempt.nightRunId,
+    ].every(Boolean)
+  )
+    return;
+  throw new DeliveryRestart('Saved the delivery wait for Factory restart.');
 }
 
 function needsRetry(attempt) {
@@ -1829,7 +1859,7 @@ class IssueFlows {
       ],
       ...this.issueFolderIndex(folderSettings),
       issues: index,
-      queueEntries: [...queued],
+      queueEntries: outstandingQueueEntries(queued, queues),
       sharedGroups: await sharedQueue(this, queues, index, [selectedOnly, requestOnly].some(Boolean)),
       runCapacity: queues.runCapacity,
     };
@@ -2255,13 +2285,13 @@ class IssueFlows {
     if (!linked && !workspace?.branch) return flow;
     const observed = await this.observer.observe(flow, { refresh: true, recovery });
     requireMergeObservation(issue.id, linked, observed, workspace?.branch);
-    if (merging && linked && !flow.bossContribution && !observed.pr.mergedAt) {
+    if (merging && observed.pr && !flow.bossContribution && !observed.pr.mergedAt) {
       requireThat(
         observed.pr.branch === deliveryTarget(flow).branch,
         'The PR target changed. Reconcile the PR on GitHub.'
       );
       requireThat(observed.pr.state === 'open', 'The linked PR is no longer open.');
-      if (admission) {
+      if (linked && admission) {
         this.requireActionRevision(admission, flow);
         this.requireActionRevision(admission, this.read(issue));
         resolveMergeFailures(admission, linked, observed.remoteObservedAt);
@@ -3296,6 +3326,8 @@ class IssueFlows {
   }
   async resumeRestartPlaybacks(playbacks) {
     await ensureProjectStores(this.service);
+    const snapshot = this.service.projectStores && readSnapshot(this.service.root);
+    const issues = snapshot && snapshotIssueIndex(snapshot);
     const queue = this.runCapacity.queue();
     for (const [issueId, playback] of playbacks) {
       if (playback.nightRestart) {
@@ -3304,6 +3336,7 @@ class IssueFlows {
           .catch((error) => console.warn('Night Run restart: ' + redactValue(error.message)));
         continue;
       }
+      if (issues && !issues.has(issueId)) continue;
       if (this.autoplay.get(issueId)?.userPaused) continue;
       if (!(await restartCurrent(this.service.projectStores, this.read(this.selected(issueId)), playback))) continue;
       if (!playback.userPaused && (await queue?.find(issueId))) continue;
@@ -4174,13 +4207,8 @@ class IssueFlows {
     const { entries: catalog } = this.catalog.read();
     if (input.action === 'play') {
       const flow = this.read(issue, catalog);
-      if (
-        !flow.bossBatch &&
-        !flow.bossContribution &&
-        nextRouteBlock(issue, flow)?.kind === 'merge' &&
-        flowPullRequestNumber(flow, flowWorkspace(this.service, flow))
-      )
-        return this.resumeMerge(issue, flow, input, deletionOptions);
+      const kind = deliveryResumeKind(this.service, issue, flow);
+      if (kind) return this.resumeDelivery(issue, flow, input, deletionOptions, kind);
     }
     assertStoreState(!input.sharedResume, 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
     const flow = await this.actionFlow(issue, input, catalog);
@@ -4199,7 +4227,7 @@ class IssueFlows {
     this.groups.requireScopeStable(issue.id);
     return latestCurrentAttempt(block);
   }
-  async resumeMerge(issue, flow, input, deletionOptions) {
+  async resumeDelivery(issue, flow, input, deletionOptions, kind) {
     const id = issue.id;
     const pending = this.mergeResumes.get(id);
     assertStoreState(
@@ -4227,13 +4255,13 @@ class IssueFlows {
     };
     this.mergeResumes.set(id, resume);
     try {
-      resume.task = this.prepareMergeResume(issue, { ...input, revision }, controller.signal, deletionOptions);
+      resume.task = this.prepareDeliveryResume(issue, { ...input, revision }, controller.signal, deletionOptions, kind);
       return await resume.task;
     } finally {
       if (this.mergeResumes.get(id) === resume) this.mergeResumes.delete(id);
     }
   }
-  async prepareMergeResume(issue, input, signal, deletionOptions) {
+  async prepareDeliveryResume(issue, input, signal, deletionOptions, kind) {
     const id = issue.id;
     const playback = this.autoplay.get(id);
     await guardSharedResume(this, this.read(issue), input);
@@ -4257,7 +4285,7 @@ class IssueFlows {
     this.requireActionRevision(input, current);
     signal.throwIfAborted();
     requireThat(
-      this.autoplay.get(id) === playback && nextRouteBlock(selected, current)?.kind === 'merge',
+      this.autoplay.get(id) === playback && deliveryResumeKind(this.service, selected, current) === kind,
       'Playback changed. Resume again.'
     );
     const guard = await guardSharedResume(this, current, input);
@@ -6357,7 +6385,10 @@ class IssueFlows {
               continuing: input.action === 'continue',
               actionsRecoveryResume: Boolean(input[recoveryPlayback]?.blocker?.githubActionsRecovery),
               actionsRecoveryPaused: () => Boolean(this.autoplay.get(issue.id)?.userPaused),
-              waitAtCheckpoint: (reason, wait) => this.runCapacity.checkpoint(runSlot, controller.signal, reason, wait),
+              waitAtCheckpoint: (reason, wait) =>
+                this.runCapacity.checkpoint(runSlot, controller.signal, reason, () =>
+                  wait(() => checkDeliveryRestart(this, issue.id, block, attempt, input[routePlayback]))
+                ),
               tools,
               onWorkSource: (phase, observation) =>
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
@@ -6474,6 +6505,15 @@ class IssueFlows {
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
+        if (error instanceof DeliveryRestart) {
+          current.status = 'stopped';
+          current.restartWait = true;
+          current.summary = error.message;
+          current.endedAt = new Date().toISOString();
+          current.evidence = this.failureEvidence(error.evidence || current.evidence);
+          outcome = current;
+          return;
+        }
         current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
         const { commandSummary = error.message } = error;
         current.summary =
@@ -6532,6 +6572,8 @@ class IssueFlows {
     if (outcome?.pauseRequestedAt && this.autoplay.get(issue.id)?.userPaused)
       this.pause(issue.id, blockPauseResult(block, outcome));
     await this.finishGitHubAttempt(issue, block, outcome);
+    if (outcome?.restartWait && outcome.status === 'stopped')
+      return this.finishRestartWait(issue, block, outcome, input);
     const handoff = this.prepareRouteHandoff(issue.id, block, outcome);
     this.releaseActiveBlock(issue.id, attemptId);
     await this.syncGitHubAttempt(issue, input);
@@ -6551,6 +6593,20 @@ class IssueFlows {
       await this.finishAttemptPlayback(issue, block, attempt, outcome);
       if (!playing && outcome?.status === 'completed') await this.resumeDecision(issue);
     }
+  }
+  async finishRestartWait(issue, block, outcome, input) {
+    const playback = this.autoplay.get(issue.id);
+    try {
+      await this.store.flush(issue.id);
+      if (!(await completionCurrent(this.service.projectStores, this.read(issue), outcome))) return;
+      if (playback?.mode !== 'playing' || this.autoplay.get(issue.id) !== playback) return;
+      playback.retry = { blockId: block.id, attemptId: outcome.id, restartWait: true };
+    } finally {
+      this.releaseActiveBlock(issue.id, outcome.id);
+    }
+    await this.syncGitHubAttempt(issue, input);
+    if (!this.service.autoRestart.active() && this.autoplay.get(issue.id) === playback)
+      await this.advanceAutoplay(issue.id);
   }
   prepareRouteHandoff(issueId, block, outcome) {
     const route = routeDecision(this, issueId, block, outcome);
@@ -6973,7 +7029,7 @@ class IssueFlows {
       !['playing', 'waiting'].includes(this.autoplay.get(flow.issueId)?.mode)
     ) {
       resume.controller.abort();
-      this.pause(flow.issueId, 'Merge Resume stopped.');
+      this.pause(flow.issueId, 'Delivery Resume stopped.');
       return { stopping: false };
     }
     const active = this.active.get(flow.issueId);
@@ -7648,6 +7704,17 @@ function visibleHandoffs(flows, routes) {
     if (!flows.autoplay.has(route.issueId)) pending.set(route.issueId, route);
   }
   return pending;
+}
+
+function outstandingQueueEntries(queued, { mergeTargets, headerFlows }) {
+  for (const batch of mergeTargets.get(bossBatchTarget)?.batches ?? []) {
+    if (batch.delivery) queued.delete(batch.issue);
+  }
+  for (const id of queued.keys()) {
+    const flow = headerFlows.get(id);
+    if (flow?.bossBatch && resolvedDelivery(flow)) queued.delete(id);
+  }
+  return [...queued];
 }
 
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {

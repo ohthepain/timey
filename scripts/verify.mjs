@@ -207,10 +207,14 @@ function recordCheck(name, command, result, runner) {
     timedOut: result.timedOut,
   };
   report.checks.push(check);
-  const checkName = evidence.failedScenarios?.join(', ') || name;
-  console.log(`${details.passed ? 'PASS' : 'FAIL'} ${checkName}: ${log}`);
-  if (!details.passed) printCheckFailure(checkName, output, log, details.reasons, audit);
+  printCheck(check, output, audit);
   return { check, output };
+}
+
+function printCheck({ failedScenarios, name, log, passed, reasons }, output, audit) {
+  const checkName = failedScenarios?.join(', ') || name;
+  console.log(`${passed ? 'PASS' : 'FAIL'} ${checkName}: ${log}`);
+  if (!passed) printCheckFailure(checkName, output, log, reasons, audit);
 }
 
 function assessSelectedCheck(name, result, selected, output) {
@@ -494,7 +498,13 @@ async function runBossBrowserPreflight() {
     ],
     { expectedCases: [startup], environment: { NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined } }
   );
-  for (const [name, manifest, environment] of bossBrowserChecks) {
+  const pending = bossBrowserChecks.values();
+  const lanes = Math.min(bossBrowserChecks.length, Math.max(1, Math.floor(cpuCount / 3)));
+  await finishChecks(Array.from({ length: lanes }, () => runPreflightLane(pending)));
+}
+
+async function runPreflightLane(pending) {
+  for (const [name, manifest, environment] of pending) {
     if (failure) break;
     const record = savedRepair(manifest);
     const [, ...args] = record.command;

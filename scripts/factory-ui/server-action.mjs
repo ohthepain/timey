@@ -3,6 +3,10 @@ import { readQueue } from './data.mjs';
 import { requireThat } from './common.mjs';
 import { cancelBlockedAction } from './issue-action-cancellation.mjs';
 
+export function stopsAssetSweep(service, input) {
+  return input.operation === 'stop' && service.assetSweep?.task.id === input.runId && typeof input.runId === 'string';
+}
+
 export async function controlServerAction(service, input) {
   requireThat(typeof input.runId === 'string', 'Select a current action.');
   requireThat(
@@ -10,6 +14,16 @@ export async function controlServerAction(service, input) {
     'Choose an available action control.'
   );
   service.ownServer();
+  if (stopsAssetSweep(service, input)) {
+    requireThat(service.assetSweep.task.canStop, 'Cleanup is already stopping or finishing an S3 batch.');
+    service.assetCleanupStopped = true;
+    service.assetSweep.stop('your request');
+    return { status: 'stopping' };
+  }
+  return controlRun(service, input);
+}
+
+function controlRun(service, input) {
   const run = service.store.runs.find((item) => item.id === input.runId);
   requireThat(run, 'This action is no longer available. Refresh the list.');
   const issueId =

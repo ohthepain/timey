@@ -167,6 +167,7 @@ export function serverControl(service, restart) {
     const phase = restartPhase();
     requireThat(!phase || phase === 'deployment', 'Another server restart is already in progress.');
     service.ownServer();
+    service.assetSweep?.stop('deployment');
     localPhase = 'deployment';
     service.flowChanges?.notify('actions');
     return status();
@@ -256,6 +257,7 @@ export function serverControl(service, restart) {
     );
   }
   function readyForRestart() {
+    if (restartPhase() === 'draining') service.assetSweep?.stop('Restart');
     finishingCaptures = false;
     if (service.bossBusy?.()) return false;
     const current = activity();
@@ -296,9 +298,7 @@ function actionInventory(service) {
   const runs = new Set(service.store.connected);
   for (const run of service.store.runs) if (isActiveRun(run)) runs.add(run.id);
   const flow = flowOperations(service.flows);
-  const cleanup = cleanupActionRecords(service.root, false, service).filter((item) =>
-    ['preparing', 'running'].includes(item.status)
-  );
+  const cleanup = cleanupActionRecords(service);
   const project = basename(service.root);
   const background = [
     ...nativeActionItems(service.codex, project),

@@ -154,9 +154,30 @@ function selectionStatus(group, attention) {
 
 async function pausedGuidance(ctx, group, attention, members) {
   const blocked = members.some(({ row }) => [row.humanInput, row.paused, row.waitingForApproval].some(Boolean));
+
   const resume = !ctx.unavailable && !blocked && (await sharedResume(ctx.flows, group));
-  const detail = attention ?? { affected: group.leader, label: 'Details', status: 'Shared PR paused' };
+  const detail = attention ?? pausedDetails(group, ctx.headerFlows.get(group.leader));
   return { ...detail, resume };
+}
+
+function lookupFailure({ blockingErrors = [] } = {}) {
+  const last = blockingErrors.at(-1);
+  if (last?.github?.branch && ![last.resolution, last.resolvedAt].some(Boolean)) return last.message;
+}
+
+function checkpointFailure({ pendingAssembly, leadAttempt }) {
+  if (pendingAssembly && pendingAssembly.attempt === leadAttempt) return pendingAssembly.message;
+  return 'Review the failed Publish attempt on the lead issue.';
+}
+
+function pausedDetails(group, flow) {
+  if (group.pr) return { affected: group.leader, label: 'Details', status: 'Shared PR paused' };
+  return {
+    affected: group.leader,
+    label: 'Open lead',
+    status: 'Publish paused · Resume the lead',
+    reason: lookupFailure(flow) ?? checkpointFailure(group),
+  };
 }
 
 async function projectGroup(ctx, group) {
@@ -195,7 +216,7 @@ export async function sharedQueue(flows, queues, index, partial) {
 function addSelected(groups, { deliveryGroups = {} }, slots) {
   for (const group of Object.values(deliveryGroups)) {
     if (group.selected.length < 2) continue;
-    const lead = slots.find((item) => item.issue === group.leader);
-    groups.set(group.id, { ...group, state: lead?.state });
+    const lead = slots.find((item) => item.issue === group.leader) ?? {};
+    groups.set(group.id, { ...group, state: lead.state, leadAttempt: lead.attempt });
   }
 }

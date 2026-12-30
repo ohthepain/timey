@@ -262,7 +262,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     if (!request) return;
     requireThat(request.phase !== 'restarting', 'Restart has already started.');
     update(request, { phase: 'cancelled', stage: null });
-    return request.playbacks;
+    return mergePlaybacks(request, currentPlaybacks(request) ?? []);
   }
 
   async function announce(request, phase, message) {

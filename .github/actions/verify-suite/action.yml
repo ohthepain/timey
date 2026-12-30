@@ -67,12 +67,9 @@ runs:
         AUDIT_BASE: ${{ steps.base.outputs.revision }}
       run: |
         status=0
-        exec 3>&1 4>&2
-        elapsed=$(
-          TIMEFORMAT='%3R'
-          { time node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" >&3 2>&4; } 2>&1
-        ) || status=$?
-        printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
+        started=$(node -p 'Date.now()')
+        node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" || status=$?
+        printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
         exit "$status"
     - name: Verify snapshot
       id: verify
@@ -92,13 +89,12 @@ runs:
           export FALLOW_COVERAGE_ROOT="$GITHUB_WORKSPACE"
         fi
         status=0
-        exec 3>&1 4>&2
-        elapsed=$(
-          TIMEFORMAT='%3R'
-          { time node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE" >&3 2>&4; } 2>&1
-        ) || status=$?
         if [[ -n ${GITHUB_OUTPUT:-} ]]; then
-          printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
+          started=$(node -p 'Date.now()')
+        fi
+        node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE" || status=$?
+        if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+          printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
         fi
         exit "$status"
     - name: Retain PR repair coverage

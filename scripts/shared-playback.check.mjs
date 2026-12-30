@@ -114,3 +114,77 @@ test('an explicit Pause during a delayed Play wins before the initial Work reque
   assert.equal(await queue.find('A'), undefined);
   assert.deepEqual(seen, []);
 });
+
+for (const [kind, pause] of [
+  ['publish', false],
+  ['merge', false],
+  ['merge', true],
+]) {
+  test(
+    pause ? 'A later pause prevents restarting a CI wait' : 'Restart resumes only the interrupted ' + kind + ' wait',
+    async (t) => {
+      const entered = Promise.withResolvers();
+      const drain = Promise.withResolvers();
+      const seen = [];
+      const { open, service, queue, seed, stores } = await fixture(t, async (ctx) => {
+        const { block, continuing, waitAtCheckpoint } = ctx;
+        seen.push([block.kind, continuing]);
+        if (block.kind === kind && !continuing) {
+          await waitAtCheckpoint('Waiting for delivery', async (checkRestart) => {
+            checkRestart();
+            entered.resolve();
+            await drain.promise;
+            checkRestart();
+          });
+          assert.fail('Restart should interrupt the poll');
+        }
+        if (block.kind === 'publish') return { summary: 'Published', result: { pr: 628 } };
+        if (block.kind === 'merge')
+          return { status: 'blocked', summary: 'Wait for approval', result: { mergeConfirmation: true } };
+        return { summary: 'Done' };
+      });
+      await queue.configure(null);
+      await seed('A', 'backlog', null, { delivery: true });
+      await stores.refresh();
+      const flows = open();
+      await flows.action({ action: 'play', issueId: 'A' });
+      await entered.promise;
+      const { task, attemptId, blockId } = flows.active.get('A');
+      service.autoRestart = { active: () => ({ phase: 'draining' }) };
+      drain.resolve();
+      await task;
+      assert.equal(flows.active.size, 0);
+      assert.equal(await queue.find('A'), undefined);
+      const snapshot = structuredClone(flows.restartPlaybacks());
+      assert.deepEqual(snapshot[0]?.[1].retry, { blockId, attemptId, restartWait: true });
+      const saved = (await stores.readIssue('A')).flow.blocks.find((b) => b.id === blockId).attempts.at(-1);
+      assert.equal(saved.status, 'stopped');
+      assert.equal(saved.restartWait, true);
+      if (pause) await flows.action({ action: 'pause', issueId: 'A' });
+      flows.close();
+      delete service.autoRestart;
+      const replacement = open();
+      await replacement.resumeRestartPlaybacks([['deleted', { mode: 'paused', userPaused: true }]]);
+      assert.equal(replacement.autoplay.has('deleted'), false);
+      await replacement.resumeRestartPlaybacks([['removed', { mode: 'playing' }], ...snapshot]);
+      assert.equal(replacement.autoplay.has('removed'), false);
+      await pumpRunCapacity(replacement.runCapacity);
+      if (pause) {
+        assert.equal(await queue.find('A'), undefined);
+        assert.equal(seen.length, 3);
+        return;
+      }
+      await until(
+        () => replacement.autoplay.get('A')?.mode,
+        (mode) => mode === 'waiting'
+      );
+      assert.deepEqual(seen, [
+        ['work', false],
+        ['publish', false],
+        ...(kind === 'publish' ? [['publish', true]] : []),
+        ['merge', false],
+        ...(kind === 'merge' ? [['merge', true]] : []),
+      ]);
+    }
+  );
+}

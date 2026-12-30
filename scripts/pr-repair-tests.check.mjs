@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { availableParallelism } from 'node:os';
 import { gitFixture } from './git-fixture.mjs';
 
 const runner = fileURLToPath(new URL('./pr-repair-tests.mjs', import.meta.url));
@@ -192,11 +193,15 @@ void test('affected PR repair replays select staged command files and changed re
 
   const result = spawnSync(process.execPath, [runner, '--affected', '--base', base], { cwd: root, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.match(/^PASS PR repair: .+$/gm), [
-    'PASS PR repair: staged',
-    'PASS PR repair: Updated repair plan',
-    'PASS PR repair: recorded',
-  ]);
+  const selected = ['staged', 'Updated repair plan', 'recorded'];
+  assert.deepEqual(
+    result.stdout.match(/^RUN PR repair: .+$/gm),
+    selected.map((name) => 'RUN PR repair: ' + name)
+  );
+  assert.deepEqual(
+    result.stdout.match(/^PASS PR repair: .+$/gm)?.sort(),
+    selected.map((name) => 'PASS PR repair: ' + name).sort()
+  );
 });
 
 void test('affected PR repair replay runs named cases from the staged snapshot', (t) => {
@@ -244,6 +249,49 @@ void test('affected PR repair replay runs named cases from the staged snapshot',
   const failed = run();
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stderr, /Affected case failed/);
+});
+
+void test('affected repairs overlap and keep passing evidence separate from failed and missing cases', (t) => {
+  if (availableParallelism() < 2) return t.skip('Only one available CPU.');
+  const { root, git } = gitFixture(t, 'pr-repair-overlap-');
+  git('commit', '--allow-empty', '-qm', 'Base');
+  const names = ['alpha', 'beta', 'missing'];
+  plan(
+    root,
+    names.map((name) => ({ ...command(name), expectedTests: name === 'missing' ? ['missing', 'beta'] : [name] }))
+  );
+  for (const name of names) {
+    writeFileSync(
+      join(root, name + '.check.mjs'),
+      `
+      import {test} from 'node:test';
+      import {writeFileSync,existsSync} from 'node:fs';
+      import {setTimeout as delay} from 'node:timers/promises';
+      test('${name}', {timeout: 5000}, async () => {
+        writeFileSync('${name}.started','');
+        for (let i = 0; !existsSync('missing.started') || !existsSync('alpha.started'); i++) {
+          if (i === 150) throw Error('Repairs did not overlap');
+          await delay(20);
+        }
+        if ('${name}' === 'alpha') throw Error('alpha assertion');
+      });
+    `
+    );
+  }
+  git('add', '.');
+  const result = spawnSync(process.execPath, [runner, '--affected', '--base', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^RUN PR repair: missing\n/);
+  assert.match(result.stderr, /alpha assertion/);
+  assert.match(result.stderr, /FAIL PR repair: alpha/);
+  assert.match(result.stdout, /PASS PR repair: beta/);
+  assert.match(result.stderr, /FAIL PR repair: missing/);
+  assert.match(result.stderr, /Expected Node cases did not pass: beta/);
 });
 
 void test('named PR repairs require every declared case to pass before marking the manifest passed', (t) => {

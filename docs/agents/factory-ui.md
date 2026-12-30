@@ -292,7 +292,10 @@ time. **Unconfirmed** means Factory lacks current evidence, while **Interrupted*
 means the owning runner has confirmed that the execution is no longer active.
 
 The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
-request. Find unstarted issues in the left sidebar and select **Start** to
+request. A Boss batch leaves Queue as soon as Factory confirms delivery, even
+while Close is pending. Open the **Boss** folder to find delivered batches.
+
+Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a
 prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to
 inspect each prerequisite. Start it separately if needed. Factory skips the
@@ -1477,7 +1480,16 @@ lets active blocks finish and keeps waiting requests in place. Chats, permission
 replies, and saving or ending a temporary chat remain available. Factory saves
 Play and Pause for this runner and restores that choice on restart.
 
-A server restart holds new actions while current work finishes. The header
+A server restart holds new actions while current work finishes. A playing
+Publish PR or Merge route can give up its slot between polls for merge capacity
+or GitHub checks. Factory saves the stopped attempt and retries that block on
+the replacement after rechecking the route and attempt. Queue position can
+change. Paused routes stay paused. Factory skips saved routes for issues that
+are no longer in the project catalog, so they cannot block other routes.
+Active writes, manual single-block runs and
+Night Runs still drain normally.
+
+The header
 shows the restart status separately from Play or Pause. You can list Git branches
 in the Destination dialog during the wait. Saving a new branch requires Factory
 to admit changes again. The replacement clears the restart drain once it starts
@@ -1494,8 +1506,16 @@ or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
 Every action and temporary chat counted in the header has a row, including
 artifact cleanup, archive deletion, and other operations without an issue link.
-When artifact cleanup starts or finishes, Factory refreshes the header and the
-open Action list. Unlinked rows show
+Factory checks issue cleanup files for changes on each status refresh. It reads
+active records every time and skips unchanged history after startup recovery.
+
+Use **Stop** on a running **Artifact cleanup** row to turn off automatic sweeps
+until Factory restarts. Restart and Permanent Delete also ask an active scan
+to stop. The action stays visible until the current storage operation finishes
+and cleanup releases any new claims. Once cleanup starts deleting an S3 batch,
+Factory waits for its results before restarting. Stopping a scan leaves queued
+objects available for later checks and does not cancel Permanent Delete.
+Factory refreshes the header and open Action list as cleanup changes state. Unlinked rows show
 the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
