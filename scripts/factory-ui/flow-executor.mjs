@@ -1841,10 +1841,22 @@ async function runCommand(service, ctx, options) {
     }
     const cleanupService = workspace ? worktreeCleanupService(service, ctx.issue.id, workspace, ctx.flow) : service;
     const previous = issueCleanupRecord(service.root, ctx.issue.id);
+    const queue = {
+      waitingAttemptId: ctx.input.waitingAttemptId,
+      signal: ctx.signal,
+      attemptId: ctx.attempt.id,
+      onProgress: ctx.onProgress,
+    };
     const result =
       !ctx.input.freshCleanup && previous?.status === 'incomplete' && previous.closure?.at === ctx.issue.closure?.at
-        ? (await retryIssueCleanup(cleanupService, ctx.issue.id, previous, ctx.input.resourceId)).cleanup
-        : await runFlowCleanup(cleanupService, ctx.issue.id, ctx.flow.closing.resolution, ctx.flow.closing.branches);
+        ? (await retryIssueCleanup(cleanupService, ctx.issue.id, previous, ctx.input.resourceId, queue)).cleanup
+        : await runFlowCleanup(
+            cleanupService,
+            ctx.issue.id,
+            ctx.flow.closing.resolution,
+            ctx.flow.closing.branches,
+            queue
+          );
     const complete = result.status === 'complete';
     return {
       ...commandResult(service, ctx, result, complete ? 'Cleanup complete.' : 'Cleanup needs attention.'),

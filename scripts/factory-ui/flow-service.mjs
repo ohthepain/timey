@@ -317,6 +317,7 @@ import {
   assertWorktreeIdle,
   deleteIssueWorktree,
   issueHasActiveWork,
+  waitingCleanup,
   worktreeCleanupService,
 } from './issue-cleanup.mjs';
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
@@ -3078,6 +3079,7 @@ class IssueFlows {
           entry.closureId === closing.id &&
           (block.kind === 'retro' || entry.cleanupGeneration === closing.cleanupGeneration)
       );
+      if (block.kind === 'cleanup' && waitingCleanup(this.service.root, issueId, attempt)) return false;
       return attempt && (attempt.status !== 'completed' || attempt.stopRequested);
     });
   }
@@ -3159,7 +3161,8 @@ class IssueFlows {
       (attempt) => attempt.closureId === closing.id && attempt.cleanupGeneration === closing.cleanupGeneration
     );
     if (cleanupAttempt?.status === 'completed') return this.completeClosure(issue, flow);
-    if (cleanupAttempt && !retry) return;
+    const waitingAttemptId = waitingCleanup(this.service.root, id, cleanupAttempt);
+    if (cleanupAttempt && ![retry, waitingAttemptId].some(Boolean)) return;
     if (cleanupAttempt && unresolvedAttempt(cleanupAttempt)) {
       cleanupAttempt.status = 'stopped';
       cleanupAttempt.reconciledAt = new Date().toISOString();
@@ -3173,6 +3176,7 @@ class IssueFlows {
         closureId: closing.id,
         resolution: closing.resolution,
         resourceId,
+        waitingAttemptId,
         freshCleanup: !cleanupAttempt && Boolean(closing.cleanupGeneration),
       },
       catalog
@@ -6127,7 +6131,7 @@ class IssueFlows {
     if (playback?.mode === 'playing' && !attempt.playbackChecks)
       attempt.playbackGeneration = playback.playbackGeneration;
     this.bindAttemptProfile(issue, flow, block, attempt);
-    const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
+    const owned = { blockId: block.id, kind: block.kind, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
     this.active.set(issue.id, owned);
     let githubClaim;
@@ -7675,7 +7679,12 @@ class IssueFlows {
     this.overnight.close();
     this.autoplay.clear();
     this.pendingRoutes.clear();
-    for (const active of this.active.values()) active.controller.abort();
+    for (const active of this.active.values())
+      active.controller.abort(
+        active.kind === 'cleanup'
+          ? Object.assign(Error('Factory is shutting down.'), { code: 'FACTORY_SHUTDOWN' })
+          : undefined
+      );
     this.executor.close();
   }
 }
