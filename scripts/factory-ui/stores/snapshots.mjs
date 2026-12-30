@@ -117,13 +117,17 @@ function readFragment(root, ref, previous) {
     'A display snapshot fragment is missing. Refresh authoritative storage.'
   );
   if (previous?.stamp === stamp) return previous;
-  const {
-    report: _report,
-    flow: _flow,
-    ...metadata
-  } = withoutProviderRecord(decodeFragment(readFileSync(path), ref.id, ref.sha256));
+  const { report, flow, ...metadata } = withoutProviderRecord(decodeFragment(readFileSync(path), ref.id, ref.sha256));
   const issue = fragmentDisplay(structuredClone(metadata), path);
-  return { issue, stamp, path, ref };
+  return { issue, stamp, path, ref, ...fragmentHashes(flow, report, metadata) };
+}
+
+function fragmentHashes(flow, report, metadata) {
+  if (!flow) return {};
+  const flowHash = bytesHash(JSON.stringify(flow));
+  const displayHash = inputDigest({ ...metadata, report });
+  const fileHash = bytesHash(JSON.stringify(flow, null, 2) + '\n');
+  return { flowHash, displayHash, fileHash, reportHash: bytesHash(report) };
 }
 
 function hydrateSnapshot(root, stored, cached) {
@@ -279,6 +283,16 @@ function previousSnapshot(root, snapshot) {
   }
 }
 
+export function reusableFlows(root, options) {
+  const previous = previousSnapshot(root, options);
+  if (!previous) return;
+  const fragments = snapshotCache.get(snapshotPath(root)).fragments;
+  return (id, sha256) => {
+    const fragment = fragments.get(id);
+    if (sha256 && fragment?.flowHash === sha256) return fragment;
+  };
+}
+
 function retainSkippedIssues(snapshot, previous, issues, skipped) {
   if (!skipped.size) return { ...snapshot, issues };
   const records = (key) => [
@@ -288,11 +302,29 @@ function retainSkippedIssues(snapshot, previous, issues, skipped) {
   return { ...snapshot, issues, claims: records('claims'), commands: records('commands') };
 }
 
+const fileHashes = new FileReadCache(bytesHash, 1024 * 1024, { encoding: null, measure: (digest) => digest.length });
+function matchesFile(path, digest) {
+  return existsSync(path) && fileHashes.read(path) === digest;
+}
+
+function unchangedDisplay(root, issue) {
+  const fragment = snapshotCache.get(snapshotPath(root))?.fragments.get(issue.id);
+  if (fragment?.issue !== issue) return false;
+  return (
+    matchesFile(reportPath(root, issue), fragment.reportHash) &&
+    matchesFile(join(root, '.issues/flows', issue.id, 'flow.json'), fragment.fileHash)
+  );
+}
+
 function projectIssues(root, snapshot, previous, byId, generations) {
   const changes = [];
   const skipped = new Set();
   const issues = [];
   for (const incoming of snapshot.issues) {
+    if (unchangedDisplay(root, incoming)) {
+      issues.push(incoming);
+      continue;
+    }
     const issue = withoutProviderRecord(incoming);
     assertStoreState(typeof issue.report === 'string', 'STORE_INVALID_SNAPSHOT', 'The snapshot report is missing.');
     const projected = issueChanges(root, issue, byId.get(issue.id), generations);

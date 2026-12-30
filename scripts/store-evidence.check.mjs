@@ -284,3 +284,47 @@ test('real merged issue 193 copies its complete proof graph without altering rep
     `Read-only issue 193 transfer verified ${manifest.files.length} immutable proof files and retained ${manifest.gaps.length} historical gaps.`
   );
 });
+
+test(
+  'concurrent evidence saves share upload capacity and retain every file after failed uploads',
+  { timeout: 10000 },
+  async (t) => {
+    const { root, issueRoot, artifacts } = await fixture(t);
+    const evidence = await Promise.all(
+      Array.from({ length: 24 }, async (_, index) => {
+        const path = join(issueRoot, index + '.log');
+        const bytes = Buffer.from('entry ' + index);
+        await writeFile(path, bytes);
+        return { path, sha256: sha(bytes) };
+      })
+    );
+    const save = (files) => collectEvidence({ root, artifacts, flow: { evidence: files } });
+    const put = artifacts.put.bind(artifacts);
+    let active = 0;
+    let peak = 0;
+    let unavailable = true;
+    artifacts.put = async (input) => {
+      if (unavailable) throw Error('offline');
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return await put(input);
+      } finally {
+        active--;
+      }
+    };
+    for (const file of evidence.slice(0, 4)) await assert.rejects(save([file]), /offline/);
+    unavailable = false;
+    const manifests = await Promise.all([save(evidence.slice(0, 12)), save(evidence.slice(12))]);
+    assert.ok(peak <= 4, 'Peak concurrent uploads: ' + peak);
+    assert.deepEqual(
+      manifests.flatMap((m) => m.gaps),
+      []
+    );
+    assert.deepEqual(
+      manifests.flatMap((m) => m.files.map((file) => file.ref.sha256)).sort(),
+      evidence.map((file) => file.sha256).sort()
+    );
+  }
+);
