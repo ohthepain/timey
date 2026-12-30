@@ -21,7 +21,8 @@ that unauthorized clients cannot read or create issues.
 `node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
 batch membership controls in a disposable Factory project. It drags an issue
 onto an open batch, cancels and then confirms removal, and checks that the issue
-and its flow are unchanged. It checks the Included and Previously included
+and its flow are unchanged. It verifies that busy and closed batches reject
+drops. It checks the Included and Previously included
 lists after removal and verifies that the successor excludes the removed issue.
 It also removes a pending contribution from a killed successor through the
 original batch's history. The scenario checks
