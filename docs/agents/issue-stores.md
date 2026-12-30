@@ -218,6 +218,9 @@ still wait for fresh authoritative checks. The local snapshot keeps issue
 metadata in memory and loads full reports and flows from verified fragments
 on demand. Postgres reads the selected reports, flows, and sequential
 memberships in batches during a shared refresh.
+When a deleted issue has neither a cached evidence manifest nor a previous
+flow, refresh skips the scan for shared files that other issues still need.
+
 Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
+import { cleanupDeletedCache } from './factory-ui/stores/deletion-cache.mjs';
 import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -17,6 +18,17 @@ const issue = (id, number, flow) => ({
   report: '---\nid: ' + id + '\n---\nbody',
   location: 'archive',
   flow,
+});
+
+test('an already cleared deletion leaves retained flows unloaded', (t) => {
+  const { root } = gitFixture(t, 'empty-delete-cache-');
+  const retained = {
+    id: 'b',
+    get flow() {
+      assert.fail('read retained flow without a deletion candidate');
+    },
+  };
+  cleanupDeletedCache(root, { issues: [retained], deletedIssueIds: ['a'] });
 });
 
 test('peer refresh clears verified deleted caches while retaining shared evidence and changed source files', (t) => {

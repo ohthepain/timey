@@ -44,12 +44,19 @@ function verifiedFlowFiles(root, issueId, flow) {
   return owned;
 }
 
-export function cleanupDeletedCache(root, snapshot, previous) {
-  const retained = snapshot.issues.flatMap((issue) => [issue.flow, cachedManifest(root, issue.id)?.value]);
-  const prior = new Map((previous?.issues || []).map((issue) => [issue.id, issue]));
-  for (const id of snapshot.deletedIssueIds || []) {
+function* deletedCaches(root, deletedIds, prior) {
+  for (const id of deletedIds) {
     validIdentity(id);
     const owned = [...manifestCacheFiles(root, id), ...verifiedFlowFiles(root, id, prior.get(id)?.flow)];
+    if (owned.length) yield { id, owned };
+  }
+}
+
+export function cleanupDeletedCache(root, snapshot, previous) {
+  const prior = new Map((previous?.issues || []).map((issue) => [issue.id, issue]));
+  let retained;
+  for (const { id, owned } of deletedCaches(root, snapshot.deletedIssueIds || [], prior)) {
+    retained ??= snapshot.issues.flatMap((issue) => [issue.flow, cachedManifest(root, issue.id)?.value]);
     removeDeletedFiles(root, planDeletedFiles(root, owned, retained, { issueId: id }), { issueId: id });
   }
 }
