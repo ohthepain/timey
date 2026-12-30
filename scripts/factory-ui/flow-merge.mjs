@@ -2448,7 +2448,11 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
   const interval = Math.min(state.wait.poll(error), next.remaining);
   const wait = () => waitForReadinessPoll(ctx, state, head, error.ciProgress, interval, options.mergeDelay ?? delay);
   const basis = contributionPreparationBasis(ctx, state, error.ciProgress, head);
-  const checkpoint = () => waitForChecksWithPreparation(ctx, state.boss, basis, wait);
+  const checkpoint = async (checkRestart) => {
+    checkRestart?.();
+    await waitForChecksWithPreparation(ctx, state.boss, basis, wait);
+    checkRestart?.();
+  };
   if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint(error.message, checkpoint);
   else await checkpoint();
 }

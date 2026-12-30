@@ -107,6 +107,24 @@ test('a destination merge invalidates manual approval before any delivery push',
   assert.equal((await issue.run()).result.head, updated.head);
 });
 
+test('Restart releases a waiting Publish slot without publishing', async (t) => {
+  const shared = destination(t);
+  const holder = await runner(t, shared, 5);
+  const queued = await runner(t, shared, 6);
+  await holder.boss.setMaxIssuesPerPr(1);
+  await holder.run();
+  const restart = Error('Restart at slot checkpoint');
+  queued.ctx.waitAtCheckpoint = (_reason, wait) =>
+    wait(() => {
+      throw restart;
+    });
+  await assert.rejects(queued.run(), (error) => error === restart);
+  assert.deepEqual(queued.events, []);
+  await holder.boss.releaseDelivery(holder.ctx.attempt.id);
+  delete queued.ctx.waitAtCheckpoint;
+  assert.equal((await queued.run()).result.pr, 6);
+});
+
 test('cancellation and failed publication let waiting issues proceed', async (t) => {
   const shared = destination(t);
   const a = await runner(t, shared, 5);

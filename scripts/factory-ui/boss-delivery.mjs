@@ -308,9 +308,11 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
     waited = await boss.claimPreparation(request, decision);
     await prepareClaimedOffer(waited, prepare, decision);
   };
-  const wait = async () => {
+  const wait = async (checkRestart) => {
     do {
+      checkRestart?.();
       await delay(1000, undefined, { signal });
+      checkRestart?.();
       decision = await observeAdmission();
     } while (!decision);
   };

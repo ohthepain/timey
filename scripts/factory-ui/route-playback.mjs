@@ -102,10 +102,32 @@ export async function playbackCurrent(stores, flow, generation) {
   ].every(Boolean);
 }
 
-export async function restartCurrent(stores, flow, playback) {
-  if (!playback.userPaused) return playbackCurrent(stores, flow, playback.playbackGeneration);
+function currentDeliveryWait(stores, flow, playback) {
+  const block = flow.blocks.find(({ id }) => id === playback.retry.blockId);
+  if (!block) return false;
+  const attempt = latestCurrentAttempt(block);
+  if (!attempt) return false;
+  if (
+    ![
+      attempt.restartWait,
+      attempt.status === 'stopped',
+      attempt.id === playback.retry.attemptId,
+      attempt.playbackGeneration === playback.playbackGeneration,
+    ].every(Boolean)
+  )
+    return false;
+  return completionCurrent(stores, flow, attempt);
+}
+
+async function pausedPlaybackCurrent(stores, flow) {
   const saved = await readPlayback(stores, flow.issueId);
   return !saved || !enabled(saved.value);
+}
+
+export async function restartCurrent(stores, flow, playback) {
+  if (playback.userPaused) return pausedPlaybackCurrent(stores, flow);
+  if (playback.retry?.restartWait) return currentDeliveryWait(stores, flow, playback);
+  return playbackCurrent(stores, flow, playback.playbackGeneration);
 }
 
 export async function completionCurrent(stores, flow, attempt) {

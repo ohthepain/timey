@@ -208,6 +208,7 @@ function fixture(t, options = {}) {
       definition: changes.definition,
       signal: changes.signal,
       continuing: changes.continuing,
+      waitAtCheckpoint: changes.waitAtCheckpoint,
       input: changes.input ?? { confirmed: true },
       onPhase,
       onProgress: (text) => progress.push(text),
@@ -7909,6 +7910,34 @@ void test('Merge ignores completed suites for other heads and times out after on
   await assert.rejects(f.run('merge'), /GitHub checks did not finish in time/);
   assert.equal(polls, 3);
   assert.equal(waits, 1);
+});
+
+void test('Merge yields to restart between GitHub check polls before issuing a merge', async (t) => {
+  const restart = Error('Restart at CI checkpoint');
+  let polled = false;
+  const f = mergeFixture(t, {
+    onReady(_pr, _branch, head, { waitForChecks } = {}) {
+      if (waitForChecks)
+        throw Object.assign(Error('Checks pending'), {
+          code: 'STRATEGY_PENDING',
+          ciProgress: { head, completedSuites: [] },
+        });
+    },
+    onWait() {
+      polled = true;
+    },
+  });
+  await f.run('understand');
+  await assert.rejects(
+    f.run('merge', {
+      waitAtCheckpoint: (_reason, wait) =>
+        wait(() => {
+          if (polled) throw restart;
+        }),
+    }),
+    (error) => error === restart
+  );
+  assert.equal(polled, true);
 });
 
 void test('Merge keeps waiting when Early checks are still running at the default deadline', async (t) => {

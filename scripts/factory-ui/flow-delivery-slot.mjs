@@ -122,9 +122,11 @@ async function acquire(boss, ctx, request, notify) {
   onPhase('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
-  const wait = async () => {
+  const wait = async (checkRestart) => {
     while (!poll.admitted) {
+      checkRestart?.();
       await delay(poll.retryMs, undefined, { signal });
+      checkRestart?.();
       poll = await ready();
     }
   };

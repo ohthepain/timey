@@ -10,7 +10,16 @@ import {
 import { groupingClaim } from './group-reservation.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { digest, git, readJson, requireThat, writeJson } from './common.mjs';
@@ -873,24 +882,49 @@ function inheritedCleanupValues(previous, now) {
   return { created: previous.created || now, results: previous.results || [] };
 }
 
-export function cleanupActionRecords(root, recover = false) {
-  const directory = join(root, '.issues/factory-ui/cleanup');
+function recoverCleanup(service, record) {
+  record.status = 'incomplete';
+  record.recoveredAfterCrash = true;
+  record.updated = new Date().toISOString();
+  const completed = (record.results || []).filter((item) => item.status === 'complete');
+  const uncertain = uncertainCleanupResults(record, completed, record.updated);
+  record.results = [...completed, ...uncertain];
+  persistCleanup(service, record);
+}
+
+function activeCleanupRecord(path, unchanged) {
+  if (unchanged) return null;
+  const record = readJson(path);
+  return ['preparing', 'running'].includes(record.status) ? record : null;
+}
+
+function cleanupFiles(directory) {
   if (!existsSync(directory)) return [];
-  return readdirSync(directory)
-    .filter((name) => /^[a-zA-Z0-9_-]{1,100}\.json$/.test(name))
-    .map((name) => {
-      const record = readJson(join(directory, name));
-      if (recover && ['preparing', 'running'].includes(record.status)) {
-        record.status = 'incomplete';
-        record.recoveredAfterCrash = true;
-        record.updated = new Date().toISOString();
-        const completed = (record.results || []).filter((item) => item.status === 'complete');
-        const uncertain = uncertainCleanupResults(record, completed, record.updated);
-        record.results = [...completed, ...uncertain];
-        persistCleanup({ root }, record);
-      }
-      return record;
-    });
+  return readdirSync(directory).filter((name) => /^[a-zA-Z0-9_-]{1,100}\.json$/.test(name));
+}
+
+export function recoverCleanupActions(service) {
+  service.inactiveCleanupFiles = new Map();
+  const actions = cleanupActionRecords(service);
+  for (const record of actions) recoverCleanup(service, record);
+  return actions;
+}
+
+export function cleanupActionRecords(service) {
+  const previous = service.inactiveCleanupFiles ?? new Map();
+  const directory = join(service.root, '.issues/factory-ui/cleanup');
+  const inactive = new Map();
+  const actions = [];
+  for (const name of cleanupFiles(directory)) {
+    const path = join(directory, name);
+    const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+    const version = [dev, ino, size, mtimeNs, ctimeNs].join(':');
+    const record = activeCleanupRecord(path, previous.get(name) === version);
+    if (record) actions.push(record);
+    else inactive.set(name, version);
+  }
+  service.inactiveCleanupFiles = inactive;
+  return actions;
 }
 
 function uncertainCleanupResults(record, completed, at) {
