@@ -479,8 +479,9 @@ Artifact inventory, the scan verifies potential self-inventory against its body.
 The upload catalog records physical locations. Current records and retained
 receipts supply recorded ownership.
 Reference reconciliation stores one record per owner and S3 object identity.
-The periodic sweep reconciles shared writes, background work, and runner-local
-files when the Factory runner has no active actions or conversation operations.
+Factory issue #651 tracks restoring automatic sweeps after reducing their
+database cost. Until then, restarting Factory and deleting investigation
+reports leave queued uploads for later cleanup. Unused S3 objects can accumulate.
 Records and receipts keep their logical identities across storage moves. Move
 receipts that record copies and routing aliases have no ownership of their own.
 Deleting an individual issue artifact releases that evidence path and digest,
@@ -490,13 +491,13 @@ object. S3 removal writes a durable deletion status. Factory's authenticated
 
 Deleting a published report queues its matching S3 copies for cleanup. Factory
 checks remaining reports, Discuss attachments, shared records, and retained
-receipts before removing a copy. It also checks registered uploads once per
-minute while idle. A new upload has a 30-minute window to acquire an owner.
+receipts before removing a copy. A new upload has a 30-minute
+window to acquire an owner.
 Expired uploads and objects whose last recorded reference has gone are checked
 against the same sources. The cleanup uses the existing storage seal and
 processes a bounded batch on each pass. An unavailable reference source pauses
 cleanup for that pass. Retained receipts keep their references until retired.
-When the project requires the reference index, the idle worker reads queued
+When the project requires the reference index, the sweep reads queued
 releases and checks PostgreSQL counts. It also checks references from other
 stores and runner-local content that PostgreSQL does not own.
 The sweep uses registered object keys and the keys derived from deleted reports.
@@ -522,7 +523,7 @@ and retires only that receipt. Repeating the command after retirement leaves
 the same state. New S3 coordination payloads released by retirement enter the
 usual batch cleanup queue. Remaining owners protect shared payloads. The
 command keeps legacy payload locations in place and does not run during
-Permanent Delete or the idle sweep. Apply it to deployed data only after
+Permanent Delete or an artifact sweep. Apply it to deployed data only after
 reviewing the exact target receipt against this trigger.
 
 Run `node scripts/factory-s3-orphan-plan.mjs /absolute/path/to/new-manifest.json`
