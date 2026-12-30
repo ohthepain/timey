@@ -306,9 +306,7 @@ function replayWeight(test) {
 }
 
 function runnerWeight(seconds, stacked) {
-  // Reserve a full runner for the longest multi-process replays when slots permit.
-  if (seconds >= 80) return 200;
-  return stacked ? 1.5 * seconds : seconds;
+  return stacked ? 1.4 * seconds : seconds;
 }
 
 function repairMatrix(shards) {
@@ -318,6 +316,7 @@ function repairMatrix(shards) {
     stackedFile,
     'scripts/boss-batch.check.mjs',
     'scripts/factory-ui.check.mjs',
+    'scripts/temporary-checkout.check.mjs',
     'scripts/flow-executor.check.mjs',
     'scripts/flow-delivery.check.mjs',
   ]);

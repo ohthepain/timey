@@ -1201,9 +1201,9 @@ Running the original files still runs every case.
 
 Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).
 It allows six seconds for other named replays and 80 seconds for unfiltered
-commands, which run alone. Replays that took at least 80 seconds
-get a weight of 200 to keep other work off those runners when possible.
-Shorter stacked replays get 50% extra weight because they run alone.
+commands, which run alone. Stacked replays get 40% extra weight because
+they use the runner alone. This leaves room for short commands after the
+faster stacked replays that [finished early](https://github.com/ohthepain/timey/actions/runs/52793408689).
 These estimates only affect placement. A runner
 installs Chromium unless all its commands use known non-browser Factory tests.
 Each job runs up to three named commands concurrently. Stacked replays use the
