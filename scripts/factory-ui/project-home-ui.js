@@ -358,6 +358,7 @@ Leave starting work to a separate action.`;
     const isInvestigating = () => projectTab === 'investigate';
     const state = {
       visible: false,
+      nextIdleRefresh: 0,
       data: null,
       loading: false,
       pending: false,
@@ -469,6 +470,7 @@ Leave starting work to a separate action.`;
       state.loading = true;
       try {
         state.data = await request('/api/project-home');
+        state.nextIdleRefresh = Date.now() + 20000;
         showHomeError(state.data.storeStatus?.warning || '');
         renderHome();
         renderInvestigationPicker();
@@ -886,14 +888,18 @@ Leave starting work to a separate action.`;
         state.draftBasis = null;
         $('home-automate-apply').disabled = true;
       });
-    setInterval(() => {
-      if (document.hidden) return;
-      if (
-        [state.visible, isInvestigating(), $('home-investigation-dialog').open, $('home-automate-dialog').open].some(
+    function shouldRefreshHome() {
+      if ([isInvestigating(), $('home-investigation-dialog').open, $('home-automate-dialog').open].some(Boolean))
+        return true;
+      return (
+        state.visible &&
+        [projectTab !== 'home', state.data?.activeCount, state.pending, Date.now() >= state.nextIdleRefresh].some(
           Boolean
         )
-      )
-        void refreshWorkspace();
+      );
+    }
+    setInterval(() => {
+      if (!document.hidden && shouldRefreshHome()) void refreshWorkspace();
     }, 2000);
     return {
       isVisible: () => state.visible,

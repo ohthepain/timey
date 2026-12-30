@@ -1264,7 +1264,7 @@ async function read(service, request, response, owner) {
         projectDiscuss(service),
         new InvestigationReports(service.root).read(url.searchParams.get('report'))
       ),
-    '/api/local-notes': () => new LocalNotes(service.root).sidebar(),
+    '/api/local-notes': () => (service.localNotes ??= new LocalNotes(service.root)).sidebar(),
     '/api/project-worktree-cleanup': () => worktreeCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
