@@ -336,6 +336,17 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     get: (key) => withPostgresOperation('Read Factory store record', () => get(pool, key)),
     getMany: (keys) => withPostgresOperation('Read Factory store records', () => getMany(pool, keys)),
     list: (prefix) => withPostgresOperation('List Factory store records', () => list(pool, prefix)),
+    async bossMessageVersion() {
+      const { rows } = await query(
+        'Check Boss inbox revision',
+        `SELECT md5(coalesce(string_agg(length(key)::text || ':' || key || length(revision)::text || ':' || revision,
+          '' ORDER BY key USING ~<~), '')) AS version
+         FROM factory.store_records WHERE project_id=$1 AND store_id=$2
+         AND key ~>=~ 'boss/messages/' AND key ~<~ 'boss/messages0'`,
+        scope
+      );
+      return rows[0].version;
+    },
     async listBossMessages({ pendingStatus, recipient } = {}) {
       const filter = pendingStatus
         ? `value#>>'{value,type}'='status-request'

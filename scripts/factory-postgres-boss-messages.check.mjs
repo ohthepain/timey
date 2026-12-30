@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { readPostgresCalls } from '../src/server/postgres-call-history.mjs';
 import { postgresFixture } from './factory-postgres-fixture.mjs';
+import { discussChatIndex } from './factory-ui/project-discuss.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
@@ -67,6 +68,33 @@ test('Boss polling reads matching messages without paging the history', async (c
     (await store.listBossMessages({ pendingStatus: true })).map(({ value }) => value.id),
     ['1', '858']
   );
+  const discuss = {
+    directory: join(output, 'chats'),
+    options: {},
+    service: { projectStores: { coordination: store } },
+  };
+  const inbox = () => discussChatIndex(discuss);
+  const list = context.mock.method(store, 'listBossMessages');
+  await inbox();
+  await inbox();
+  assert.equal(list.mock.callCount(), 1);
+  await db.query(
+    `UPDATE factory.store_records SET revision='changed',
+      value=jsonb_set(value,'{value}', $3::jsonb)
+      WHERE project_id=$1 AND store_id=$2 AND key='boss/messages/1'`,
+    [
+      projectId,
+      storeId,
+      {
+        id: '1',
+        type: 'reply',
+        scope: { issueId: 'new' },
+        message: { id: 'question', createdAt: '2026-02-01', role: 'assistant', status: 'completed', needsInput: true },
+      },
+    ]
+  );
+  assert.equal((await inbox()).find((row) => row.kind === 'boss').input.id, 'question');
+  assert.equal(list.mock.callCount(), 2);
   assert.equal(oldReads, 55);
   assert.equal(newReads, 1);
   context.diagnostic(`Boss addressed-message reads for 858 retained messages: ${oldReads} before, ${newReads} after`);

@@ -937,6 +937,18 @@ GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place. Repeated checks of an unchanged GitHub closure still reconcile
 claims and queued work without notifying the list again about the same pause.
 
+Idle GitHub issues are checked every 15, 30, 60 and then 120 seconds
+while their saved state stays unchanged. Local changes, queued or active
+work and explicit checks bypass the delay. A poll shares one folder and
+block catalog snapshot. Paused shared delivery reservations and their
+members still check for deletion without loading complete histories.
+An archived batch with blocked Cleanup waits for explicit retry.
+
+The prompt scheduler checks known queues every 1.5 seconds. It discovers
+additional queue files at startup, on lifecycle changes and every 15 seconds.
+New prompts submitted here register immediately. The PostgreSQL chat inbox
+keeps the pending Boss question until a message revision changes.
+
 Each 15-second Boss recovery cycle shares one issue list across restart,
 closure, shared delivery and GitHub checks. Restart checks load the full Flow
 only for potential Factory blockers. Reporting and status reads skip generated

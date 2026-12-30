@@ -1,10 +1,13 @@
 import { recoverDeviceTurn } from './device-turn.mjs';
 import { requireConnectionOwner } from './openai-operator.mjs';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { fileGeneration } from './file-read-cache.mjs';
+import { readProgress } from '../factory-progress.mjs';
 import { attachIssueChat } from './issue-chat-runtime.mjs';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from './common.mjs';
-import { conversationState, appendMessage } from './conversation-store.mjs';
+import { conversationFiles, conversationState, appendMessage } from './conversation-store.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import {
   readPromptQueue,
@@ -25,6 +28,7 @@ export class IssuePromptScheduler {
     this.operations = new Set();
     this.listeners = new Map();
     this.known = new Set();
+    this.nextDiscovery = 0;
     this.timer = setInterval(() => this.tick(), 1500);
     this.timer.unref();
   }
@@ -32,11 +36,33 @@ export class IssuePromptScheduler {
     this.known.add(id);
     return readPromptQueue(this.service.root, id, progress);
   }
+  queueProgress() {
+    const root = this.service.root;
+    const generation = fileGeneration(join(root, '.issues/factory-ui/lifecycle.json'));
+    if (!generation || generation !== this.generation) {
+      this.progress = readProgress(root);
+      this.generation = generation;
+      this.nextDiscovery = 0;
+    }
+    return this.progress;
+  }
+  discoverQueues() {
+    const progress = this.queueProgress();
+    if (Date.now() < this.nextDiscovery) return;
+    const root = this.service.root;
+    for (const path of listStoredIssues(root)) {
+      const id = basename(path, '.md');
+      if (existsSync(conversationFiles(root, id, progress).queue)) this.known.add(id);
+    }
+    this.nextDiscovery = Date.now() + 15000;
+  }
   knownQueues() {
-    return readPromptQueues(this.service.root, this.known);
+    if (!this.known.size) return [];
+    return readPromptQueues(this.service.root, this.known, this.queueProgress());
   }
   change(id, change) {
     const result = changePromptQueue(this.service.root, id, change);
+    this.known.add(id);
     this.signal(id);
     return result;
   }
@@ -95,7 +121,7 @@ export class IssuePromptScheduler {
   claimPendingQueues() {
     try {
       this.service.serverControl?.allow('/api/issue-chat-send');
-      for (const path of listStoredIssues(this.service.root)) this.known.add(basename(path, '.md'));
+      this.discoverQueues();
       const queues = this.knownQueues();
       if (!queues.some((queue) => pendingPrompts(queue).length)) return [];
       this.service.ownServer();

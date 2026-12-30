@@ -88,6 +88,7 @@ const additionalMethods = {
       'readSnapshot',
       'getMany',
       'listBossMessages',
+      'bossMessageVersion',
       'assetCounts',
       'rebuildRetentionIndex',
       'releasedArtifactUploads',

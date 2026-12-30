@@ -642,6 +642,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         observeActivity('stores', 'List records', { store: storeId }, () => listDecoded(reader(), prefix, select))
       );
     },
+    ...(backend.bossMessageVersion && { bossMessageVersion: () => backend.bossMessageVersion() }),
     ...(backend.listBossMessages && {
       async listBossMessages(options) {
         return observeActivity('stores', 'Read Boss messages', { store: storeId }, async () => {
