@@ -97,7 +97,7 @@ function watch(emitter, ready) {
   if (ready) {
     observe();
   }
-  emitter.on('error', () => {
+  channel('errors').on('message', () => {
     report();
   });
 }`
@@ -120,7 +120,8 @@ for (const [label, transform] of [
   ['multiline retry condition', (text) => text.replace('if (ready)', 'if (!ready)')],
   ['multiline retry guard', (text) => text.replace('    retry(\n', '    false &&\n    retry(\n')],
   ['callback options', (text) => text.replace('retryError();\n  });', 'retryError();\n  }, { once: true });')],
-  ['callback event', (text) => text.replace("emitter.on('error'", "emitter.on('ready'")],
+  ['callback event', (text) => text.replace(".on('message'", ".on('ready'")],
+  ['receiver channel', (text) => text.replace("channel('errors')", "channel('status')")],
 ]) {
   test('Fixed rejects green CI after changing only the ' + label, async (t) => {
     const { f } = retryHistory(t, transform);
@@ -129,7 +130,7 @@ for (const [label, transform] of [
 }
 
 for (const [label, transform] of [
-  ['unchanged', null],
+  ['on the unchanged errors channel', null],
   ['with an unrelated callback edit', (text) => text.replace('    report();', '    reportMore();')],
   ['with an unrelated edit', (text) => text.replace('    observe();', '    observeMore();')],
 ]) {
