@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Cleanup detects contention inside its own lock and rechecks retry",
+  "expectedTests": ["Flow records lock contention and rechecks a changed worktree on retry"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Flow records lock contention and rechecks a changed worktree on retry$",
+    "scripts/cleanup-terminal.check.mjs"
+  ],
+  "source": {
+    "attemptId": "641ad347-0c8a-4a9e-9ddf-b65eebac5f7a",
+    "checkout": "5686f34e18b2c838d6d5f8e1f0b8a689e19053c6",
+    "tree": "4d22d825076b060ef489f1e5ee679324bf65f771"
+  }
+}

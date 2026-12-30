@@ -3,6 +3,7 @@ import {
   inspectRegistration,
   inspectRefs,
   withCleanupLock,
+  withQueuedCleanupLock,
   removeCheckout,
   deleteLocalRef,
 } from './cleanup-safety.mjs';
@@ -60,17 +61,41 @@ function isWorkAttempt(attemptId) {
   return ({ kind, attempts }) => kind === 'work' && attempts.some(({ id }) => id === attemptId);
 }
 
-export async function runFlowCleanup(service, issueId, resolution, choices = []) {
-  const selectedResources = choices.some((item) => item.kind === 'workspace')
+export async function runFlowCleanup(service, issueId, resolution, choices = [], queue = {}) {
+  const saved = queue.waitingAttemptId && savedWait(service, issueId, queue.waitingAttemptId);
+  const selectedResources = saved
+    ? saved.preview.resources
+    : await flowResources(service, issueId, resolution, choices);
+  const result = await executeIssueCleanup(
+    service,
+    issueId,
+    {
+      selected: selectedResources.map((item) => item.id),
+      selectedResources,
+      resolution,
+      automaticWorkspace: true,
+      queue,
+    },
+    saved
+  );
+  return result.cleanup;
+}
+
+function matchesWait(record, attemptId) {
+  return record?.status === 'waiting' && record.waitingAttemptId === attemptId;
+}
+
+function savedWait(service, issueId, attemptId) {
+  const saved = readCleanup(service, issueId);
+  requireThat(matchesWait(saved, attemptId), 'The queued Cleanup changed. Review it before retrying.');
+  requireThat(saved.closure?.at === cleanupIssue(service, issueId).closure?.at, 'The issue closure changed.');
+  return saved;
+}
+
+async function flowResources(service, issueId, resolution, choices) {
+  return choices.some((item) => item.kind === 'workspace')
     ? choices
     : [...(await defaultFlowCleanup(service, issueId, resolution)), ...choices];
-  const result = await executeIssueCleanup(service, issueId, {
-    selected: selectedResources.map((item) => item.id),
-    selectedResources,
-    resolution,
-    automaticWorkspace: true,
-  });
-  return result.cleanup;
 }
 
 async function defaultFlowCleanup(service, issueId, resolution) {
@@ -486,21 +511,33 @@ export async function executeIssueCleanup(service, issueId, input, previous = nu
   const issue = cleanupIssue(service, issueId);
   requireThat(closed(service, issueId), 'Close the issue before cleaning up its resources.');
   const { preview, selected } = await validateCleanupSelection(service, issueId, input, issue);
-  const record = makeCleanupRecord(issue, input, previous, preview, selected, service.cleanupAttemptId);
+  const record = makeCleanupRecord(issue, input, previous, preview, selected, input.queue?.attemptId);
   persistCleanup(service, record);
   try {
-    await processCleanupSelection(service, issueId, record, preview.resources);
+    await processCleanupSelection(service, issueId, record, preview.resources, input.queue);
     return finishCleanup(service, issueId, issue, record);
   } catch (error) {
-    interruptCleanup(record, safeError(error));
-    if (ownsCleanup(service, record)) persistCleanup(service, record);
+    saveInterruptedCleanup(service, record, error, input.queue);
     return { issueId, state: issue.state, cleanup: record };
   }
 }
 
+function saveInterruptedCleanup(service, record, error, queue) {
+  if (waitingAtShutdown(record, queue?.signal)) throw error;
+  const current = ownsCleanup(service, record);
+  delete record.waitingAttemptId;
+  interruptCleanup(record, safeError(error));
+  if (current) persistCleanup(service, record);
+  queue?.signal?.throwIfAborted();
+}
+
 function ownsCleanup(service, record) {
   const current = readCleanup(service, record.issueId);
-  return current?.status === 'running' && current.executionId === record.executionId;
+  return (
+    ['running', 'waiting'].includes(current?.status) &&
+    current.status === record.status &&
+    current.executionId === record.executionId
+  );
 }
 
 function requireCurrentCleanup(service, record) {
@@ -644,13 +681,13 @@ function priorCleanupResults(previous) {
   return previous?.results || [];
 }
 
-export async function retryIssueCleanup(service, issueId, prior = null, resourceIdValue = null) {
+export async function retryIssueCleanup(service, issueId, prior = null, resourceIdValue = null, queue) {
   const saved = prior || readCleanup(service, issueId);
   requireThat(saved?.status === 'incomplete', 'There is no incomplete cleanup to retry.');
-  return retrySavedCleanup(service, issueId, saved, resourceIdValue);
+  return retrySavedCleanup(service, issueId, saved, resourceIdValue, queue);
 }
 
-async function retrySavedCleanup(service, issueId, saved, resourceIdValue = null) {
+async function retrySavedCleanup(service, issueId, saved, resourceIdValue, queue) {
   const retryIds = retryableCleanupIds(saved, resourceIdValue);
   const expectedById = new Map(cleanupResourceSnapshots(saved).map((item) => [item.id, item]));
   const checked = await Promise.all(
@@ -658,17 +695,18 @@ async function retrySavedCleanup(service, issueId, saved, resourceIdValue = null
   );
   checked.filter((item) => item.result).forEach((item) => replaceCleanupResult(saved, item.id, item.result));
   const selectedResources = checked.map((item) => item.current).filter(Boolean);
-  if (checked.some(staleGitResource)) return preserveRetry(service, issueId, saved, selectedResources);
+  if (checked.some(staleGitResource))
+    return preserveRetry(service, issueId, saved, selectedResources, queue?.attemptId);
   const selected = selectedResources.map((item) => item.id);
-  const input = { basis: null, selected, selectedResources, resolution: saved.resolution };
+  const input = { basis: null, selected, selectedResources, queue, resolution: saved.resolution };
   return executeIssueCleanup(service, issueId, input, saved);
 }
 
 function staleGitResource(item) {
   return item.result?.status === 'preserved' && cleanupKindFromId(item.id) !== 'chat';
 }
-function preserveRetry(service, issueId, saved, selectedResources) {
-  saved.attemptId = service.cleanupAttemptId;
+function preserveRetry(service, issueId, saved, selectedResources, attemptId) {
+  saved.attemptId = attemptId;
   for (const item of selectedResources) replaceCleanupResult(saved, item.id, retryPreservedResult(item.id));
   return finishCleanup(service, issueId, cleanupIssue(service, issueId), saved);
 }
@@ -1257,12 +1295,20 @@ function workspaceState(exists, eligible) {
   return eligible ? 'present' : 'preserved';
 }
 
-async function processCleanupSelection(service, issueId, record, resources) {
+function waitingAtShutdown(record, signal) {
+  return record.waitingAttemptId && signal?.reason?.code === 'FACTORY_SHUTDOWN';
+}
+
+export function waitingCleanup(root, issueId, attempt = {}) {
+  if (!['running', 'uncertain', 'stopped'].includes(attempt.status) || attempt.stopRequested) return;
+  const record = issueCleanupRecord(root, issueId);
+  if (matchesWait(record, attempt.id)) return attempt.id;
+}
+
+async function processCleanupSelection(service, issueId, record, resources, queue) {
   const selected = ordered(resources.filter((resource) => record.selected.includes(resource.id)));
   const gitItems = selected.filter((item) => item.kind !== 'chat');
-  const rejection = gitItems.length
-    ? await withCleanupLock(service.root, () => cleanGitResources(service, issueId, record, gitItems))
-    : null;
+  const rejection = await processGitSelection(service, record, gitItems, queue);
   const chats = await Promise.allSettled(
     selected
       .filter((item) => item.kind === 'chat')
@@ -1270,6 +1316,46 @@ async function processCleanupSelection(service, issueId, record, resources) {
   );
   const failure = chats.find((item) => item.status === 'rejected');
   if (failure) throw failure.reason;
+}
+
+async function processGitSelection(service, record, gitItems, queue) {
+  if (!gitItems.length) return;
+  const clean = () => cleanGitResources(service, record.issueId, record, gitItems);
+  return queue ? queuedCleanup(service, record, clean, queue) : withCleanupLock(service.root, clean);
+}
+
+function queuedCleanup(service, record, clean, { signal, attemptId, onProgress }) {
+  return withQueuedCleanupLock(
+    service.root,
+    async () => {
+      const { issueId } = record;
+      requireThat(
+        closed(service, issueId) && cleanupIssue(service, issueId).closure?.at === record.closure?.at,
+        'The issue closure changed while waiting for Cleanup.'
+      );
+      requireThat(!(await groupingClaim(service, issueId)), 'Resolve the interrupted grouping before cleanup.');
+      signal?.throwIfAborted();
+      return clean();
+    },
+    {
+      signal,
+      onWaiting() {
+        requireCurrentCleanup(service, record);
+        record.status = 'waiting';
+        record.waitingAttemptId = attemptId;
+        persistCleanup(service, record);
+        onProgress?.('Waiting for the repository cleanup lock.', true);
+      },
+      onAcquired() {
+        if (record.status !== 'waiting') return;
+        requireCurrentCleanup(service, record);
+        record.status = 'running';
+        delete record.waitingAttemptId;
+        persistCleanup(service, record);
+        onProgress?.('Rechecking Cleanup resources.', true);
+      },
+    }
+  );
 }
 
 async function cleanGitResources(service, issueId, record, items) {

@@ -96,7 +96,11 @@ cleanup operations. See [Boss coordination](../plans/boss-coordination.md).
 
 `route-handoff.mjs` records authorized automatic playback in the same Coordination
 store transaction as the source attempt's finish receipt and claim release.
+`flow-service.mjs` joins equivalent playback requests per issue and revision.
+`route-playback.mjs` checks the flow revision and updates the confirmed handoff
+in the same transaction as Resume. Pause and Stop supersede that generation.
 `flow-run-capacity.mjs` checks the saved route and candidate on the original runner.
+It pauses idle playback when neither a reservation nor a continuation remains.
 `boss-run-queue.mjs` consumes the handoff when it creates the next Run request.
 Reads only display the wait. The Boss checkpoint also checks unfinished closures
 on that runner. `flow-service.mjs` resumes the saved closure and Cleanup generation

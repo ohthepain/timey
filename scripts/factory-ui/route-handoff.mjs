@@ -61,11 +61,16 @@ export async function appendRouteHandoff(project, op, flow, writes, expected) {
   });
 }
 
-export async function retireRoute(store, id, attemptId, decision) {
+function sameHandoff(record, id, generation) {
+  const value = record?.value;
+  return value?.attemptId === id && value.playbackGeneration === generation;
+}
+
+export async function retireRoute(store, id, { attemptId, playbackGeneration }, decision) {
   if (!store) return;
   const key = 'route-handoffs/' + id;
   const current = await store.get(key);
-  if (current?.value.attemptId !== attemptId) return;
+  if (!sameHandoff(current, attemptId, playbackGeneration)) return;
   const receipt = await store.get('operations/finish-' + encodeURIComponent(attemptId));
   if (receipt?.value.inputHash !== current.value.receipt) return;
   const { mode, blockId, reason } = decision;
@@ -92,20 +97,29 @@ export async function savedRoutes(store) {
   return records.map((record) => record.value).filter((route) => route.runnerId === store.runnerId);
 }
 
-export function restoreRoutes(flows, routes) {
-  for (const route of routes) {
+export async function savedRoute(store, id) {
+  const record = await store.get('route-handoffs/' + id);
+  if (record?.value.runnerId === store.runnerId) return record.value;
+}
+
+export async function restoreRoutes(flows, routes, entries) {
+  const stores = flows.service.projectStores;
+  for (const { issueId } of routes) {
+    const route = await savedRoute(stores.coordination, issueId);
+    if (!route) continue;
     const { issueId: id, projectId, mode, runId, retry } = route;
     if (
       [
-        projectId !== flows.service.projectStores.projectId,
+        projectId !== stores.projectId,
         flows.pendingRoutes.has(id),
         flows.active.has(id),
         held(flows, id),
+        flows.admittingRoute(id),
+        entries.some((entry) => entry.issueId === id),
       ].some(Boolean)
     )
       continue;
 
-    if (flows.autoplay.has(id)) continue;
     const state = { mode: 'playing', runId, retry };
     flows.autoplay.set(id, state);
     flows.pendingRoutes.set(id, { ...route, playback: state, close: mode === 'close' });
@@ -113,7 +127,14 @@ export function restoreRoutes(flows, routes) {
 }
 
 function held(flows, id) {
-  return flows.service.fixer?.isIssueHeld?.(id) || flows.databaseWait(id) || flows.overnight.owns(id);
+  const { mode = 'playing', userPaused } = flows.autoplay.get(id) ?? {};
+  return [
+    mode !== 'playing',
+    userPaused,
+    flows.service.fixer?.isIssueHeld?.(id),
+    flows.databaseWait(id),
+    flows.overnight.owns(id),
+  ].some(Boolean);
 }
 export function matchesRoute(flow, handoff) {
   const rebuilt = flow.routeRebuild;

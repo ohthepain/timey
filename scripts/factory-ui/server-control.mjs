@@ -224,6 +224,8 @@ export function serverControl(service, restart) {
   }
   function allowsPausedRequest(current, path, input) {
     if (path === '/api/server-restart') return localPhase === 'idle' && !restartState();
+    if (path === '/api/flow-action' && input.action === 'stop')
+      return service.flows?.active.get(input.issueId)?.kind === 'cleanup';
     return allowedWhilePaused(restartPhase() ?? current, path, input);
   }
   function cancel() {

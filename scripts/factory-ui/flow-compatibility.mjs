@@ -233,7 +233,8 @@ function selectedRepairChecks(checkout, head, changedPaths) {
     .map((manifest) => readRepairCheck(checkout, head, manifest));
 }
 
-export function compatibilityChecks(checkout, originalHead, { head, target, jobs = [] }) {
+export function compatibilityChecks(checkout, originalHead, comparison) {
+  const { head, target, jobs = [] } = comparison;
   const fork = git(checkout, 'merge-base', originalHead, target);
   const changedPaths = new Set([
     ...changedPathsBetween(checkout, target, head),
@@ -242,8 +243,9 @@ export function compatibilityChecks(checkout, originalHead, { head, target, jobs
   const existing = surfaces
     .filter(({ paths }) => matchesChangedPath(changedPaths, paths))
     .flatMap(({ checks }) => checks);
-  const { snapshot, checks } = affectedCIRecords(checkout, { head, target }, [...changedPaths], jobs);
+  const { snapshot, checks } = affectedCIRecords(checkout, comparison, [...changedPaths], jobs);
   const retained = checks.map((input) => readRepairCheck(checkout, head, input.path, input));
+  if (comparison.shared) retained.sort((a, b) => Number(Boolean(b.expectedCases)) - Number(Boolean(a.expectedCases)));
   const standalone = standaloneChecks(checkout, changedPaths);
   const planned = [
     snapshot,
@@ -445,11 +447,15 @@ function diskExhausted(attempt) {
   );
 }
 
-function compatibilityReport(folder, report, evidence, attempt) {
-  const { reasons, passed } = attempt;
-  if (!passed && diskExhausted(attempt)) {
+function lastFailure(checks) {
+  return checks.findLast((check) => !check.passed);
+}
+
+function compatibilityReport(folder, report, evidence) {
+  const attempt = lastFailure(report.checks);
+  if (attempt && diskExhausted(attempt)) {
     attempt.operationCode = 'ENOSPC';
-    reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
+    attempt.reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
   }
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
@@ -460,7 +466,7 @@ function compatibilityReport(folder, report, evidence, attempt) {
     label: 'Focused compatibility checks',
   };
   const artifacts = [...evidence, file];
-  if (passed) return artifacts;
+  if (!attempt) return artifacts;
   throw compatibilityFailure(attempt, artifacts, path);
 }
 
@@ -486,6 +492,13 @@ function compatibilityFailure({ name, command, reasons, log, operationCode }, ar
   return failure;
 }
 
+function stopCompatibility(shared, checks, next) {
+  const failed = lastFailure(checks);
+  if (!failed) return false;
+  if (![shared, failed.expectedCases, next?.expectedCases].every(Boolean)) return true;
+  return diskExhausted(failed);
+}
+
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
   const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
   if (!records.length) return [];
@@ -501,7 +514,7 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
     const result = compatibilityResult(check, candidate, directory, plan, started);
     report.checks.push(result);
     evidence.push(...result.files);
-    if (!result.passed) return compatibilityReport(folder, report, evidence, result);
+    if (stopCompatibility(comparison.shared, report.checks, records[index + 1])) break;
   }
-  return compatibilityReport(folder, report, evidence, report.checks.at(-1));
+  return compatibilityReport(folder, report, evidence);
 }

@@ -668,7 +668,7 @@ async function continuePausedRepair(service, ctx, workspace, provider, pr, { tar
   error.handoffEventId = failure.handoffEventId;
   error.failedRevision = failure.revision.commit;
   error.githubRuns = failure.ciRuns;
-  state.failedJobs = (failure.ciRuns ?? []).flatMap(({ checks }) => checks);
+  state.failedJobs = repairJobs(state, failure.ciRuns ?? []);
   error.ciFailure = failure.ciFailure;
   error.retainedChecks = failure.checks;
   error.skipFocusedReplay = failure.skipFocusedReplay;
@@ -1011,6 +1011,11 @@ async function requireObservedChecks(ctx, provider, error, pr, state) {
   return resolveHostedRetry(ctx, provider, pr, state, error, retry);
 }
 
+function repairJobs(state, runs) {
+  const jobs = runs.flatMap(({ checks }) => checks);
+  return combinedDelivery(state) ? [...(state.failedJobs ?? []), ...jobs] : jobs;
+}
+
 async function retainHostedFailure(ctx, provider, pr, state, error, identity = timingOf(state.candidate)) {
   const timing = { ...identity, pr: pr.number };
   ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
@@ -1023,7 +1028,7 @@ async function retainHostedFailure(ctx, provider, pr, state, error, identity = t
     throw observedMergeBlocker(error.pendingChecks);
   }
   recordHostedFailureEvidence(state.timing, error.ciFailure);
-  state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
+  state.failedJobs = repairJobs(state, error.githubRuns);
   bindHostedRecheck(provider, pr, state, timing, error);
 }
 
@@ -1644,7 +1649,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     fullSuite: retainedBatchSuite(result.batchDelivery),
     batchCI: batchReceiptCI(result, candidate),
     rejoin: result.rejoin,
-    compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
+    compatibility: state.compatibility.get(compatibilityKey(state, replayCommit, comparisonTarget)),
     browserProofReason: replays.browser && 'Focused scenarios rerun on this candidate commit and tree.',
   };
 }
@@ -1950,12 +1955,17 @@ function mergeCandidateAuditFailure(error, head) {
   });
 }
 
+function compatibilityKey(state, head, target) {
+  const jobs = combinedDelivery(state) && state.failedJobs;
+  return head + ':' + target + (jobs ? ':' + digest(JSON.stringify(jobs)) : '');
+}
+
 async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const { head, target } = state.candidate;
-  const key = head + ':' + target;
+  const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
-  const directory = join(state.folder, 'compatibility-' + head + '-' + target);
-  const comparison = { ...state.candidate, jobs: state.failedJobs };
+  const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
+  const comparison = { ...state.candidate, jobs: state.failedJobs, shared: combinedDelivery(state) };
   const evidence = await state.timing.measure(
     'local-compatibility',
     timingOf(state.candidate),

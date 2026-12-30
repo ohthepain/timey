@@ -4,7 +4,7 @@ import { ciSuiteId, ciSuites } from '../verify-ci-suites.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { git } from './common.mjs';
 
-import { readCompatibilityPlan } from './compatibility-repair-plan.mjs';
+import { readCandidatePlans, readCompatibilityPlan } from './compatibility-repair-plan.mjs';
 
 const records = '.github/pr-repair-tests/';
 const sharedBrowser =
@@ -62,16 +62,15 @@ function jobKey({ runId, jobId } = {}) {
   return jobId ? `${runId}/${jobId}` : null;
 }
 
-function candidateRecords(checkout, head, paths, selected, jobs) {
+function candidateRecords(checkout, { head, shared }, paths, selected, jobs) {
   const changed = new Set(paths.filter((path) => path.startsWith(records)));
   const jobKeys = new Set(jobs.map(jobKey).filter(Boolean));
   const manifests = git(checkout, 'ls-tree', '-r', '--name-only', '-z', head, '--', records)
     .split('\0')
-    .filter(Boolean);
-  return manifests
-    .filter((path) => jobKeys.size || changed.has(path) || selected.has(path))
-    .map((path) => ({ path, ...readCompatibilityPlan(path, checkout, head) }))
-    .filter(({ path, record }) => changed.has(path) || selected.has(path) || jobKeys.has(jobKey(record.source)));
+    .filter((path) => path && (jobKeys.size || changed.has(path) || selected.has(path)));
+  return readCandidatePlans(checkout, head, manifests, shared && jobKeys.size > 0).filter(
+    ({ path, record }) => changed.has(path) || selected.has(path) || jobKeys.has(jobKey(record.source))
+  );
 }
 
 function recordRunsInCheckout(checkout, policy, { command }) {
@@ -90,10 +89,33 @@ function installedRecords(checkout, head, selected, checks) {
     .filter(({ record }) => recordRunsInCheckout(checkout, policy, record));
 }
 
-export function affectedCIRecords(checkout, { head, target }, paths, jobs) {
-  const failedSuites = new Set(jobs.map(({ name }) => ciSuiteId(name)).filter(Boolean));
+function selectedRecords(comparison, paths, failedSuites) {
   const selected = new Set(relatedCaseNames(paths, failedSuites).map((name) => records + name + '.json'));
-  const checks = candidateRecords(checkout, head, paths, selected, jobs);
+  if (
+    comparison.shared &&
+    paths.some((path) =>
+      /^scripts\/factory-ui\/(?:delivery-playback|route-playback|flow-merge-recovery)\.mjs$/.test(path)
+    )
+  ) {
+    for (const name of [
+      'flow-controls-store-outage',
+      'shared-playback-night-delivery',
+      'shared-playback-night-retry',
+      'shared-playback-recovery',
+      'boss-dependent-start-restart',
+      'factory-deploy-startup',
+    ]) {
+      selected.add(records + name + '.json');
+    }
+  }
+  return selected;
+}
+
+export function affectedCIRecords(checkout, comparison, paths, jobs) {
+  const { head, target } = comparison;
+  const failedSuites = new Set(jobs.map(({ name }) => ciSuiteId(name)).filter(Boolean));
+  const selected = selectedRecords(comparison, paths, failedSuites);
+  const checks = candidateRecords(checkout, comparison, paths, selected, jobs);
   const snapshot = paths.some((path) => verifier.test(path)) || failedSuites.has('early');
   return {
     snapshot: snapshot && {
