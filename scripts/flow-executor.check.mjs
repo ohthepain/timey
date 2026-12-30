@@ -4264,7 +4264,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
       f.git('-C', cwd, 'commit', '-am', 'Ordinary issue');
     },
   });
-  f.service.flows = { active: new Map(), bossBatches: false };
+  f.service.flows = { active: new Map(), bossBatches: false, selected: () => f.issue, read: () => f.flow };
   f.git('checkout', '-b', target);
   writeFileSync(join(f.root, 'folder.md'), '---\nbranch: number_2\n---\n');
   f.git('add', 'folder.md');
@@ -8324,6 +8324,8 @@ test('Preserved master verifies the combined tree before one publication', async
     service: f.service,
     active: new Map(),
     bossBatches: false,
+    selected: () => f.issue,
+    read: () => f.flow,
     issues: (id) => children.filter((child) => child.id === id),
     deliveryOptions: { discardGit: () => '' },
   };
