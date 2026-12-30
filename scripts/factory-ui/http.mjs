@@ -137,7 +137,6 @@ import {
   testStoreConnection,
   closeProjectStores,
   openProjectEvidence,
-  cleanProjectAssetUploads,
   stageReportDeletionAssets,
   s3ReferenceStatus,
 } from './stores/runtime.mjs';
@@ -725,9 +724,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
       await stageReportDeletionAssets(service, value.ids);
-      const result = reports.deleteReports(value.ids);
-      setImmediate(() => void cleanProjectAssetUploads(service).catch(() => {}));
-      return result;
+      return reports.deleteReports(value.ids);
     },
     '/api/project-home-action': () => projectHome(service).action(value),
     '/api/project-worktree-cleanup': () => worktreeCleanup(service).apply(value),

@@ -11,7 +11,7 @@ import { recordFactoryFatalErrors } from './factory-ui/heap-crash.mjs';
 import { acquireProjectWriter } from './factory-ui/project-writer.mjs';
 import { migrateDeliverySettings } from './migrate-delivery-settings.mjs';
 import { git, writeJson } from './factory-ui/common.mjs';
-import { cleanProjectAssetUploads, ensureProjectCoordination } from './factory-ui/stores/runtime.mjs';
+import { ensureProjectCoordination } from './factory-ui/stores/runtime.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplacement } from './factory-workspace.mjs';
 
@@ -66,13 +66,8 @@ async function main() {
     );
   });
   const stopProviderMonitoring = preview ? null : monitorProviders(service.root);
-  const assetCleanup = setInterval(() => {
-    if (service.reviewMode === 'live') void cleanProjectAssetUploads(service, { idleOnly: true }).catch(() => {});
-  }, 60_000);
-  assetCleanup.unref();
   const close = () => {
     if (service.hosted && !preview) noteShutdown(service.root);
-    clearInterval(assetCleanup);
     stopProviderMonitoring?.();
     service.close();
     server.closeAllConnections();

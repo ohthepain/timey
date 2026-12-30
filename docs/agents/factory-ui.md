@@ -1514,9 +1514,10 @@ artifact cleanup, archive deletion, and other operations without an issue link.
 Factory checks issue cleanup files for changes on each status refresh. It reads
 active records every time and skips unchanged history after startup recovery.
 
-Use **Stop** on a running **Artifact cleanup** row to turn off automatic sweeps
-until Factory restarts. Restart and Permanent Delete also ask an active scan
-to stop. The action stays visible until the current storage operation finishes
+Automatic artifact sweeps are paused across restarts pending Factory issue #651.
+Targeted cleanup and Permanent Delete remain available. Use **Stop** on a
+running **Artifact cleanup** row to stop its scan. Restart and Permanent
+Delete also ask an active scan to stop. The action stays visible until the current storage operation finishes
 and cleanup releases any new claims. Once cleanup starts deleting an S3 batch,
 Factory waits for its results before restarting. Stopping a scan leaves queued
 objects available for later checks and does not cancel Permanent Delete.
