@@ -79,14 +79,14 @@ function observations({ issues, claims }, runs, scope, flows) {
 }
 
 async function openActivity(view) {
-  if (!view.listCatalogReports) return view.listIssues({ location: 'open' });
   const issues = await view.listCatalogReports({ location: 'open' });
   const flows = await view.records.activityRecords(issues.map(({ id }) => 'flows/' + id));
   return issues.map(({ id, report }, index) => ({ id, report, flow: flows[index]?.value }));
 }
 
 function queueState(view) {
-  return Promise.all([openActivity(view), view.displayClaims(), view.coordination.get(bossRunKey)]);
+  const issues = view.listCatalogReports ? openActivity(view) : view.listIssues({ location: 'open' });
+  return Promise.all([issues, view.displayClaims(), view.coordination.get(bossRunKey)]);
 }
 
 function readQueue(project) {
