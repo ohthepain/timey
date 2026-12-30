@@ -20,7 +20,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { digest, git, readJson, requireThat, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
@@ -309,23 +308,6 @@ async function describeBranchDiscard(service, work, resource, provider) {
   }
 }
 
-export async function previewIssueCleanupWorkspaceSize(service, issueId, resourceIdValue) {
-  cleanupIssue(service, issueId);
-  const work = service.lifecycleRuns[issueId]?.work;
-  const identity = cleanupPreviewIdentity(service, issueId, work, resourceIdValue);
-  requireThat(identity.kind === 'workspace', 'Refresh the cleanup resource list before checking workspace size.');
-  const path = resolve(work.checkout);
-  const estimatedBytes = existsSync(path) ? await directoryBytes(path) : 0;
-  return {
-    issueId,
-    resource: {
-      id: identity.id,
-      estimatedBytes,
-      sizeStatus: 'complete',
-    },
-  };
-}
-
 function previewResourceByIdentity(service, issueId, work, identity) {
   const previewers = {
     workspace: () => workspaceResource(service, issueId, work),
@@ -384,8 +366,6 @@ function identityWorkspaceResources(service, issueId, work) {
     {
       ...identityResource('workspace', issueId, resolve(work.checkout)),
       chatThreadIds: issueChatRuns(service, issueId).map((run) => run.threadId),
-      estimatedBytes: null,
-      sizeStatus: 'pending',
     },
   ];
 }
@@ -1194,8 +1174,6 @@ async function workspaceResource(service, issueId, work) {
     protectedFiles: facts.snapshot.protectedFiles,
     chatThreadIds: chats.map((chat) => chat.threadId),
     chats: chats.map(({ threadId, name, state }) => ({ threadId, name, state })),
-    estimatedBytes: facts.exists ? null : 0,
-    sizeStatus: facts.exists ? 'pending' : 'complete',
     state: workspaceState(facts.exists, eligible),
     eligible,
     defaultSelected: false,
@@ -1551,23 +1529,6 @@ function parseWorktree(group) {
     path: lines.find((line) => line.startsWith('worktree '))?.slice('worktree '.length),
     branch: lines.find((line) => line.startsWith('branch '))?.slice('branch '.length),
   };
-}
-
-async function directoryBytes(path) {
-  const entries = await readdirAsync(path, { withFileTypes: true });
-  const sizes = await Promise.all(entries.map((entry) => entryBytes(path, entry)));
-  return sizes.reduce((total, size) => total + size, 0);
-}
-
-async function entryBytes(path, entry) {
-  if (ignoredSizeEntry(entry)) return 0;
-  const child = join(path, entry.name);
-  if (entry.isDirectory()) return directoryBytes(child);
-  return entry.isFile() ? (await lstatAsync(child)).size : 0;
-}
-
-function ignoredSizeEntry(entry) {
-  return entry.isSymbolicLink() || entry.name === '.git';
 }
 
 function resourceId(kind, value) {
