@@ -629,7 +629,7 @@ function artifactInstructions(definition) {
   );
 }
 
-function retainModelFile(workspace, folder, { key, label }, file) {
+export function retainModelFile(workspace, folder, { key, label }, file) {
   const original = realpathSync(resolve(workspace.checkout, file));
   requireThat(
     original.startsWith(workspace.checkout + sep) &&
