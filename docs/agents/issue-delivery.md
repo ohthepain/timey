@@ -29,6 +29,9 @@ up to 30 seconds to fill the PR in queue order. Selection starts at the
 [branch limit](factory-ui.md#issue-relationships-and-pull-requests)
 (default five) or at the deadline, even for one issue. Waiting frees Run capacity.
 
+Morning cutoff pauses ordinary delivery. On a Boss batch target, an eligible
+issue still gets the same 30-second fill window when the slot opens after cutoff.
+
 The repository and destination share one deadline. Arrivals, polls, retries,
 a change of leader and restarts keep it while the queue remains nonempty.
 An empty queue cancels it. Issues arriving after expiry wait for the next
