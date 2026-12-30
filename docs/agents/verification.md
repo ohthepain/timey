@@ -1083,6 +1083,14 @@ and abort using a disposable real conflict. Publish PR requires a clean commit.
 Merge syncs the issue branch with Destination, checks local formatting and Fallow
 against that revision, and pushes the candidate after its focused checks pass.
 GitHub checks and reviews apply to the exact PR head.
+
+For focused `node --test` failures, Merge uses the reported assertion to
+request a repair and keeps the redacted log as evidence. Simulated permission
+and network diagnostics in test output do not block that request. A failed
+launch or an explicit listener, permission or connection error stops the check.
+`pnpm run test:factory:merge-diagnostics` exercises dispatch, rechecks,
+approval, Resume and repair limits with disposable repositories.
+
 In a Merge attempt, open **Artifacts** and inspect **Merge timing** to see
 candidate verification, repair handoffs, publication and push results, GitHub
 readiness, and confirmation. Each observation carries its attempt and, when
