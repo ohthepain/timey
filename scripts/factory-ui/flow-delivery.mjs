@@ -76,6 +76,7 @@ import {
   executeDeliveryGit,
   recoverDeliveryPush,
   resumeDeliveryWrite,
+  transportFailure,
 } from './delivery-connection.mjs';
 
 const execute = promisify(execFile);
@@ -533,6 +534,12 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     await options.shared?.observe?.();
     const authorize = () => authorizePublication(service, ctx, workspace, options, prepared);
+    if (options.shared)
+      options.shared.revalidate = async () => {
+        requirePublicationHead(workspace, prepared.preview.head);
+        await currentPublicationPR(ctx, workspace, prepared, options);
+        await authorize();
+      };
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
     return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
@@ -677,7 +684,7 @@ async function handlePublicationFailure(error, workspace, prepared, evidence, co
     error.evidence = [...evidence, ...(error.evidence ?? [])];
     throw error;
   }
-  const current = (await lookupFlowPR(provider, workspace.branch, pr?.number).catch(() => null)) || pr;
+  const current = pr && ((await lookupFlowPR(provider, workspace.branch, pr.number).catch(() => null)) || pr);
   return {
     status: 'blocked',
     summary: `${error.githubStatus === 422 ? 'Publication blocked.' : 'Needs retry.'} ${completed.join(' ')} ${error.message}`,
@@ -773,12 +780,40 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     write: () =>
       previous
         ? updatePRTitle(provider, previous.number, preview.title)
-        : provider.publish(workspace, preview.head, {
-            title: preview.title,
-            body: preview.body,
-            ...(options.stackedDraft && { draft: true }),
-          }),
+        : createPublicationPR(workspace, prepared, options.stackedDraft),
   });
+}
+
+async function createPublicationPR(workspace, prepared, draft) {
+  const { provider, preview } = prepared;
+  try {
+    return await provider.publish(workspace, preview.head, {
+      title: preview.title,
+      body: preview.body,
+      ...(draft && { draft: true }),
+    });
+  } catch (error) {
+    if (
+      [
+        error.deliveryNotDispatched,
+        error.githubStatus,
+        error.code === 'GITHUB_QUOTA',
+        error.name === 'AbortError',
+        transientDatabase(error),
+        transportFailure(error),
+      ].some(Boolean)
+    )
+      throw error;
+    try {
+      const actual = await lookupFlowPR(provider, workspace.branch);
+      if (actual) return observedPublicationPR(actual, { ...prepared, draft });
+    } catch (lookupError) {
+      error.message += ' ' + lookupError.message;
+    }
+    error.message += ' Review the issue branch on GitHub before retrying Publish.';
+    error.deliveryRecovery = { operation: 'GitHub PR creation', outcome: 'uncertain', message: error.message };
+    throw error;
+  }
 }
 
 async function updatePRTitle(provider, number, title) {
