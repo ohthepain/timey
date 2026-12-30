@@ -4,6 +4,9 @@ import { openLocalDiagnosticsDb } from '../../src/server/local-diagnostics-db.mj
 
 import { issueUsageSchema, usageGroups } from './codex-issue-usage.mjs';
 
+import { createCpuSampler } from './server-cpu.mjs';
+
+const sampleCpu = createCpuSampler();
 const context = new AsyncLocalStorage();
 const retained = 120;
 let database;
@@ -239,9 +242,11 @@ export function readProjectS3Activity(projectId) {
 }
 
 export function readDiagnosticActivity(includeIssues = true) {
+  const serverCpuPercent = sampleCpu();
   try {
     flush();
     return {
+      serverCpuPercent,
       retained,
       issueUsage: includeIssues ? usageGroups(activityStore(), includeIssues) : undefined,
       codexTotal: activityStore().prepare('SELECT total FROM codex_activity_totals WHERE id = 1').get().total,
@@ -255,7 +260,7 @@ export function readDiagnosticActivity(includeIssues = true) {
         .map(({ id, category, details }) => ({ id, category, ...JSON.parse(details) })),
     };
   } catch {
-    return { unavailable: true, rows: [] };
+    return { serverCpuPercent, unavailable: true, rows: [] };
   }
 }
 

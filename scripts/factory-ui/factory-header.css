@@ -24,6 +24,22 @@
   flex-wrap: wrap;
   min-width: 0;
 }
+.server-cpu {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: light-dark(#242e3f, #b7c3d6);
+  cursor: help;
+}
+.server-cpu meter {
+  width: 42px;
+}
+.server-cpu span {
+  min-width: 4.5ch;
+  text-align: end;
+}
 .project-header-settings {
   grid-area: settings;
   justify-self: end;

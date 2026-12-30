@@ -18,6 +18,27 @@ import {
   withDiagnosticContext,
 } from './factory-ui/diagnostic-activity.mjs';
 
+import { createCpuSampler } from './factory-ui/server-cpu.mjs';
+
+test('server CPU measures recent busy time across cores and shares samples between viewers', () => {
+  let time = 0;
+  const core = (user, idle) => ({ times: { user, idle, nice: 0, sys: 0, irq: 0 } });
+  let cores = [core(800, 200), core(900, 100)];
+  const sample = createCpuSampler(
+    () => cores,
+    () => time
+  );
+  assert.equal(sample(), null);
+  time += 4000;
+  cores = [core(2800, 2200), core(900, 4100)];
+  assert.equal(sample(), 25);
+  time += 100;
+  assert.equal(sample(), 25);
+  time += 20000;
+  cores = [core(22800, 2200), core(20900, 4100)];
+  assert.equal(sample(), null);
+});
+
 const totals = (inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens) => ({
   inputTokens,
   cachedInputTokens,
@@ -232,6 +253,7 @@ test('S3 diagnostics display classified counts alongside historical totals', asy
       json: async () => ({
         rows: [],
         codexTotal: 0,
+        serverCpuPercent: 37,
         s3: [
           {
             project: 'fixture',
@@ -264,6 +286,8 @@ test('S3 diagnostics display classified counts alongside historical totals', asy
   document.getElementById('diagnostics-view').value = 's3';
   window.eval(readFileSync(new URL('diagnostics-ui.js', ui), 'utf8'));
   await new Promise(setImmediate);
+  assert.equal(document.querySelector('#diagnostics-trigger + .server-cpu meter').value, 37);
+  assert.equal(document.querySelector('#server-cpu-value').textContent, '37%');
   const [put, get] = [...document.querySelectorAll('#diagnostics-content li')].map((row) => row.textContent);
   assert.match(put, /7 failed calls/);
   assert.match(put, /3 conditional conflicts · 2 other PUT failures · 2 unclassified PUT failures/);

@@ -687,6 +687,13 @@
             </svg>
             <span id="codex-call-total">–</span>
           </button>
+          <span
+            class="server-cpu"
+            title="Factory server CPU usage across all processes. We divide busy time by total time across all logical CPUs between samples, usually about 4 seconds apart."
+          >
+            CPU <meter id="server-cpu" max="100" aria-label="Factory server CPU usage" hidden></meter>
+            <span id="server-cpu-value">–</span>
+          </span>
         </div>
         <button
           class="project-actions"

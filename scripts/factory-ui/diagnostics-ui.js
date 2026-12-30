@@ -376,8 +376,16 @@
     }
   }
 
+  function showServerCpu(percent) {
+    const meter = document.getElementById('server-cpu');
+    meter.hidden = !Number.isFinite(percent);
+    if (!meter.hidden) meter.value = percent;
+    document.getElementById('server-cpu-value').textContent = meter.hidden ? '–' : percent + '%';
+  }
+
   function showActivity(data) {
     activity = data;
+    showServerCpu(data.serverCpuPercent);
     if (!data.unavailable) {
       total.textContent = number.format(data.codexTotal);
       trigger.setAttribute('aria-label', 'Codex API requests: ' + data.codexTotal + ' recorded turns');
