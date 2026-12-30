@@ -169,8 +169,13 @@ test('GitHub closure withdraws a queued Resume and retains the prior blocked att
   assert.equal((await queue.find(issueId)).state, 'queued');
 
   Object.assign(github.remote, { state: 'closed', state_reason: 'not_planned', status: { name: 'Not planned' } });
+  const notifications = [];
+  service.flowChanges = { notify: (topic, id) => notifications.push([topic, id]) };
   await flows.syncGitHubWorkflows();
+  assert.ok(notifications.some(([topic, id]) => topic === 'flow' && id === issueId));
+  notifications.length = 0;
   await flows.syncGitHubWorkflows();
+  assert.deepEqual(notifications, []);
   assert.equal(await queue.find(issueId), undefined);
   assert.equal((await queue.find('holder')).state, 'granted');
   const stopped = await stores.readIssue(issueId);

@@ -94,10 +94,10 @@ function restoreComment(saved, { original, message }) {
   );
   saved.set(message.id, message);
 }
-export function conversationState(root, issueId) {
-  const { state } = conversationFiles(root, issueId);
+export function conversationState(root, issueId, progress = readProgress(root)) {
+  const { state } = conversationFiles(root, issueId, progress);
   const saved = readConversationState(state, issueId);
-  return nativeConversationState(saved, readProgress(root)[issueId]?.nativeChat);
+  return nativeConversationState(saved, progress[issueId]?.nativeChat);
 }
 export function boundConversationThreads(state) {
   return [state.threadId, ...Object.values(state.flowBlocks || {}).map((block) => block.threadId)].filter(Boolean);

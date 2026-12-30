@@ -179,8 +179,8 @@ export class FlowGrouping {
     requireThat(false, `This issue is a sub-issue of ${master?.title ?? masterId}. Work on the master instead.`);
   }
 
-  candidate(issue, flow, issues) {
-    const chatQueue = this.service.issueChats?.scheduler?.view(issue.id);
+  candidate(issue, flow, issues, progress) {
+    const chatQueue = this.service.issueChats?.scheduler?.view(issue.id, progress);
     return (
       this.flows.folderSelection.idle(issue, flow) &&
       !issue.issue_group &&
@@ -277,7 +277,7 @@ export class FlowGrouping {
       const location = { folder, acrossFolders, target };
       this.requireCandidateLocation(issue, flow, location);
       requireThat(
-        this.flows.groupEligible(issue, flow, undefined, issues, undefined, true),
+        this.flows.groupEligible(issue, flow, undefined, issues, undefined, { allowRewind: true }),
         `${issue.title} cannot join this master. It must be open, idle, independent, and use its folder’s target branch. Review the group again.`
       );
       const request = requestData(flow);
