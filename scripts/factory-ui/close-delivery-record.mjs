@@ -297,16 +297,20 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
     visit(data, next);
   }
   function importArchive({ attachments = [], gaps: archivedGaps = [] }, context) {
-    for (const { path, sha256, ...original } of attachments) {
-      const entry = attachmentEntry(root, { path, sha256 }, context);
-      const found = attachmentBytes(storage, entry, context);
-      if (!found.body) {
-        gaps.push(attachmentGap({ ...entry, ...original }, found));
-        continue;
-      }
-      save(entry, found, original);
-    }
+    for (const attachment of attachments) importAttachment(attachment, context);
     gaps.push(...archivedGaps);
+  }
+  function importAttachment({ path, sha256, ...original }, context) {
+    const entry = attachmentEntry(root, { path, sha256 }, context);
+    const { source = entry.source } = original;
+    const observed = identity(original, entry);
+    if (options.browserCandidate && replayMismatch(entry, observed)) {
+      gaps.push({ ...entry, source, reason: 'different-candidate', observed });
+      return;
+    }
+    const found = attachmentBytes(storage, entry, context);
+    if (found.body) save(entry, found, original);
+    else gaps.push(attachmentGap({ ...entry, ...original }, { ...found, source }));
   }
   function save(entry, found, original = {}) {
     try {
@@ -388,20 +392,21 @@ function writeAttachmentIndex(directory, index, attachments, gaps) {
   return { path, sha256: digest(readFileSync(path)), label: 'Retained proof attachments' };
 }
 
+function browserInventory({ candidate, attachmentIndex, files }) {
+  if (attachmentIndex?.path) return { candidate, attachmentIndex };
+  if ([candidate, Array.isArray(files)].every(Boolean)) return { candidate, files };
+}
+
 export function retainBrowserResultAttachments(result, original) {
-  const { candidate, attachmentIndex } = readJson(readFileSync(result.path), result.path) ?? {};
-  if (!attachmentIndex?.path) return [];
+  const inventory = browserInventory(readJson(readFileSync(result.path), result.path) ?? {});
+  if (!inventory) return [];
   const directory = dirname(result.path);
-  const { attachments, gaps } = archiveAttachments(
-    undefined,
-    undefined,
-    directory,
-    { candidate, attachmentIndex },
-    {
-      parent: original,
-      layoutRoot: dirname(original),
-    }
-  );
+  const { attachments, gaps } = archiveAttachments(undefined, undefined, directory, inventory, {
+    parent: original,
+    layoutRoot: dirname(original),
+    browserCandidate: inventory.candidate,
+  });
+  if (attachments.length + gaps.length === 0) return [];
   result.attachmentIndex = writeAttachmentIndex(
     directory,
     basename(result.path) + '-attachments.json',

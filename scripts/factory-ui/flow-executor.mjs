@@ -644,7 +644,9 @@ export function retainModelFile(workspace, folder, { key, label }, file) {
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });
-  return { path, label, sha256: digest(bytes), ...(key === 'proof' && { originalPath: original }) };
+  const retained = { path, label, sha256: digest(bytes), ...(key === 'proof' && { originalPath: original }) };
+  if (key === 'result' && path.endsWith('.json')) retainBrowserResultAttachments(retained, original);
+  return retained;
 }
 
 function retainRepairLogs(output, workspace, folder) {
