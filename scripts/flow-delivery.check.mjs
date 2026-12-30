@@ -2295,8 +2295,27 @@ function alternateRepair(state, runGit) {
   );
 }
 
+function currentRepairShards({ original, repair }) {
+  for (const item of [original, repair]) {
+    const page = item.jobs;
+    const passed = page.jobs.find((job) => job.name === 'Non-browser tests 3');
+    for (let n = 5; n <= 12; n++) page.jobs.push({ ...passed, id: passed.id + n, name: 'Non-browser tests ' + n });
+    page.total_count = page.jobs.length;
+    item.log = item.log.replace('1/3 pnpm', '1/11 pnpm');
+  }
+}
+
+test('Required repair rejects an incomplete eleven-shard run', async (t) => {
+  const f = fixture(t);
+  const { repair } = repairFixture(f, currentRepairShards);
+  repair.jobs.jobs.pop();
+  repair.jobs.total_count--;
+  await assert.rejects(f.close(), /Missing Verify job Non-browser tests 12/);
+});
+
 for (const [label, change] of [
   ['#497', undefined],
+  ['eleven Factory shards', currentRepairShards],
   ['alternate IDs', alternateRepair],
 ])
   test('Required repair permits explicit Fixed for ' + label, async (t) => {

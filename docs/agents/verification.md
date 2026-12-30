@@ -1185,9 +1185,10 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. The Factory Node tests run in three jobs.
-Vitest and the build share a separate job. These jobs run alongside the five
-Factory browser smoke and the Timey browser job. The required `test` job passes
+GitHub starts Early checks and eleven Factory Node jobs together. Node splits
+the full test file list across the jobs with `--test-shard`. After Early checks
+pass, GitHub starts the Vitest and build job, Factory browser smoke, and the
+Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job

@@ -213,7 +213,7 @@ test('browser evidence retains declared proof with valid hashes and excludes nes
   assert.throws(() => validateSummary(summary, 'base', 'tree'), /Browser evidence changed/);
 });
 
-void test('CI gates the parallel suites on early checks and keeps test as their aggregate', () => {
+void test('CI starts all Factory shards alongside early checks and requires every suite to pass', () => {
   const { concurrency, jobs } = parse(readFileSync('.github/workflows/test.yml', 'utf8'));
   const action = parse(readFileSync('.github/actions/verify-suite/action.yml', 'utf8'));
   const repair = action.runs.steps.find(({ run }) => run?.includes('node scripts/pr-repair-tests.mjs --base'));
@@ -235,13 +235,28 @@ void test('CI gates the parallel suites on early checks and keeps test as their 
   const gate = steps.indexOf('Require all suites to pass');
   assert.ok(gate >= 0 && gate < steps.indexOf('Download suite evidence'));
   assert.equal(jobs.test.steps.find(({ name }) => name === 'Preserve verification evidence').if, undefined);
+  assert.match(jobs.early.if, /BOSS_BATCH_APP_LOGIN/);
   for (const suite of requiredCiSuites) {
-    const { name } = ciSuites[suite];
+    const { name, factoryShard } = ciSuites[suite];
+    const independent = suite === 'early' || factoryShard;
+    const inputs = jobs[suite].steps.at(-1).with;
     assert.equal(jobs[suite].name, name);
-    assert.equal(jobs[suite].needs, suite === 'early' ? undefined : 'early');
-    assert.equal(jobs[suite].steps.at(-1).with.suite, suite);
+    assert.equal(jobs[suite].needs, independent ? undefined : 'early');
+    if (independent) assert.equal(jobs[suite].if, jobs.early.if);
+    assert.equal(inputs.suite === '${{ github.job }}' ? suite : inputs.suite, suite);
+    assert.equal(inputs.base, independent ? '${{ env.AUDIT_BASE }}' : '${{ needs.early.outputs.base }}');
     assert.match(jobs[suite].outputs['artifact-id'], /steps\.verify\.outputs\.artifact-id/);
   }
+});
+
+const factorySuites = requiredCiSuites.filter((suite) => ciSuites[suite].checks.includes('factory'));
+
+void test('Factory shards partition the full Node suite exactly once', () => {
+  assert.ok(factorySuites.length > 0);
+  assert.deepEqual(
+    factorySuites.map((suite) => ciSuites[suite].factoryShard),
+    factorySuites.map((_, index) => index + 1 + '/' + factorySuites.length)
+  );
 });
 
 void test('CI passes repair coverage only to the early audit when coverage exists', (t) => {
@@ -278,7 +293,7 @@ function writeCISuite(folder, suite, candidate, smokeCases = flowBrowserSmokeCas
       browser: 'PASS browser scenario: smoke fixture',
       'timey-browser': 'PASS Timey fixture',
     };
-    writeFileSync(join(folder, log), outputs[name] ?? (name === 'factory' ? 'ℹ tests 1' : 'passed'));
+    writeFileSync(join(folder, log), outputs[name] ?? (name === 'factory' ? suite + ' ℹ tests 1' : 'passed'));
     const check = { name, passed: true, exit: 0, log: runner + '/' + log };
     if (outputs[name]) {
       const timey = name === 'timey-browser';
@@ -359,7 +374,7 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
     sha256: digest(readFileSync(index)),
   });
   const factory = summary.checks.find(({ name }) => name === 'factory');
-  assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1\nℹ tests 1');
+  assert.equal(readFileSync(factory.log, 'utf8'), factorySuites.map((suite) => suite + ' ℹ tests 1').join('\n'));
 });
 
 test('a hung verification command reports its deadline as a timeout', async (t) => {

@@ -19,7 +19,7 @@ env:
 
 jobs:
   early:
-    if: >-
+    if: &run-verify >-
       ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
           vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
           startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
@@ -42,54 +42,90 @@ jobs:
 
   non-browser-1:
     name: Non-browser tests 1
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
+    outputs: &factory-outputs
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
       duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
+    steps: &factory-steps
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/verify-suite
         id: verify
         with:
-          suite: non-browser-1
-          base: ${{ needs.early.outputs.base }}
+          suite: ${{ github.job }}
+          base: ${{ env.AUDIT_BASE }}
 
   non-browser-2:
     name: Non-browser tests 2
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: non-browser-2
-          base: ${{ needs.early.outputs.base }}
+    outputs: *factory-outputs
+    steps: *factory-steps
 
   non-browser-3:
     name: Non-browser tests 3
-    needs: early
+    if: *run-verify
     runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: non-browser-3
-          base: ${{ needs.early.outputs.base }}
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-4:
+    name: Non-browser tests 5
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-5:
+    name: Non-browser tests 6
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-6:
+    name: Non-browser tests 7
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-7:
+    name: Non-browser tests 8
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-8:
+    name: Non-browser tests 9
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-9:
+    name: Non-browser tests 10
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-10:
+    name: Non-browser tests 11
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
+
+  non-browser-11:
+    name: Non-browser tests 12
+    if: *run-verify
+    runs-on: ubuntu-latest
+    outputs: *factory-outputs
+    steps: *factory-steps
 
   non-browser-app:
     name: Non-browser tests 4
@@ -143,7 +179,24 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   test:
-    needs: [early, non-browser-1, non-browser-2, non-browser-3, non-browser-app, flow-browser-smoke, timey-browser]
+    needs:
+      [
+        early,
+        non-browser-1,
+        non-browser-2,
+        non-browser-3,
+        non-browser-4,
+        non-browser-5,
+        non-browser-6,
+        non-browser-7,
+        non-browser-8,
+        non-browser-9,
+        non-browser-10,
+        non-browser-11,
+        non-browser-app,
+        flow-browser-smoke,
+        timey-browser,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -241,11 +294,7 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
   terraform:
-    if: >-
-      ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
-          vars.BOSS_BATCH_APP_LOGIN == '' || github.event.pull_request.user.login != vars.BOSS_BATCH_APP_LOGIN ||
-          startsWith(github.head_ref, 'boss/batch/') || startsWith(github.head_ref, 'boss/final/') ||
-          startsWith(github.event.pull_request.body, '<!-- timey:direct-master -->') }}
+    if: *run-verify
     name: Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15
