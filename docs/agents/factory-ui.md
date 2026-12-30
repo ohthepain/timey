@@ -1481,7 +1481,9 @@ A server restart holds new actions while current work finishes. A playing
 Publish PR or Merge route can give up its slot between polls for merge capacity
 or GitHub checks. Factory saves the stopped attempt and retries that block on
 the replacement after rechecking the route and attempt. Queue position can
-change. Paused routes stay paused. Active writes, manual single-block runs and
+change. Paused routes stay paused. Factory skips saved routes for issues that
+are no longer in the project catalog, so they cannot block other routes.
+Active writes, manual single-block runs and
 Night Runs still drain normally.
 
 The header

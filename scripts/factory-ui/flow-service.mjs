@@ -3326,6 +3326,8 @@ class IssueFlows {
   }
   async resumeRestartPlaybacks(playbacks) {
     await ensureProjectStores(this.service);
+    const snapshot = this.service.projectStores && readSnapshot(this.service.root);
+    const issues = snapshot && snapshotIssueIndex(snapshot);
     const queue = this.runCapacity.queue();
     for (const [issueId, playback] of playbacks) {
       if (playback.nightRestart) {
@@ -3334,6 +3336,7 @@ class IssueFlows {
           .catch((error) => console.warn('Night Run restart: ' + redactValue(error.message)));
         continue;
       }
+      if (issues && !issues.has(issueId)) continue;
       if (this.autoplay.get(issueId)?.userPaused) continue;
       if (!(await restartCurrent(this.service.projectStores, this.read(this.selected(issueId)), playback))) continue;
       if (!playback.userPaused && (await queue?.find(issueId))) continue;

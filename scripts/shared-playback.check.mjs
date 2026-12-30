@@ -164,7 +164,10 @@ for (const [kind, pause] of [
       flows.close();
       delete service.autoRestart;
       const replacement = open();
-      await replacement.resumeRestartPlaybacks(snapshot);
+      await replacement.resumeRestartPlaybacks([['deleted', { mode: 'paused', userPaused: true }]]);
+      assert.equal(replacement.autoplay.has('deleted'), false);
+      await replacement.resumeRestartPlaybacks([['removed', { mode: 'playing' }], ...snapshot]);
+      assert.equal(replacement.autoplay.has('removed'), false);
       await pumpRunCapacity(replacement.runCapacity);
       if (pause) {
         assert.equal(await queue.find('A'), undefined);
