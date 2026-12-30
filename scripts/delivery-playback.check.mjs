@@ -6,16 +6,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 
-async function setup(t) {
+import { postgresFixture } from './factory-postgres-fixture.mjs';
+import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
+
+async function setup(t, connectionString) {
   await mkdir('.issues/evidence', { recursive: true });
   const root = await mkdtemp('.issues/evidence/playback-');
   t.after(() => rm(root, { recursive: true, force: true }));
-  const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'group' });
+  const options = { root, projectId: randomUUID() };
+  const records = connectionString
+    ? await openPostgresRecords({ kind: 'postgres', id: 'coordination', connectionString }, options)
+    : await openFilesRecords({ id: 'coordination' }, options);
+  if (connectionString) t.after(() => records.close());
   const store = createCoordination(recordStore(records, null), { now: () => '2026-12-29T00:00:00.000Z' });
   const boss = new BossDelivery(store, 'example/project', 'dev');
   await boss.setMaxIssuesPerPr(2);
@@ -233,3 +240,254 @@ test('a published group issues one eligible Merge and no retry after the followe
   assert.deepEqual((await boss.deliveryGroup(b)).receipt, result);
   assert.deepEqual(calls, ['merge']);
 });
+
+const creation = 'GitHub PR creation';
+
+async function claimDelivery(store, request) {
+  const key = 'claims/' + request.issueId;
+  const token = randomUUID();
+  const value = { token, attemptId: request.attempt, runnerId: store.runnerId };
+  await store.commit(randomUUID(), [{ key, revision: null }], [{ key, value }]);
+  request.claim = inputDigest(token);
+}
+
+async function pushedGroup(t, connectionString, claimed = false) {
+  const fixture = await setup(t, connectionString);
+  const {
+    boss,
+    requests: [a, b],
+  } = fixture;
+  if (claimed) {
+    await claimDelivery(boss.store, a);
+    await claimDelivery(boss.store, b);
+  }
+  await boss.requestDelivery(a);
+  await boss.requestDelivery(b);
+  await boss.updateDelivery(a, { assembly: { commit: 'AB', tree: 'AB' } });
+  const group = await boss.deliveryGroup(a);
+  const ctx = { attempt: { id: a.attempt }, signal: new AbortController().signal };
+  const dispatch = await deliveryDispatch(ctx, group, a, boss);
+  const effects = [];
+  await dispatch(() => effects.push('push'), 'Git push');
+  const create = () =>
+    dispatch(() => {
+      effects.push('create');
+      return { pr: 637, head: 'AB' };
+    }, creation);
+  return { ...fixture, group, effects, create };
+}
+
+function raceCreation(t, boss, interleave) {
+  const commit = boss.store.commit.bind(boss.store);
+  t.mock.method(boss.store, 'commit', async (id, expected, writes) => {
+    if (writes.some((row) => row.value?.operation === creation)) await interleave(expected);
+    return commit(id, expected, writes);
+  });
+}
+
+async function checkDispatches(boss, group, operations) {
+  const rows = await boss.store.list('delivery-dispatch/');
+  assert.deepEqual(rows.map((row) => row.value.operation).sort(), operations);
+  for (const { value } of rows) {
+    assert.equal(value.groupId, group.id);
+    assert.equal(value.attempt, 'publish-A');
+    assert.deepEqual(
+      value.checks.map((c) => c.generation),
+      [1, 1]
+    );
+  }
+}
+
+async function registerDuringCreation(t, connectionString, count) {
+  const { boss, requests, group, effects, create } = await pushedGroup(t, connectionString);
+  const [a, , ...waiting] = requests;
+  let attempts = 0;
+  raceCreation(t, boss, async (expected) => {
+    const index = attempts++;
+    if (index >= count) return;
+    assert.deepEqual(effects, ['push']);
+    const before = expected.find((row) => row.key === boss.key);
+    assert.equal((await boss.store.get(boss.key)).revision, before.revision);
+    await boss.requestDelivery(waiting[index]);
+    const records = await boss.store.getMany(expected.map((row) => row.key));
+    const conflicts = expected.filter((row, i) => row.revision !== (records[i]?.revision ?? null));
+    assert.deepEqual(conflicts, [before]);
+    const after = records[expected.indexOf(before)];
+    assert.notEqual(after.revision, before.revision);
+    assert.deepEqual(after.value.deliveryGroups[group.id].selected, group.selected);
+    t.diagnostic('Only mismatched key ' + before.key + ' ' + before.revision + ' -> ' + after.revision);
+  });
+  if (count === 3) {
+    await assert.rejects(create(), /retry|review/i);
+    assert.equal(attempts, 3);
+    assert.deepEqual(effects, ['push']);
+    await checkDispatches(boss, group, ['Git push']);
+  } else {
+    const pr = await create();
+    await boss.updateDelivery(a, { pr });
+    effects.push('confirmed');
+    assert.equal(attempts, count + 1);
+    assert.deepEqual(effects, ['push', 'create', 'confirmed']);
+    await checkDispatches(boss, group, ['Git push', creation]);
+  }
+  const { deliveries, deliveryGroups } = (await boss.store.get(boss.key)).value;
+  const saved = deliveryGroups[group.id];
+  assert.deepEqual(saved.pr, count === 3 ? undefined : { pr: 637, head: 'AB' });
+  assert.deepEqual(saved.selected, group.selected);
+  const arrivals = waiting.slice(0, count).map((row) => row.issueId);
+  assert.deepEqual(
+    deliveries.filter((row) => row.state === 'waiting').map((row) => row.issue),
+    arrivals
+  );
+  assert.deepEqual(
+    saved.selection.arrivals,
+    arrivals.map((issue) => ({ issue, reason: 'registered' }))
+  );
+}
+
+async function changeRecord(store, key, change) {
+  const { value, revision } = await store.get(key);
+  change(value);
+  await store.commit(randomUUID(), [{ key, revision }], [{ key, value }]);
+}
+
+async function staleDispatch(t, connectionString, change, code = 'BOSS_RUN_CANCELLED') {
+  const fixture = await pushedGroup(t, connectionString, true);
+  const { boss, group, create, effects } = fixture;
+  let raced = false;
+  raceCreation(t, boss, async () => {
+    if (raced) return;
+    raced = true;
+    await change(fixture);
+  });
+  await assert.rejects(create(), { code });
+  assert.equal(raced, true);
+  assert.deepEqual(effects, ['push']);
+  await checkDispatches(boss, group, ['Git push']);
+  return fixture;
+}
+
+async function operatorRace(t, connectionString, id, action) {
+  const { boss, decide, create, effects } = await staleDispatch(t, connectionString, ({ decide }) =>
+    decide(id, action, 2)
+  );
+  const key = 'route-playback/' + id;
+  assert.deepEqual((await boss.store.get(key)).value, { action, issueId: id, generation: 2 });
+  await decide(id, 'play', 3);
+  await assert.rejects(create(), { code: 'BOSS_RUN_CANCELLED' });
+  assert.deepEqual(effects, ['push']);
+}
+
+const targetChanges = {
+  membership: (_, group) => group.members.pop(),
+  assembly: (_, group) => (group.assembly.commit = 'AC'),
+  destination: (target) => (target.branch = 'other'),
+  ownership: (_, group, follower) => (follower.attempt = 'replaced'),
+  candidate: (_, group, follower) => (follower.candidate.commit = 'new'),
+  slot: (target) => (target.deliveries[0].state = 'waiting'),
+  hold: (target) => (target.hold = true),
+  incident: (target) => (target.incident = true),
+};
+
+async function changedAuthorization(t, connectionString) {
+  for (const id of ['A', 'B'])
+    for (const action of ['pause', 'stop']) {
+      await t.test(action + ' ' + id + ' then Play', (child) => operatorRace(child, connectionString, id, action));
+    }
+  for (const [name, change] of Object.entries(targetChanges)) {
+    await t.test('changed ' + name, (child) =>
+      staleDispatch(child, connectionString, ({ boss, group }) =>
+        changeRecord(boss.store, boss.key, (target) =>
+          change(
+            target,
+            target.deliveryGroups[group.id],
+            target.deliveries.find((e) => e.issue === 'B')
+          )
+        )
+      )
+    );
+  }
+  for (const id of ['A', 'B']) {
+    await t.test('revoked claim ' + id, (child) =>
+      staleDispatch(
+        child,
+        connectionString,
+        ({ boss }) => changeRecord(boss.store, 'claims/' + id, (value) => (value.stopRequested = true)),
+        id === 'A' ? 'BOSS_NOT_OWNER' : 'BOSS_RUN_CANCELLED'
+      )
+    );
+  }
+  for (const patch of [{ action: 'pause' }, { route: 'changed' }]) {
+    await t.test('same generation with ' + JSON.stringify(patch), (child) =>
+      staleDispatch(child, connectionString, ({ boss }) =>
+        changeRecord(boss.store, 'route-playback/B', (value) => Object.assign(value, patch))
+      )
+    );
+  }
+}
+
+for (const kind of ['files', 'postgres']) {
+  test(kind + ' Boss arrivals race PR creation after push', { timeout: 60000 }, async (t) => {
+    await mkdir('.issues/evidence', { recursive: true });
+    const root = await mkdtemp('.issues/evidence/arrival-');
+    const cleanup = [() => rm(root, { recursive: true, force: true })];
+    t.after(async () => {
+      for (const close of cleanup) await close();
+    });
+    const connectionString = kind === 'postgres' ? await postgresFixture(cleanup, root) : undefined;
+    for (const count of [1, 2, 3])
+      await t.test(count + ' concurrent registrations', (child) =>
+        registerDuringCreation(child, connectionString, count)
+      );
+    await changedAuthorization(t, connectionString);
+  });
+}
+
+for (const change of ['arrival', 'confirmation', 'verification', 'destination']) {
+  test('Publish after push with a concurrent ' + change, async (t) => {
+    const actor = await runner(t, destination(t), 637);
+    const { boss, ctx, events, head } = actor;
+    await boss.setMaxIssuesPerPr(1);
+    const work = ctx.flow.blocks[0].attempts;
+    let registrations = 0;
+    raceCreation(t, boss, async () => {
+      if (registrations++) return;
+      assert.deepEqual(
+        events.map(([name]) => name),
+        ['push']
+      );
+      await boss.requestDelivery({
+        issueId: '619',
+        attempt: 'publish-619',
+        candidate: { branch: 'queued', commit: 'C', tree: 'T' },
+      });
+      if (change === 'confirmation') ctx.flow.blocks.splice(1, 0, { kind: 'confirm', id: 'approve', attempts: [] });
+      if (change === 'verification') work[0].confirmationFailure = 'Review verification';
+      if (change === 'destination') actor.advance();
+    });
+    const outcome = await actor.run();
+    assert.equal(work.length, 1);
+    assert.equal(work[0].result.head, head);
+    t.diagnostic(outcome.summary);
+    const saved = (await boss.store.get(boss.key)).value;
+    const group = Object.values(saved.deliveryGroups).find((row) => row.leader === actor.branch);
+    if (change === 'arrival') {
+      assert.equal(outcome.result.pr, 637);
+      assert.equal(group.pr.head, head);
+      assert.deepEqual(group.selection.arrivals, [{ issue: '619', reason: 'registered' }]);
+      assert.equal(saved.deliveries.find((row) => row.issue === '619').state, 'waiting');
+      assert.deepEqual(
+        events.map(([name]) => name),
+        ['push', 'publish']
+      );
+    } else {
+      assert.equal(outcome.status, 'blocked');
+      assert.match(outcome.summary, /approval|review|destination/i);
+      assert.deepEqual(
+        events.map(([name]) => name),
+        ['push']
+      );
+      assert.ok(!group?.pr);
+    }
+  });
+}

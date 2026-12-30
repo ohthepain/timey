@@ -2799,6 +2799,65 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
   }
 }
 
+function publicationPR(f) {
+  const { revision: head, base } = f.input;
+  const { branch } = f.workspace;
+  return {
+    number: 17,
+    html_url: 'https://example.invalid/pr/17',
+    title: f.ctx.issue.title,
+    state: 'open',
+    draft: false,
+    user: { login: 'factory[bot]' },
+    head: { ref: branch, sha: head, repo: { full_name: 'test/fixture' } },
+    base: { ref: 'dev', sha: base, repo: { full_name: 'test/fixture' } },
+  };
+}
+
+for (const outcome of ['exact', 'changed candidate', 'changed title', 'unavailable', 'rejected dispatch']) {
+  test(`Publish reconciles a failed PR confirmation only after dispatch: ${outcome}`, async (t) => {
+    const f = fixture(t);
+    const pr = publicationPR(f);
+    let attempted = false;
+    f.provider.publish = async () => {
+      attempted = true;
+      const rejected = outcome === 'rejected dispatch';
+      if (!rejected) f.calls.push('publish');
+      throw Object.assign(Error(rejected ? 'Dispatch refused.' : 'Confirmation failed.'), {
+        code: 'STORE_CONFLICT',
+        deliveryNotDispatched: rejected,
+        transient: rejected,
+      });
+    };
+    f.provider.findIssueBranchPR = async () => {
+      if (!attempted) return null;
+      if (outcome === 'unavailable') throw Error('Lookup failed.');
+      if (outcome === 'changed candidate') return { ...pr, head: { ...pr.head, sha: f.input.base } };
+      if (outcome === 'changed title') return { ...pr, title: 'Another publication' };
+      return pr;
+    };
+    const result = await f.publish();
+    assert.deepEqual(
+      f.calls.filter((call) => ['push', 'publish'].includes(call)),
+      outcome === 'rejected dispatch' ? ['push'] : ['push', 'publish']
+    );
+    assert.equal(result.result.head, f.input.revision);
+    if (outcome === 'exact') {
+      assert.equal(result.summary, 'Published the issue PR.');
+      assert.equal(result.workspace.pr, pr.number);
+      assert.equal(result.result.url, pr.html_url);
+      assert.equal(result.result.title, pr.title);
+      assert.equal(result.result.target, pr.base.ref);
+      return;
+    }
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.workspace.pr, undefined);
+    assert.equal(result.result.pr, undefined);
+    assert.equal(result.result.deliveryRecovery?.outcome, outcome === 'rejected dispatch' ? undefined : 'uncertain');
+    assert.match(result.summary, outcome === 'rejected dispatch' ? /Dispatch refused/ : /review/i);
+  });
+}
+
 function publicationNetwork(f, transport, failure) {
   const state = { online: false, writes: 0, probes: 0, delays: [] };
   const api = transport === 'GitHub API';
@@ -2807,15 +2866,7 @@ function publicationNetwork(f, transport, failure) {
   if (transport === 'Git HTTPS') f.source.git('remote', 'set-url', 'origin', 'https://github.com/test/fixture.git');
   const { revision: head, base } = f.input;
   const { branch } = f.workspace;
-  const pr = {
-    number: 17,
-    title: f.ctx.issue.title,
-    state: 'open',
-    draft: false,
-    user: { login: 'factory[bot]' },
-    head: { ref: branch, sha: head, repo: { full_name: 'test/fixture' } },
-    base: { ref: 'dev', sha: base, repo: { full_name: 'test/fixture' } },
-  };
+  const pr = publicationPR(f);
   let remoteHead;
   let opened;
   const drop = failure === 'extended outage';
