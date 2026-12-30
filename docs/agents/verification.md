@@ -1038,7 +1038,11 @@ The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
 Stacked Work runs the same Factory browser smoke scenarios as Verify.
-Final Boss batch verification also runs its targeted browser preflights.
+Final Boss batch verification checks listener startup first. After startup passes,
+it runs the targeted browser preflights in separate output directories, with
+one worker per three available CPUs and at least one worker. A failure stops
+new preflights. Verification waits for active checks to finish and keeps their
+evidence before reporting the failure. All preflights must pass before delivery.
 The browser fixtures use local Git remotes and simulate GitHub behavior.
 The included-issues scenario in the broad suite seeds its 101 contributions
 in bounded store transactions.
@@ -1251,8 +1255,11 @@ that it is queued before checking the saved queue and allowing the first Merge
 to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or test file changed. They validate replay arguments
-and run the required named Node cases before the delivery suite. Argument errors
-and missing cases have separate diagnostics, including when Node exits zero
+and run the required named Node cases before the delivery suite. Local verification
+runs up to four affected records at once, capped by available CPUs. Records with
+more expected cases start first to reduce the wait at the end. Each keeps
+its own timeout, output and expected cases. Retro candidate recovery runs alone.
+Argument errors and missing cases have separate diagnostics, even when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
