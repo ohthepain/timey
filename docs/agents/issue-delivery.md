@@ -117,6 +117,13 @@ number for the issue name. Open the linked PR or affected issue for approval,
 conflict or verification details. **Resume** on the lead rechecks the saved
 group, flow revision, ownership and Merge eligibility before admission.
 
+For a shared PR, Merge runs selected named Node repair checks together before
+the full local suite. Changes to delivery playback or Merge recovery also
+select outage, Night Run, restart and deployment checks. Merge retains each
+failure from that candidate for one repair and reruns the checks on the new
+revision. Failed job lookups read the candidate's repair records in one Git
+batch. Each result still carries its original plan and candidate identity.
+
 Boss records the selected commits and expected tree with the merge request.
 If Factory restarts before saving the shared receipt, the owning runner checks
 the original GitHub PR and merge commit again on Boss checkpoints. An outage

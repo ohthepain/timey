@@ -352,3 +352,103 @@ test('Work and Merge accept Flow browser repairs and Work checkpoints', (t) => {
     checkRepair(t, directory + '/supported.json', { ...record, command, expectedTests: undefined }, true);
   }
 });
+
+test('shared playback collects related failures before broad checks and binds retries to current inputs', async (t) => {
+  const fixture = gitFixture(t, 'shared-playback-');
+  const plans = [
+    'flow-controls-store-outage',
+    'shared-playback-night-delivery',
+    'shared-playback-night-retry',
+    'shared-playback-recovery',
+    'boss-dependent-start-restart',
+    'factory-deploy-startup',
+  ];
+  const commands = new Map();
+  for (const name of plans) {
+    const path = directory + '/' + name + '.json';
+    const bytes = readFileSync(new URL('../' + path, import.meta.url));
+    const plan = JSON.parse(bytes);
+    commands.set(plan.command[2], plan.expectedTests);
+    commit(fixture, path, bytes);
+  }
+  const jobs = ['11', '12'].map((jobId) => ({ runId: '1', jobId }));
+  for (const source of jobs) {
+    const name = 'Shard ' + source.jobId;
+    const pattern = '--test-name-pattern=^' + name + '$';
+    commands.set(pattern, [name]);
+    commit(
+      fixture,
+      directory + '/job-' + source.jobId + '.json',
+      JSON.stringify({
+        ...record,
+        name,
+        source,
+        expectedTests: [name],
+        command: ['node', '--test', pattern, 'scripts/shard.check.mjs'],
+      })
+    );
+  }
+  const target = fixture.git('rev-parse', 'HEAD');
+  const original = commit(fixture, 'scripts/factory-ui/delivery-playback.mjs', 'changed');
+  let round = 0;
+  async function run(head, base, failedJobs, missing) {
+    const folder = join(fixture.root, 'reports', String(++round));
+    const calls = [];
+    const check = runMergeCompatibility(
+      { signal: new AbortController().signal, onProgress() {} },
+      { checkout: fixture.root },
+      folder,
+      original,
+      { head, target: base, shared: true, jobs: failedJobs },
+      async ({ args, log }) => {
+        const pattern = args.find((arg) => arg.startsWith('--test-name-pattern='));
+        calls.push(pattern ?? args);
+        const names = commands.get(pattern) ?? [];
+        writeFileSync(
+          log,
+          names
+            .filter((name) => !missing.includes(name))
+            .map((name, i) => 'ok ' + (i + 1) + ' - ' + name)
+            .join('\n')
+        );
+      }
+    );
+    if (missing.length) await assert.rejects(check, /Failed compatibility check/);
+    else await check;
+    const report = JSON.parse(readFileSync(join(folder, 'preflight.json')));
+    assert.deepEqual(report.candidate, { head, tree: fixture.git('rev-parse', head + '^{tree}') });
+    assert.equal(report.target, base);
+    assert.deepEqual(
+      report.checks
+        .filter((c) => !c.passed)
+        .flatMap((c) => c.expectedCases.filter((name) => missing.includes(name)))
+        .sort(),
+      missing.toSorted()
+    );
+    for (const c of report.checks.filter((c) => c.repairPlan)) {
+      assert.equal(c.repairPlan.revision, head);
+      assert.deepEqual(readFileSync(c.repairPlan.path), readFileSync(join(fixture.root, c.repairPlan.manifest)));
+    }
+    return calls;
+  }
+  const patterns = [...commands.keys()];
+  const missing = [...commands.values()].map((names) => names[0]);
+  const first = await run(original, target, [], missing.slice(0, 6));
+  assert.deepEqual(first.toSorted(), patterns.slice(0, 6).sort());
+  const fixed = commit(fixture, 'scripts/factory-ui/delivery-playback.mjs', 'fixed');
+  const passed = await run(fixed, target, jobs.slice(0, 1), []);
+  assert.deepEqual(passed.toSorted(), patterns.slice(0, 7).sort());
+  const retry = await run(fixed, target, jobs, ['Shard 12']);
+  assert.deepEqual(retry.toSorted(), patterns.toSorted());
+  for (const path of ['pnpm-lock.yaml', 'scripts/verify-ci-suites.mjs']) {
+    const head = commit(fixture, path, 'changed');
+    const calls = await run(head, target, jobs, []);
+    assert.deepEqual(calls[0], ['scripts/verify.mjs', '--ci-suite', 'early', '--base', target]);
+    for (const pattern of patterns) assert.ok(calls.includes(pattern));
+  }
+  fixture.git('switch', '-qc', 'next', target);
+  const moved = commit(fixture, 'target.txt', 'new target');
+  fixture.git('merge', '--no-edit', fixed);
+  const calls = await run(fixture.git('rev-parse', 'HEAD'), moved, jobs, []);
+  assert.deepEqual(calls.toSorted(), patterns.toSorted());
+});
