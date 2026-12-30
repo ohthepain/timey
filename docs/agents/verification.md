@@ -2634,6 +2634,12 @@ is removed. The attachment index maps the original reference to a retained
 file and SHA-256, with a reason for files that cannot be retained. Work uses the
 same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
+Merge repair archives resolve browser files relative to the original result
+before the checkout disappears. The archive preserves the browser revision
+and tree. A saved repair result alone does not satisfy a final replay requirement.
+Run `node --test scripts/repair-attachments.check.mjs` to check recovery and
+corruption reporting after checkout removal.
+
 In Close, expand a delivery revision, then expand **Evidence by revision** to
 see the local replays and hosted CI recorded for that commit and tree. The
 dialog identifies required browser replays that lack evidence on the delivered

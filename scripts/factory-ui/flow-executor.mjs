@@ -630,7 +630,7 @@ function artifactInstructions(definition) {
   );
 }
 
-function retainModelFile(workspace, folder, { key, label }, file) {
+export function retainModelFile(workspace, folder, { key, label }, file) {
   const original = realpathSync(resolve(workspace.checkout, file));
   requireThat(
     original.startsWith(workspace.checkout + sep) &&
@@ -645,9 +645,11 @@ function retainModelFile(workspace, folder, { key, label }, file) {
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });
-  const sha256 = digest(bytes);
-  recordOutput(workspace.checkout, original, path, sha256);
-  return { path, label, sha256, ...(key === 'proof' && { originalPath: original }) };
+  const retained = { path, label, sha256: digest(bytes), ...(key === 'proof' && { originalPath: original }) };
+  recordOutput(workspace.checkout, original, path, retained.sha256);
+  if (key === 'result' && path.endsWith('.json'))
+    retainBrowserResultAttachments(retained, original, workspace.checkout);
+  return retained;
 }
 
 function retainRepairLogs(output, workspace, folder) {
