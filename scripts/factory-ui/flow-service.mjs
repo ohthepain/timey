@@ -3447,7 +3447,7 @@ class IssueFlows {
     if (next.kind === 'request') {
       await this.refreshRequest(issue, flow, next.data.wording, catalog, {
         keepPlaying: true,
-        background: Boolean(issue[manualStart]),
+        background: true,
       });
       return;
     }
@@ -4202,7 +4202,9 @@ class IssueFlows {
       requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
     }
     const playback = this.autoplay.get(issue.id);
-    if (!(await this.busyPlayback(issue.id, playback))) {
+    const busy = await this.busyPlayback(issue.id, playback);
+    assertStoreState(!assignment || !busy, 'BOSS_RUN_REQUESTED', 'Playback is already in progress.');
+    if (!busy) {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
       const current = this.autoplay.get(issue.id);
