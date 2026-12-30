@@ -179,10 +179,10 @@ export class FlowGrouping {
     requireThat(false, `This issue is a sub-issue of ${master?.title ?? masterId}. Work on the master instead.`);
   }
 
-  candidate(issue, flow, issues, progress) {
+  candidate(issue, flow, issues, progress, idle = this.flows.folderSelection.idle(issue, flow)) {
     const chatQueue = this.service.issueChats?.scheduler?.view(issue.id, progress);
     return (
-      this.flows.folderSelection.idle(issue, flow) &&
+      idle &&
       !issue.issue_group &&
       !this.masterId(issue.id, issues) &&
       !this.flows.overnight?.owns(issue.id) &&

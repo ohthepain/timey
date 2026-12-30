@@ -1250,10 +1250,10 @@ class IssueFlows {
     resolveFolder = resolveFolderSettings,
     issues = this.issues(),
     owned,
-    { allowRewind = false, progress } = {}
+    { allowRewind = false, progress, idle } = {}
   ) {
     if (!allowRewind && this.groups.hasStarted(flow)) return false;
-    if (!this.groups.candidate(issue, flow, issues, progress)) return false;
+    if (!this.groups.candidate(issue, flow, issues, progress, idle)) return false;
     const claimed =
       owned ??
       (this.service.projectStores &&
@@ -1300,6 +1300,7 @@ class IssueFlows {
   }
   indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim, progress }) {
     const masterId = this.groups.masterId(issue.id, issues);
+    const idle = this.folderSelection.idle(issue, flow, this.store.staged.has(issue.id) ? undefined : flow);
     const activeBlock = flow.blocks.find((block) =>
       ['running', 'stopping', 'in-progress'].includes(block.attempts.at(-1)?.status)
     );
@@ -1344,8 +1345,8 @@ class IssueFlows {
       flowPreview: preview,
       folderLocked: Boolean(flow.folderLocked),
       readOnly: Boolean(mergedDelivery(flow)),
-      folderEligible: this.folderSelection.eligible(issue, flow),
-      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim), { progress }),
+      folderEligible: this.folderSelection.eligible(issue, flow, idle),
+      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim), { progress, idle }),
       groupingConfirmation:
         !active && !activeBlock && this.groups.groupingRewind(flow) === 'confirm'
           ? { issueId: issue.id, revision: flow.revision, title: issue.title }
@@ -1773,6 +1774,14 @@ class IssueFlows {
         entry === issue ? (existing ?? newFlow(entry, target, catalog)) : this.store.read(entry, target, catalog);
       return this.prepareFlow(flow, entry, catalog, assignableFolders, resolveFolder);
     };
+    const readIndexFlow = (entry) =>
+      this.prepareFlow(
+        this.store.readForIndex(entry, target, catalog),
+        entry,
+        catalog,
+        assignableFolders,
+        resolveFolder
+      );
     const observedFlow = issue && readFlow(issue);
     return {
       catalog,
@@ -1781,6 +1790,7 @@ class IssueFlows {
       folderSettings,
       resolveFolder,
       readFlow,
+      readIndexFlow,
       observedFlow,
       pendingCheckout,
     };
@@ -1822,6 +1832,7 @@ class IssueFlows {
       folderSettings,
       resolveFolder,
       readFlow,
+      readIndexFlow,
       observedFlow,
       pendingCheckout,
     } = this.prepareView(issue, requestOnly, displayInputs);
@@ -1852,7 +1863,7 @@ class IssueFlows {
     const index = this.indexRows(visibleIssues, {
       id,
       observedFlow,
-      readFlow,
+      readFlow: readIndexFlow,
       issues,
       resolveFolder,
       badgeIndex,

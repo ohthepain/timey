@@ -284,3 +284,41 @@ test('hosted selections share the index inputs until the display snapshot change
   assert.equal(catalog.mock.callCount(), 2);
   assert.equal(branches.mock.callCount(), 2);
 });
+
+test('Flow sidebar reuses unchanged histories and picks up a replaced file without losing detail', async (t) => {
+  const {
+    flows,
+    issues: [issue],
+  } = fixture(t);
+  const path = flows.store.path(issue.id);
+  const saved = JSON.parse(fs.readFileSync(path));
+  const preview = 'x'.repeat(1024 * 1024);
+  saved.blocks[0].attempts.push({
+    id: 'request',
+    status: 'completed',
+    startedAt: '2026-11-23T12:00:00Z',
+    result: { preview },
+  });
+  fs.writeFileSync(path, JSON.stringify(saved));
+  const sidebar = async () => (await flows.view(null, { sidebarOnly: true })).issues.find((row) => row.id === issue.id);
+  const first = await sidebar();
+  const original = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (file, ...args) => {
+    if (file === path) reads++;
+    return original(file, ...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+  });
+  assert.deepEqual(await sidebar(), first);
+  assert.equal(reads, 0);
+  saved.revision++;
+  fs.writeFileSync(path + '.new', JSON.stringify(saved));
+  fs.renameSync(path + '.new', path);
+  assert.equal((await sidebar()).flowRevision, saved.revision);
+  assert.equal(reads, 1);
+  assert.equal(flows.store.readExisting(issue).blocks[0].attempts[0].result.preview, preview);
+});
