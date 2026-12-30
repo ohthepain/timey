@@ -1185,21 +1185,23 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-Verify starts the app tests and build, five longer Factory jobs, Terraform
-and PR repair planning together. That leaves room for up to 13 repair jobs on
-20 runners. The other six Factory jobs and both browser jobs start when the
+Verify starts the app tests and build, ten Factory jobs, Terraform
+and PR repair planning together. That leaves room for up to eight repair jobs on
+20 runners. The remaining Factory job and both browser jobs start when the
 app job finishes, even if it fails. They stay out of Boss contribution runs
 when the app job is skipped.
 
 Node splits the full Factory file list across eleven jobs with `--test-shard`.
-The Boss delivery, Flow executor, Factory UI and stacked master entry files
-each register alternating cases. Running the original files still runs every case.
+Boss delivery, Flow executor and Factory UI each use two entry files. Three
+stacked master entry files divide the longest delivery cases across runners.
+Running the original files still runs every case.
 
-Verify distributes selected PR repairs across up to 13 runners.
-The scheduler estimates relative work from the case count. It gives more
-weight to browser replays, stacked master and Boss batch cases, which took
-longer in [the scheduling trial](https://github.com/ohthepain/timey/actions/runs/52771881002). Each runner
-keeps the recorded commands intact. Early checks require the repair jobs to pass
+Verify estimates repair time from case counts and gives more weight to browser,
+stacked master and Boss batch replays based on [measured timings](https://github.com/ohthepain/timey/actions/runs/52775422944).
+Each job runs up to three named commands concurrently. Stacked replays use the
+same three entry files with the recorded filter and expected cases. They run one
+command at a time to avoid concurrent writes to the same proof files. Browser
+commands run separately. Early checks require the repair jobs to pass
 and combine their coverage for Fallow. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.

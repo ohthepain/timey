@@ -25,7 +25,11 @@ const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
 
 export function registerStackedChecks(part) {
   proofFile = 'stacked-master-proof-' + part + '.json';
-  for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
+  // Spread the long delivery cases across workers. Later cases rotate evenly.
+  const delivery = [0, 1, 2, 2, 0, 1, 2, 1, 0, 2];
+  for (const [index, args] of cases.entries()) {
+    if ((delivery[index] ?? index % 3) === part) nodeTest(...args);
+  }
 }
 
 const suiteSource = `

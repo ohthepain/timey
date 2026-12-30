@@ -371,7 +371,7 @@ void test('concurrent PR repair checks retain independent source snapshots and r
 test('CI partitions selected repair commands once and propagates a late failure', (t) => {
   const { root, git } = gitFixture(t, 'repair-partition-');
   git('commit', '--allow-empty', '-qm', 'base');
-  const commands = Array.from({ length: 14 }, (_, index) => command('case-' + index));
+  const commands = Array.from({ length: 9 }, (_, index) => command('case-' + index));
   plan(root, commands);
   for (const {
     command: [, , file],
@@ -394,7 +394,36 @@ test('CI partitions selected repair commands once and propagates a late failure'
     readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
     commands.map((item) => item.command[2]).sort()
   );
-  writeFileSync(join(root, 'case-13.check.mjs'), "throw Error('regression');");
+  writeFileSync(join(root, 'case-8.check.mjs'), "throw Error('regression');");
   assert.equal(run('--ci-shard', '0').status, 1);
   assert.equal(run('--ci-shard', '999').status, 1);
+});
+
+test('CI applies the saved filter and requires cases from every stacked entry file', (t) => {
+  const { root } = gitFixture(t, 'repair-stacked-');
+  mkdirSync(join(root, 'scripts'));
+  const expectedTests = ['delivery 1', 'delivery 2', 'delivery 3'];
+  plan(root, [
+    {
+      name: 'stacked',
+      command: ['node', '--test', '--test-name-pattern=^delivery', 'scripts/flow-stacked-master.check.mjs'],
+      expectedTests,
+    },
+  ]);
+  const file = (part) => join(root, 'scripts/flow-replay-stacked-' + part + '.check.mjs');
+  for (const part of [1, 2, 3]) {
+    writeFileSync(
+      file(part),
+      `import { test } from 'node:test';
+      test('delivery ${part}', () => {});
+      test('unselected', () => { throw Error('filter lost'); });`
+    );
+  }
+  const run = () => spawnSync(process.execPath, [runner, '--ci-shard', '0'], { cwd: root, encoding: 'utf8' });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(file(2), '');
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Expected Node cases did not pass: delivery 2/);
 });
