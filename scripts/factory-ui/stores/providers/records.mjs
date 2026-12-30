@@ -468,11 +468,23 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
       keys.every((key) => validKey(key) && /^(flows|claims)\//.test(key)),
       'Expected flow and claim keys.'
     );
-    return activityRecords(source, keys);
+    return activityRecords(source, keys, unpackPayload);
   }
-  async function decodeBatch(source, keys) {
+  function displayFlow(record, reuse) {
+    if (record?.value.encoding !== 'artifact') return decode(record);
+    const { key, revision, value } = record;
+    const previous = reuse(key.slice('flows/'.length), value.ref.sha256);
+    if (!previous) return decode(record);
+    return {
+      key,
+      revision,
+      previous,
+    };
+  }
+  async function decodeBatch(source, keys, reuse) {
     assertStore(Array.isArray(keys) && keys.every(validKey), 'Bounded record keys are required.');
-    return Promise.all((await source.getMany(keys)).map(decode));
+    const batch = await source.getMany(keys);
+    return Promise.all(batch.map(reuse ? (record) => displayFlow(record, reuse) : decode));
   }
   async function decodeNamespaces(pinned, prefixes) {
     assertStore(
@@ -547,7 +559,10 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
                 read({
                   get: async (key) => decode(await pinned.get(key)),
                   activityRecords: (keys) => readActivity(pinned, keys),
-                  ...(pinned.getMany && { getMany: (keys) => decodeBatch(pinned, keys) }),
+                  ...(pinned.getMany && {
+                    getMany: (keys) => decodeBatch(pinned, keys),
+                    displayFlows: (keys, reuse) => decodeBatch(pinned, keys, reuse),
+                  }),
                   ...(pinned.listNamespaces && { listNamespaces: (prefixes) => decodeNamespaces(pinned, prefixes) }),
                   list: (prefix, select) => listDecoded(pinned, prefix || '', select),
                 })
