@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { availableParallelism } from 'node:os';
 import { text } from 'node:stream/consumers';
@@ -20,6 +21,8 @@ const base = baseIndex === -1 ? undefined : args[baseIndex + 1];
 const affected = args.includes('--affected');
 const candidate = affected && process.env.TIMEY_RETRO_CANDIDATE;
 delete process.env.TIMEY_RETRO_CANDIDATE;
+const previous = affected && !candidate && process.env.TIMEY_MERGE_AFFECTED_FINGERPRINT;
+delete process.env.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 const recordPath = Symbol('recordPath');
 if (baseIndex !== -1 || affected) assert.ok(base && !base.startsWith('--'), 'Pass a comparison revision with --base.');
 const changed =
@@ -126,8 +129,15 @@ function replay(test, [command, ...args]) {
   return replayNamed(test, command, args, env, timeout, hasNodeReporter(args, saved.NODE_OPTIONS));
 }
 
-function recoveryCandidate(test, savedReporter) {
-  return candidate && !savedReporter && test[recordPath] === records + '/retro-merge-retry.json';
+function recoveryCandidate(test) {
+  return candidate && retroRecord(test);
+}
+
+function retroRecord(test) {
+  return (
+    test[recordPath] === records + '/retro-merge-retry.json' &&
+    !hasNodeReporter(test.command, replayEnvironment(test.environment).NODE_OPTIONS)
+  );
 }
 
 async function runAffectedCommand(name, command, args, env, timeout, savedReporter) {
@@ -162,7 +172,7 @@ function namedArguments(args, savedReporter) {
 async function replayNamed(test, command, args, env, timeout, savedReporter) {
   const { expectedTests } = test;
   const commandArgs = namedArguments(args, savedReporter);
-  if (recoveryCandidate(test, savedReporter)) {
+  if (recoveryCandidate(test)) {
     const { replayRetro } = await import('./retro-replay.mjs');
     return replayRetro(JSON.parse(candidate), command, commandArgs, env, (names) => missingCases(expectedTests, names));
   }
@@ -247,6 +257,74 @@ async function runAffected(tests) {
   await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), tests.length) }, worker));
 }
 
+function needsProof(named) {
+  return Boolean(candidate || previous) && named.length > 0 && !process.exitCode;
+}
+
+function matchingCandidate(commit, tree) {
+  if (!candidate) return true;
+  const identity = JSON.parse(candidate);
+  return [identity.phase === 'merge', identity.commit === commit, identity.tree === tree].every(Boolean);
+}
+
+function mergeProof(named) {
+  if (!needsProof(named)) return;
+  try {
+    const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+    const commit = git('rev-parse', 'HEAD');
+    const tree = git('write-tree');
+    if (![matchingCandidate(commit, tree), !git('diff', '--name-only')].every(Boolean)) return;
+    const entries = named.map((test, index) => ({
+      index,
+      path: test[recordPath] ?? manifest,
+      name: test.name,
+      command: test.command,
+      expectedTests: test.expectedTests,
+      retro: retroRecord(test),
+    }));
+    const env = { ...process.env, NODE_OPTIONS: withoutNodeReporters(process.env.NODE_OPTIONS) };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.TIMEY_FACTORY_LOCAL_RESULTS;
+    const inputs = {
+      commit,
+      tree,
+      base,
+      entries,
+      named,
+      node: process.version,
+      cpus: availableParallelism(),
+      environment: Object.entries(env).sort(),
+    };
+    return { fingerprint: createHash('sha256').update(JSON.stringify(inputs)).digest('hex'), entries };
+  } catch {
+    return;
+  }
+}
+
+async function verifyAffected(named) {
+  const proof = mergeProof(named);
+  if (proof && proof.fingerprint === previous) return runRemaining(proof.entries, named);
+  await runCandidate(named);
+  if ([candidate, proof, !process.exitCode].every(Boolean)) console.log('AFFECTED_PASS ' + JSON.stringify(proof));
+}
+
+function runRemaining(entries, named) {
+  for (const entry of entries)
+    if (!entry.retro) console.log('REUSE PR repair: ' + entry.name + ' (' + entry.path + ' #' + entry.index + ')');
+  return runAffected(named.filter(retroRecord));
+}
+
+async function runCandidate(named) {
+  // Retro rechecks the candidate index and owns cancellation during its retry.
+  const retro = candidate ? named.findIndex(retroRecord) : -1;
+  if (retro < 0) await runAffected(named);
+  else {
+    await runAffected(named.slice(0, retro));
+    await runRepair(named[retro]);
+    await runAffected(named.slice(retro + 1));
+  }
+}
+
 const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
 const tests = [...legacy, ...recordedTests()];
 if (!tests.length) {
@@ -254,15 +332,7 @@ if (!tests.length) {
 } else {
   const valid = tests.filter(validArguments);
   if (affected) {
-    // Retro rechecks the candidate index and owns cancellation during its retry.
-    const named = valid.filter((test) => test.expectedTests);
-    const retro = named.findIndex((test) => recoveryCandidate(test));
-    if (retro < 0) await runAffected(named);
-    else {
-      await runAffected(named.slice(0, retro));
-      await runRepair(named[retro]);
-      await runAffected(named.slice(retro + 1));
-    }
+    await verifyAffected(valid.filter((test) => test.expectedTests));
   } else {
     for (const test of valid) {
       const failure = await runRepair(test);

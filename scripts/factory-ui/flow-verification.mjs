@@ -293,12 +293,18 @@ export async function runBossCompatibility(ctx, workspace, folder, execute) {
 
 async function runStackSuite(ctx, workspace, folder, invoke, onFailure, browserPreflight) {
   const notice = onFailure && watchStackFailure(ctx, folder, onFailure);
+  const environment = notice?.environment;
   try {
     const output = await invoke(
       process.execPath,
       stackVerificationArgs(workspace.base, browserPreflight),
       'Running the assembled stack full suite.',
-      { factoryVerification: true, environment: notice?.environment }
+      {
+        factoryVerification: true,
+        environment: workspace.affected
+          ? { ...environment, TIMEY_MERGE_PREFLIGHT: JSON.stringify(workspace.affected) }
+          : environment,
+      }
     );
     return [summaryEvidence(commandSummary(workspace.checkout, output))];
   } finally {

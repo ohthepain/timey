@@ -47,7 +47,7 @@ import {
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { assessAudit } from './audit-result.mjs';
 
 // Analyze an exported snapshot: unstaged edits cannot mask a staged audit finding,
@@ -94,6 +94,8 @@ let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_RETRO_CANDIDATE;
+delete isolatedEnv.TIMEY_MERGE_PREFLIGHT;
+delete isolatedEnv.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 delete isolatedEnv.TIMEY_FACTORY_TEST_CONCURRENCY;
 delete isolatedEnv.TIMEY_FACTORY_FIRST_FAILURE;
@@ -272,6 +274,56 @@ function coverageEnvironment(name) {
   if (name === 'factory') return node;
   if (isBrowserCheck(name)) return { ...node, TIMEY_CI_COVERAGE_DIR: coverageOutput };
   return {};
+}
+
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+
+function verifiedFile(path, sha256) {
+  const output = readFileSync(path, 'utf8');
+  if (hash(output) !== sha256) throw Error('Merge evidence changed.');
+  return output;
+}
+
+function matchingPreflight(command) {
+  if (![bossBrowserPreflight, sourceEnv.TIMEY_MERGE_PREFLIGHT].every(Boolean)) return;
+  try {
+    const { path, sha256 } = JSON.parse(sourceEnv.TIMEY_MERGE_PREFLIGHT);
+    const prior = JSON.parse(verifiedFile(path, sha256));
+    const check = prior.checks.find((item) => item.name === 'affected-compatibility');
+    if (
+      ![
+        prior.passed === true,
+        prior.checkpoint === 'work',
+        prior.revision === head,
+        prior.snapshot_tree === report.snapshot_tree,
+        prior.base === report.base,
+        check.passed === true,
+        check.exit === 0,
+        !check.timedOut,
+        JSON.stringify(check.runnerCommand) === JSON.stringify(command),
+        check.timeoutMs === timeoutMs,
+      ].every(Boolean)
+    )
+      return;
+    const output = verifiedFile(check.log, check.outputHash);
+    const line = output.split('\n').find((line) => line.startsWith('AFFECTED_PASS '));
+    const { fingerprint } = JSON.parse(line.slice('AFFECTED_PASS '.length));
+    return { fingerprint, output, path, sha256 };
+  } catch {
+    return;
+  }
+}
+
+async function runAffected(base) {
+  const args = ['scripts/pr-repair-tests.mjs', '--affected', '--base', base];
+  const prior = matchingPreflight([process.execPath, ...args]);
+  const environment = prior ? { TIMEY_MERGE_AFFECTED_FINGERPRINT: prior.fingerprint } : affectedEnvironment();
+  const { check, output } = await run('affected-compatibility', process.execPath, args, { environment });
+  if (workChecks) check.outputHash = hash(output);
+  if ([prior, /^REUSE PR repair: /m.test(output)].every(Boolean)) {
+    check.reusedFrom = { path: prior.path, sha256: prior.sha256 };
+    writeFileSync(check.log, output + '\nOriginal Merge preflight output\n' + prior.output);
+  }
 }
 
 function affectedEnvironment() {
@@ -632,12 +684,7 @@ try {
     report.changed_files.length &&
     prRepairPaths.some((path) => existsSync(join(snapshot, path)))
   )
-    await run(
-      'affected-compatibility',
-      process.execPath,
-      ['scripts/pr-repair-tests.mjs', '--affected', '--base', base],
-      { environment: affectedEnvironment() }
-    );
+    await runAffected(base);
   if (!auditOnly && !workChecks && !failure) await runVerificationChecks();
   if (!auditOnly && workMerge && !failure) await runWorkMergeChecks();
 } catch (error) {

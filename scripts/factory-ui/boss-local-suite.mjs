@@ -305,3 +305,28 @@ export function readBossCompatibility(workspace, inputs, attempts) {
   const path = compatibilityReceipt(workspace, inputs);
   return readVerification(workspace, path, { inputs }, attempts, (report) => completeCompatibility(report, inputs));
 }
+
+export function affectedProof(workspace, candidate, evidence) {
+  try {
+    const { head, tree, target } = candidate;
+    const inputs = verificationInputs(workspace.checkout, { head, tree, target });
+    const path = evidence.find(({ key }) => key === 'report')?.path;
+    if (![inputs, path].every(Boolean)) return;
+    const proof = verificationFiles(workspace, path, (report) =>
+      [
+        report.revision === head,
+        report.base === target,
+        report.snapshot_tree === tree,
+        report.checkpoint === 'work',
+        report.passed === true,
+        complete(report),
+        passedPhase(report, 'affected-compatibility'),
+        report.checks.some(({ name }) => name === 'affected-compatibility'),
+        report.checks.every((check) => completedCheck(check, true)),
+      ].every(Boolean)
+    );
+    return { inputs, ...proof };
+  } catch {
+    return;
+  }
+}
