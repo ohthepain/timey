@@ -60,6 +60,12 @@ and protected GitHub merge. `delivery-connection.mjs` tracks uncertain PR update
 
 `flow-delivery-slot.mjs` requests admission before Publish. `boss-delivery.mjs`
 records the selected group, branch limit, active owner and delivery metrics.
+At each checkpoint, `boss-reconcile.mjs` distinguishes permanent deletion from
+missing and migrating issues. `boss-deletion.mjs` retires unowned reservations
+after outstanding writes clear. It preserves a shared selection while any
+member survives. Once all catalog entries confirm deletion, the same transaction
+removes the reservations and saves their history under `boss/retired-deliveries/`
+without issuing a merge receipt.
 `shared-delivery.mjs` assembles selected Work commits and verifies the landed
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
