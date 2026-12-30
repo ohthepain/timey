@@ -215,9 +215,16 @@ test('browser evidence retains declared proof with valid hashes and excludes nes
 
 void test('CI starts all Factory shards alongside early checks and requires every suite to pass', () => {
   const { concurrency, jobs } = parse(readFileSync('.github/workflows/test.yml', 'utf8'));
-  const action = parse(readFileSync('.github/actions/verify-suite/action.yml', 'utf8'));
-  const repair = action.runs.steps.find(({ run }) => run?.includes('node scripts/pr-repair-tests.mjs --base'));
-  assert.equal(repair?.if, "inputs.suite == 'early'");
+  assert.deepEqual(jobs.early.needs, ['repair-plan', 'repair']);
+  assert.equal(jobs['repair-plan'].if, jobs.early.if);
+  assert.equal(jobs.repair.needs, 'repair-plan');
+  assert.equal(jobs.repair.strategy['fail-fast'], false);
+  assert.equal(jobs.repair.strategy.matrix.include, '${{ fromJSON(needs.repair-plan.outputs.shards) }}');
+  assert.ok(
+    jobs.repair.steps.some(({ run }) =>
+      run?.includes('node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" --ci-shard "$SHARD"')
+    )
+  );
   assert.deepEqual(jobs.test.needs, requiredCiSuites);
   const regression = parse(readFileSync('.github/workflows/flow-browser-regression.yml', 'utf8'));
   assert.deepEqual(regression.on, { push: { branches: ['dev'] }, workflow_dispatch: null });
@@ -237,14 +244,13 @@ void test('CI starts all Factory shards alongside early checks and requires ever
   assert.equal(jobs.test.steps.find(({ name }) => name === 'Preserve verification evidence').if, undefined);
   assert.match(jobs.early.if, /BOSS_BATCH_APP_LOGIN/);
   for (const suite of requiredCiSuites) {
-    const { name, factoryShard } = ciSuites[suite];
-    const independent = suite === 'early' || factoryShard;
+    const { name } = ciSuites[suite];
     const inputs = jobs[suite].steps.at(-1).with;
     assert.equal(jobs[suite].name, name);
-    assert.equal(jobs[suite].needs, independent ? undefined : 'early');
-    if (independent) assert.equal(jobs[suite].if, jobs.early.if);
+    if (suite !== 'early') assert.equal(jobs[suite].needs, undefined);
+    assert.equal(jobs[suite].if, jobs.early.if);
     assert.equal(inputs.suite === '${{ github.job }}' ? suite : inputs.suite, suite);
-    assert.equal(inputs.base, independent ? '${{ env.AUDIT_BASE }}' : '${{ needs.early.outputs.base }}');
+    assert.equal(inputs.base, '${{ env.AUDIT_BASE }}');
     assert.match(jobs[suite].outputs['artifact-id'], /steps\.verify\.outputs\.artifact-id/);
   }
 });

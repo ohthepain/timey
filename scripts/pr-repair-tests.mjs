@@ -248,7 +248,30 @@ async function runAffected(tests) {
 }
 
 const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
-const tests = [...legacy, ...recordedTests()];
+function repairShards(tests) {
+  const shards = Array.from({ length: Math.min(6, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  const weight = (test) => test.expectedTests?.length ?? 10;
+  for (const test of tests.toSorted((a, b) => weight(b) - weight(a))) {
+    const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
+    shard.tests.push(test);
+    shard.load += weight(test);
+  }
+  return shards;
+}
+
+function selectedRepairs(tests) {
+  if (args.includes('--ci-plan')) {
+    console.log(JSON.stringify(repairShards(tests).map((shard, index) => ({ index, count: shard.tests.length }))));
+    process.exit(0);
+  }
+  const index = args.indexOf('--ci-shard');
+  if (index === -1) return tests;
+  const shard = repairShards(tests)[args[index + 1]];
+  assert.ok(shard, 'Invalid PR repair shard.');
+  return shard.tests;
+}
+
+const tests = selectedRepairs([...legacy, ...recordedTests()]);
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {

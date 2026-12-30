@@ -367,3 +367,34 @@ void test('concurrent PR repair checks retain independent source snapshots and r
   }
   t.diagnostic(JSON.stringify(records));
 });
+
+test('CI partitions selected repair commands once and propagates a late failure', (t) => {
+  const { root, git } = gitFixture(t, 'repair-partition-');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const commands = Array.from({ length: 8 }, (_, index) => command('case-' + index));
+  plan(root, commands);
+  for (const {
+    command: [, , file],
+  } of commands)
+    writeFileSync(
+      join(root, file),
+      "import {appendFileSync} from 'node:fs'; appendFileSync('ran', '" + file + "\\n');"
+    );
+  git('add', '.');
+  git('commit', '-qm', 'repair plan');
+  const run = (...args) =>
+    spawnSync(process.execPath, [runner, '--base', 'HEAD^', ...args], { cwd: root, encoding: 'utf8' });
+  const shards = JSON.parse(run('--ci-plan').stdout);
+  assert.ok(shards.length > 1);
+  for (const { index } of shards) {
+    const result = run('--ci-shard', String(index));
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(
+    readFileSync(join(root, 'ran'), 'utf8').trim().split('\n').sort(),
+    commands.map((item) => item.command[2])
+  );
+  writeFileSync(join(root, 'case-6.check.mjs'), "throw Error('regression');");
+  assert.equal(run('--ci-shard', '0').status, 1);
+  assert.equal(run('--ci-shard', '999').status, 1);
+});

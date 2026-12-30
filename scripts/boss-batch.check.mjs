@@ -6535,12 +6535,13 @@ test('Boss projects the exact edited membership while preserving the original Gi
   assert.equal(resolvedDelivery(flow, moved).revision, result.result.revision);
 });
 
-export function registerBossBatchChecks(part) {
+export function registerBossBatchChecks(part, offset = 0, stride = 1) {
   const casesByPart = {
     delivery: cases.slice(0, deliveryCases),
     recovery: cases.slice(deliveryCases),
   };
-  for (const args of part ? casesByPart[part] : cases) nodeTest(...args);
+  const selected = part ? casesByPart[part] : cases;
+  for (let i = offset; i < selected.length; i += stride) nodeTest(...selected[i]);
 }
 
 if (import.meta.main) registerBossBatchChecks();

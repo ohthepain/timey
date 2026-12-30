@@ -1185,10 +1185,14 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub starts Early checks and eleven Factory Node jobs together. Node splits
-the full test file list across the jobs with `--test-shard`. After Early checks
-pass, GitHub starts the Vitest and build job, Factory browser smoke, and the
-Timey browser job. The required `test` job passes
+GitHub starts eleven Factory Node jobs, Vitest and build, Factory browser smoke,
+Timey browser and PR repair planning together. Node splits the full Factory
+file list with `--test-shard`. The Boss delivery and Flow executor entry files
+each register alternating cases. Running the original files still runs every case.
+
+Verify distributes selected PR repairs across up to six runners. Each runner
+keeps the recorded commands intact. Early checks require the repair jobs to pass
+and combine their coverage for Fallow. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
@@ -1637,8 +1641,8 @@ PR. The separate Boss batch contribution workflow applies the same rule to its
 own runs, while remaining independent of Verify so both checks can run together.
 
 The **Verify job timings** table in the run summary records elapsed time for
-each suite's verification commands. Early checks include the previously failing
-PR tests step when it runs. Setup and evidence uploads are outside the timer.
+each suite's verification commands. Early checks include the longest parallel PR repair
+command group. Setup and evidence uploads are outside the timer.
 A completed command can contribute a duration even if it exits with an error.
 Each row compares the current duration with the last 20 prior successful Verify
 runs triggered by pushes to `main`, including in pull request summaries.
