@@ -1494,8 +1494,13 @@ or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
 Every action and temporary chat counted in the header has a row, including
 artifact cleanup, archive deletion, and other operations without an issue link.
-When artifact cleanup starts or finishes, Factory refreshes the header and the
-open Action list. Unlinked rows show
+Use **Stop** on a running **Artifact cleanup** row to turn off automatic sweeps
+until Factory restarts. Restart and Permanent Delete also ask an active scan
+to stop. The action stays visible until the current storage operation finishes
+and cleanup releases any new claims. Once cleanup starts deleting an S3 batch,
+Factory waits for its results before restarting. Stopping a scan leaves queued
+objects available for later checks and does not cancel Permanent Delete.
+Factory refreshes the header and open Action list as cleanup changes state. Unlinked rows show
 the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results

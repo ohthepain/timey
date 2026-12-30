@@ -8,10 +8,11 @@ function countsAsOwner(record) {
   return !record.key.startsWith('artifact-locations/') && record.value?.kind !== 'move-issue';
 }
 
-export async function collectAssetReferences(project, uploads, { onReference, skipStoreId } = {}) {
+export async function collectAssetReferences(project, uploads, { onReference, skipStoreId, signal } = {}) {
   const objects =
     uploads &&
     new Map(uploads.map(({ value }) => [assetIdentity(value), { sha256: value.sha256, bytes: value.bytes }]));
+  signal?.throwIfAborted();
   const edges = new Map();
   const releases = new Map();
   for (const { key, value } of await project.coordination.list('artifact-releases/')) {
@@ -53,10 +54,12 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
       referencesOnly: true,
       decodeOwner: (key) => releases.has(key),
       onRecord(record) {
+        signal?.throwIfAborted();
         if (countsAsOwner(record)) add(['record', record.key], ownedRefs(record));
         else if (record.payloadRef) add(['record-payload', record.key], [record.payloadRef]);
       },
       onReceipt(receipt) {
+        signal?.throwIfAborted();
         for (const record of receipt.records) {
           if (countsAsOwner(record)) add(['receipt', receipt.id, record.key], ownedRefs(record));
           else if (record.payloadRef) add(['receipt-record-payload', receipt.id, record.key], [record.payloadRef]);
@@ -65,7 +68,8 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
       },
     });
   }
-  const content = await retainedContentReferences(project.root);
+  const content = await retainedContentReferences(project.root, { signal });
+  signal?.throwIfAborted();
   if (content.unavailable) return null;
   for (const ref of content.refs) add([ref.owner[0], project.runnerId, ...ref.owner.slice(1)], [ref]);
   return edges;
@@ -75,20 +79,29 @@ function localOwner(owner) {
   return owner[0] === 'report' || owner[0] === 'discussion-attachment';
 }
 
-export async function reconcileAssetReferences(project, registry, uploads, token) {
-  const edges = await collectAssetReferences(project, uploads);
+async function referenceChanges(registry, runner, edges, signal) {
+  const previous = new Map();
+  const before = new Set();
+  const after = new Set();
+  for (const { object } of edges.values()) after.add(assetIdentity(object));
+  await registry.list('asset-references/', ({ key, revision, value }) => {
+    signal?.throwIfAborted();
+    const identity = assetIdentity(value.object);
+    if (localOwner(value.owner) && value.owner[1] !== runner) after.add(identity);
+    else {
+      previous.set(key, revision);
+      before.add(identity);
+    }
+  });
+  return { previous, before, after };
+}
+
+export async function reconcileAssetReferences(project, registry, uploads, token, signal) {
+  const edges = await collectAssetReferences(project, uploads, { signal });
   if (!edges) return false;
-  const rows = await registry.list('asset-references/');
-  const previous = new Map(
-    rows
-      .filter(({ value }) => !localOwner(value.owner) || value.owner[1] === project.runnerId)
-      .map((entry) => [entry.key, entry])
-  );
-  const before = new Set([...previous.values()].map(({ value }) => assetIdentity(value.object)));
-  const after = new Set([...edges.values()].map(({ object }) => assetIdentity(object)));
-  for (const { value } of rows)
-    if (localOwner(value.owner) && value.owner[1] !== project.runnerId) after.add(assetIdentity(value.object));
+  const { previous, before, after } = await referenceChanges(registry, project.runnerId, edges, signal);
   for (const { value } of uploads) {
+    signal?.throwIfAborted();
     if (!value.released && before.has(assetIdentity(value)) && !after.has(assetIdentity(value)))
       await registry.registerArtifactUpload(value, { released: true });
   }
@@ -97,8 +110,9 @@ export async function reconcileAssetReferences(project, registry, uploads, token
     if (previous.delete(key)) continue;
     writes.push({ key, revision: null, value });
   }
-  for (const { key, revision } of previous.values()) writes.push({ key, revision, value: null });
+  for (const [key, revision] of previous) writes.push({ key, revision, value: null });
   for (let offset = 0; offset < writes.length; offset += 8) {
+    signal?.throwIfAborted();
     const batch = writes.slice(offset, offset + 8);
     await registry.commit({
       operationId: 'reconcile-asset-references/' + token + '/' + inputDigest(batch),
@@ -109,7 +123,11 @@ export async function reconcileAssetReferences(project, registry, uploads, token
   return true;
 }
 
-export async function referencedAssetIdentities(registry) {
-  const records = await registry.list('asset-references/');
-  return new Set(records.map(({ value }) => assetIdentity(value.object)));
+export async function referencedAssetIdentities(registry, signal) {
+  const identities = new Set();
+  await registry.list('asset-references/', ({ value }) => {
+    signal?.throwIfAborted();
+    identities.add(assetIdentity(value.object));
+  });
+  return identities;
 }

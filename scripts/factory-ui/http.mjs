@@ -130,7 +130,7 @@ import { linkedReportContext, reportDiscussionView, reportDiscussionAction } fro
 import { LocalNotes } from './local-notes.mjs';
 import { localNoteAction, captureNote } from './local-note-routes.mjs';
 import { controlBackgroundJob, listBackgroundJobs, readBackgroundJob } from './background-jobs.mjs';
-import { controlServerAction } from './server-action.mjs';
+import { controlServerAction, stopsAssetSweep } from './server-action.mjs';
 import {
   ensureProjectStores,
   ensureProjectCoordination,
@@ -294,6 +294,7 @@ function requireFlowIdle(service, path, value) {
 
 function localRunControl(service, path, value) {
   if (path !== '/api/server-action' || !['stop', 'pause'].includes(value.operation)) return false;
+  if (stopsAssetSweep(service, value)) return true;
   return service.store.connected?.has(value.runId) || ownsLegacyControl(service, value);
 }
 

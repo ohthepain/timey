@@ -70,10 +70,11 @@ async function readRetainedDirectory(path) {
   }
 }
 
-async function collectRetained(directory, filename, collect, ids) {
+async function collectRetained(directory, filename, collect, ids, signal) {
   const entries = await readRetainedDirectory(directory);
   const matches = [];
   for (const entry of entries.filter((entry) => recordId.test(entry.name) && (!ids || ids.has(entry.name)))) {
+    signal?.throwIfAborted();
     const folder = join(directory, entry.name);
     try {
       if (!entry.isDirectory()) throw Error('A retained content record must be a project directory.');
@@ -95,11 +96,13 @@ async function collectRetained(directory, filename, collect, ids) {
   return matches;
 }
 
-export async function retainedContentReferences(root, { reportIds } = {}) {
+export async function retainedContentReferences(root, { reportIds, signal } = {}) {
   const directory = join(await realpath(root), '.issues/factory-ui');
   const results = await Promise.allSettled([
-    collectRetained(join(directory, 'investigation-reports'), 'report.json', publishedReport, reportIds),
-    ...(reportIds ? [] : [collectRetained(join(directory, 'project-discuss'), 'conversation.json', discussion)]),
+    collectRetained(join(directory, 'investigation-reports'), 'report.json', publishedReport, reportIds, signal),
+    ...(reportIds
+      ? []
+      : [collectRetained(join(directory, 'project-discuss'), 'conversation.json', discussion, undefined, signal)]),
   ]);
   const matches = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [result]));
   return {

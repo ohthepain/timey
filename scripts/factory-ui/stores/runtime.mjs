@@ -221,6 +221,7 @@ function cleanupCanRun(state, idleOnly) {
 }
 
 export async function cleanReleasedIssueUploads(service, keys) {
+  service.assetSweep?.stop('Permanent Delete');
   const runtime = runtimes.get(service);
   return collectReleasedUploads(runtime.project, artifactUploadRegistry(runtime), {
     keys,
@@ -228,18 +229,46 @@ export async function cleanReleasedIssueUploads(service, keys) {
   });
 }
 
-export async function cleanProjectAssetUploads(service, { only, authorize, idleOnly = false } = {}) {
-  if (!cleanupCanRun(service.serverControl?.status(), idleOnly)) return only ? null : 0;
+async function cleanupRuntime(service) {
   let runtime = runtimes.get(service);
   if (!runtime?.ready) {
-    if (runtime?.pending || !readStoreConfig(service.root).stores.some((store) => store.kind === 's3')) return 0;
+    if (runtime?.pending || !readStoreConfig(service.root).stores.some((store) => store.kind === 's3')) return null;
     await ensureProjectStores(service, { allowPending: true });
     runtime = runtimes.get(service);
   }
+  return runtime;
+}
+
+export async function cleanProjectAssetUploads(service, { only, authorize, idleOnly = false } = {}) {
+  if (service.assetCleanupStopped && !only) return 0;
+  if (!cleanupCanRun(service.serverControl?.status(), idleOnly)) return only ? null : 0;
+  const runtime = await cleanupRuntime(service);
   if (!runtime?.ready || runtime.assetCleanup || runtime.pending) return only ? null : 0;
   if (![...runtime.project.artifactStores.values()].some((store) => store.kind === 's3')) return 0;
+  if (!cleanupCanRun(service.serverControl?.status(), idleOnly)) return only ? null : 0;
+  return runAssetSweep(service, runtime, only, authorize);
+}
+
+function startAssetSweep(service) {
+  const task = startBackgroundAction('asset-cleanup', randomUUID(), 'Artifact cleanup', basename(service.root));
+  const controller = new AbortController();
+  task.summary = 'Checking retained references before deleting S3 objects.';
+  task.canStop = true;
+  function stop(reason) {
+    if (!task.canStop) return;
+    task.canStop = false;
+    task.status = 'stopping';
+    task.summary = 'Stopping after the current storage operation for ' + reason + '.';
+    controller.abort();
+    service.flowChanges?.notify('actions');
+  }
+  return { task, signal: controller.signal, stop };
+}
+
+async function runAssetSweep(service, runtime, only, authorize) {
   service.ownServer();
-  const task = startBackgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
+  service.assetSweep = startAssetSweep(service);
+  const { task, signal } = service.assetSweep;
   service.issueStorageTasks ||= new Set();
   service.issueStorageTasks.add(task);
   service.flowChanges?.notify('actions');
@@ -248,7 +277,9 @@ export async function cleanProjectAssetUploads(service, { only, authorize, idleO
       session: artifactOwner(runtime).session,
       only,
       authorize,
+      signal,
       onProgress({ removed, total, failed }) {
+        task.canStop = false;
         task.summary = `Removed ${removed} of ${total} queued S3 objects.`;
         if (failed) task.summary += ` ${failed} will retry.`;
       },
@@ -257,12 +288,22 @@ export async function cleanProjectAssetUploads(service, { only, authorize, idleO
   runtime.assetCleanup = pending;
   try {
     const removed = await pending;
+    task.canStop = false;
     if (removed) service.assetCleanupResult = { ...task, endedAt: Date.now(), status: 'completed' };
     return removed;
   } catch (error) {
+    task.canStop = false;
+    if (signal.aborted && error === signal.reason) {
+      const summary = service.assetCleanupStopped
+        ? 'Automatic cleanup stopped until Factory restarts.'
+        : 'Cleanup deferred.';
+      service.assetCleanupResult = { ...task, endedAt: Date.now(), status: 'stopped', summary };
+      return only ? null : 0;
+    }
     service.assetCleanupResult = { ...task, endedAt: Date.now(), status: 'failed', summary: error.message };
     throw error;
   } finally {
+    service.assetSweep = null;
     runtime.assetCleanup = null;
     service.issueStorageTasks.delete(task);
     service.flowChanges?.notify('actions');
