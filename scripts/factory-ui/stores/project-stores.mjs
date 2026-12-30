@@ -76,6 +76,7 @@ function mergeRecoveryChecks(flow, claim, attemptId) {
 
 function requireActiveCatalog(record) {
   assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
+  assertStoreState(record.value.state !== 'deleted', 'STORE_DELETED', 'This issue was permanently deleted.');
   assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
   return record;
 }

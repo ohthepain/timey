@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "completed Flow capture replay observes a peer deletion without recreating the issue",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^completed Flow capture replay observes a peer deletion without recreating the issue$",
+    "scripts/issue-creation.check.mjs"
+  ],
+  "expectedTests": ["completed Flow capture replay observes a peer deletion without recreating the issue"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "52679401998",
+    "jobId": "163030108181",
+    "checkout": "0dbdc04b5fbcb1190e6bfbaf87873f34e00cfc75",
+    "tree": "09a5e4fcd8abb73271d1c88a9b09d706db005b82"
+  }
+}
