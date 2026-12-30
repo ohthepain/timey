@@ -1403,7 +1403,17 @@ checkpoints in their original evidence order.
 `flow-branches.mjs` lists local refs and snapshots the chosen commit for a new checkout.
 `cleanup-safety.mjs` inspects registered worktrees, compares file contents and
 the index, and checks commit reachability after planned ref deletions. It
-serializes cleanup through the common Git directory. `temporary-checkout.mjs`
+serializes cleanup through the common Git directory. Each review reports the
+total number of protected files and unpublished commits with up to five examples
+of each. The review digest covers the full inventory.
+
+`cleanup-dependencies.mjs` records files and internal relative links created
+in new dependency directories by a successful Factory frozen install.
+`cleanup-output.mjs` records verification outputs and retained evidence.
+Both store receipts in the linked worktree's Git administration directory.
+Cleanup checks the lockfile, file modes, contents, link targets and required
+copies again before removal. Older workspaces without receipts and files
+added later stay protected, including ignored files. `temporary-checkout.mjs`
 binds temporary cleanup to the original checkout and revision.
 `project-worktree-cleanup.mjs` owns the Admin and `$prune-worktrees` preview and
 batch removal, including open issue checks and the reviewed branch revisions.

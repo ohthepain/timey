@@ -1,3 +1,4 @@
+import { recordOutputs } from './cleanup-output.mjs';
 import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -86,8 +87,16 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   copyFileSync(source, path);
   const results = retainedFile(path, 'Focused browser results');
   const files = data.attachmentIndex
-    ? retainedBrowserFiles(results, source, data.files, output, folder)
+    ? retainedBrowserFiles(workspace.checkout, results, source, data.files, output, folder)
     : retainLegacyBrowserFiles(workspace, folder, { data, output, source, results });
+  recordOutputs(
+    workspace.checkout,
+    [results, ...files.filter((file) => !file.archived)].map(({ path, sha256 }) => ({
+      path: join(output, basename(path)),
+      retained: path,
+      sha256,
+    }))
+  );
   return {
     scenarios: data.results,
     runner: data.runner,
@@ -98,8 +107,8 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   };
 }
 
-function retainedBrowserFiles(results, source, files = [], output, folder) {
-  const attachments = retainBrowserResultAttachments(results, source).map((file) => ({
+function retainedBrowserFiles(checkout, results, source, files = [], output, folder) {
+  const attachments = retainBrowserResultAttachments(results, source, checkout).map((file) => ({
     ...file,
     label: basename(file.path),
   }));
