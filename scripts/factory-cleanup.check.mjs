@@ -410,7 +410,7 @@ test('preview identifies dirty workspaces and does not infer remote deletion fro
   assert.equal(local.eligible, false);
 });
 
-test('cleanup dialog identities return without provider inspection or workspace size scanning', (t) => {
+test('cleanup dialog identities return without provider inspection', (t) => {
   const f = fixture(t);
   const id = f.issue.id;
   f.service.lifecycleRuns[id] = {
@@ -427,7 +427,7 @@ test('cleanup dialog identities return without provider inspection or workspace 
   const result = issueCleanupIdentities(f.service, id, 'wont-do');
   assert.equal(result.checking, true);
   assert.ok(result.resources.some((item) => item.kind === 'remote-branch' && item.state === 'checking'));
-  assert.ok(result.resources.some((item) => item.kind === 'workspace' && item.estimatedBytes === null));
+  assert.ok(result.resources.some((item) => item.kind === 'workspace' && item.state === 'checking'));
 });
 
 test('a slow remote branch check does not hold up local branch or chat status', async (t) => {
