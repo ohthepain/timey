@@ -287,6 +287,7 @@ async function assembleMember(context, group, item) {
 async function saveAssembly(stores, workspace, group, update, members, conflicts) {
   if (group.pr) return;
   const { commit, tree } = commitIdentity(workspace, 'HEAD');
+  if (stores.issueArtifacts) await update({ pendingAssembly: { commit, tree } });
   const checkpoint =
     stores.issueArtifacts &&
     (await createSourceCheckpoint({
@@ -295,11 +296,39 @@ async function saveAssembly(stores, workspace, group, update, members, conflicts
       projectId: stores.projectId,
       artifacts: await stores.issueArtifacts(group.leader),
     }));
-  await update({ members, conflicts, assembly: { commit, tree, checkpoint }, activity: 'Publishing' });
+  await update({
+    members,
+    conflicts,
+    pendingAssembly: null,
+    assembly: { commit, tree, checkpoint },
+    activity: 'Publishing',
+  });
+}
+
+export function requirePublishHead(workspace, group) {
+  if (group.pr || group.selected.length === 1) return;
+  const selected = group.selected[0].candidate;
+  const assembly = group.pendingAssembly ?? group.assembly;
+  const head = commitIdentity(workspace, 'HEAD');
+  requireThat(
+    [
+      git(workspace.checkout, 'branch', '--show-current') === selected.branch,
+      [selected, assembly].filter(Boolean).some(({ commit, tree }) => commit === head.commit && tree === head.tree),
+    ].every(Boolean),
+    'Restore the selected Work commit ' +
+      selected.commit +
+      ' on ' +
+      selected.branch +
+      ' before retrying shared Publish.'
+  );
 }
 
 export async function restoreAssembly(stores, workspace, group) {
-  if (!group.assembly) return;
+  requirePublishHead(workspace, group);
+  if (group.assembly && !group.pendingAssembly) await restoreSavedAssembly(stores, workspace, group);
+}
+
+async function restoreSavedAssembly(stores, workspace, group) {
   const { checkout } = workspace;
   const selected = group.selected[0].candidate;
   requireThat(workspace.branch === selected.branch, 'Restore the original shared PR branch to resume delivery.');

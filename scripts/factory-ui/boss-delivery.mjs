@@ -992,6 +992,7 @@ function applyDeliveryUpdate(group, patch) {
     'pr',
     'publicationPending',
     'draft',
+    'pendingAssembly',
     'assembly',
     'assemblyRepairs',
     'members',

@@ -61,6 +61,11 @@ another owner blocks the group. Review the named issue before retrying the
 lead. Factory checks an existing PR against the saved assembly before recording
 the result for every member.
 
+Before uploading the assembly checkpoint, Factory records the assembly commit
+and tree. After an interruption, the lead checkout must match that assembly
+or the selected lead Work. If neither matches, preserve unrelated commits
+on a separate branch and restore the selected Work before retrying Publish.
+
 Boss records each selected Work commit and tree. Factory assembles the group
 against the current destination. If a contribution conflicts with the assembled
 head, Factory gives Codex up to three attempts in a detached worktree. Codex
