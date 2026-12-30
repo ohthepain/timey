@@ -84,8 +84,12 @@ async function verifyManagedProject({ root, remote, ref, checkout, directory, co
   }
 }
 
+function hasPlayingRoute(service) {
+  return [...(service.flows?.autoplay?.values() ?? [])].some((state) => state.mode === 'playing');
+}
+
 function shouldRecoverFlows(service, periodic) {
-  if (periodic || service.flows?.pendingRoutes?.size) return true;
+  if ([periodic, service.flows?.pendingRoutes?.size, hasPlayingRoute(service)].some(Boolean)) return true;
   return ['flows', 'store-runtime/runner.json'].every((path) => existsSync(join(service.root, '.issues', path)));
 }
 
@@ -265,7 +269,13 @@ async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
   const [routes, decisions] = await Promise.all([savedRoutes(queue.store), pendingPublications(queue)]);
   if (
-    ![current.value.entries.length, service.flows?.pendingRoutes?.size, routes.length, decisions.length].some(Boolean)
+    ![
+      current.value.entries.length,
+      service.flows?.pendingRoutes?.size,
+      hasPlayingRoute(service),
+      routes.length,
+      decisions.length,
+    ].some(Boolean)
   )
     return;
   service.ownServer();

@@ -1,3 +1,4 @@
+import { currentRoute } from './route-handoff.mjs';
 import { holdMember } from './delivery-playback.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -28,22 +29,40 @@ export async function decidePlayback(stores, flow, action, previous, runId, targ
   const generation = randomUUID();
   const value = { issueId, action, generation, runId, runnerId: stores.runnerId, route: route(flow) };
   if (action === 'play') resumePublication(value, flow);
-  await saveDecision(stores.coordination, key, previous, value, targetKey);
+  await saveDecision(stores.coordination, key, previous, value, targetKey, flow);
   return generation;
 }
 
-async function saveDecision(store, key, previous, value, targetKey) {
+async function fenceDecision(store, flow, value, expected, writes) {
+  if (!enabled(value)) return;
+  const saved = await store.get('flows/' + flow.issueId);
+  requireCurrent((saved?.value.revision ?? 0) === flow.revision);
+  expected.push(condition('flows/' + flow.issueId, saved));
+  if (value.action !== 'play') return;
+  await rebindHandoff(store, flow, value, expected, writes);
+}
+async function rebindHandoff(store, flow, value, expected, writes) {
+  const key = 'route-handoffs/' + flow.issueId;
+  const pending = await store.get(key);
+  expected.push(condition(key, pending));
+  if (pending?.value.mode !== 'playing') return;
+  if (!(await currentRoute(store, flow, pending.value))) return;
+  writes.push({ key, value: { ...pending.value, playbackGeneration: value.generation, runId: value.runId } });
+}
+async function saveDecision(store, key, previous, value, targetKey, flow) {
   const expected = [condition(key, previous)];
   const writes = [{ key, value }];
-  if (targetKey) await regroup(store, targetKey, value.issueId, expected, writes);
+  await fenceDecision(store, flow, value, expected, writes);
+  await regroup(store, targetKey, value.issueId, expected, writes);
   try {
     await store.commit(value.generation, expected, writes);
   } catch (error) {
-    if ([!targetKey, error.code !== 'STORE_CONFLICT'].some(Boolean)) throw error;
+    if ([enabled(value), error.code !== 'STORE_CONFLICT'].some(Boolean)) throw error;
     return retryHold(store, key, previous, value, targetKey, error);
   }
 }
 async function regroup(store, targetKey, issueId, expected, writes) {
+  if (!targetKey) return;
   const target = await store.get(targetKey);
   expected.push(condition(targetKey, target));
   if (target) {
@@ -54,7 +73,7 @@ async function regroup(store, targetKey, issueId, expected, writes) {
 
 async function retryHold(store, key, previous, value, targetKey, error) {
   const current = await store.get(key);
-  if (current?.value.generation !== previous?.value.generation) throw error;
+  if (current?.value.generation !== previous?.value.generation && !enabled(current?.value)) throw error;
   return saveDecision(store, key, current, value, targetKey);
 }
 

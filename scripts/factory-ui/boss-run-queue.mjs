@@ -139,8 +139,21 @@ export function bossRunQueue(store) {
   async function consumeHandoff(intent) {
     if (!['route', 'action'].includes(intent.kind)) return { expected: [], writes: [] };
     const record = await store.get('route-handoffs/' + intent.issueId);
-    if (!intent.handoffAttemptId) return record ? clearHandoff(record) : { expected: [], writes: [] };
+    if (!intent.handoffAttemptId) return directRequest(intent, record);
     return consumeRoute(record, intent);
+  }
+  async function directRequest(intent, record) {
+    const effect = record ? clearHandoff(record) : { expected: [], writes: [] };
+    if (!intent.playbackGeneration || intent.resumeGuard) return effect;
+    const key = 'flows/' + intent.issueId;
+    const flow = await store.get(key);
+    assertStoreState(
+      flow?.value.revision === intent.revision,
+      'BOSS_RUN_CANCELLED',
+      'The route changed. Review it and choose Resume.'
+    );
+    effect.expected.push({ key, revision: flow.revision });
+    return effect;
   }
   async function consumeRoute(record, intent) {
     const [flow, claim] = await Promise.all([store.get('flows/' + intent.issueId), claimFor(intent.issueId)]);
