@@ -444,6 +444,7 @@ function copySourceSeparation(root) {
     'common.mjs',
     'project-env.mjs',
     'diagnostic-activity.mjs',
+    'server-cpu.mjs',
     'codex-issue-usage.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
@@ -508,10 +509,12 @@ function auditFixture(t, extraFiles = {}) {
   writeFileSync(join(root, 'pnpm-lock.yaml'), readFileSync('pnpm-lock.yaml'));
   writeFileSync(join(root, '.fallowrc.json'), '{"entry":["index.js","scripts/**/*.mjs"]}\n');
   mkdirSync(join(root, 'scripts'));
+  copySourceSeparation(root);
   for (const name of [
     'format-staged.mjs',
     'format-files.mjs',
     'verify.mjs',
+    'factory-ui/cleanup-output.mjs',
     'verify-browser-evidence.mjs',
     'verify-ci-suites.mjs',
     'verify-scope.mjs',
@@ -525,7 +528,6 @@ function auditFixture(t, extraFiles = {}) {
     'audit-result.mjs',
   ])
     writeFileSync(join(root, 'scripts', name), readFileSync(join('scripts', name)));
-  copySourceSeparation(root);
   writeFileSync(join(root, 'index.js'), 'console.log("baseline");\n');
   for (const [name, content] of Object.entries(extraFiles)) writeFileSync(join(root, name), content);
   git('add', '.');
@@ -1276,7 +1278,7 @@ test('failed checks print assertion details for every failed test in the CI cons
     'join',
     'reportDir',
     'stamp',
-    'writeFileSync',
+    'writeReport',
     'checkAssessment',
     'isBrowserCheck',
     'report',
