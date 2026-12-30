@@ -1195,9 +1195,39 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. The Factory Node tests run in three jobs.
-Vitest and the build share a separate job. These jobs run alongside the five
-Factory browser smoke and the Timey browser job. The required `test` job passes
+Verify starts the app tests and build, nine Factory jobs, Terraform
+and PR repair planning together. The planner needs the candidate files
+and Git history for path comparisons, so it omits historical file contents.
+Once planning finishes, nine repair jobs fit alongside the first eleven jobs on
+a pool of 20 runners.
+The remaining two Factory jobs and both browser jobs start when the
+app job finishes, even if it fails. They stay out of Boss contribution runs
+when the app job is skipped.
+
+Node splits the sorted Factory file list across eleven jobs with `--test-shard`.
+Renaming an entry file changes its placement. Check the job timings after
+adding or moving files, especially when two long suites land on the same runner.
+Boss delivery, Boss recovery, Flow delivery and Factory UI each use two entry
+files. Flow executor and stacked master use three each.
+Running the original files still runs every case.
+
+Verify schedules long repairs first using [measured serial runtimes](https://github.com/ohthepain/timey/actions/runs/52775422944).
+It estimates six seconds for unknown named replays and 27 seconds for unknown
+unfiltered commands. Unfiltered commands such as browser replays get three
+times their measured or estimated duration because they occupy all three
+worker slots. Stacked replays get 40% extra weight because
+they use the runner alone. This leaves room for short commands after the
+faster stacked replays that [finished early](https://github.com/ohthepain/timey/actions/runs/52793408689).
+These estimates only affect placement. A runner
+installs Chromium unless all its commands use known non-browser Factory tests.
+Each job runs up to three named commands concurrently. Stacked replays use the
+same three entry files with the recorded filter and expected cases. They use
+the runner alone because each can launch three workers. Browser
+commands run separately. Early checks require the repair jobs to pass
+and combine their coverage for Fallow. Factory jobs convert their coverage
+in parallel and preserve the original report order and source positions in
+a V8 file. The aggregate job uses the raw reports if conversion fails.
+The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
@@ -1656,8 +1686,8 @@ PR. The separate Boss batch contribution workflow applies the same rule to its
 own runs, while remaining independent of Verify so both checks can run together.
 
 The **Verify job timings** table in the run summary records elapsed time for
-each suite's verification commands. Early checks include the previously failing
-PR tests step when it runs. Setup and evidence uploads are outside the timer.
+each suite's verification commands. Early checks include the longest parallel PR repair
+command group. Setup and evidence uploads are outside the timer.
 A completed command can contribute a duration even if it exits with an error.
 Each row compares the current duration with the last 20 prior successful Verify
 runs triggered by pushes to `main`, including in pull request summaries.

@@ -39,13 +39,13 @@
     {
       "name": "CI keeps Timey browser verification and assembles evidence for the exact candidate",
       "expectedTests": [
-        "CI gates the parallel suites on early checks and keeps test as their aggregate",
+        "CI starts all Factory shards alongside early checks and requires every suite to pass",
         "CI assembles passing evidence across rerun jobs only for one exact snapshot"
       ],
       "command": [
         "node",
         "--test",
-        "--test-name-pattern=^CI gates the parallel suites on early checks and keeps test as their aggregate$|^CI assembles passing evidence across rerun jobs only for one exact snapshot$",
+        "--test-name-pattern=^CI starts all Factory shards alongside early checks and requires every suite to pass$|^CI assembles passing evidence across rerun jobs only for one exact snapshot$",
         "scripts/verify.check.mjs"
       ]
     },

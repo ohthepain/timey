@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { flowPullRequestNumber, latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { flowPRLink } from './factory-ui/flow-delivery.mjs';
@@ -18,6 +18,19 @@ import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/run
 import { digest, git } from './factory-ui/common.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { repairableBlocker } from './factory-ui/strategy-repair.mjs';
+
+let proofFile = 'stacked-master-proof.json';
+const cases = [];
+const test = import.meta.main ? nodeTest : (...args) => cases.push(args);
+
+export function registerStackedChecks(part) {
+  proofFile = 'stacked-master-proof-' + part + '.json';
+  // Spread the long delivery cases across workers. Later cases rotate evenly.
+  const delivery = [0, 1, 2, 2, 1, 1, 2, 1, 0, 2, 1, 0, 2, 0, 1];
+  for (const [index, args] of cases.entries()) {
+    if ((delivery[index] ?? index % 3) === part) nodeTest(...args);
+  }
+}
 
 const suiteSource = `
   import assert from 'node:assert/strict';
@@ -1153,12 +1166,12 @@ test('Retry verifies retained integrations after Fix Branch with an unintegrated
   });
 });
 
-test.after(() => {
+nodeTest.after(() => {
   if (proof.length) {
     mkdirSync('.issues/evidence', { recursive: true });
     const candidate = git(process.cwd(), 'rev-parse', 'HEAD');
     writeFileSync(
-      '.issues/evidence/stacked-master-proof.json',
+      join('.issues/evidence', proofFile),
       JSON.stringify(
         {
           candidate,

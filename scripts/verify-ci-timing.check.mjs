@@ -47,11 +47,24 @@ void test('Times only Verify commands and combines Early checks with the repair 
     });
     return { ...result, output: readFileSync(output, 'utf8') };
   };
+  const plan = [0, 1].map((index) => ({ index, count: 1 }));
+  for (const { index } of plan) {
+    const root = join(directory, 'repairs', 'repair-coverage-' + index);
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'duration-ms'), String(100 + index));
+    writeFileSync(join(root, 'coverage-123.json'), String(index));
+  }
   const repair = runStep(
     suiteSteps.find(({ id }) => id === 'repair'),
-    {},
-    'node() { if [[ $1 == -p ]]; then command node "$@"; return; fi; sleep 0.02; }\n'
+    { RUNNER_TEMP: directory, REPAIR_PLAN: JSON.stringify(plan) }
   );
+  assert.equal(repair.status, 0, repair.stderr);
+  assert.equal(repair.output, 'duration-ms=101\n');
+  for (const { index } of plan)
+    assert.equal(
+      readFileSync(join(directory, '.issues/repair-first-coverage', index + '-coverage-123.json'), 'utf8'),
+      String(index)
+    );
   const verify = runStep(
     suiteSteps.find(({ id }) => id === 'verify'),
     {},
