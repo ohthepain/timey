@@ -91,8 +91,10 @@ blocks Fixed when Factory cannot prove equivalent coverage.
 Close maps delivered JavaScript and TypeScript lines to syntax nodes, including
 lines inside multiline statements. It checks enclosing functions and conditions
 even when the statement stays in place. For anonymous callbacks, the call chain,
-callback position and other registration arguments must still match. Changing
-an event from `error` to `ready` blocks Fixed even if the callback stays intact.
+callback position and other registration arguments must still match. Close also
+compares arguments to intermediate calls, ignoring the bodies of inline callbacks.
+Changing `channel('errors')` to `channel('status')` blocks Fixed even if the
+event and callback stay intact.
 A new guard on a retry must trace back to the default value passed by its caller.
 
 A resumed review checks earlier PRs again before returning a result. Preview
