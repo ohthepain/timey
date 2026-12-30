@@ -261,10 +261,11 @@ async function runWorkers(tests, limit) {
 
 async function runShard(tests) {
   const named = tests.filter((test) => test.expectedTests);
-  // Stacked commands share proof paths. Browser fixtures need the runner to themselves.
+  // Each stacked replay already launches three Node workers.
   const stacked = named.filter((test) => test.command.includes(stackedFile));
   const others = named.filter((test) => !test.command.includes(stackedFile));
-  await Promise.all([runWorkers(stacked, 1), runWorkers(others, stacked.length ? 2 : 3)]);
+  await runWorkers(stacked, 1);
+  await runWorkers(others, 3);
   await runWorkers(
     tests.filter((test) => !test.expectedTests),
     1
@@ -272,31 +273,41 @@ async function runShard(tests) {
 }
 
 // Serial seconds for long replays in Verify run 52775422944. These affect placement only.
-const replaySeconds = new Map(
-  Object.entries({
-    'automatic-shared-pr-reversion': 27,
-    'boss-batch-0a45cb00-factory': 54,
-    'boss-batch-factory-verification-fixtures': 27,
-    'boss-merge-local-target-conflict': 40,
-    'close-pr-source-identity': 31,
-    'inbox-boss-individual-close': 37,
-    'merge-feature-replay-close': 29,
-    'night-run-and-boss-recovery': 87,
-    'ordered-work-replay-target-conflict': 29,
-    'ordinary-delivery-number-2': 35,
-    'play-stacked-delivery': 194,
-    'play-stacked-retry': 69,
-    'retro-merge-retry': 44,
-    'shared-playback-night-delivery': 106,
-    'shared-playback-night-retry': 116,
-    'stacked-night-run-detachment': 36,
-  })
-);
+const replaySeconds = new Map([
+  ['automatic-shared-pr-reversion', 27],
+  ['boss-batch-043f056a-protected-retry', 20],
+  ['boss-batch-0a45cb00-factory', 54],
+  ['boss-batch-close-proof', 16],
+  ['boss-batch-f0a33c34-factory', 24],
+  ['boss-batch-factory-verification-fixtures', 27],
+  ['boss-batch-queued-merge', 16],
+  ['boss-batch-stopped-target', 17],
+  ['boss-close-dialog', 17],
+  ['boss-d148bcde-factory', 19],
+  ['boss-merge-local-target-conflict', 40],
+  ['close-pr-source-identity', 31],
+  ['inbox-boss-individual-close', 37],
+  ['merge-feature-replay-close', 29],
+  ['night-run-and-boss-recovery', 87],
+  ['ordered-work-replay-target-conflict', 29],
+  ['ordinary-delivery-number-2', 35],
+  ['play-stacked-delivery', 194],
+  ['play-stacked-retry', 69],
+  ['retro-merge-retry', 44],
+  ['shared-playback-night-delivery', 106],
+  ['shared-playback-night-retry', 116],
+  ['stacked-night-run-detachment', 36],
+]);
 
 function replayWeight(test) {
   if (!test.expectedTests) return 80;
   const id = posix.basename(test[recordPath] ?? '', '.json');
-  return replaySeconds.get(id) ?? 8;
+  return runnerWeight(replaySeconds.get(id) ?? 6);
+}
+
+function runnerWeight(seconds) {
+  // Reserve a full runner for the longest multi-process replays when slots permit.
+  return seconds >= 100 ? 200 : seconds;
 }
 
 function repairMatrix(shards) {
@@ -314,7 +325,7 @@ function repairMatrix(shards) {
 }
 
 function repairShards(tests) {
-  const shards = Array.from({ length: Math.min(9, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
+  const shards = Array.from({ length: Math.min(10, Math.max(1, tests.length)) }, () => ({ load: 0, tests: [] }));
   for (const test of tests.toSorted((a, b) => replayWeight(b) - replayWeight(a))) {
     const shard = shards.reduce((a, b) => (a.load <= b.load ? a : b));
     shard.tests.push(test);

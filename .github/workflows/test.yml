@@ -135,15 +135,15 @@ jobs:
 
   non-browser-3:
     name: Non-browser tests 3
-    needs: non-browser-app
-    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
+    if: *run-verify
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
 
   non-browser-4:
     name: Non-browser tests 5
-    if: *run-verify
+    needs: non-browser-app
+    if: &after-app ${{ !cancelled() && needs.non-browser-app.result != 'skipped' }}
     runs-on: ubuntu-latest
     outputs: *factory-outputs
     steps: *factory-steps
@@ -367,7 +367,8 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
   terraform:
-    if: *run-verify
+    needs: non-browser-app
+    if: *after-app
     name: Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15
