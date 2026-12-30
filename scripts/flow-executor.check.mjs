@@ -3596,12 +3596,21 @@ for (const diagnostic of ['', 'HTTP 401', 'HTTP 403', 'permission denied', 'ENOT
   });
 }
 
-for (const reason of ['HTTP 403', 'listen EACCES: permission denied', 'getaddrinfo ENOTFOUND', 'connect ETIMEDOUT']) {
+for (const reason of [
+  'HTTP 403',
+  'listen EACCES: permission denied',
+  'getaddrinfo ENOTFOUND',
+  'connect ETIMEDOUT',
+  'getaddrinfo EAI_AGAIN',
+]) {
   test('Merge stops a focused operation failure without repair or retry: ' + reason, async (t) => {
     let checks = 0;
     const { f } = await groupedTutorialFixture(t, true, (log) => {
       checks++;
-      writeFileSync(log, 'Error: ' + reason + '\n');
+      const output = reason.includes('EAI_AGAIN')
+        ? `not ok 1 - lookup\n  ---\n  error: '${reason}'\n  code: 'EAI_AGAIN'\n  ...\n`
+        : 'Error: ' + reason + '\n';
+      writeFileSync(log, output);
       throw Object.assign(Error('Check failed'), { exitCode: 1 });
     });
     const turns = () => f.calls.filter(({ method }) => method === 'turn').length;

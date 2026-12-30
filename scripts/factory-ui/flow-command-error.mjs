@@ -1,5 +1,7 @@
 import { basename, dirname, resolve } from 'node:path';
 import { closeSync, fstatSync, openSync, readSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { hasVerificationPreflightError } from '../verify-preflight.mjs';
+import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { redactValue } from './activity.mjs';
 
@@ -40,13 +42,62 @@ export function commandError(output) {
   return { original, explanation };
 }
 
+function tapFailure(block) {
+  const details = block.split(/^ *\.\.\. *$/m, 1)[0];
+  const code = details.match(/^ *code: ['"]?([\w_]+)/m)?.[1];
+  const message = details.match(/^ *error: ([^\n]+(?:\n {4,}[^\n]+)*)/m)?.[1] ?? '';
+  return { code, message };
+}
+
+function operationError(error) {
+  return hasVerificationPreflightError(error.message) || permissionFailure(error) || infrastructureFailure(error);
+}
+
+function nodeOperationFailure(output, tap) {
+  const operation = tap.find((error) => error.code !== 'ERR_ASSERTION' && operationError(error));
+  if (operation) return [operation.code, operation.message].filter(Boolean).join(' ');
+  return output
+    .split('\n')
+    .find(
+      (message) =>
+        /^ *(?:Error:|Execution preflight:|listen E(?:ACCES|PERM):)/.test(message) && operationError({ message })
+    );
+}
+
+function nodeTestDiagnostic(output) {
+  const safe = safeDiagnostic(output);
+  const failures = safe.split(/^(?:✖ failing tests:|TAP version \d+)$/m).at(-1);
+  const tap = failures
+    .split(/^ *not ok \d+\b/m)
+    .slice(1)
+    .map(tapFailure);
+  const operation = nodeOperationFailure(failures, tap);
+  if (operation) return { original: operation.slice(0, 4000), operationCode: 'CHECK_UNAVAILABLE' };
+  const spec = failures.match(/^ *AssertionError \[ERR_ASSERTION\]:.*$/m);
+  if (spec) return { original: spec[0].trim().slice(0, 4000) };
+  const assertion = tap.find(({ code }) => code === 'ERR_ASSERTION');
+  if (assertion) return { original: ('AssertionError [ERR_ASSERTION]: ' + assertion.message).slice(0, 4000) };
+}
+
+export function focusedCheckDiagnostic([tool, mode], exit, path) {
+  if (!path) return {};
+  const output = logTail(path);
+  const nodeTest = [tool === 'node', mode === '--test', exit === 1].every(Boolean);
+  if (nodeTest) return nodeTestDiagnostic(output) ?? commandError(output);
+  return commandError(output);
+}
+
 export function commandLogError(path) {
+  return commandError(logTail(path));
+}
+
+function logTail(path) {
   const descriptor = openSync(path, 'r');
   try {
     const { size } = fstatSync(descriptor);
     const tail = Buffer.alloc(Math.min(size, 32 * 1024));
     const length = readSync(descriptor, tail, 0, tail.length, size - tail.length);
-    return commandError(tail.toString('utf8', 0, length));
+    return tail.toString('utf8', 0, length);
   } finally {
     closeSync(descriptor);
   }
