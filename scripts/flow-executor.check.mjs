@@ -1725,7 +1725,7 @@ test('stop reaches explicit command execution and preserves its log', async (t) 
   assert.equal(receivedSignal.aborted, true);
 });
 
-function mergeFixture(
+export function mergeFixture(
   t,
   {
     target = 'dev',
