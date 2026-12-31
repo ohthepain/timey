@@ -72,7 +72,13 @@ When Factory shards fail, Close reads the target’s first-parent history in
 pages of 64 commits. A review can inspect up to eight commits for one candidate PR and
 two groups of 16 subsequent PRs per pass. If Close reports partial progress,
 retry Close to continue on the same Factory server. A restart or changed
-target starts a fresh review. Acceptance checks the repair and later PRs
+target starts a fresh review. If the target changes during verification,
+the banner, Close and Discuss show **Review required**. Close marks earlier
+evidence as stale. Review again to enable **Fixed** once Factory verifies
+coverage on the current target. A failed check without a verified repair
+still shows **Acceptance blocked**.
+
+Acceptance checks the repair and later PRs
 independently of preview. Factory checks the workflow, jobs, checkout parents and
 Git trees. Each failed test must pass in the corresponding shard of the same
 repair run. Close retains each job ID and log digest and rejects ambiguous
