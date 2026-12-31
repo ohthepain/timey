@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Unresolved Boss verification keeps batch and repair branches unpublished",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^An unresolved full suite failure leaves the final batch and repair branches unpublished$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": ["An unresolved full suite failure leaves the final batch and repair branches unpublished"],
+  "environment": { "CI": "true" },
+  "source": {
+    "runId": "53036581457",
+    "jobId": "164225605097",
+    "checkout": "641f476ca98c5ecb4afd903d080f63f8eb5ce279",
+    "tree": "0455f4dff8723c9a3c841ed0c7485bba8ee57e55"
+  }
+}
