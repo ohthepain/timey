@@ -5157,6 +5157,81 @@ test('Merge blocks on the actual phase of a saved Work checkpoint replay', async
   }
 });
 
+for (const grouped of [false, true]) {
+  test(
+    'Merge focused browser repair shares ' + (grouped ? 'grouped' : 'single') + ' proof with compatibility',
+    async (t) => {
+      const command = ['node', 'scripts/flow-browser.mjs', '--local-notes', ...(grouped ? ['--project-discuss'] : [])];
+      const notes = 'Local notes capture and handoff preserve flow';
+      const discuss = 'Project Discuss retains independent conversations, settings and explicit controls';
+      const events = [];
+      let repaired = false;
+      const f = mergeFixture(t, {
+        onPush(apply) {
+          events.push('push');
+          apply();
+        },
+        async verifyWork() {
+          if (repaired) events.push('audit');
+          return { evidence: [] };
+        },
+        async browser(input) {
+          const flags = input.args.slice(1);
+          events.push(flags.join(' '));
+          const scenarios = [];
+          if (flags.includes('--project-discuss')) scenarios.push({ name: discuss, passed: true });
+          if (flags.includes('--local-notes'))
+            scenarios.push({ name: notes, passed: repaired, error: repaired ? undefined : 'Missing issue' });
+          writeBrowserEvidenceFixture(input, { ...identity(), scenarios });
+          writeFileSync(input.log, scenarios.map((s) => 'PASS browser scenario: ' + s.name).join('\n') + '\n');
+        },
+      });
+      await f.run('understand');
+      const { checkout } = f.flow.workspace;
+      const git = (...args) => f.git('-C', checkout, ...args);
+      const identity = () => ({ head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') });
+      const registry = 'scripts/browser-scenario-policy.mjs';
+      const manifest = '.github/pr-repair-tests/flow-local-notes.json';
+      for (const path of [registry, manifest]) mkdirSync(dirname(join(checkout, path)), { recursive: true });
+      writeFileSync(
+        join(checkout, registry),
+        `const flowBrowserScenarioNames = { '--local-notes': '${notes}', '--project-discuss': '${discuss}' };`
+      );
+      const record = JSON.parse(readFileSync(new URL('../' + manifest, import.meta.url), 'utf8'));
+      writeFileSync(join(checkout, manifest), JSON.stringify({ ...record, command }));
+      git('add', registry, manifest);
+      git('commit', '-qm', 'Register the focused check and its compatibility requirement');
+      f.flow.blocks.push({
+        id: 'work',
+        kind: 'work',
+        attempts: [{ id: 'work-575', status: 'completed', result: { ...identity(), focusedTests: [command] } }],
+      });
+      f.publishHead(identity().head);
+      const turn = f.connection.turn.bind(f.connection);
+      f.connection.turn = async (...args) => {
+        assert.equal(repaired, false, JSON.stringify(events));
+        writeFileSync(join(checkout, 'source.txt'), 'Repair local notes');
+        git('commit', '-qam', 'Repair local notes');
+        repaired = true;
+        events.push('repair');
+        return turn(...args);
+      };
+      const merged = await f.run('merge');
+      assert.deepEqual(events, [
+        command.slice(2).join(' '),
+        'repair',
+        '--local-notes',
+        'push',
+        'audit',
+        ...(grouped ? ['--local-notes --project-discuss'] : []),
+      ]);
+      const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
+      const report = JSON.parse(readFileSync(receipt.compatibility.path));
+      assert.equal(report.checks[0].log, receipt.browser.log.path);
+    }
+  );
+}
+
 test('Merge selects only the failed scenario and named Node test before a repair push', (t) => {
   const { root } = fixture(t);
   const policy = {
@@ -5180,7 +5255,13 @@ test('Merge selects only the failed scenario and named Node test before a repair
       '✔ Earlier\ntest at scripts/inbox.check.mjs:2:1\n✖ Inbox status (1ms)\n'
     ),
   ];
+  const structured = { ...checks[0], name: 'focused-browser', failedScenarios: ['Inbox status'], log: undefined };
+  const [browser] = pushTestReplays(root, [structured], policy, root);
+  assert.deepEqual(browser.command, ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--inbox-status']);
+  assert.equal(browser.focusedBrowserRepair, true);
+  assert.deepEqual(pushTestReplays(root, [{ ...structured, failedScenarios: [] }], policy, root), []);
   const selected = pushTestReplays(root, checks, policy, root);
+  assert.equal(selected[0].focusedBrowserRepair, true);
   const whole = { command: checks[1].command };
   const other = { command: ['node', '--test', 'scripts/other.check.mjs'] };
   const separate = { ...whole, timeoutMs: 90000 };
@@ -5545,6 +5626,11 @@ test('Merge repairs a failed local Fallow audit against the fetched destination 
 
   assert.equal(result.result.revision, 'actual-merge');
   assert.equal(audited.length, 2);
+  const timing = result.evidence.find(({ key }) => key === 'mergeTiming');
+  const { intervals } = JSON.parse(readFileSync(timing.path, 'utf8'));
+  const fallback = intervals.find((row) => row.phase === 'repair-verification-fallback');
+  assert.equal(fallback.revision, audited[1]);
+  assert.match(fallback.reason, /no supported failed test selector|no failed checks retained/);
   assert.notEqual(audited[0], audited[1]);
   assert.deepEqual(
     f.observations.filter(({ operation }) => operation === 'push').map(({ head }) => head),

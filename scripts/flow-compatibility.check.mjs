@@ -556,13 +556,35 @@ test('verification plan shares browser evidence only for covered scenarios with 
       ],
     };
   };
+  const grouped = { command: [...command, '--two'], timeoutMs: 240000 };
+  const reversed = async () => {
+    const check = await run();
+    check.scenarios.reverse();
+    return check;
+  };
+  const shared = await Promise.all([plan.browser(grouped, reversed), plan.browser(grouped, reversed)]);
+  assert.equal(calls, 1);
+  assert.deepEqual(shared[1].reusedFrom, file);
+  assert.deepEqual((await plan.browser(grouped, reversed)).reusedFrom, file);
+  const slow = { ...grouped, timeoutMs: 300000 };
+  let failures = 0;
+  const fail = async () => {
+    failures++;
+    return { exit: 1 };
+  };
+  const failed = await Promise.all([plan.browser(slow, fail), plan.browser(slow, fail)]);
+  assert.equal(failures, 1);
+  assert.deepEqual(
+    failed.map((check) => check.exit),
+    [1, 1]
+  );
   await plan.browser({ command: [...command, '--two'] }, run);
   assert.deepEqual((await plan.browser({ command }, run)).reusedFrom, file);
   await plan.browser({ command, environment: { CI: 'true' } }, run);
   await plan.browser({ command: [...command, '--reverse-fixture-scenarios'] }, run);
   writeFileSync(path, 'changed');
   await plan.browser({ command }, run);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
 });
 
 test('shared Flow edits select feature regressions and retain explicit failed suites', () => {

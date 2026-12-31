@@ -95,7 +95,7 @@ export async function* replayFocusedCommands(
   candidate,
   plans,
   execute,
-  { repair, timing, target, githubCoverage, readPasses = observedFocusedPasses, offset = 0 }
+  { repair, timing, target, githubCoverage, replayBrowser, readPasses = observedFocusedPasses, offset = 0 }
 ) {
   const { repairAttemptId } = repair ?? {};
   for (const [index, records] of plans.entries()) {
@@ -120,6 +120,8 @@ export async function* replayFocusedCommands(
       { ...record, expectedCases: selectedCases },
       localProofRequired(repair)
     );
+    const runFocused = () =>
+      record.focusedBrowserRepair ? replayBrowser(record, log) : focusedExit(ctx, checkout, runner, log, execute);
     const verification = await timing.measure(
       'focused-command',
       identity,
@@ -128,7 +130,7 @@ export async function* replayFocusedCommands(
           retainGithubPass(ctx, log, pass);
           return { commandExit: 0, exit: 0, observed: new Set(selectedCases) };
         }
-        const commandExit = await focusedExit(ctx, checkout, runner, log, execute);
+        const commandExit = await runFocused();
         const observed = readPasses(focusedOutput(log) ?? '');
         const exit = commandExit === 0 ? checkFocusedResult(log, selectedCases, observed) : commandExit;
         return { commandExit, exit, observed };
@@ -149,7 +151,7 @@ export async function* replayFocusedCommands(
       comparisonTarget: target,
       commandExit,
       repairAttemptId,
-      environment: pass ? { kind: 'github', github: pass } : { ...focusedEnvironment, kind: 'local' },
+      environment: replaySource(pass),
       exit,
       log: focusedLog(log, output),
       ...focusedTestEvidence(outputFolder),
@@ -160,6 +162,10 @@ export async function* replayFocusedCommands(
     writeFileSync(path, serialized, { mode: 0o600 });
     yield { ...result, record: { path, sha256: digest(serialized), label: 'Focused Merge replay result' } };
   }
+}
+
+function replaySource(pass) {
+  return pass ? { kind: 'github', github: pass } : { ...focusedEnvironment, kind: 'local' };
 }
 
 function selectedNames(records) {

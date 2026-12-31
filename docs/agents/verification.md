@@ -3138,10 +3138,18 @@ These records select tests to run and never count as passing results.
 
 ### Shared verification plan
 
-After a repair, the failed checks still run before pushing. Once GitHub
-confirms the published head, Merge compares the Work and repair results,
-GitHub jobs, compatibility checks and shared PR member requirements for that
-commit, tree and target. A member check may use matching GitHub evidence
+After a repair, only the failed checks run before pushing when the PR and
+target still match and the failure has a supported selector. Focused browser
+failures keep the scenario names and command in repair history. Merge records
+`repair-verification-fallback` with the reason in Merge timing when it needs
+broader verification. A shared plan retains successful browser results across
+repair, pending CI and final verification. Identical commands can share
+results even when the runner executes scenarios in registry order. Different
+targets, timeouts, settings and explicit order requirements stay separate.
+
+Once GitHub confirms the published head, Merge compares the Work and repair
+results, GitHub jobs, compatibility checks and shared PR member requirements
+for that commit, tree and target. A member check may use matching GitHub evidence
 after the repair passed locally. An independent proof request still runs.
 
 When every Factory shard passes, Merge also reads the individual test reports

@@ -126,8 +126,8 @@ export function validFile(file) {
 }
 
 function browserSuccess(result) {
+  if (result.exit !== 0) return false;
   return [
-    result.exit === 0,
     result.results,
     result.scenarios?.length,
     result.scenarios?.every((s) => s.passed === true),
@@ -145,6 +145,11 @@ function browserKeys(record, policy) {
   }));
 }
 
+function exactBrowserHit(passes, key) {
+  const hit = passes.get(key);
+  if (hit && browserSuccess(hit)) return hit;
+}
+
 function browserHit(passes, keys) {
   if (!keys.length) return;
   const result = passes.get(keys[0].key);
@@ -158,14 +163,17 @@ function verifiedBrowser(result, keys) {
   if (inOrder && browserSuccess(result)) return result;
 }
 
-function rememberScenarios(passes, keys, result) {
-  if (!browserSuccess(result)) return;
+function rememberScenarios(passes, exact, key, keys, result) {
+  if (!keys.length || !browserSuccess(result)) return;
   const observed = new Set(result.scenarios.map((s) => s.name));
-  for (const { name, key } of keys) if (observed.has(name)) passes.set(key, result);
+  if (!keys.every(({ name }) => observed.has(name))) return;
+  exact.set(key, result);
+  keys.forEach((item) => passes.set(item.key, result));
 }
 
 export function verificationPlan(candidate, policy, width = Math.min(4, availableParallelism())) {
   const passes = new Map();
+  const exact = new Map();
   const focused = new Map();
   const running = new Map();
   const { head, tree, target } = candidate;
@@ -189,7 +197,10 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
     },
     async browser(record, execute) {
       const key = repairIdentity(record);
-      if (running.has(key)) await running.get(key);
+      while (running.has(key)) {
+        const concurrent = await running.get(key);
+        if (concurrent.exit !== 0) return concurrent;
+      }
       const task = this.runBrowser(record, execute);
       running.set(key, task);
       try {
@@ -200,10 +211,11 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
     },
     async runBrowser(record, execute) {
       const keys = browserKeys(record, policy);
-      const hit = browserHit(passes, keys);
+      const key = repairIdentity(record);
+      const hit = exactBrowserHit(exact, key) ?? browserHit(passes, keys);
       if (hit) return { ...hit, command: record.command, reusedFrom: hit.results };
       const result = await execute();
-      rememberScenarios(passes, keys, result);
+      rememberScenarios(passes, exact, key, keys, result);
       return result;
     },
     async run(items, signal, run, stop = () => false, pendingPool) {
