@@ -183,10 +183,19 @@ function pausedDetails(group, flow) {
   };
 }
 
+function openMember(rows, id) {
+  return rows.has(id) && rows.get(id).status !== 'closed';
+}
+
+function queueMembers(rows, { leader, members, state }) {
+  const ordered = [leader, ...members.filter((issue) => issue !== leader)];
+  return state === 'delivered' ? ordered.filter((id) => openMember(rows, id)) : ordered;
+}
+
 async function projectGroup(ctx, group) {
   const { id, leader, pr, conflicts } = group;
-  const members = [leader, ...group.members.filter((issue) => issue !== leader)];
-  const detail = await guidance(ctx, group);
+  const members = queueMembers(ctx.rows, group);
+  const detail = await guidance(ctx, { ...group, members });
   if (!detail) return;
   return {
     id,
@@ -210,9 +219,7 @@ export async function sharedQueue(flows, queues, index, partial) {
     if (next) waiting.push(next);
     addSelected(groups, target, slots);
   }
-  const visible = [...groups.values()].filter((group) =>
-    group.members.some((id) => rows.has(id) && rows.get(id).status !== 'closed')
-  );
+  const visible = [...groups.values()].filter((group) => group.members.some((id) => openMember(rows, id)));
   const selected = await Promise.all(visible.map((group) => projectGroup(ctx, group)));
   return [...selected.filter(Boolean), ...waiting];
 }

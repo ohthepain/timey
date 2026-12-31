@@ -1,7 +1,8 @@
+import { linkDeliveryDependencies } from '../issue-delivery-dependencies.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, symlinkSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { cleanEnvironment, digest, git, requireThat } from './common.mjs';
@@ -103,8 +104,7 @@ async function integrate(checkout, source, report) {
   git(checkout, 'worktree', 'add', '--detach', cwd, head);
   const cleanup = temporaryCleanup(checkout, cwd, head);
   try {
-    const modules = join(realpathSync(checkout), 'node_modules');
-    if (existsSync(modules)) symlinkSync(modules, join(cwd, 'node_modules'), 'dir');
+    linkDeliveryDependencies(realpathSync(checkout), cwd);
     const merged = await merge(cwd, revision, report);
     const commits = git(checkout, 'rev-list', revision + '..' + head)
       .split('\n')

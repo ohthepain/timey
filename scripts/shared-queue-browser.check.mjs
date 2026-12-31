@@ -235,3 +235,23 @@ test('Queue follows a shared PR from provisional selection through recovery', as
     JSON.stringify({ frames: run.frames, walkthroughs: [{ ...tutorial, command }] })
   );
 });
+
+test('delivered groups release issues for independent review after a sibling is archived', async () => {
+  const { flows, queues, target, group, attempts, pr } = fixture(['lead', 'open', 'archived']);
+  target.deliveries = [];
+  target.deliveryArchive = { [inputDigest(['lead', 'lead'])]: group.id };
+  queues.headerFlows.delete('archived');
+  const rows = ['lead', 'open'].map((id) => ({ id, status: 'merged' }));
+  const done = { status: 'completed', result: pr };
+  attempts('lead').push(done);
+  attempts('open').push({ status: 'failed', summary: 'Verification failed' });
+  const [pending] = await sharedQueue(flows, queues, rows);
+  assert.deepEqual(pending.members, ['lead', 'open']);
+  assert.equal(pending.status, 'Merged · 1/2 confirmed · Merge failed');
+  assert.equal(pending.affected, 'open');
+  attempts('open').push(done);
+  assert.deepEqual(await sharedQueue(flows, queues, rows), []);
+  queues.headerFlows.set('archived', { blocks: [] });
+  rows.push({ id: 'archived', status: 'closed' });
+  assert.deepEqual(await sharedQueue(flows, queues, rows), []);
+});

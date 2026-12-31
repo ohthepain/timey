@@ -62,7 +62,9 @@ off. Factory combines pending deliveries and checks each commit on the new
 listener before continuing eligible saved routes. Hosted deployments still
 use the operator deployment path.
 
-Factory fetches the installed branch’s configured upstream. It stashes staged,
+Factory fetches the installed branch’s configured upstream. When the branches
+diverge, the temporary merge checkout links the installed root and workspace
+dependencies for commit checks after matching the lockfile and workspace configuration. It stashes staged,
 unstaged and untracked edits during installation and reapplies them with their
 index. If restoration conflicts, recover the named stash and resolve conflicts
 before retrying. Factory uses a clean worktree when local edits are present.

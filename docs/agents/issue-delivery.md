@@ -178,6 +178,11 @@ A failed check leaves those errors open and blocks only that member. Stops, othe
 approvals still need separate action. Recovery never merges the PR again
 or closes an issue.
 
+After delivery, Queue counts confirmations for open members only. Closing
+or archiving a member leaves the original delivery record intact. Once every
+remaining member confirms Merge, the group leaves Queue. Each issue can wait
+for independent review or closure without holding a restart.
+
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
 destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
