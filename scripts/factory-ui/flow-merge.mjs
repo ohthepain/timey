@@ -1965,7 +1965,12 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
   const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
-  const comparison = { ...state.candidate, jobs: state.failedJobs, shared: combinedDelivery(state) };
+  const comparison = {
+    ...state.candidate,
+    jobs: state.failedJobs,
+    shared: combinedDelivery(state),
+    focused: state.focused.get(head),
+  };
   const evidence = await state.timing.measure(
     'local-compatibility',
     timingOf(state.candidate),

@@ -1385,6 +1385,14 @@ Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.
 
+For a changed recovery or verification file, Merge can reuse the file's
+result from a plain focused Node run in the same checkout. The clean commit,
+tree, target and environment must match. Merge checks the saved log and result
+digests and requires complete Node test counts for the grouped command.
+A failed file still blocks Merge and links to the original output. Missing or
+uncertain evidence triggers a fresh run. Repair manifests and CI snapshots
+still run independently.
+
 The preflight report records the candidate commit and tree, comparison target,
 command, elapsed time, and result. A focused browser failure retains the
 assertion, browser trace, and fixture server log with the result. Merge stops

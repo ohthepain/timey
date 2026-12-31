@@ -5,6 +5,7 @@ import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mj
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { collectNodeResults } from './focused-node-reuse.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 
 export const authBrowserCommand = ([tool, mode, script]) =>
@@ -86,6 +87,7 @@ export async function* replayFocusedCommands(
     const outputFolder = join(folder, `focused-${offset + index + 1}-files`);
     const selectedCases = selectedNames(records);
     const runner = replayRunner(checkout, command, record, outputFolder);
+    const nodeResults = collectNodeResults(runner, record, log);
     const identity = {
       revision: candidate.head,
       tree: candidate.tree,
@@ -110,6 +112,7 @@ export async function* replayFocusedCommands(
     const result = {
       command,
       replayKey: focusedReplayKey(record),
+      nodeResults: nodeResults?.(commandExit),
       selectedCases,
       caseResults: selectedCases.map((name) => ({ name, passed: observed.has(name) })),
       runner,
