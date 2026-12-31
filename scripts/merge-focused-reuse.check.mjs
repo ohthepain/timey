@@ -134,3 +134,46 @@ test('a retained repair plan runs even when its command matches the focused file
   assert.ok(checks[0].repairPlan);
   assert.deepEqual(f.count(), [first, first, second, independent]);
 });
+
+test('shared verification uses matching repair and Work results and keeps member proof mandatory', async (t) => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const { replayBossContributions } = await import('./factory-ui/boss-batch-proof.mjs');
+  const { repairIdentity } = await import('./verify-test-results.mjs');
+  const f = fixture(t, false);
+  const command = ['node', '--test', first];
+  const local = await f.replay(command);
+  const candidate = { ...local.candidate, target: f.target };
+  const plan = verificationPlan(candidate);
+  const workspace = { checkout: local.runner.cwd, verificationPlan: plan };
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const timing = { measure: (_phase, _identity, execute) => execute() };
+  const githubCoverage = {
+    source: { ...candidate, run: 11 },
+    passes: new Map([[repairIdentity({ command }), { id: 12, name: 'Factory tests' }]]),
+  };
+  const repair = { repairAttemptId: 'repair-1', replayedBeforePush: true };
+  const run = async (options) => {
+    const rows = await replayBossContributions(
+      ctx,
+      workspace,
+      f.folder,
+      candidate,
+      [{ requirements: [{ command }] }],
+      executeCommand,
+      timing,
+      { target: f.target, ...options }
+    );
+    assert.equal(rows.length, 1);
+    return rows[0].check;
+  };
+  assert.equal((await run({ repair, githubCoverage })).github.job.id, 12);
+  assert.equal((await run({ repair: { ...repair, replayedBeforePush: false }, githubCoverage })).github, undefined);
+  githubCoverage.source.verified = true;
+  assert.equal((await run({ repair: { ...repair, replayedBeforePush: false }, githubCoverage })).github.job.id, 12);
+  plan.remember([local]);
+  assert.equal((await run({})).log.sha256, local.log.sha256);
+  assert.equal(f.count().length, 2);
+  appendFileSync(local.log.path, 'changed');
+  await run({});
+  assert.equal(f.count().length, 3);
+});

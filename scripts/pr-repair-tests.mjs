@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -9,7 +9,7 @@ import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
 import { normalizeRepairCommand } from './verify-merge-checks.mjs';
-import { browserFixtureArgs, replayEnvironment } from './verify-test-results.mjs';
+import { browserFixtureArgs, replayEnvironment, repairIdentity } from './verify-test-results.mjs';
 import { hasNodeReporter, withoutNodeReporters } from './node-test-reporter-options.mjs';
 
 const manifest = '.github/pr-repair-tests.json';
@@ -25,7 +25,8 @@ const affected = args.includes('--affected');
 const parallel = ciShard || affected;
 const candidate = affected && process.env.TIMEY_RETRO_CANDIDATE;
 delete process.env.TIMEY_RETRO_CANDIDATE;
-const previous = affected && !candidate && process.env.TIMEY_MERGE_AFFECTED_FINGERPRINT;
+const previous =
+  affected && (!candidate || args.includes('--github-coverage')) && process.env.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 delete process.env.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 const recordPath = Symbol('recordPath');
 if (baseIndex !== -1 || affected) assert.ok(base && !base.startsWith('--'), 'Pass a comparison revision with --base.');
@@ -328,7 +329,92 @@ function mergeProof(named) {
   }
 }
 
+function matchesGithubCandidate(head, tree, target) {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+  return [
+    target === base,
+    matchingCandidate(head, tree),
+    git('rev-parse', 'HEAD') === head,
+    git('write-tree') === tree,
+    !git('diff', '--name-only'),
+  ].every(Boolean);
+}
+
+function uncoveredRepairs(named) {
+  const index = args.indexOf('--github-coverage');
+  if (![candidate, index >= 0].every(Boolean)) return named;
+  try {
+    const { path, sha256 } = JSON.parse(args[index + 1]);
+    const bytes = readFileSync(path);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256);
+    const { head, tree, target, passes } = JSON.parse(bytes);
+    if (!matchesGithubCandidate(head, tree, target)) return named;
+    return filterPassedRepairs(named, new Map(passes));
+  } catch {
+    return named;
+  }
+}
+
+function filterPassedRepairs(named, jobs) {
+  return named.filter((test) => {
+    const job = jobs.get(repairIdentity(test));
+    if (!job) return true;
+    console.log('REUSE GitHub job ' + job.id + ': ' + test.name);
+    return false;
+  });
+}
+
+function readProofFile({ path, sha256 }) {
+  const bytes = readFileSync(path);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256);
+  return bytes;
+}
+
+function preparedPass(check, head, tree) {
+  try {
+    return verifiedPass(check, head, tree);
+  } catch {
+    return false;
+  }
+}
+
+function verifiedPass(check, head, tree) {
+  assert.deepEqual(replayEnvironment(check.environment), check.environment ?? {});
+  if (
+    ![check.passed === true, check.exit === 0, check.candidate.head === head, check.candidate.tree === tree].every(
+      Boolean
+    )
+  )
+    return false;
+  if (!check.files.some((file) => file.path === check.log && file.sha256 === check.sha256)) return false;
+  check.files.forEach(readProofFile);
+  return true;
+}
+
+function localPasses() {
+  const index = args.indexOf('--local-coverage');
+  if ([!candidate, index < 0].some(Boolean)) return new Set();
+  try {
+    const report = JSON.parse(readProofFile(JSON.parse(args[index + 1])));
+    const { head, tree } = report.candidate;
+    if (!matchesGithubCandidate(head, tree, report.target)) return new Set();
+    return new Set(report.checks.filter((check) => preparedPass(check, head, tree)).map(repairIdentity));
+  } catch {
+    return new Set();
+  }
+}
+
+function remainingLocal(named) {
+  const passes = localPasses();
+  return named.filter((test) => {
+    if (retroRecord(test) || !passes.has(repairIdentity(test))) return true;
+    console.log('REUSE local Merge check: ' + test.name);
+    return false;
+  });
+}
+
 async function verifyAffected(named) {
+  named = remainingLocal(uncoveredRepairs(named));
   const proof = mergeProof(named);
   if (proof && proof.fingerprint === previous) return runRemaining(proof.entries, named);
   await runCandidate(named);
@@ -443,7 +529,60 @@ function repairShards(tests) {
   return shards;
 }
 
+function matchesStackedRunner(path) {
+  try {
+    return readFileSync(path).equals(readFileSync(new URL('../' + path, import.meta.url)));
+  } catch {
+    return false;
+  }
+}
+
+function coveredByShard(test) {
+  if (!test.command.includes(stackedFile)) return true;
+  if (!test.expectedTests) return false;
+  if (hasNodeReporter(test.command, replayEnvironment(test.environment).NODE_OPTIONS)) return false;
+  return [stackedFile, ...stackedParts].every(matchesStackedRunner);
+}
+
+function printLocalPlan(tests) {
+  if (!args.includes('--local-plan')) return;
+  writeFileSync(1, JSON.stringify(localPlan(tests)));
+  process.exit();
+}
+
+function localEstimate(test) {
+  const weight = replayWeight(test);
+  if (!test.command.includes(stackedFile)) return weight;
+  // #616 took 83–90 seconds for groups of three or four stacked cases.
+  return Math.max(weight, 20 * test.expectedTests.length);
+}
+
+function localPlan(tests) {
+  return tests
+    .filter((test) => test.expectedTests && validArguments(test) && !retroRecord(test))
+    .filter((test) => !hasNodeReporter(test.command, replayEnvironment(test.environment).NODE_OPTIONS))
+    .map((test) => ({
+      name: test.name,
+      command: test.command,
+      expectedCases: test.expectedTests,
+      environment: replayEnvironment(test.environment),
+      timeoutMs: test.timeoutMs ?? 120000,
+      estimatedSeconds: localEstimate(test),
+    }));
+}
+
 function selectedRepairs(tests) {
+  printLocalPlan(tests);
+  if (args.includes('--ci-coverage')) {
+    const plan = repairShards(tests).map(({ tests }) =>
+      tests.filter(coveredByShard).map((test) => {
+        validArguments(test);
+        return repairIdentity(test);
+      })
+    );
+    writeFileSync(1, JSON.stringify(plan));
+    process.exit(0);
+  }
   if (args.includes('--ci-plan')) {
     console.log(JSON.stringify(repairMatrix(repairShards(tests))));
     process.exit(0);

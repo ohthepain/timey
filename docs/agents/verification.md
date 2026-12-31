@@ -3085,3 +3085,101 @@ scripts requires proof for each one.
 
 Run `node --test scripts/browser-case-proof.check.mjs` and
 `node --test scripts/tutorial-retention-proof.check.mjs` to check these verdicts.
+
+## Reusing GitHub tests during Merge
+
+For an open, published PR, Merge looks up the Verify workflow for the candidate
+commit and target revision. It matches completed jobs from the same run attempt
+to the PR repair plan. A passing shard covers its commands, named cases, replay
+environment and timeout. An unrecognized runner, missing result or skipped test step
+leaves the check local. Merge waits up to two minutes for active repair shards.
+PRs using the preceding runner from `c3d216a6b` use the installed planner
+after Factory checks the recorded source digests. The full Factory suite needs
+every Factory shard. The application tests, build and type check can each use
+their own passing job.
+
+GitHub splits stacked master repairs across three test files. Merge reuses
+a passing job when the runner matches the stacked master and all three files
+and the job checks every expected test name. If the files differ or the job
+cannot prove which tests passed, Merge runs the repair locally.
+
+The Merge evidence includes the GitHub run, attempt, jobs, commit, tree and
+comparison target. Work, local audits, browser checks requiring local artifacts
+and final GitHub approval and readiness checks still run. Run
+`pnpm run test:pr-repair:control` to exercise mixed results and fallback.
+
+When the affected compatibility command times out after a heartbeat gap
+at least as long as its entire deadline, the verifier retains the interrupted
+output and retries once. The checkout revision and exported snapshot must
+still match. Cancellation, uncertain process cleanup and recorded test failures
+prevent this retry. A second timeout follows the ordinary failure path.
+
+When repairing an open PR with a replayable test failure, Merge runs the
+retained failed checks locally and pushes as soon as they pass. On a shared
+PR, Merge keeps the command and log for each failed member check so the
+repair can rerun the named failures together. After GitHub acknowledges the
+repaired commit, Merge can prepare local evidence while CI runs. Matching
+passing jobs count toward the final verification. Local-only checks and approval still
+gate the merge. A changed target or candidate, missing replay instructions,
+an imported project or a protected batch update uses normal verification.
+
+After a restart, Merge checks that the repaired commit and tree, target and
+PR identity (including its published head) still match the interrupted repair.
+It reruns the failures before pushing. Older shared repairs can recover failed
+commands from the same attempt's timing report and matching failure logs.
+These records select tests to run and never count as passing results.
+
+### Shared verification plan
+
+After a repair, the failed checks still run before pushing. Once GitHub
+confirms the published head, Merge compares the Work and repair results,
+GitHub jobs, compatibility checks and shared PR member requirements for that
+commit, tree and target. A member check may use matching GitHub evidence
+after the repair passed locally. An independent proof request still runs.
+
+When every Factory shard passes, Merge also reads the individual test reports
+from that run attempt. A filtered Node check can use a broader file run if
+every required case has one passing result in that file with compatible
+settings. Missing reports, duplicate names, skipped cases and unsupported
+selectors leave the filtered check local. The receipt records the job and
+case IDs. A passing file alone cannot establish an individual result.
+
+Merge retains successful local browser evidence for matching scenario
+prefixes in the same plan. It checks the recorded output hashes, environment,
+CI part, timeout and scenario order. Reverse-order runs stay independent.
+Independent checks use up to four workers per group. Work checkpoints and
+the initial named failure group finish before broader compatibility checks.
+A repaired shared PR with passing Factory shards can run the remaining batch
+suite alongside compatibility. Merge drains started checks before repair,
+keeps results in plan order and still requires approval and a clean candidate.
+
+While GitHub checks a published candidate or a pushed repair, Merge reserves
+one worker for focused checks and uses up to three for independent compatibility
+and affected checks outside the GitHub plan. The focused worker joins that
+queue as soon as it finishes. A single worker runs them in
+sequence. Within the attempt, prior failures take priority, followed by long
+checks using measured durations or estimates. The pending queue can start
+independent work beside a named group after the pre-push gate has passed.
+
+The final affected pass verifies the prepared report and file hashes, commit,
+tree, target, command, environment, timeout and case selection. Missing or
+changed evidence leaves that check local. Retro runs separately. After
+upstream integration, retained clean Work evidence can still cover a focused
+check when the original commit is an ancestor with the same Git tree and
+the execution context still matches.
+
+The final pass still requires GitHub readiness, approval, a clean checkout
+and the current target. A hosted failure stops scheduling more local checks
+and lets running checks finish before repair. During CI, the poll delay is
+at most eight seconds. The operating goal is a merge within one minute of
+required checks passing for an approved, current PR.
+
+Browser regression selection follows feature paths and failed suites. Shared
+fixture, route and server changes keep broad coverage. Editing the scenario
+registry, runner or Flow UI alone no longer selects every historical replay.
+The optional coverage job runs alongside the required test job.
+
+Merge starts retaining evidence in S3 as checks finish. Only the final save
+publishes the manifest. It rechecks the files and retries missing uploads.
+The attempt records the staged digest count, failed batches and remaining
+wait in milliseconds under `evidenceStaging`.

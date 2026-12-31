@@ -1,3 +1,4 @@
+import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { runImported } from './import-operations.mjs';
 import { execFileSync } from 'node:child_process';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
@@ -210,9 +211,17 @@ async function verifyTimeyWork(ctx, workspace, folder, execute) {
   }
 }
 
+function coverageArguments(workspace) {
+  const args = [];
+  if (workspace.githubCoverage) args.push('--github-coverage', JSON.stringify(workspace.githubCoverage.file));
+  if (workspace.localCoverage) args.push('--local-coverage', JSON.stringify(workspace.localCoverage));
+  return args;
+}
+
 function workVerificationArgs(ctx, workspace) {
   const args = [workVerificationScript, '--work-checks', '--base', workspace.base];
   if (ctx.block?.kind === 'work') args.push('--work-merge-checks');
+  else args.push(...coverageArguments(workspace));
   return args;
 }
 
@@ -303,9 +312,13 @@ export async function runBossCompatibility(ctx, workspace, folder, execute) {
   });
 }
 
+function stackEnvironment(notice, workspace) {
+  return { ...notice?.environment, TIMEY_MERGE_GITHUB: JSON.stringify(workspace.githubCoverage?.file) };
+}
+
 async function runStackSuite(ctx, workspace, folder, invoke, onFailure, browserPreflight) {
   const notice = onFailure && watchStackFailure(ctx, folder, onFailure);
-  const environment = notice?.environment;
+  const environment = stackEnvironment(notice, workspace);
   try {
     const output = await invoke(
       process.execPath,
@@ -363,11 +376,17 @@ function stackCheckFailure(error) {
 async function runStackFocused(ctx, workspace, folder, execute, invoke, focused, observeCheck) {
   const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
   const { checkout } = workspace;
-  const policy = candidateBrowserTestPolicy(checkout, git(checkout, 'rev-parse', 'HEAD'));
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const candidate = { head, tree: git(checkout, 'rev-parse', 'HEAD^{tree}'), target: workspace.base };
+  const policy = candidateBrowserTestPolicy(checkout, head);
   const commands = normalizeFocusedTests(focused, policy);
   const directory = mkdtempSync(join(folder, 'focused-'));
-  for (const [index, command] of commands.entries())
-    await observeStackCommand(ctx, invoke, command, join(directory, `suite-${index + 1}.log`), observeCheck);
+  for (const [index, command] of commands.entries()) {
+    const path = join(directory, 'suite-' + (index + 1) + '.log');
+    const pass = githubNodePass(workspace.githubCoverage, candidate, { command });
+    if (pass) evidence.push(retainGithubPass(ctx, path, pass));
+    else await observeStackCommand(ctx, invoke, command, path, observeCheck);
+  }
   return evidence;
 }
 

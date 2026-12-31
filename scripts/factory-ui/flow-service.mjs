@@ -106,7 +106,7 @@ import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { assertStoreState, sameOwner, inputDigest } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
-import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
+import { prepareAttemptCommit, releaseIssueArtifact, stageMergeEvidence } from './stores/flow-evidence.mjs';
 import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
@@ -6627,6 +6627,8 @@ class IssueFlows {
               block,
               attempt,
               mergeTiming: timing,
+              stageEvidence: (evidence) =>
+                stageMergeEvidence(this.service.projectStores, this.active.get(issue.id), owner, evidence),
               onPhase,
               deliveryClaim: deliveryClaim(owner),
               onMergeWrite: () => {

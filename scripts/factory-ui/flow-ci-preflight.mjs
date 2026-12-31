@@ -8,7 +8,7 @@ import { readCandidatePlans, readCompatibilityPlan } from './compatibility-repai
 
 const records = '.github/pr-repair-tests/';
 const sharedBrowser =
-  /^scripts\/(?:flow-browser(?:-fixture|-routes|-scenario-fixture)?\.mjs|browser-scenario-policy\.mjs|factory-ui\/(?:flow(?:-ui)?\.(?:html|css|js)|(?:index\.html|http\.mjs|service\.mjs)))$/;
+  /^scripts\/(?:flow-browser(?:-fixture|-routes|-scenario-fixture)\.mjs|factory-ui\/(?:flow\.(?:html|css|js)|(?:index\.html|http\.mjs|service\.mjs)))$/;
 const verifier =
   /^(?:\.github\/(?:actions\/verify-suite\/|workflows\/test\.yml$)|scripts\/(?:verify[.-]|pr-repair-tests[.-])|(?:pnpm-lock\.yaml|package\.json|\.nvmrc)$)/;
 const recovery =
@@ -34,7 +34,6 @@ const relatedCases = [
     'flow-browser-1',
     /(?:investigation|issue-annotations|flow-browser-project-home)/,
   ],
-  ['flow-inbox-discuss-pause', 'flow-browser-1', /(?:discuss|flow-browser-inbox|flow-save-state)/],
   ['flow-interface-state', 'flow-browser-1b', /(?:interface-state|sidebar-labels|sidebar-.*[.]js|local-notes)/],
   [
     'ordered-work-replay-target-conflict',
@@ -46,14 +45,21 @@ const relatedCases = [
     'flow-browser-1b',
     /(?:action-list|actions-menu|activity-ui|factory-header|project-header|project-settings)/,
   ],
+  [
+    'flow-inbox-discuss-pause',
+    'flow-browser-1b',
+    /(?:discuss|flow-browser-inbox|flow-save-state|chat-|composer|conversation|inbox-)/,
+  ],
 ];
 
 function relatedCaseNames(paths, failedSuites) {
   const browserChanged = paths.some((path) => sharedBrowser.test(path));
+  const legacyDiscuss = failedSuites.has('flow-browser-1') ? ['flow-inbox-discuss-pause'] : [];
   return relatedCases
     .filter(([_, suite, matches]) => failedSuites.has(suite) || paths.some((path) => matches.test(path)))
     .map(([name]) => name)
     .concat(
+      legacyDiscuss,
       browserChanged ? relatedCases.filter(([, suite]) => suite?.startsWith('flow-browser')).map(([name]) => name) : []
     );
 }

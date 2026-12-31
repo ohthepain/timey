@@ -1,7 +1,9 @@
+import { verificationPlan, validFile, scheduledChecks } from './verification-plan.mjs';
+import { githubPass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
-import { replayEnvironment } from '../verify-test-results.mjs';
+import { repairIdentity, replayEnvironment } from '../verify-test-results.mjs';
 import { hasNodeReporter, withoutNodeReporters } from '../node-test-reporter-options.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { readCompatibilityPlan, retainCompatibilityPlan } from './compatibility-repair-plan.mjs';
@@ -10,7 +12,7 @@ import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError, focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
-import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
+import { focusedReplayKey, focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { reuseStandalone, standaloneNodeFile } from './focused-node-reuse.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
@@ -257,7 +259,7 @@ export function compatibilityChecks(checkout, originalHead, comparison) {
   ].filter(Boolean);
   const unique = new Map();
   for (const check of planned) {
-    const command = JSON.stringify(check.command);
+    const command = repairIdentity(check);
     if (!unique.has(command)) unique.set(command, check);
   }
   return [...unique.values()];
@@ -414,10 +416,14 @@ function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execut
     return reused;
   }
   ctx.onProgress('Running ' + record.name + '\n', true);
+  return executeCompatibility(ctx, workspace, folder, candidate, record, execute);
+}
+
+function executeCompatibility(ctx, workspace, folder, candidate, record, execute) {
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
-  return runCompatibilityNode(ctx, workspace, folder, record, execute);
+  return workspace.repairPass?.(record, candidate) ?? runCompatibilityNode(ctx, workspace, folder, record, execute);
 }
 
 function compatibilityResult(check, candidate, directory, plan, started) {
@@ -464,6 +470,7 @@ function compatibilityReport(folder, report, evidence) {
     attempt.operationCode = 'ENOSPC';
     attempt.reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
   }
+  mkdirSync(folder, { recursive: true });
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
   const file = {
@@ -506,21 +513,99 @@ function stopCompatibility(shared, checks, next) {
   return diskExhausted(failed);
 }
 
+function hostedCheck(ctx, directory, pass, record) {
+  const file = retainGithubPass(ctx, join(directory, 'github.json'), pass);
+  return { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
+}
+
+function preparedCheck(workspace, record) {
+  const check = workspace.preparedChecks?.get(repairIdentity(record));
+  if (!check?.passed) return;
+  if ([check.files.length, check.files.every(validFile)].every(Boolean)) return check;
+}
+
+function stageCheck(ctx, workspace, record, result) {
+  const key = repairIdentity(record);
+  workspace.checkHistory?.set(key, { passed: result.passed, runtimeMs: result.runtimeMs });
+  if (workspace.localOnly) workspace.preparedChecks.set(key, result);
+  ctx.stageEvidence?.(result.files);
+  return result;
+}
+
+function selectedChecks(workspace, planned) {
+  if (!workspace.localOnly) return planned;
+  const early = planned.filter(workspace.localOnly).filter((check) => !pendingStandalone(workspace, check));
+  return includeAffected(early, workspace);
+}
+
+function pendingStandalone({ pendingFocused }, check) {
+  const { command } = check;
+  return [
+    !check.plan,
+    command.length === 3,
+    standaloneNodeFile(command[2]),
+    pendingFocused?.has(focusedReplayKey(check)),
+  ].every(Boolean);
+}
+
+function includeAffected(early, workspace) {
+  const unique = new Map(early.map((check) => [repairIdentity(check), check]));
+  for (const check of workspace.localOnly.affected ?? []) {
+    const existing = unique.get(repairIdentity(check));
+    unique.set(repairIdentity(check), { ...(existing ?? check), estimatedSeconds: check.estimatedSeconds });
+  }
+  return scheduledChecks([...unique.values()], workspace.checkHistory);
+}
+
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
-  const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
-  if (!records.length) return [];
+  const planned = compatibilityChecks(workspace.checkout, originalHead, comparison);
+  const records = selectedChecks(workspace, planned);
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
-  const report = { candidate, target: comparison.target, originalHead, jobs: comparison.jobs, checks: [] };
-  const evidence = [];
-  for (const [index, { plan, ...record }] of records.entries()) {
+  const target = comparison.target;
+  const schedule =
+    workspace.verificationPlan ??
+    verificationPlan(
+      { ...candidate, target },
+      candidateBrowserTestPolicy(workspace.checkout, candidate.head),
+      comparison.shared ? undefined : 1
+    );
+  const run = async ({ plan, ...record }, index) => {
+    const saved = preparedCheck(workspace, record);
+    if (saved) return saved;
     const directory = join(folder, String(index + 1));
+    const pass = githubPass(workspace.githubCoverage, { ...candidate, target }, record);
     mkdirSync(directory, { recursive: true });
     const started = performance.now();
-    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute, comparison, plan);
+    const check = pass
+      ? hostedCheck(ctx, directory, pass, record)
+      : await runCompatibilityCheck(
+          ctx,
+          { ...workspace, verificationPlan: schedule, verificationTarget: target },
+          directory,
+          candidate,
+          record,
+          execute,
+          comparison,
+          plan
+        );
     const result = compatibilityResult(check, candidate, directory, plan, started);
-    report.checks.push(result);
-    evidence.push(...result.files);
-    if (stopCompatibility(comparison.shared, report.checks, records[index + 1])) break;
-  }
-  return compatibilityReport(folder, report, evidence);
+    return stageCheck(ctx, workspace, record, result);
+  };
+  const checks = await schedule.run(
+    records,
+    workspace.scheduleSignal ?? ctx.signal,
+    run,
+    (check, next) => stopCompatibility(comparison.shared, [check], next),
+    workspace.pendingPool
+  );
+  const report = { candidate, target, originalHead, jobs: comparison.jobs, checks };
+  return finishCompatibility(
+    folder,
+    report,
+    checks.flatMap((check) => check.files)
+  );
+}
+
+function finishCompatibility(folder, report, evidence) {
+  return report.checks.length ? compatibilityReport(folder, report, evidence) : [];
 }
