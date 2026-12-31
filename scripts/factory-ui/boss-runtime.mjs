@@ -167,7 +167,8 @@ function reconcileTarget(service, config, boss, target) {
       service.ownServer();
       return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
     },
-    service.recoveringSharedMerges
+    service.recoveringSharedMerges,
+    service.flows
   );
 }
 

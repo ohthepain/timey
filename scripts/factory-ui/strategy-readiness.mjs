@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-request-failure.mjs';
 import { readinessPoll } from './flow-merge-wait.mjs';
 import { requireThat } from './common.mjs';
 import { repairableBlocker, strategyDelay } from './strategy-repair.mjs';
@@ -118,7 +119,7 @@ async function readReadinessPages(provider, number, scope) {
     '-F',
     'number=' + number,
   ];
-  if (!scope) return JSON.parse(await provider.gh([...args, '--paginate', '--slurp']));
+  if (!scope) return await readGitHubJson(provider, [...args, '--paginate', '--slurp']);
   return readCheckPage(provider, number, scope, args);
 }
 
@@ -128,7 +129,7 @@ async function readCheckPage(provider, number, scope, args) {
   const key = JSON.stringify([provider.config.repository, provider.config.target, number]);
   const { pages, cursor } = pending.get(key) ?? { pages: [] };
   if (cursor) args.push('-f', 'endCursor=' + cursor);
-  const response = JSON.parse(await provider.gh(args));
+  const response = await readGitHubJson(provider, args);
   return collectChecks(response, pages, pending, key, number);
 }
 
@@ -168,9 +169,16 @@ export async function subsequentPulls(provider, entries, scope) {
     }`;
     });
   const query = `query($owner:String!, $name:String!) { repository(owner:$owner,name:$name) { ${pulls.join('\n')} } }`;
-  const response = JSON.parse(
-    await provider.gh(['api', 'graphql', '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'name=' + name])
-  );
+  const response = await readGitHubJson(provider, [
+    'api',
+    'graphql',
+    '-f',
+    'query=' + query,
+    '-f',
+    'owner=' + owner,
+    '-f',
+    'name=' + name,
+  ]);
   requireThat(!response.errors, 'Incomplete GitHub review of subsequent PRs.');
   return collectSubsequent(provider.config, entries, response.data.repository, scope, partial);
 }

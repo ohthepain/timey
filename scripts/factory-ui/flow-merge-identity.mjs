@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-request-failure.mjs';
 import { deliverBatch } from './boss-delivery.mjs';
 import { batchFinalBranch } from './boss-batches.mjs';
 import { git, requireThat } from './common.mjs';
@@ -8,7 +9,7 @@ export function commitIdentity(workspace, commit) {
 }
 
 export async function mergedIdentity(provider, revision) {
-  const merged = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/git/commits/${revision}`]));
+  const merged = await readGitHubJson(provider, ['api', `repos/${provider.config.repository}/git/commits/${revision}`]);
   requireThat(merged.sha === revision && merged.tree?.sha, 'GitHub did not resolve the exact merge revision.');
   return {
     commit: merged.sha,

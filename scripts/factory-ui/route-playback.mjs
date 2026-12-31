@@ -304,6 +304,10 @@ async function commitDispatch(store, prepare, revalidate, original, remaining = 
   }
 }
 
+function recordPublicationIntent(current, publication, { operation, attempt }) {
+  if (publication) current.publicationIntent = { ...publication, operation, attempt };
+}
+
 export async function deliveryDispatch(ctx, group, request, boss, revalidate = () => {}) {
   if (request.merging) requirePublication(ctx, group);
   const store = boss.store;
@@ -328,6 +332,9 @@ export async function deliveryDispatch(ctx, group, request, boss, revalidate = (
     if (operation === 'GitHub PR creation') {
       basis = creationBasis(target.value, current, expected);
       current.publicationPending = true;
+    }
+    recordPublicationIntent(current, group.nextPublication, receipt);
+    if ([basis, group.nextPublication].some(Boolean)) {
       writes.push({ key: boss.key, value: target.value });
     }
     ctx.signal.throwIfAborted();

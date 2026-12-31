@@ -491,7 +491,7 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
 }
 
 test(
-  '#628 restart before Boss saves the PR leaves a paused group when the publication receipt was lost',
+  '#628 restart before Boss saves the PR recovers automatically when the publication receipt was lost',
   { timeout: 60000 },
   async (t) => {
     const state = await prepareGroup(t, 628);
@@ -504,9 +504,8 @@ test(
     const prior = last(state);
     assert.equal(prior.publicationReceipt, undefined);
     await tick(state);
-    assert.equal(last(state).id, prior.id);
-    assert.equal((await entries(state))[0].state, 'paused');
-    const result = await resume(t, state);
+    const result = last(state);
+    assert.equal(state.actors.get(leader).pushes.length, 1);
     assert.equal(result.status, 'completed', result.summary);
     assert.equal(result.result.pr, 628);
     assert.deepEqual(result.result.sharedDelivery.members, ids);

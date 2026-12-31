@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-request-failure.mjs';
 import {
   createReadStream,
   createWriteStream,
@@ -195,7 +196,7 @@ async function downloadJobLog(provider, endpoint, path) {
 
 async function shardEvidence(provider, run, check, folder) {
   const endpoint = `repos/${provider.config.repository}/actions/jobs/${check.jobId}`;
-  verifyFailedJob(JSON.parse(await provider.gh(['api', endpoint])), check, run);
+  verifyFailedJob(await readGitHubJson(provider, ['api', endpoint]), check, run);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const evidence = await retainFailedLog(
     folder,
@@ -225,7 +226,7 @@ async function verificationEvidence(provider, id, run, folder, jobs) {
 }
 
 async function runEvidence(provider, id, head, root, previous, collectedAttemptId, jobs) {
-  const run = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/actions/runs/${id}`]));
+  const run = await readGitHubJson(provider, ['api', `repos/${provider.config.repository}/actions/runs/${id}`]);
   requireThat(run.head_sha === head, 'GitHub failure evidence belongs to a different commit.');
   if (!jobs.length && retainedRunMatches(run, previous)) return previous;
   const folder = join(root, '.issues/evidence', 'github-failure-' + id + '-' + randomUUID());

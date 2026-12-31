@@ -1,3 +1,4 @@
+import { parseGitHubJson } from './github-request-failure.mjs';
 import { existsSync } from 'node:fs';
 import { git, readJson, requireThat, writeJson } from './common.mjs';
 import { assertPublicationIdle } from './flow-delivery.mjs';
@@ -87,39 +88,52 @@ export async function publishBatchRepair(
   const pr = await findBatchRepair(provider, ctx, connection, head);
   if (pr) return pr;
   await connection.read('Batch branch protection', () => provider.targetFreshnessProtection());
-  await recorder.measure('push', candidate, () =>
-    recoverDeliveryPush(connection, {
-      workspace: { ...workspace, branch },
-      target: base,
-      remote,
-      head,
-      invoke,
-      validateRemote: authorize,
-      revalidate,
-      resume: resumeDeliveryWrite(ctx, 'Git push'),
-    })
+  const existing = await connection.read('Check Boss repair branch', () => bossBranchRevision(provider, branch));
+  requireThat(
+    !existing || existing === head,
+    'The Boss repair branch changed. Reconcile its original candidate before publishing.'
   );
+  if (!existing)
+    await recorder.measure('push', candidate, () =>
+      recoverDeliveryPush(connection, {
+        workspace: { ...workspace, branch },
+        target: base,
+        remote,
+        head,
+        invoke,
+        validateRemote: authorize,
+        revalidate,
+        resume: resumeDeliveryWrite(ctx, 'Git push'),
+      })
+    );
   const operation = 'Publish Boss batch repair PR';
+  let unresolved = resumeDeliveryWrite(ctx, operation);
   return recorder.measure(
     'publication',
     candidate,
     () =>
       connection.reconcile(operation, {
-        update: { branch, head, target: base },
-        resume: resumeDeliveryWrite(ctx, operation),
+        update: { branch, head, target: base, destination: provider.config.target },
+        resume: unresolved,
         observe: async () => {
           const current = await find();
+          if (!current && unresolved) unconfirmed(operation, branch);
           return current && requireRepairPR(current, provider.config, branch, head);
         },
         validate: revalidate,
         write: () =>
-          provider.publish({ branch }, head, {
-            title: 'Update Boss batch candidate',
-            body:
-              'Move the prepared batch candidate onto its protected integration branch.\n\nPrevious batch head: `' +
-              base +
-              '`.',
-          }),
+          provider
+            .publish({ branch }, head, {
+              title: 'Update Boss batch candidate',
+              body:
+                'Move the prepared batch candidate onto its protected integration branch.\n\nPrevious batch head: `' +
+                base +
+                '`.',
+            })
+            .catch((error) => {
+              unresolved = error.creationUnconfirmed;
+              throw error;
+            }),
       }),
     ({ number }) => ({ pr: number })
   );
@@ -144,14 +158,19 @@ function requireRepairHead(source, repository, branch, head) {
 
 export async function mergeBatchRepair(provider, ctx, pr, connection, base, authorize, { recorder, identity }) {
   const { number, head } = pr;
-  const observe = async () => {
+  const inspect = async () => {
     const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
+    requireThat(current.number === number, 'GitHub returned a different Boss batch repair PR.');
+    return current;
+  };
+  const observe = async () => {
+    const current = await inspect();
     return current.merged_at ? current.merge_commit_sha : null;
   };
   if (pr.merged_at) return pr.merge_commit_sha;
   const operation = 'Merge Boss batch repair PR';
   const beforeMerge = async (begin) => {
-    const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
+    const current = await inspect();
     requireThat(!current.merged_at, 'Refresh the already merged Boss batch repair PR.');
     await recordRepairReadiness(provider, current, base, recorder, { ...identity, pr: number });
     await authorize();
@@ -159,7 +178,14 @@ export async function mergeBatchRepair(provider, ctx, pr, connection, base, auth
   };
   const result = await connection.reconcile(operation, {
     beforeMerge: true,
-    update: { pr: number, head: head.sha, target: base, branch: provider.config.target },
+    update: {
+      pr: number,
+      head: head.sha,
+      target: base,
+      branch: provider.config.target,
+      source: head.ref,
+      tree: identity.tree,
+    },
     resume: resumeDeliveryWrite(ctx, operation),
     observe: async () => {
       const revision = await observe();
@@ -221,7 +247,7 @@ function landedDirectly(pr, target) {
 }
 
 function readBranchRef(raw, branch) {
-  const ref = JSON.parse(raw);
+  const ref = parseGitHubJson(raw);
   requireThat(ref.ref === 'refs/heads/' + branch && /^[a-f0-9]{40}$/.test(ref.object?.sha), 'Invalid branch ref.');
   return ref.object.sha;
 }
@@ -240,6 +266,12 @@ export async function bossBranchRevision(provider, branch) {
   }
 }
 
+function unconfirmed(operation, branch) {
+  throw Object.assign(Error(operation + ' remains unconfirmed. Check ' + branch + ' on GitHub before continuing.'), {
+    transient: true,
+  });
+}
+
 async function ensureBatchBranch(provider, ctx, connection, { branch, base }, target, authorize) {
   const observe = () => bossBranchRevision(provider, branch);
   const current = await connection.read('Find Boss batch branch', observe);
@@ -248,12 +280,26 @@ async function ensureBatchBranch(provider, ctx, connection, { branch, base }, ta
     base ?? (await connection.read('Find managed batch destination', () => bossBranchRevision(provider, target)));
   requireThat(sha, 'The managed batch destination no longer exists.');
   const operation = 'Create Boss batch branch';
+  let unresolved = resumeDeliveryWrite(ctx, operation);
   return connection.reconcile(operation, {
-    resume: resumeDeliveryWrite(ctx, operation),
+    resume: unresolved,
     update: { branch, head: sha },
-    observe,
-    validate: authorize,
+    async observe() {
+      const actual = await observe();
+      if (!actual && unresolved) unconfirmed(operation, branch);
+      requireThat(!actual || actual === sha, 'The Boss batch branch changed during creation.');
+      return actual;
+    },
+    async validate(replaying) {
+      if (replaying && !base)
+        requireThat(
+          (await bossBranchRevision(provider, target)) === sha,
+          'The managed batch destination moved during creation.'
+        );
+      await authorize();
+    },
     async write() {
+      unresolved = true;
       await provider
         .gh([
           'api',
@@ -269,7 +315,8 @@ async function ensureBatchBranch(provider, ctx, connection, { branch, base }, ta
           if (error.githubStatus !== 422 && !/HTTP 422/.test(error.message)) throw error;
         });
       const observed = await observe();
-      requireThat(observed, 'GitHub did not confirm the Boss batch branch.');
+      if (!observed) unconfirmed(operation, branch);
+      requireThat(observed === sha, 'GitHub did not confirm the exact Boss batch branch revision.');
       return observed;
     },
   });
@@ -278,12 +325,29 @@ async function ensureBatchBranch(provider, ctx, connection, { branch, base }, ta
 export function retargetBatchPR(provider, ctx, connection, lookup, pr, authorize) {
   const { repository, target: branch } = provider.config;
   const operation = 'Retarget batch contribution PR';
+  const inspect = async () => {
+    const current = await lookup(pr.number);
+    requireThat(current, 'GitHub did not resolve the batch contribution PR.');
+    requireThat(
+      [current.number === pr.number, current.head.sha === pr.head.sha].every(Boolean),
+      'The PR head changed during batch assignment. Retry Merge.'
+    );
+    requireThat(
+      [
+        current.head.ref === pr.head.ref,
+        [current.head, current.base].every((ref) => ref.repo?.full_name === repository),
+        current.state === 'open',
+        !current.draft,
+      ].every(Boolean),
+      'The contribution PR changed during batch assignment.'
+    );
+    return current;
+  };
   return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
-    update: { branch, pr: pr.number, head: pr.head.sha },
+    update: { branch, pr: pr.number, head: pr.head.sha, source: pr.head.ref },
     async observe() {
-      const current = await lookup(pr.number);
-      requireThat(current?.head.sha === pr.head.sha, 'The PR head changed during batch assignment. Retry Merge.');
+      const current = await inspect();
       if (current.base.ref === branch) return current;
       requireThat(
         current.base.ref === pr.base.ref && current.state === 'open',
@@ -292,14 +356,12 @@ export function retargetBatchPR(provider, ctx, connection, lookup, pr, authorize
       return null;
     },
     async validate() {
-      const current = await lookup(pr.number);
-      requireThat(current?.head.sha === pr.head.sha, 'The PR head changed during batch assignment. Retry Merge.');
-      requireThat(!current.draft, 'The issue PR must be open and ready for review.');
+      const current = await inspect();
       await assertPublicationIdle(provider, current, pr.head.ref, pr.base.ref);
       await authorize();
     },
     write: async () =>
-      JSON.parse(
+      parseGitHubJson(
         await provider.gh([
           'api',
           `repos/${repository}/pulls/${pr.number}`,
