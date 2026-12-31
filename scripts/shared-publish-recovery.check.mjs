@@ -303,7 +303,8 @@ async function merge628(service, ctx, actor, state) {
     if (['before receipt', 'release failure'].includes(state.cut)) throw Error('Interrupted before receipt');
     return result;
   });
-  if (state.cut === 'lost confirmation') throw Object.assign(Error('Lost Merge confirmation'), { uncertain: true });
+  if (state.cut === 'legacy lost confirmation')
+    throw Object.assign(Error('Lost Merge confirmation'), { uncertain: true });
   return outcome;
 }
 
@@ -325,7 +326,8 @@ async function protectedMerge(state, actor, attempt) {
       throw Error('Lost repair response');
     }
     const tree = actor.git('rev-parse', head + '^{tree}');
-    await boss.markWrite(attempt, identity, { tree, sharedDelivery: result.sharedDelivery, checks: [] });
+    if (cut === 'legacy lost confirmation') await boss.markWrite(attempt, identity);
+    else await boss.markWrite(attempt, identity, { tree, sharedDelivery: result.sharedDelivery, checks: [] });
     if (cut === 'intent') throw Error('Interrupted after write intent');
     const revision = actor.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
     state.revision = revision;
@@ -369,7 +371,10 @@ async function restart628(t, state) {
     assert.equal(saved.result.pr, 628);
   }
   const claims = await boss.store.list('claims/');
-  assert.equal(claims.length, state.interrupted.length + Number(state.cut === 'lost confirmation'));
+  assert.equal(
+    claims.length,
+    state.interrupted.length + Number(['lost confirmation', 'legacy lost confirmation'].includes(state.cut))
+  );
   t.diagnostic('Restart claims ' + claims.length);
   if (state.cut === 'released claims') {
     assert.equal(claims.length, 3);
@@ -442,6 +447,7 @@ const interruptions = [
   { cut: 'release failure', merge: 'blocked', landed: true },
   { cut: 'before receipt', merge: 'blocked', landed: true },
   { cut: 'lost confirmation', merge: 'uncertain', landed: true },
+  { cut: 'legacy lost confirmation', merge: 'uncertain', landed: true },
   { cut: 'receipt', merge: 'completed', landed: true },
 ];
 for (const {
@@ -461,6 +467,7 @@ for (const {
     const finish = state.stores.finishAttempt.bind(state.stores);
     state.stores.finishAttempt = async (owner, input) => {
       if (missing.includes(owner.issueId)) throw Error('Lost Publish confirmation');
+      if (cut === 'lost confirmation' && state.revision) throw Error('Lost Merge confirmation');
       return finish(owner, input);
     };
     await launchGroup(state);
@@ -483,6 +490,10 @@ for (const {
       t.diagnostic(m.status + ' ' + m.summary);
       assert.equal(m.status, merge, m.summary);
       assert.equal(Boolean(state.revision), landed, m.summary);
+      if (cut === 'lost confirmation') {
+        assert.equal(m.confirmationFailure.status, 'completed');
+        assert.equal(m.result.revision, state.revision);
+      }
       if (cut === 'draft') assert.match(m.summary, /Draft inspection unavailable/);
       if (cut === 'repair push') assert.match(m.summary, /Lost repair response/);
       if (cut === 'orphan grant') assert.match(m.summary, /Interrupted after grant/);
