@@ -1336,7 +1336,11 @@ a failed check and fetches it if missing. A newer branch head must
 contain the saved tip. Only the sealed contributions enter the candidate.
 The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
-During Merge repair, replay saved focused Work checks on the repaired candidate
+During Merge repair, run named failures on the repaired commit before command-only
+failures and saved Work checks. If GitHub supplies only job output, use Node
+failure locations in tracked check files and match the test name literally.
+A repeated failure stops that revision. A pass still requires the remaining
+Merge checks. Replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.

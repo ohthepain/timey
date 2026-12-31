@@ -1279,7 +1279,9 @@ function focusedCheckBlocker({ command, commandExit, log, record }, summary) {
   const evidence = [log, record].filter(Boolean);
   if (operationCode || commandExit === null)
     return Object.assign(Error(message), { code: 'CHECK_UNAVAILABLE', evidence });
-  return repairableBlocker('ci-failure', message, evidence);
+  const error = repairableBlocker('ci-failure', message, evidence);
+  error.retainedChecks = [{ name: 'focused', command, log, exit: commandExit }];
+  return error;
 }
 
 function candidateReview(ctx, workspace, state, candidate, root) {
