@@ -1,5 +1,5 @@
-import { verificationPlan, drainVerification, focusedGroups } from './verification-plan.mjs';
-import { githubTestCoverage } from './github-test-coverage.mjs';
+import { monitorVerification, verificationPlan, drainVerification, focusedGroups } from './verification-plan.mjs';
+import { localCheckSelector, githubTestCoverage } from './github-test-coverage.mjs';
 import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
@@ -1299,7 +1299,7 @@ function candidateReview(ctx, workspace, state, candidate, root) {
   return {
     interactive,
     verify() {
-      if (!interactive) return;
+      if ([!interactive, workspace.localOnly].some(Boolean)) return;
       requireReviewChecks(state.focused.get(head) ?? []);
       const proof = deliveryFeatureProof(root, {
         candidate: { commit: head, tree },
@@ -1346,6 +1346,7 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
       service.root,
       review.interactive
     );
+    checkSchedule(workspace);
     await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state, { identity, origin });
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state, identity);
     review.verify();
@@ -1368,6 +1369,19 @@ function reportBrowserReplays(ctx, commands) {
   if (commands.length) ctx.onPhase('browser');
 }
 
+function stageEvidence(ctx, files) {
+  ctx.stageEvidence?.(files);
+}
+
+function checkSchedule(workspace) {
+  workspace.scheduleSignal?.throwIfAborted();
+}
+
+function checkBrowserSchedule(workspace, state, head) {
+  if (workspace.scheduleSignal?.aborted) state.browser.delete(head);
+  checkSchedule(workspace);
+}
+
 async function prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state, identity) {
   const { head } = candidate;
   if (state.browser.has(head)) return;
@@ -1377,6 +1391,7 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
   state.browser.set(head, results);
   reportBrowserReplays(ctx, commands);
   for (const [index, command] of commands.entries()) {
+    checkBrowserSchedule(workspace, state, head);
     const folder = index ? join(directory, 'browser-' + (index + 1)) : directory;
     mkdirSync(folder, { recursive: true });
     const run = () =>
@@ -1389,6 +1404,7 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
     const result = await state.timing.measure('focused-replay', { ...identity, command }, run, focusedBrowserTiming);
     await verificationStep(state.shared, head, command);
     results.push(result);
+    stageEvidence(ctx, [result.log, result.results, ...result.files].filter(Boolean));
     retainBrowserEvidence(state, result, exact);
   }
 }
@@ -1513,7 +1529,7 @@ async function prepareCommandEvidence(
     interactive,
     batch: state.batch || state.batchFinal,
   });
-  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records);
+  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records, workspace.localOnly);
   if (!pending.length) return;
   if (!repair?.replayedBeforePush) reportFailedReplayFallback(ctx, repair, failed);
   reportFailedReplayStart(ctx, failed);
@@ -1546,12 +1562,16 @@ async function runFocusedPlans(
     await verificationStep(state.shared, candidate.head, replay.command);
     bindReplayOrigin(replay, repair);
     replays.push(replay);
-    state.evidence.push(...[replay.log, replay.record, ...replay.files].filter(Boolean));
+    const files = [replay.log, replay.record, ...replay.files].filter(Boolean);
+    ctx.stageEvidence?.(files);
+    state.evidence.push(...files);
+    checkSchedule(workspace);
     requireFailedReplayPass(ctx, candidate, failed, replay);
   }
 }
 
-function pendingFocusedReplays(state, ctx, candidate, failed, records) {
+function pendingFocusedReplays(state, ctx, candidate, failed, records, localOnly) {
+  if (localOnly) records = records.filter(localOnly);
   const replays = state.focused.get(candidate.head) ?? [];
   for (const replay of replays) requireFailedReplayPass(ctx, candidate, failed, replay);
   return { replays, pending: focusedGroups(records, focusedReplayKey, replays) };
@@ -1632,6 +1652,7 @@ async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, sta
   const open = unresolvedWorkReplays(upstreamBlocks(ctx.block, ctx.flow.blocks), candidate.head, prior);
   reportBrowserReplays(ctx, open);
   for (const { command } of open) {
+    checkSchedule(workspace);
     const directory = join(state.folder, 'ordered-browser-' + prior.length);
     mkdirSync(directory, { recursive: true });
     await state.timing.measure(
@@ -1985,6 +2006,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
       return verify(join(folder, 'retry'));
     });
     requireCleanCandidate(workspace, head);
+    stageEvidence(ctx, check.evidence);
     state.evidence.push(...check.evidence);
     state.projectChecks = check.evidence;
     state.affected = sharedPreflight(workspace, state);
@@ -2033,7 +2055,8 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const { head, target } = state.candidate;
   const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
-  const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
+  const prefix = workspace.localOnly ? 'pending-' : 'compatibility-';
+  const directory = join(state.folder, prefix + key.replaceAll(':', '-'));
   const comparison = {
     ...state.candidate,
     jobs: state.failedJobs,
@@ -2049,6 +2072,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
         {
           ...workspace,
           githubCoverage: state.githubCoverage,
+          preparedChecks: state.preparation?.key === key ? state.preparation.checks : undefined,
           repairPass: (record) => localRepairPass(workspace.verificationPlan, record, state.candidate),
         },
         directory,
@@ -2058,6 +2082,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
       ),
     (evidence) => ({ status: evidence.length ? 'passed' : 'skipped', evidence })
   );
+  if (workspace.localOnly) return;
   state.compatibility.set(
     key,
     evidence.find(({ key }) => key === 'compatibility')
@@ -2486,10 +2511,10 @@ function unavailableHostedEvidence(ctx, error) {
     ctx.onProgress('GitHub failure evidence is unavailable. Keeping local failures for repair.\n', true);
 }
 
-async function publishedFailure(ctx, workspace, provider, pr, state) {
+async function publishedFailure(ctx, workspace, provider, pr, state, changed) {
   try {
     const live = await lookupFlowPR(provider, workspace.branch, pr.number);
-    if (!samePublishedCandidate(live, provider, state.candidate)) return;
+    if (!samePublishedCandidate(live, provider, state.candidate)) return changed;
     await provider.ready(live, workspace.branch, state.candidate.head, { waitForChecks: true });
   } catch (error) {
     if ([error.code === 'ci-failure', error.githubChecks].every(Boolean)) return error;
@@ -2576,7 +2601,12 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await showCheckingPR(state, pr);
   const candidate = state.candidate;
   const refreshTarget = () => fetchTarget(ctx, invoke, state, candidate);
-  const readiness = await currentReadiness(ctx, workspace, provider, pr, state, refreshTarget);
+  const ready = () => currentReadiness(ctx, workspace, provider, pr, state, refreshTarget);
+  const readiness = await ready().catch(async (error) => {
+    if (![deferred, error.code === 'STRATEGY_PENDING', error.ciProgress?.head === head].every(Boolean)) throw error;
+    if (!(await prepareDuringCI(service, ctx, workspace, provider, pr, options, state))) throw error;
+    return ready();
+  });
   if (!readiness) return;
   if (deferred) await verify();
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
@@ -2596,12 +2626,57 @@ async function currentReadiness(ctx, workspace, provider, pr, state, refreshTarg
   return readiness;
 }
 
-async function verifyPublishedOrLocal(service, ctx, workspace, provider, pr, options, state) {
-  await observePublishedTests(ctx, workspace, provider, pr, state);
-  await checkLocalMergeEvidence(service, ctx, workspace, options, state).catch(async (error) => {
+async function prepareDuringCI(service, ctx, workspace, provider, pr, options, state) {
+  const { head, target } = state.candidate;
+  const key = compatibilityKey(state, head, target);
+  if ([!samePublishedCandidate(pr, provider, state.candidate), state.preparation?.key === key].some(Boolean))
+    return false;
+  requireCleanCandidate(workspace, head);
+  let localOnly;
+  try {
+    localOnly = localCheckSelector(workspace.checkout, target);
+  } catch {
+    return false;
+  }
+  state.preparation = { key, checks: new Map() };
+  ctx.onProgress('Running local-only checks while GitHub verifies the pushed commit.\n', true);
+  await watchPublished(ctx, workspace, provider, pr, state, async (scheduleSignal) => {
+    const plan = verificationPlan(state.candidate, candidateBrowserTestPolicy(workspace.checkout, head));
+    const early = { ...workspace, localOnly, scheduleSignal, verificationPlan: plan, verificationTarget: target };
+    await prepareFocusedEvidence(service, ctx, early, head, options, state);
+    scheduleSignal.throwIfAborted();
+    plan.remember(state.focused.get(head) ?? []);
+    await prepareCompatibilityEvidence(ctx, early, options.execute, state);
+    requireCleanCandidate(workspace, head);
+  });
+  return true;
+}
+
+async function watchPublished(ctx, workspace, provider, pr, state, verify) {
+  const changed = pending('The published candidate changed. Refreshing the PR.');
+  const observe = () => publishedFailure(ctx, workspace, provider, pr, state, changed);
+  try {
+    await monitorVerification(ctx.signal, observe, verify);
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    if ([error.githubChecks, error.code === 'ci-failure'].every(Boolean)) {
+      const target = await state.refreshRepairTarget(state.candidate);
+      if (target !== state.candidate.target) throw pending('Target changed while checking GitHub.');
+      await requireObservedChecks(ctx, provider, error, pr, state);
+      throw pending('Refreshing GitHub after the failed checks changed.');
+    }
     await collectConcurrentFailure(ctx, workspace, provider, pr, state, error);
     throw error;
-  });
+  }
+}
+
+async function verifyPublishedOrLocal(service, ctx, workspace, provider, pr, options, state) {
+  await observePublishedTests(ctx, workspace, provider, pr, state);
+  if (!samePublishedCandidate(pr, provider, state.candidate) || state.githubCoverage?.source.verified)
+    return checkLocalMergeEvidence(service, ctx, workspace, options, state);
+  return watchPublished(ctx, workspace, provider, pr, state, (scheduleSignal) =>
+    checkLocalMergeEvidence(service, ctx, { ...workspace, scheduleSignal }, options, state)
+  );
 }
 
 async function checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state) {
@@ -2651,6 +2726,7 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
   const plan = verificationPlan(state.candidate, candidateBrowserTestPolicy(workspace.checkout, head));
   workspace = { ...workspace, verificationPlan: plan, verificationTarget: target };
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
+  workspace.scheduleSignal?.throwIfAborted();
   await checkBossCompatibility(ctx, workspace, options, state);
   plan.remember(state.focused.get(head) ?? []);
   const compatibility = () => prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
@@ -2708,6 +2784,10 @@ function reportCheckWait(ctx, state, error) {
   });
 }
 
+function pollLimit(error, head) {
+  return error.ciProgress?.head === head ? 8000 : Infinity;
+}
+
 async function waitForMergeChecks(ctx, state, error, head, options) {
   const next = observeMergeWait(mergeWait(state, head, options.mergeNow), error.ciProgress);
   requireThat(next.kind !== 'timeout', 'GitHub checks did not finish in time. ' + error.message);
@@ -2718,7 +2798,7 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
   reportCheckWait(ctx, state, error);
   ctx.onProgress(error.message + '\n', true);
   state.wait.poll ??= readinessPoll(state.workflow.pollSeconds * 1000);
-  const interval = Math.min(state.wait.poll(error), next.remaining);
+  const interval = Math.min(state.wait.poll(error), next.remaining, pollLimit(error, head));
   const wait = () => waitForReadinessPoll(ctx, state, head, error.ciProgress, interval, options.mergeDelay ?? delay);
   const basis = contributionPreparationBasis(ctx, state, error.ciProgress, head);
   const checkpoint = async (checkRestart) => {
@@ -4243,10 +4323,7 @@ async function replayBeforePush(root, ctx, workspace, options, state, repair) {
     });
     requireCleanCandidate(workspace, head);
     state.githubRepair = head + ':' + state.comparisonTarget;
-    ctx.onProgress(
-      'Failed checks passed locally. Waiting for GitHub verification before checking remaining evidence.\n',
-      true
-    );
+    ctx.onProgress('Failed checks passed locally. Publishing for GitHub verification.\n', true);
     return true;
   } finally {
     if (repair.attemptId === ctx.attempt.id) retainRepairReplays(state, repair, []);

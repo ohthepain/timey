@@ -1,3 +1,4 @@
+import { affectedCIRecords } from './factory-ui/flow-ci-preflight.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -518,4 +519,78 @@ test('verification plan shares browser evidence only for covered scenarios with 
   writeFileSync(path, 'changed');
   await plan.browser({ command }, run);
   assert.equal(calls, 4);
+});
+
+test('shared Flow edits select feature regressions and retain explicit failed suites', () => {
+  const target = 'HEAD';
+  const selected = (paths, jobs = []) => {
+    const records = affectedCIRecords(process.cwd(), { head: target, target }, paths, jobs);
+    return records.checks.map((item) => item.path);
+  };
+  const changes = [
+    'scripts/flow-browser.mjs',
+    'scripts/browser-scenario-policy.mjs',
+    'scripts/factory-ui/flow-ui.js',
+    'scripts/factory-ui/sidebar-files-ui.js',
+  ];
+  const discuss = '.github/pr-repair-tests/flow-inbox-discuss-pause.json';
+  assert.ok(selected(changes).includes('.github/pr-repair-tests/flow-interface-state.json'));
+  assert.ok(!selected(changes).includes(discuss));
+  assert.ok(selected(['scripts/factory-ui/project-discuss-ui.js']).includes(discuss));
+  assert.ok(selected(['scripts/flow-browser-fixture.mjs']).includes(discuss));
+  assert.ok(selected(changes, [{ name: 'Flow browser (1b/2)' }]).includes(discuss));
+});
+
+test('GitHub failure stops dispatch and drains running compatibility checks', async () => {
+  const { monitorVerification, verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const failure = Error('GitHub failed');
+  const started = [];
+  const drained = [];
+  const checks = Array.from({ length: 6 }, () => ({ command: ['node', '--test', 'example.mjs'] }));
+  await assert.rejects(
+    monitorVerification(
+      new AbortController().signal,
+      async () => failure,
+      (signal) =>
+        verificationPlan({}, null, 2).run(checks, signal, async (_, index) => {
+          started.push(index);
+          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          drained.push(index);
+        }),
+      1
+    ),
+    failure
+  );
+  assert.deepEqual(started, [0, 1]);
+  assert.deepEqual(drained, [0, 1]);
+});
+
+test('pending compatibility results survive final reconciliation only with intact files', async (t) => {
+  const fixture = gitFixture(t, 'prepared-compatibility-');
+  const target = commit(fixture, 'README.md', 'base');
+  const head = commit(fixture, manifest, JSON.stringify(record));
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const preparedChecks = new Map();
+  let calls = 0;
+  const execute = async ({ log }) => {
+    calls++;
+    writeFileSync(log, cases.map((name, i) => 'ok ' + (i + 1) + ' - ' + name).join('\n') + '\n');
+    return 0;
+  };
+  const run = (localOnly) =>
+    runMergeCompatibility(
+      ctx,
+      { checkout: fixture.root, localOnly, preparedChecks },
+      join(fixture.root, localOnly ? 'early' : 'final'),
+      head,
+      { head, target },
+      execute
+    );
+  await run(() => true);
+  assert.equal(calls, 1);
+  await run();
+  assert.equal(calls, 1);
+  writeFileSync([...preparedChecks.values()][0].log, 'corrupt');
+  await run();
+  assert.equal(calls, 2);
 });

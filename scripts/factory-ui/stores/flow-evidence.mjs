@@ -11,7 +11,28 @@ function unique(values, identity) {
   return [...new Map(values.map((value) => [identity(value), value])).values()];
 }
 
-export async function retainFlowEvidence(stores, issueId, flow, operationId, owner, journal) {
+export function stageMergeEvidence(stores, active, owner, evidence) {
+  if (!owner || active?.attemptId !== owner.attemptId || !evidence.length) return;
+  const stage = (active.evidenceStage ??= { files: [], pending: Promise.resolve(), retries: 0 });
+  stage.pending = stage.pending
+    .then(async () => {
+      const artifacts = await stores.issueArtifacts(owner.issueId);
+      if ((artifacts.physical ?? artifacts).kind !== 's3') return;
+      const manifest = await collectEvidence({
+        root: stores.root,
+        flow: { evidence },
+        artifacts,
+        previousFiles: stage.files,
+      });
+      stage.files.push(...manifest.files);
+    })
+    .catch(() => {
+      stage.retries++;
+    });
+  return stage.pending;
+}
+
+export async function retainFlowEvidence(stores, issueId, flow, operationId, owner, journal, staged = []) {
   const key = 'evidence/' + issueId;
   const [released, previous, artifacts] = await Promise.all([
     stores.coordination.list('artifact-releases/' + issueId + '/'),
@@ -26,7 +47,8 @@ export async function retainFlowEvidence(stores, issueId, flow, operationId, own
     originId: issueId,
     allowedRoots: [join(stores.root, '.issues')],
     released: retired,
-    previousFiles: (artifacts.physical ?? artifacts).kind === 's3' ? previous?.value.files : undefined,
+    previousFiles:
+      (artifacts.physical ?? artifacts).kind === 's3' ? [...(previous?.value.files ?? []), ...staged] : undefined,
     journal,
   });
   const manifest = mergeEvidenceManifests(previous?.value, incoming, owner?.attemptId);
@@ -134,6 +156,16 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
   }
   await shareCommittedSource(flows, issue, owner, outcome, block);
   const { evidence, result, artifacts } = outcome;
+  const stage = flows.active.get(issue.id)?.evidenceStage;
+  if (stage) {
+    const start = performance.now();
+    await stage.pending;
+    outcome.evidenceStaging = {
+      files: new Set(stage.files.map((file) => file.sha256)).size,
+      failures: stage.retries,
+      drainMs: Math.round(performance.now() - start),
+    };
+  }
   const gaps = await retainFlowEvidence(
     stores,
     owner.issueId,
@@ -143,7 +175,8 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
     {
       path: journal.path,
       progress,
-    }
+    },
+    stage?.files
   );
   if (gaps.length) {
     outcome.evidenceGaps = gaps;

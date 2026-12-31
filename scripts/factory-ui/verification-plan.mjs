@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { availableParallelism } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { repairIdentity } from '../verify-test-results.mjs';
@@ -64,7 +65,7 @@ async function runGroup(group, offset, width, signal, run, stop) {
   return { results, stopped };
 }
 
-function validFile(file) {
+export function validFile(file) {
   try {
     return digest(readFileSync(file.path)) === file.sha256;
   } catch {
@@ -229,4 +230,30 @@ function namedProof(coverage, record, names) {
   const cases = coverage.cases.filter((test) => test.suite === file && names.includes(test.name));
   if (!names.every((name) => cases.some((test) => test.name === name))) return;
   return { ...coverage.source, job: coverage.suites.factory, cases };
+}
+
+export async function monitorVerification(signal, observe, verify, interval = 10000) {
+  const done = new AbortController();
+  const stop = new AbortController();
+  const schedule = AbortSignal.any([signal, stop.signal]);
+  const finished = AbortSignal.any([signal, done.signal]);
+  async function monitor() {
+    while (!finished.aborted) {
+      await wait(interval, undefined, { signal: finished }).catch(() => {});
+      if (finished.aborted) return;
+      const failure = await observe();
+      if (failure) {
+        stop.abort(failure);
+        return;
+      }
+    }
+  }
+  const watching = monitor().catch((error) => stop.abort(error));
+  try {
+    await verify(schedule);
+  } finally {
+    done.abort();
+    await watching;
+  }
+  schedule.throwIfAborted();
 }

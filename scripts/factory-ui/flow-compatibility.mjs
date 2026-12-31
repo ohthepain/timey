@@ -1,4 +1,4 @@
-import { verificationPlan } from './verification-plan.mjs';
+import { verificationPlan, validFile } from './verification-plan.mjs';
 import { githubPass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -466,6 +466,7 @@ function compatibilityReport(folder, report, evidence) {
     attempt.operationCode = 'ENOSPC';
     attempt.reasons.unshift('The runner ran out of disk space (ENOSPC). Free space and retry the check.');
   }
+  mkdirSync(folder, { recursive: true });
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
   const file = {
@@ -513,8 +514,25 @@ function hostedCheck(ctx, directory, pass, record) {
   return { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
 }
 
+function preparedCheck(workspace, record) {
+  const check = workspace.preparedChecks?.get(repairIdentity(record));
+  if (!check?.passed) return;
+  if ([check.files.length, check.files.every(validFile)].every(Boolean)) return check;
+}
+
+function stageCheck(ctx, workspace, record, result) {
+  if (workspace.localOnly) workspace.preparedChecks.set(repairIdentity(record), result);
+  ctx.stageEvidence?.(result.files);
+  return result;
+}
+
+function selectedChecks(workspace, planned) {
+  return workspace.localOnly ? planned.filter(workspace.localOnly) : planned;
+}
+
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
-  const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
+  const planned = compatibilityChecks(workspace.checkout, originalHead, comparison);
+  const records = selectedChecks(workspace, planned);
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
   const target = comparison.target;
   const schedule =
@@ -525,6 +543,8 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
       comparison.shared ? undefined : 1
     );
   const run = async ({ plan, ...record }, index) => {
+    const saved = preparedCheck(workspace, record);
+    if (saved) return saved;
     const directory = join(folder, String(index + 1));
     const pass = githubPass(workspace.githubCoverage, { ...candidate, target }, record);
     mkdirSync(directory, { recursive: true });
@@ -541,9 +561,10 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
           comparison,
           plan
         );
-    return compatibilityResult(check, candidate, directory, plan, started);
+    const result = compatibilityResult(check, candidate, directory, plan, started);
+    return stageCheck(ctx, workspace, record, result);
   };
-  const checks = await schedule.run(records, ctx.signal, run, (check, next) =>
+  const checks = await schedule.run(records, workspace.scheduleSignal ?? ctx.signal, run, (check, next) =>
     stopCompatibility(comparison.shared, [check], next)
   );
   const report = { candidate, target, originalHead, jobs: comparison.jobs, checks };

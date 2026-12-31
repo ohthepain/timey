@@ -703,3 +703,16 @@ void test('Merge credits only individually reported Factory cases from the match
   fixture.provider.gh = original;
   assert.equal((await githubProof(fixture)).cases.length, 0);
 });
+
+test('pending GitHub verification reserves repair shards and Factory files while local browser work proceeds', async (t) => {
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { root, candidate, tests } = githubFixture(t);
+  const local = localCheckSelector(root, candidate.target);
+  assert.deepEqual(tests.filter(local), []);
+  const factory = 'scripts/factory-refresh.check.mjs';
+  assert.equal(local({ command: ['node', '--test', factory] }), false);
+  assert.equal(local({ command: ['node', '--test', '--test-name-pattern=^example$', factory] }), false);
+  assert.equal(local({ command: ['node', '--test', factory, 'scripts/flow-browser-attribution.check.mjs'] }), true);
+  assert.equal(local({ command: ['node', 'scripts/flow-browser.mjs', '--sidebar-markdown'] }), true);
+  assert.equal(local({ command: ['node', 'scripts/verify.mjs', '--ci-suite', 'early'] }), false);
+});

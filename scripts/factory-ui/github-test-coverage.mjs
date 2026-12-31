@@ -13,8 +13,9 @@ const workflow = '.github/workflows/test.yml';
 const planner = 'scripts/pr-repair-tests.mjs';
 const installed = (path) => new URL('../../' + path, import.meta.url);
 
-// c3d216a6b predates coverage receipts. Its CI command selection and shard placement are unchanged.
+// These revisions predate separate coverage reporting or receipts. CI commands and shard placement are unchanged.
 const previousInputs = new Map([
+  [workflow, '8643b56966991b6084f05c4f79347ed783de41f0b08f96d7325ed54d0057a13e'],
   [planner, 'e8d448b47bc436ddab3ed21bbd4c6845723fa316819c827cfdd445b8bc52b388'],
   ['scripts/verify.mjs', 'df94dfbc282155a5733e828402d417878d02b8dfe30f1d3ed862df83727fe15f'],
   ['scripts/verify-test-results.mjs', '0d73cd4d64075a6bea134f4b1e07d5073cb83a5828a19eae3e8a203297cf494e'],
@@ -48,6 +49,22 @@ function repairPlan(checkout, target) {
       timeout: 10000,
     })
   );
+}
+
+export function localCheckSelector(checkout, target) {
+  const hosted = new Set(repairPlan(checkout, target).flat());
+  const files = new Set(factoryFiles(checkout));
+  return (record) => {
+    if (hosted.has(repairIdentity(record))) return false;
+    return outsideFactoryFiles(record.command, files);
+  };
+}
+
+function outsideFactoryFiles([tool, mode, ...args], files) {
+  if (tool !== 'node') return false;
+  if (mode === 'scripts/flow-browser.mjs') return true;
+  const tests = args.filter((arg, index) => !arg.startsWith('-') && args[index - 1] !== '--test-name-pattern');
+  return [mode === '--test', tests.length !== 1 || !files.has(tests[0])].every(Boolean);
 }
 
 function factoryFiles(checkout) {

@@ -3116,9 +3116,9 @@ prevent this retry. A second timeout follows the ordinary failure path.
 When repairing an open PR with a replayable test failure, Merge runs the
 retained failed checks locally and pushes as soon as they pass. On a shared
 PR, Merge keeps the command and log for each failed member check so the
-repair can rerun the named failures together. It waits for GitHub on the
-repaired commit before collecting remaining evidence. Matching
-passing jobs count toward that evidence. Local-only checks and approval still
+repair can rerun the named failures together. After GitHub acknowledges the
+repaired commit, Merge can prepare local evidence while CI runs. Matching
+passing jobs count toward the final verification. Local-only checks and approval still
 gate the merge. A changed target or candidate, missing replay instructions,
 an imported project or a protected batch update uses normal verification.
 
@@ -3151,3 +3151,22 @@ the initial named failure group finish before broader compatibility checks.
 A repaired shared PR with passing Factory shards can run the remaining batch
 suite alongside compatibility. Merge drains started checks before repair,
 keeps results in plan order and still requires approval and a clean candidate.
+
+For a pushed repair with pending checks on the same PR head and target, Merge
+runs focused and compatibility checks outside the GitHub plan during the wait.
+It checks the retained files before using prepared compatibility results.
+The final pass still requires GitHub readiness, approval, a clean checkout
+and the current target. A hosted failure stops scheduling more local checks
+and lets running checks finish before repair. During CI, the poll delay is
+at most eight seconds. The operating goal is a merge within one minute of
+required checks passing for an approved, current PR.
+
+Browser regression selection follows feature paths and failed suites. Shared
+fixture, route and server changes keep broad coverage. Editing the scenario
+registry, runner or Flow UI alone no longer selects every historical replay.
+The optional coverage job runs alongside the required test job.
+
+Merge starts retaining evidence in S3 as checks finish. Only the final save
+publishes the manifest. It rechecks the files and retries missing uploads.
+The attempt records the staged digest count, failed batches and remaining
+wait in milliseconds under `evidenceStaging`.

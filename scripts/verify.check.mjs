@@ -226,6 +226,10 @@ void test('CI starts all Factory shards alongside early checks and requires ever
     )
   );
   assert.deepEqual(jobs.test.needs, requiredCiSuites);
+  assert.deepEqual(jobs.coverage.needs, jobs.test.needs);
+  assert.equal(jobs.coverage['continue-on-error'], true);
+  assert.ok(jobs.coverage.steps.some((step) => step.name === 'Report test coverage'));
+  assert.ok(!jobs.test.steps.some((step) => step.name === 'Report test coverage'));
   const regression = parse(readFileSync('.github/workflows/flow-browser-regression.yml', 'utf8'));
   assert.deepEqual(regression.on, { push: { branches: ['dev'] }, workflow_dispatch: null });
   assert.deepEqual(jobs['deploy-staging'].needs, ['test', 'terraform']);
@@ -1389,7 +1393,7 @@ test('failed checks print assertion details for every failed test in the CI cons
   const verifier = readFileSync('scripts/verify.mjs', 'utf8');
   const source = verifier.slice(
     verifier.indexOf('function browserEvidence('),
-    verifier.indexOf('function verificationEnvironment(')
+    verifier.indexOf('function coverageEnvironment(')
   );
   const lines = [];
   const record = new Function(

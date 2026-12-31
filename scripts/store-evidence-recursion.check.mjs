@@ -94,3 +94,39 @@ test('Close stores archived attachments without following expired fixture paths 
   );
   assert.deepEqual(manifest.gaps, []);
 });
+
+test('Merge stages matching S3 bytes and retries failed or changed files at confirmation', async (t) => {
+  const { stageMergeEvidence } = await import('./factory-ui/stores/flow-evidence.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'merge-staging-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, '.issues'));
+  const evidence = ['same', 'retry', 'changed'].map((name) => ({ path: join(root, '.issues', name) }));
+  const owner = { issueId: 'issue', attemptId: 'merge' };
+  const active = { attemptId: 'merge' };
+  const sent = [];
+  const artifacts = {
+    kind: 's3',
+    id: 'proofs',
+    async put({ body }) {
+      const text = body.toString();
+      const fail = text === 'retry' && !sent.includes(text);
+      sent.push(text);
+      if (fail) throw Error('transient');
+      return { storeId: this.id, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') };
+    },
+  };
+  const stores = { root, issueArtifacts: async () => artifacts };
+  for (const file of evidence) {
+    await writeFile(file.path, file.path.split('/').at(-1));
+    await stageMergeEvidence(stores, active, owner, [file]);
+  }
+  await writeFile(evidence[2].path, 'updated');
+  const manifest = await collectEvidence({
+    root,
+    artifacts,
+    flow: { evidence },
+    previousFiles: active.evidenceStage.files,
+  });
+  assert.equal(manifest.files.length, 3);
+  assert.deepEqual(sent.sort(), ['changed', 'retry', 'retry', 'same', 'updated']);
+});
