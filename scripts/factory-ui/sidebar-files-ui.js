@@ -171,9 +171,14 @@
     return operations;
   }
 
+  function visibleRows(base, entries) {
+    return base.root === 'user' && !base.path ? entries.filter(({ name }) => name !== 'flow') : entries;
+  }
+
   async function loadDirectory({ body, root, base, details }) {
     try {
-      const { rows, issueFolder } = await request('directory', base);
+      const { rows: entries, issueFolder } = await request('directory', base);
+      const rows = visibleRows(base, entries);
       if (!details.isConnected || !details.open) return;
       const fragment = document.createDocumentFragment();
       markIssueFolder(details, issueFolder);
@@ -203,7 +208,7 @@
   async function refresh(openRoot) {
     const roots = await request('files');
     const fragment = document.createDocumentFragment();
-    for (const root of roots) {
+    for (const root of roots.filter((item) => item.id !== 'system-flow')) {
       const base = { root: root.id, path: '' };
       const details = nodes.get(id(base))?.details || renderFolder(root, base, root.name);
       if (root.id === openRoot) details.open = true;

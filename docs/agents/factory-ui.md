@@ -780,8 +780,9 @@ and keeps your overrides active. **Delete collection** lists the originals to
 remove and the customized copies to keep in **Uncollected**. Neither action
 changes the source.
 
-The sidebar shows the installation's flow folder and the project's other
-`user/` files. Use the plus icon on a writable folder row to
+The sidebar omits the bundled and project `flow/` folders. Open **Settings**
+to manage blocks and definitions. Other project files and added folders stay
+in the sidebar. Use the plus icon on a writable folder row to
 create a subfolder. Drop an outside folder onto the sidebar to browse it
 in place. Files under `user/` are editable. Use **Install project skill** on
 `user/skills/<name>/SKILL.md` to make the skill visible to Codex. Custom flow

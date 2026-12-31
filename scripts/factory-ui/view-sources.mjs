@@ -113,6 +113,12 @@ function compile(view, bundled, override) {
   return { entries, overrides };
 }
 
+export function previewInspectorLabels(text) {
+  const view = views.find(({ id }) => id === 'flow/block-inspector');
+  const { bundled, overridePath } = viewFiles(view);
+  return compile(view, bundled, { path: overridePath, text }).entries;
+}
+
 export class ViewSources {
   #cache = new Map();
 

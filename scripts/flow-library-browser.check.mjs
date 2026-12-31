@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { captureTutorial } from './capture-tutorial.mjs';
-import { flowChromeFixture } from './flow-chrome-fixture.mjs';
+import { flowChromeFixture, savedIssue, issuePage } from './flow-chrome-fixture.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { readFlowDefinitions } from './factory-ui/flow-definitions.mjs';
 
@@ -34,6 +34,7 @@ const read = (path) => readFileSync(path, 'utf8');
 
 function examples(root) {
   const files = {
+    'user/flow/extensions/blocks/fix-the-branch.md': '# System prompt\n\nRepair only the selected branch.',
     [work]: '# System prompt\n\nList the checks.',
     [custom]: userFile,
     'user/flow/extensions/definitions/investigation.md': '# Prompt\n\nKeep this edit.',
@@ -42,7 +43,14 @@ function examples(root) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  const originals = ['definitions/delivery.md', 'blocks/work.md'].map((file) => join('factory/system/flow', file));
+  const originals = [
+    'definitions/delivery.md',
+    'definitions/investigation.md',
+    'blocks/work.md',
+    'blocks/fix-the-branch.md',
+    'defaults.md',
+    'block-inspector.md',
+  ].map((file) => join('factory/system/flow', file));
   const bytes = originals.map(read);
   return {
     file: (file) => read(join(root, file)),
@@ -74,13 +82,13 @@ function controls(page, project, proof) {
     assert.equal(new Set(ids).size, ids.length);
     await detail.waitFor();
   };
-  const shot = async (name) => {
+  const shot = async (name, screen = page) => {
     project.check();
     proof.screenshots[name] =
-      'data:image/jpeg;base64,' + (await page.screenshot({ type: 'jpeg', quality: 82 })).toString('base64');
+      'data:image/jpeg;base64,' + (await screen.screenshot({ type: 'jpeg', quality: 82 })).toString('base64');
   };
   const tutorial = async (name, instruction, expected, check) => {
-    const control = button(name);
+    const control = typeof name === 'string' ? button(name) : name;
     await control.scrollIntoViewIfNeeded();
     const recording = await captureTutorial('Factory', [
       {
@@ -310,6 +318,11 @@ test('Manage Flow definitions and blocks in Settings on desktop and phone', asyn
   const proof = { command, walkthroughs: [], screenshots: {} };
   const ui = controls(page, project, proof);
   await page.goto('http://127.0.0.1:' + server.address().port + '/?settings=flow');
+  await newDefinitions(ui, project);
+  await browseRoute(page, ui, project);
+  await checkDefaults(page, ui, project);
+  await checkLabels(page, ui, project, { service, browser, server });
+  await ui.click('Definitions');
   const preview = await customize(ui, project);
   await page.reload();
   await ui.active('delivery', 'Customized');
@@ -322,3 +335,231 @@ test('Manage Flow definitions and blocks in Settings on desktop and phone', asyn
   mkdirSync('.issues/evidence', { recursive: true });
   writeFileSync('.issues/evidence/flow-library-proof.json', JSON.stringify(proof));
 });
+
+const single = shortRoute
+  .replace('blocks:', 'name: Single-run Mode\nissueTypes: [bug, feature]\nblocks:')
+  .replace('block: work,', 'block: work, skill: poteto-mode,');
+const defaultsFile = 'user/flow/extensions/defaults.md';
+const labelsFile = 'user/flow/overrides/block-inspector.md';
+const errorMessage = (ui) => ui.library.locator('[data-flow-error]').filter({ hasText: /\S/ });
+const option = (ui, type) => ui.library.locator('select[data-type="' + type + '"]');
+
+async function newDefinitions(ui, project) {
+  const { row, library, tutorial, click, editor, active, effective, shot } = ui;
+  await row('boss-batch').click();
+  assert.match(
+    await library.locator('[data-library-action="definitions"]').innerText(),
+    new RegExp('· ' + (await library.locator('[data-library-id]').count()) + '$')
+  );
+  assert.equal(await library.getByRole('button', { name: 'Duplicate' }).count(), 0);
+  await tutorial(
+    'New flow',
+    'Choose New flow in Definitions.',
+    'The editor opens with an empty ID field and a starter route.',
+    async () => {
+      assert.equal(await library.getByLabel('New ID').inputValue(), '');
+      assert.match(await editor.inputValue(), /request/);
+    }
+  );
+  await editor.fill(single);
+  await library.getByLabel('New ID').fill('delivery');
+  await click('Save');
+  await errorMessage(ui).waitFor();
+  await library.getByLabel('New ID').fill('single-run');
+  await click('Save');
+  await active('single-run', 'User');
+  assert.equal(project.file('user/flow/definitions/single-run.md'), single);
+  assert.match(await effective.innerText(), /poteto-mode/);
+  assert.match(await effective.locator('tbody').innerText(), /review[\s\S]*request/);
+  await shot('singleRun');
+  for (const [source, status, expected] of [
+    ['delivery', 'System', /publish/],
+    ['investigation', 'Customized', /Keep this edit/],
+  ]) {
+    await row(source).click();
+    await active(source, status);
+    await click('Duplicate');
+    const initial = await editor.inputValue();
+    assert.match(initial, expected);
+    assert.doesNotMatch(initial, /extension:/);
+    await library.getByLabel('New ID').fill(source + '-copy');
+    await editor.fill(initial.replace(/^name:.*$/m, 'name: Local ' + source));
+    await click('Save');
+    await active(source + '-copy', 'User');
+    assert.match(project.file('user/flow/definitions/' + source + '-copy.md'), /name: Local/);
+    project.check();
+  }
+}
+
+async function browseRoute(page, ui, project) {
+  const { library, active, tutorial, shot, click, row } = ui;
+  const search = library.getByRole('searchbox');
+  const filter = library.getByLabel('Filter by source');
+  await filter.selectOption('System');
+  await search.fill('delivery');
+  await active('delivery', 'System');
+  const route = library.locator('[data-route-block]');
+  assert.deepEqual(
+    await route.evaluateAll((nodes) => nodes.map((n) => n.dataset.routeBlock)),
+    project.definition().blocks.map((n) => n.block)
+  );
+  await page.setViewportSize({ width: 1440, height: 720 });
+  const panes = page.locator('.settings-body:visible, [data-flow-detail]');
+  const offsets = () => panes.evaluateAll((nodes) => nodes.map((node) => node.scrollTop));
+  await panes.evaluateAll((nodes) => nodes.forEach((node) => (node.scrollTop = 40)));
+  const top = await offsets();
+  assert.ok(top.some((value) => value > 0));
+  await tutorial(
+    library.locator('[data-route-block="work"]'),
+    'Choose Work in the Standard delivery route.',
+    'Blocks opens the customized Work instructions.',
+    async () => {
+      await active('work', 'Customized');
+      assert.match(await ui.effective.innerText(), /List the checks/);
+    }
+  );
+  await shot('blocksDesktop');
+  await ui.effective.locator('pre').evaluate((node) => node.scrollIntoView({ block: 'end' }));
+  await shot('blocksLongInstructions');
+  await tutorial(
+    'Back to Standard delivery',
+    'Return to Standard delivery.',
+    'The same definition and source filter are selected.',
+    async () => {
+      await active('delivery', 'System');
+      assert.equal(await search.inputValue(), 'delivery');
+      assert.equal(await filter.inputValue(), 'System');
+    }
+  );
+  assert.deepEqual(await offsets(), top);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await search.clear();
+  await filter.selectOption('');
+  await click('Blocks');
+  await row('fix-the-branch').click();
+  assert.match(
+    await library.locator('[data-library-action="blocks"]').innerText(),
+    new RegExp('· ' + (await library.locator('[data-library-id]').count()) + '$')
+  );
+  await active('fix-the-branch', 'Customized');
+  assert.match(await ui.effective.innerText(), /Repair only the selected branch/);
+  await shot('branchExtension');
+  await click('Definitions');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await row('single-run').click();
+  await active('single-run', 'User');
+  await shot('phoneDefinition');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+}
+
+async function absent(ui, project, file, invalid) {
+  const name = file.split('/').at(-1);
+  const edit = 'Edit ' + name;
+  await ui.tutorial(
+    edit,
+    'Choose ' + edit + ' to open the project file.',
+    'The editor shows the destination before creating the file.',
+    async () => {
+      await ui.editor.waitFor();
+      assert.ok((await ui.library.innerText()).includes(file));
+    }
+  );
+  await ui.click('Cancel');
+  assert.equal(existsSync(join(project.root, file)), false);
+  await ui.click(edit);
+  await ui.editor.fill(invalid);
+  await ui.click('Save');
+  await errorMessage(ui).waitFor();
+  await ui.click('Cancel');
+  assert.equal(existsSync(join(project.root, file)), false);
+}
+
+async function resetFile(page, ui, project, file) {
+  page.once('dialog', (dialog) => dialog.accept());
+  const reset = 'Reset ' + file.split('/').at(-1);
+  await ui.click(reset);
+  await ui.library.getByRole('button', { name: reset, exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(existsSync(join(project.root, file)), false);
+}
+
+async function checkDefaults(page, ui, project) {
+  const { editor, click, shot } = ui;
+  assert.equal(await option(ui, 'bug').inputValue(), 'delivery');
+  assert.equal(await option(ui, 'investigation').inputValue(), 'investigation');
+  assert.equal(await option(ui, 'bug').locator('option[value="investigation"]').count(), 0);
+  await absent(ui, project, defaultsFile, '---\ndefaults: {bug: investigation}\n---\n');
+  await option(ui, 'bug').selectOption('single-run');
+  await ui.library.getByRole('button', { name: 'Reset defaults.md' }).waitFor();
+  await click('Edit defaults.md');
+  assert.match(await editor.inputValue(), /single-run/);
+  await editor.fill('---\ndefaults:\n  feature: review\n---\n');
+  await click('Compare');
+  await shot('defaultsCompare');
+  await click('Preview');
+  await ui.effective.waitFor();
+  await click('Discuss');
+  await page.locator('#markdown-chat-discuss-draft').waitFor();
+  await page.locator('#markdown-save').click();
+  await editor.waitFor({ state: 'detached' });
+  await page.reload();
+  assert.equal(await option(ui, 'feature').inputValue(), 'review');
+  assert.equal(await option(ui, 'bug').inputValue(), 'delivery');
+  await click('Edit defaults.md');
+  await editor.fill('---\ndefaults: {}\n---\n');
+  const concurrent = '---\ndefaults: {bug: single-run}\n---\n';
+  writeFileSync(join(project.root, defaultsFile), concurrent);
+  await click('Save');
+  assert.match(await errorMessage(ui).innerText(), /changed/i);
+  assert.equal(project.file(defaultsFile), concurrent);
+  await click('Cancel');
+  await page.reload();
+  assert.equal(await option(ui, 'bug').inputValue(), 'single-run');
+  await resetFile(page, ui, project, defaultsFile);
+}
+
+async function checkLabels(page, ui, project, app) {
+  const issue = await savedIssue(app.service, 'labels');
+  await ui.click('Blocks');
+  await absent(ui, project, labelsFile, '# Incomplete');
+  await ui.click('Edit block-inspector.md');
+  const draft = (await ui.editor.inputValue())
+    .replace('Details', 'Brief')
+    .replace('Conversation', 'Discussion')
+    .replace('Artifacts', 'Outputs');
+  await ui.editor.fill(draft);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await ui.click('Definitions');
+  assert.equal(await ui.editor.inputValue(), draft);
+  await ui.tutorial(
+    'Discuss',
+    'Discuss the inspector labels before saving.',
+    'Markdown chat opens beside the draft.',
+    async () => {
+      await page.locator('#markdown-chat-discuss-draft').waitFor();
+      assert.equal(await page.locator('#markdown-source').inputValue(), draft);
+    }
+  );
+  await page.locator('#markdown-close').click();
+  assert.equal(await ui.editor.inputValue(), draft);
+  await ui.click('Preview');
+  await ui.effective.waitFor();
+  await ui.click('Save');
+  await ui.editor.waitFor({ state: 'detached' });
+  assert.equal(project.file(labelsFile), draft);
+  const inspector = await issuePage(app, issue);
+  await inspector.page.locator('#graph [data-block="work"]').click();
+  for (const [tab, text] of Object.entries({ details: 'Brief', conversation: 'Discussion', artifacts: 'Outputs' })) {
+    await inspector.page
+      .locator('#tab-' + tab + ' [data-ui-label]')
+      .filter({ hasText: text })
+      .waitFor();
+  }
+  await ui.shot('runningInspector', inspector.page);
+  await inspector.page.close();
+  await page.reload();
+  await ui.click('Blocks');
+  await ui.click('Edit block-inspector.md');
+  assert.equal(await ui.editor.inputValue(), draft);
+  await ui.click('Cancel');
+  await resetFile(page, ui, project, labelsFile);
+}

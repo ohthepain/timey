@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Project storage profile reload",
+  "expectedTests": ["saving project profiles invalidates the selected issue storage choices before reloading"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^saving project profiles invalidates the selected issue storage choices before reloading$",
+    "scripts/storage-profiles-ui.check.mjs"
+  ],
+  "source": {
+    "runId": "52987388509",
+    "jobId": "164061154827",
+    "checkout": "9281bb3ef7bdda42a1ac731eeb88c077132a7f6b",
+    "tree": "8a59a99f326b648b1b69d3c7a84a931c88b54606"
+  }
+}
