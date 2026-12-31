@@ -9,11 +9,12 @@ import {
   closeSync,
   fsyncSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { requireThat } from '../common.mjs';
 import { requireUnmergedIssue, mergedIssueMessage } from '../merged-issue.mjs';
 import { inputDigest } from './coordination.mjs';
@@ -21,7 +22,7 @@ import { inputDigest } from './coordination.mjs';
 const projects = new Map();
 
 export function registerProjectStores(root, stores, { ownerForIssue, mergedForIssue } = {}) {
-  const key = resolve(root);
+  const key = realpathSync.native(root);
   const registration = { stores, ownerForIssue, mergedForIssue };
   projects.set(key, registration);
   return () => {
@@ -29,8 +30,17 @@ export function registerProjectStores(root, stores, { ownerForIssue, mergedForIs
   };
 }
 
+function projectRegistration(root) {
+  if (!projects.size) return;
+  try {
+    return projects.get(realpathSync.native(root));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 export function registeredProjectStores(root) {
-  return projects.get(resolve(root))?.stores || null;
+  return projectRegistration(root)?.stores || null;
 }
 
 export function afterReportWrite(write, confirmed, { onFailure, onSettled } = {}) {
@@ -202,7 +212,7 @@ async function initialPublication(stores, root, issue, payload, operationId, pat
         report: payload.report,
         location: payload.location,
         purpose: payload.purpose,
-        owner: projects.get(resolve(root))?.ownerForIssue?.(issue.id) || null,
+        owner: projectRegistration(root)?.ownerForIssue?.(issue.id) || null,
       },
     },
     true
@@ -256,7 +266,7 @@ export async function commitStoredReport(
   if (!stores) {
     if (!['closure', 'storage'].includes(purpose)) {
       requireUnmergedIssue(root, issue.id);
-      requireThat(!projects.get(resolve(root))?.mergedForIssue?.(issue.id), mergedIssueMessage);
+      requireThat(!projectRegistration(root)?.mergedForIssue?.(issue.id), mergedIssueMessage);
     }
     return localCommit(root, issue, report, location);
   }

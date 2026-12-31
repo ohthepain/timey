@@ -160,9 +160,10 @@ function observedPhase(phase, claim, active = {}, attempt) {
   return { code, startedAt, detail, pendingChecks, pr, trackingIssueId };
 }
 
-function idleActivity(ctx) {
+function idleActivity(ctx, retrying) {
   const { run = {} } = ctx;
   if (run.state === 'queued') return runWait(ctx);
+  if (retrying) return { code: 'retrying' };
   return admissionWait(run, ctx.handoff) ?? terminalActivity(ctx);
 }
 function admissionWait(run, handoff) {
@@ -214,8 +215,7 @@ function pauseState(row) {
 }
 function plannedActivity(ctx, retrying) {
   if (ctx.row.activeBlock && ctx.attempt) return liveActivity(ctx);
-  if (retrying) return { code: 'retrying' };
-  return idleActivity(ctx);
+  return idleActivity(ctx, retrying);
 }
 
 function activityOwner(queues, issue, active) {

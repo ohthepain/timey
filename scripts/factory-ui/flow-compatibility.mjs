@@ -11,6 +11,7 @@ import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError, focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
+import { reuseStandalone, standaloneNodeFile } from './focused-node-reuse.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
 function installedCheck(name) {
@@ -264,7 +265,7 @@ export function compatibilityChecks(checkout, originalHead, comparison) {
 
 function standaloneChecks(checkout, changedPaths) {
   return [...changedPaths]
-    .filter((path) => /^scripts\/(?:verify-[\w-]+|[\w-]+-recovery)\.check\.mjs$/.test(path))
+    .filter(standaloneNodeFile)
     .filter((path) => existsSync(join(checkout, path)))
     .map((path) => ({ name: path, command: ['node', '--test', path] }));
 }
@@ -406,7 +407,13 @@ function compatibilityFailureReasons(record, original, output, error) {
   return [checkpointFailure(output, error), diagnostic];
 }
 
-function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute) {
+function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute, comparison, plan) {
+  const reused = !plan && reuseStandalone(workspace.checkout, candidate, comparison, record);
+  if (reused) {
+    ctx.onProgress('Reusing focused result for ' + record.name + '\n', true);
+    return reused;
+  }
+  ctx.onProgress('Running ' + record.name + '\n', true);
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
@@ -508,9 +515,8 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
   for (const [index, { plan, ...record }] of records.entries()) {
     const directory = join(folder, String(index + 1));
     mkdirSync(directory, { recursive: true });
-    ctx.onProgress('Running ' + record.name + '\n', true);
     const started = performance.now();
-    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
+    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute, comparison, plan);
     const result = compatibilityResult(check, candidate, directory, plan, started);
     report.checks.push(result);
     evidence.push(...result.files);
