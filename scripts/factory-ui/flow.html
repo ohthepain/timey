@@ -689,7 +689,7 @@
           </button>
           <span
             class="server-cpu"
-            title="Factory server CPU usage across all processes. We divide busy time by total time across all logical CPUs between samples, usually about 4 seconds apart."
+            title="Server CPU usage tops out at 100%, meaning all logical CPUs are fully busy. On an 8-CPU server, 50% is equivalent to 4 fully busy CPUs. Usage is busy time divided by total CPU time across all processes over roughly 4 seconds."
           >
             CPU <meter id="server-cpu" max="100" aria-label="Factory server CPU usage" hidden></meter>
             <span id="server-cpu-value">–</span>
