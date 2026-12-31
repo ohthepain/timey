@@ -25,7 +25,7 @@ import {
 } from './route-playback.mjs';
 import { guardSharedResume } from './shared-delivery-resume.mjs';
 import { sharedQueue } from './shared-queue.mjs';
-import { routeDecision, retireRoute } from './route-handoff.mjs';
+import { currentRoute, routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
@@ -657,6 +657,11 @@ function investigationSessions(owner, issueId) {
     : savedInvestigationSessions(owner.service.root, issueId);
   return sessions.filter((entry) => entry.issueId === issueId);
 }
+function pendingInvestigationRebuild(flow, handoff) {
+  if (!handoff || flow.routeType === 'investigation') return false;
+  const request = requestBlock(flow);
+  return request?.id === handoff.blockId && request?.data.fields?.type === 'investigation';
+}
 function adoptIdleInvestigation(owner, issue, flow, catalog) {
   if (!isInvestigation(issue, flow) || owner.active.has(issue.id)) return;
   adoptInvestigationFlow(
@@ -1262,6 +1267,7 @@ class IssueFlows {
     flow.folder ||= fallback;
     const settings = this.issueSettings(issue, flow, resolveFolder);
     flow.resolvedBranch = settings.values.branch;
+    if (pendingInvestigationRebuild(flow, this.pendingRoutes.get(issue.id))) return flow;
     if (typeof issue.run_retro === 'boolean') requestBlock(flow).data.runRetro = issue.run_retro;
     setRetroBlock(flow, catalog);
     if (isInvestigation(issue, flow) && !flow.closing && !issue.closed) {
@@ -7033,6 +7039,12 @@ class IssueFlows {
       if (!attempt || !(await completionCurrent(stores, flow, attempt))) return false;
     }
     if (handoff.close) return true;
+    if (
+      stores &&
+      pendingInvestigationRebuild(flow, handoff) &&
+      !(await currentRoute(stores.coordination, flow, handoff))
+    )
+      return false;
     if (source?.kind === 'request') await this.bindClarifiedPlayback(flow, handoff);
     const generation = handoff.playbackGeneration;
     if (!(await playbackCurrent(stores, flow, generation))) return false;
