@@ -150,9 +150,15 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
       ...(outcome.evidence || []).filter((entry) => entry.path !== journal.path),
       { path: journal.path, sha256, label: 'Full shared attempt log' },
     ];
-    flows.changeAttempt(issue, block.id, owner.attemptId, (attempt) => {
-      attempt.evidence = outcome.evidence;
-    });
+    flows.changeAttempt(
+      issue,
+      block.id,
+      owner.attemptId,
+      (attempt) => {
+        attempt.evidence = outcome.evidence;
+      },
+      owner
+    );
   }
   await shareCommittedSource(flows, issue, owner, outcome, block);
   const { evidence, result, artifacts } = outcome;
@@ -184,7 +190,7 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
       outcome.status = 'blocked';
       outcome.summary = 'Required proof files could not be retained. Inspect the evidence gaps before continuing.';
     }
-    flows.changeAttempt(issue, block.id, owner.attemptId, (attempt) => Object.assign(attempt, outcome));
+    flows.changeAttempt(issue, block.id, owner.attemptId, (attempt) => Object.assign(attempt, outcome), owner);
   }
 }
 
