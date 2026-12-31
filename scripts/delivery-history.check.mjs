@@ -82,7 +82,9 @@ test('two runners preserve queue order, admission evidence and late Work after c
   expireWindow(30_001);
   assert.equal(await peer.requestDelivery(b), false);
   assert.ok(await boss.requestDelivery(a));
-  for (const item of [c, d, extra, solo, f]) assert.equal(await peer.requestDelivery(item), false);
+  assert.equal(await peer.requestDelivery(c), false);
+  assert.equal(await boss.requestDelivery(d), false);
+  for (const item of [extra, solo, f]) assert.equal(await peer.requestDelivery(item), false);
   const first = await deliver(boss, a, 1);
   assert.deepEqual(first.omissions[0], { issue: 'B', phase: 'Selection', reason: 'Arrived after the fill deadline' });
   assert.equal(first.fillDeadline, Date.parse('2026-12-28T19:00:30Z'));

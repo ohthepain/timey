@@ -108,6 +108,21 @@ for (const arrival of [29999, 30000]) {
   });
 }
 
+test('a candidate queued at the deadline behind a solo issue still reports the queue barrier', async (t) => {
+  const { boss, at } = await fixture(t);
+  const [a, b, c] = Array.from('ABC', publish);
+  await boss.requestDelivery(a);
+  await boss.requestDelivery({ ...b, solo: true });
+  at(30000);
+  assert.equal(await boss.requestDelivery(c), false);
+  const record = deliveryExplanation(await boss.deliveryGroup(a));
+  assert.deepEqual(record.members, ['A']);
+  assert.deepEqual(record.omissions, [
+    { issue: 'B', phase: 'Selection', reason: 'Solo required' },
+    { issue: 'C', phase: 'Selection', reason: 'Queue order behind an earlier barrier' },
+  ]);
+});
+
 test('empty queue cancels the wait and a post-expiry arrival misses the singleton even before a poll', async (t) => {
   const { boss, at } = await fixture(t);
   const [a, b, c] = Array.from('ABC', publish);
