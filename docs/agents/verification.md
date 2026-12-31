@@ -1729,6 +1729,7 @@ The series lists runs from oldest to newest. A dash marks a missing timing,
 which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
+The optional coverage job runs alongside the required test job once the suites finish.
 The **JavaScript and TypeScript coverage** table in the Verify run summary
 combines the app Vitest tests, the Factory test shards, Factory browser smoke,
 and the Timey browser check. Download the `verify-coverage` artifact and
