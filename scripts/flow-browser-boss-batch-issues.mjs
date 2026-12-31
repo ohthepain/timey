@@ -1,4 +1,5 @@
 import { checkDeletionGate, verifyDeleted } from './flow-browser-deletion-gate.mjs';
+import { captureTutorial } from './capture-tutorial.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -182,17 +183,54 @@ async function confirmBatchRemoval(page, button, expectedPrompt) {
   if (expectedPrompt) assert.match(prompt, expectedPrompt);
 }
 
-async function checkBatchMembershipControls(page, service, boss) {
+async function checkRejectedDrops(page, boss) {
+  for (const state of ['busy', 'closed']) {
+    await boss.update((target) => {
+      target.queue = target.queue.filter(({ issue }) => issue !== batch.id);
+      if (state === 'busy')
+        target.queue.push({ issue: batch.id, attempt: 'busy-final', state: 'paused', batchFinal: true });
+      else target.batches[0].closed = true;
+    });
+    await page.reload();
+    const source = await revealInboxRow(page, unassigned);
+    const row = page.locator(`#issue-list [data-issue="${batch.id}"]`);
+    await row.waitFor();
+    assert.equal(await row.getAttribute('data-issue-boss-batch-drop'), null, state);
+    await source.dragTo(row);
+    assert.ok(!(await boss.batch(batch.id)).manualAssignments?.includes(unassigned.id), state);
+  }
+  await boss.update((target) => {
+    delete target.batches[0].closed;
+  });
+}
+
+async function checkBatchMembershipControls(page, service, boss, output) {
   const before = await service.projectStores.readIssue(unassigned.id);
   const source = page.locator(`#issue-list [data-issue="${unassigned.id}"][draggable="true"]`);
   const destination = page.locator(`#issue-list [data-issue-boss-batch-drop="${batch.id}"]`);
   await Promise.all([source.waitFor(), destination.waitFor()]);
-  const [added] = await Promise.all([membershipResponse(page), source.dragTo(destination)]);
-  assert.ok(added.ok(), await added.text());
-  await page
-    .locator('#assigned-batch-issues-list')
-    .getByRole('link', { name: /Unassigned contribution/ })
-    .waitFor();
+  await source.scrollIntoViewIfNeeded();
+  await captureTutorial(
+    'Factory',
+    [
+      {
+        screen: page.locator('body'),
+        control: source,
+        instruction: 'Drag Unassigned contribution onto Boss batch membership fixture in the sidebar.',
+        expected: 'The issue appears in the batch’s assigned issues.',
+        async act() {
+          const [added] = await Promise.all([membershipResponse(page), source.dragTo(destination)]);
+          assert.ok(added.ok(), await added.text());
+          await page
+            .locator('#assigned-batch-issues-list')
+            .getByRole('link', { name: /Unassigned contribution/ })
+            .waitFor();
+        },
+      },
+    ],
+    undefined,
+    process.env.TIMEY_FOCUSED_TEST_OUTPUT || output
+  );
   const membership = await boss.batch(batch.id);
   assert.ok(membership.manualAssignments.includes(unassigned.id));
   assert.equal(membership.included[unassigned.id], undefined);
@@ -521,8 +559,9 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   const includedStatus = memberLink.locator('[data-execution-status="implemented"]');
   await Promise.all([sidebarStatus.waitFor(), includedStatus.waitFor({ timeout: 5000 })]);
   assert.equal(await memberLink.getAttribute('aria-describedby'), `included-issue-status-${regularIssue.id}`);
-  await checkBatchMembershipControls(page, service, boss);
+  await checkBatchMembershipControls(page, service, boss, output);
   await checkIntegratedRemoval(page, boss);
+  await checkRejectedDrops(page, boss);
   await checkKillBatch(page, service, boss, screenshot, poll);
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
