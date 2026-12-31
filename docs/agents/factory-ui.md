@@ -2101,6 +2101,12 @@ including one you can permanently delete.
 
 ### Sidebar selection
 
+Use **Search notes, issues and chats** to find notes, issues, chat titles and
+saved messages. Results include closed chats. Press Tab to move through results
+and Enter to select one. A chat opens in a read-only preview at the matching
+message. Press Escape to return to search. Previewing leaves tabs, drafts,
+attachments and running work unchanged.
+
 While filtering, you can collapse a status section until the search or badge
 changes. Opening an issue keeps your scroll position and filters in place.
 
