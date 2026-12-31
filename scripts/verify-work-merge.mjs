@@ -18,6 +18,7 @@ const mergeVerificationPaths = new Set([
   'scripts/flow-browser-merge-target-update.mjs',
   'scripts/flow-executor.check.mjs',
   'scripts/verify.mjs',
+  'scripts/verify-work-sharing.mjs',
   'scripts/verify-work-merge.mjs',
 ]);
 

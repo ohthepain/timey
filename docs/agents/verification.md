@@ -1445,6 +1445,12 @@ tests remain in their existing suites. `browser-scenario-policy.mjs` applies thi
 selection in both browser runners; its focused check verifies ordinary, full and
 explicit selection.
 
+When a local check fails on an open published candidate, Merge also looks for
+failed GitHub checks on the same PR head and destination revision. It includes
+verified job evidence in the same repair request. Pending checks and unavailable
+or stale logs do not delay local repair until CI completes. The usual GitHub
+readiness check still gates delivery.
+
 Before Merge invokes its repair worker, it copies the verification summaries,
 command output and each failed check log into the issue checkout. The prompt
 identifies failed checks separately from successful checks and references the
@@ -1558,6 +1564,11 @@ issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
 when an aggregate command would include unrelated tests. Work leaves aggregate
 suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed.
+Concurrent Work invocations in the same checkout share the affected compatibility
+run when their exported trees, revisions, bases, runner arguments and execution
+environments match. Each caller keeps its own report and log. Later invocations
+run fresh, as do interrupted checks and invocations without local socket support.
+
 After Work's response, Factory runs `verify -- --work-checks --base REF --work-merge-checks`.
 When the candidate changes Merge target reconciliation, PR readiness, conflict
 metadata, or their verification files, this checkpoint runs the Merge ordering

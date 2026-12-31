@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -521,6 +521,7 @@ function auditFixture(t, extraFiles = {}) {
     'verify-process.mjs',
     'verify-test-results.mjs',
     'node-test-reporter-options.mjs',
+    'verify-work-sharing.mjs',
     'verify-work-merge.mjs',
     'verify-merge-checks.mjs',
     'browser-scenario-policy.mjs',
@@ -814,6 +815,94 @@ test('Work formats issue files and checks Fallow without starting a test suite',
     ['format-changed', 'fallow']
   );
 });
+
+test(
+  'overlapping Work verifiers share one affected run only for the same snapshot',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { root, git } = auditFixture(t, {
+      'scripts/pr-repair-tests.mjs': `
+      import { appendFileSync, existsSync } from 'node:fs';
+      import { setTimeout } from 'node:timers/promises';
+      appendFileSync(process.env.RECORD, 'run\\n');
+      const deadline = Date.now() + 15000;
+      while (!existsSync(process.env.RECORD + '.release') && Date.now() < deadline) await setTimeout(25);
+      console.log('fixture affected result');
+      process.exitCode = 1;
+    `,
+    });
+    const base = git('rev-parse', 'HEAD');
+    mkdirSync(join(root, '.github'), { recursive: true });
+    writeFileSync(join(root, '.github/pr-repair-tests.json'), '{}\n');
+    const record = join(root, '.issues', 'calls');
+    const evidence = join(root, '.issues/evidence');
+    const start = () =>
+      new Promise((resolveRun) => {
+        const child = execFile(
+          process.execPath,
+          [resolve('scripts/verify.mjs'), '--work-checks', '--base', base],
+          { cwd: root, env: { ...process.env, RECORD: record } },
+          (error, stdout, stderr) => resolveRun({ status: error?.code, output: stdout + stderr })
+        );
+        child.stdout.on('data', (chunk) => {
+          if (chunk.includes('Sharing this affected compatibility run')) writeFileSync(record + '.release', '');
+        });
+      });
+    const first = start();
+    const second = start();
+    for (const result of await Promise.all([first, second])) {
+      assert.equal(result.status, 1, result.output);
+      assert.match(result.output, /fixture affected result/);
+    }
+    const summaries = readdirSync(evidence).filter((path) => path.endsWith('-summary.json'));
+    const checks = summaries.map((file) => JSON.parse(readFileSync(join(evidence, file))).checks.at(-1));
+    assert.equal(checks.filter((check) => check.shared).length, 1, JSON.stringify(checks));
+    assert.equal(new Set(checks.map((check) => check.log)).size, 2);
+    for (const check of checks) assert.match(readFileSync(check.log, 'utf8'), /fixture affected result/);
+    assert.equal(readFileSync(record, 'utf8'), 'run\n');
+    await start();
+    assert.equal(readFileSync(record, 'utf8'), 'run\nrun\n');
+  }
+);
+
+test(
+  'Work shares successful checks without sharing changed inputs or interrupted results',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { shareWorkCheck } = await import('./verify-work-sharing.mjs');
+    const { randomUUID } = await import('node:crypto');
+    mkdirSync('.issues', { recursive: true });
+    const root = mkdtempSync(join(process.cwd(), '.issues', 'work-check-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const signal = new AbortController().signal;
+    const base = randomUUID();
+    const success = { status: 0, stdout: 'pass', stderr: '' };
+    const start = (tree, run, joined) => shareWorkCheck(root, { base, tree, timeoutMs: 5000 }, signal, run, joined);
+    for (const interrupted of [false, true]) {
+      const ready = Promise.withResolvers();
+      const joined = Promise.withResolvers();
+      const owner = start(
+        'a',
+        async () => {
+          ready.resolve();
+          await joined.promise;
+          return interrupted ? { status: null, error: 'cancelled' } : success;
+        },
+        joined.resolve
+      );
+      await ready.promise;
+      const changed = await start('b', async () => ({ ...success, stdout: 'changed' }));
+      assert.equal(changed.stdout, 'changed');
+      const follower = start('a', async () => ({ ...success, stdout: 'independent' }));
+      await Promise.race([joined.promise, follower]);
+      joined.resolve();
+      await owner;
+      const result = await follower;
+      assert.equal(result.stdout, interrupted ? 'independent' : 'pass');
+      assert.equal(Boolean(result.shared), !interrupted);
+    }
+  }
+);
 
 test('a focused Work checkpoint retains formatting and Fallow without replaying other PR checks', (t) => {
   const { root, git } = auditFixture(t, {
