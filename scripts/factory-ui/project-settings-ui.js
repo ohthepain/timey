@@ -262,7 +262,7 @@
     };
   }
 
-  window.createProjectSettingsUI = ({ request, changed, visibilityChanged = () => {} }) => {
+  window.createProjectSettingsUI = ({ markdownEditor, request, changed, visibilityChanged = () => {} }) => {
     const view = document.getElementById('project-settings-view');
     const workspace = document.getElementById('app');
     const header = document.querySelector('.factory-header');
@@ -1305,7 +1305,8 @@
         window.mountSkillInspector(content.querySelector('[data-skill-inspector]'), (input) =>
           post('/api/skill-collections', input)
         );
-      if (page === 'flow') library = window.createFlowLibrary(content.firstElementChild, data, esc, post, changed);
+      if (page === 'flow')
+        library = window.createFlowLibrary(content.firstElementChild, data, esc, post, changed, markdownEditor);
       clearTimeout(loginTimer);
       if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);
       if (page === 'asset-storage') {
@@ -1697,6 +1698,11 @@
       resetPrompts.delete(event.target.name);
     });
     document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && view.contains(document.getElementById('markdown-editor'))) {
+        event.preventDefault();
+        markdownEditor.close();
+        return;
+      }
       if (view.hidden || event.key !== 'Escape' || event.defaultPrevented) return;
       if (event.target !== document.body && !view.contains(event.target)) return;
       event.preventDefault();

@@ -17,9 +17,14 @@ import {
   definitionEditorSource,
   previewLibraryDefinition,
   readFlowDefinitions,
+  parseFlowDefaults,
+  requestIssueTypes,
+  selectFlowDefinition,
   replacesRoute,
 } from './flow-definitions.mjs';
-import { parseDocument } from 'yaml';
+import { parseDocument, stringify } from 'yaml';
+import { systemFlowDirectory } from './ui-source.mjs';
+import { previewInspectorLabels } from './view-sources.mjs';
 
 const directories = { definitions: 'user/flow/definitions', blocks: userBlocks };
 
@@ -71,8 +76,13 @@ function editable(root, path, original, extension, starter) {
   };
 }
 
-function definitionDetails({ name, issueTypes, blocks, prompt }) {
-  return { name, effective: { issueTypes, blocks, prompt } };
+function definitionDetails({ name, issueTypes, blocks, prompt, skill }) {
+  return { name, effective: { issueTypes, blocks, prompt, skill } };
+}
+
+function independentDefinition({ name, issueTypes, blocks, skill, prompt }) {
+  const header = stringify({ name, issueTypes, skill, blocks });
+  return '---\n' + header + '---\n' + (prompt ? '# Prompt\n\n' + prompt + '\n' : '');
 }
 
 function definitionEntry(root, entry) {
@@ -85,7 +95,14 @@ function definitionEntry(root, entry) {
   const original = readFileSync(entry.path, 'utf8');
   const { extension, routeYaml } = definitionEditorSource(original, id);
   const file = editable(root, extension ?? null, original, true, '# Prompt\n\n');
-  return { id, ...file, ...definitionDetails(entry), routeYaml, replacesRoute: replacesRoute(file.text) };
+  return {
+    id,
+    ...file,
+    ...definitionDetails(entry),
+    copyText: extension && independentDefinition(entry),
+    routeYaml,
+    replacesRoute: replacesRoute(file.text),
+  };
 }
 
 function blockDetails({ label, description, prompt, skills }) {
@@ -106,6 +123,73 @@ function blockEntry(root, entry) {
   return { id: entry.id, ...file, ...blockDetails(entry) };
 }
 
+function settingsFiles(root, entries, errors) {
+  const choices = Object.fromEntries(
+    requestIssueTypes.map((type) => [
+      type,
+      entries.filter((item) => item.issueTypes.includes(type)).map((item) => item.id),
+    ])
+  );
+  const defaults = readFileSync(join(systemFlowDirectory(), 'defaults.md'), 'utf8');
+  const inspector = readFileSync(join(systemFlowDirectory(), 'block-inspector.md'), 'utf8');
+  const files = [
+    {
+      id: 'defaults',
+      name: 'Issue defaults',
+      choices,
+      inherited: parseFlowDefaults(defaults, true),
+      ...editable(root, 'user/flow/extensions/defaults.md', defaults, true, '---\ndefaults: {}\n---\n'),
+    },
+    {
+      id: 'block-inspector',
+      name: 'Block inspector',
+      ...editable(root, 'user/flow/overrides/block-inspector.md', inspector, true, inspector),
+    },
+  ];
+  return files.map((file) => {
+    try {
+      return previewSettings(entries, file, file.text);
+    } catch (error) {
+      errors.push(file.id + '.md: ' + error.message);
+      return { ...file, defaults: file.inherited, overrides: {} };
+    }
+  });
+}
+
+function previewSettings(entries, entry, text) {
+  if (entry.id === 'block-inspector') {
+    requireThat(text.trim(), 'Provide at least one block inspector label.');
+    const labels = previewInspectorLabels(text);
+    return {
+      ...entry,
+      text,
+      effective: { prompt: labels.map(({ section, label }) => section + ' · ' + label).join('\n') },
+    };
+  }
+  const overrides = parseFlowDefaults(text);
+  requireThat(!('boss-batch' in overrides), 'Boss Batch is managed by Factory.');
+  const defaults = {};
+  const labels = requestIssueTypes.map((type) => {
+    const id = overrides[type] ?? entry.inherited[type];
+    const definition = selectFlowDefinition({ entries }, type, id);
+    defaults[type] = id;
+    return type + ' · ' + definition.name + (overrides[type] ? '' : ' (inherited)');
+  });
+  return { ...entry, text, defaults, overrides, effective: { prompt: labels.join('\n') } };
+}
+
+function changeDefault(entry, { type, id }) {
+  requireThat(entry.id === 'defaults' && requestIssueTypes.includes(type), 'Choose an issue type.');
+  requireThat(['', ...entry.choices[type]].includes(id), 'Choose a compatible flow.');
+  const header = entry.text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  requireThat(header, 'Repair defaults.md before selecting a flow.');
+  const data = parseDocument(header[1]);
+  if (data.errors.length) throw data.errors[0];
+  if (id) data.setIn(['defaults', type], id);
+  else data.deleteIn(['defaults', type]);
+  return '---\n' + data.toString() + '---\n' + entry.text.slice(header[0].length);
+}
+
 function catalog(root) {
   const blocks = new BlockCatalog(root).read();
   const definitions = readFlowDefinitions(root, blocks.entries);
@@ -114,11 +198,12 @@ function catalog(root) {
     blocks: blocks.entries.map((entry) => blockEntry(root, entry)),
     errors: [...blocks.errors, ...definitions.errors],
   };
+  library.settings = settingsFiles(root, definitions.entries, library.errors);
   return { library, definitions, blocks };
 }
 
 function duplicate(root, state, kind, source, id) {
-  requireThat(source.status === 'User', 'Only user entries can be duplicated.');
+  requireThat(source.status === 'User' || source.copyText, 'Choose a user file or a customizable definition.');
   requireThat(
     typeof id === 'string' && /^[a-z][a-z0-9-]{0,79}$/.test(id),
     'Use up to 80 lowercase letters, digits and dashes, starting with a letter.'
@@ -141,7 +226,8 @@ function checkAvailable(root, state, kind, id, path) {
     requireThat(!existsSync(projectFile(root, userBlocks + '/' + id + '_user.md')), 'That ID is already in use.');
 }
 
-function draftText({ duplicateId, kind, text }) {
+function draftText(entry, { duplicateId, kind, text, choice }) {
+  if (choice) return changeDefault(entry, choice);
   if (duplicateId === undefined) return text;
   const source = text.replace(/^# User extensions[ \t]*\r?\n(?:[ \t]*\r?\n)*[^\n]*\.md`?[ \t]*\r?$/im, '');
   if (kind !== 'definitions') return source;
@@ -171,6 +257,7 @@ function previewBlock(root, state, entry, text) {
 
 function preview(root, state, kind, entry, text) {
   requireThat(typeof text === 'string' && Buffer.byteLength(text) <= 128000, 'Keep edited Markdown under 128 KB.');
+  if (kind === 'settings') return previewSettings(state.definitions.entries, entry, text);
   if (kind === 'blocks') return previewBlock(root, state, entry, text);
   return previewDefinition(root, state, entry, text);
 }
@@ -182,12 +269,26 @@ function previewDefinition(root, state, entry, text) {
   );
   const current = state.definitions.entries.find((item) => item.id === entry.id) ?? { id: entry.id, user: true };
   const definition = previewLibraryDefinition(root, current, text, state.blocks.entries);
+  validateIssueTypes(state.definitions.defaults, entry.id, definition.issueTypes);
   return { ...entry, text, ...definitionDetails(definition), replacesRoute: entry.extension && replacesRoute(text) };
 }
 
-function selectedEntry(library, { kind, id, action, previous, previousPath, previousStatus }) {
-  requireThat(['definitions', 'blocks'].includes(kind), 'Choose Definitions or Blocks.');
+function validateIssueTypes(defaults, id, types) {
+  requireThat(!types.includes('boss-batch'), 'Boss Batch is managed by Factory.');
+  for (const type of requestIssueTypes) {
+    if (defaults[type] === id) requireThat(types.includes(type), 'Choose a different default for ' + type + ' first.');
+  }
+}
+
+function selectedEntry(library, input) {
+  const { kind, id, action, previous, previousPath, previousStatus } = input;
+  requireThat(['definitions', 'blocks', 'settings'].includes(kind), 'Choose Definitions or Blocks.');
   requireThat(['preview', 'save', 'reset'].includes(action), 'Choose a Flow action.');
+  if (id === null) {
+    requireThat(kind === 'definitions', 'Only definitions can start from a blank route.');
+    requireThat(typeof input.duplicateId === 'string', 'Choose a new flow ID.');
+    return { status: 'User' };
+  }
   const source = library[kind].find((entry) => entry.id === id);
   requireThat(source?.path, 'Choose an editable Flow file.');
   if (action !== 'preview') checkRevision(source, previous, previousPath, previousStatus);
@@ -210,7 +311,7 @@ export function flowLibrary(root, input) {
     resetExtension(root, source, duplicateId);
   } else {
     const entry = targetEntry(root, state, source, input);
-    const text = draftText(input);
+    const text = draftText(entry, input);
     const result = preview(root, state, kind, entry, text);
     if (action === 'preview') return result;
     saveFile(root, entry, result.text);

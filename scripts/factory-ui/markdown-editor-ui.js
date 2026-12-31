@@ -257,14 +257,20 @@ export function createMarkdownEditor({ request, post, onError }) {
     chatToggle.setAttribute('aria-expanded', 'false');
   }
 
-  function close() {
+  function close(saveFlow = false) {
     sequence++;
     clearTimeout(timer);
     if (!current) return;
     hideChat();
+    const session = current;
     current = null;
     root.hidden = true;
     delete app.dataset.markdownOpen;
+    if (session.finish) {
+      delete root.parentElement.dataset.flowDiscuss;
+      session.placeholder.replaceWith(root);
+      session.finish(session.text, saveFlow === true);
+    }
   }
 
   function display(session) {
@@ -319,6 +325,20 @@ export function createMarkdownEditor({ request, post, onError }) {
     } catch (error) {
       if (token === sequence) onError(error.message);
     }
+  }
+
+  function discussFlow(path, text, finish) {
+    const location = { root: 'user', path };
+    const session = newSession(location, { text, writable: true }, {});
+    display(session);
+    session.key = keyFor(location);
+    session.finish = finish;
+    session.placeholder = document.createComment('Markdown editor');
+    root.before(session.placeholder);
+    document.getElementById('project-settings-view').append(root);
+    root.parentElement.dataset.flowDiscuss = '';
+    field.focus();
+    void toggleChat();
   }
 
   function create(location, text, kind) {
@@ -457,6 +477,7 @@ export function createMarkdownEditor({ request, post, onError }) {
 
   async function saveDraft() {
     const session = current;
+    if (session.finish) return close(true);
     const { text, revision, created } = session;
     save.disabled = true;
     try {
@@ -469,11 +490,18 @@ export function createMarkdownEditor({ request, post, onError }) {
     }
   }
 
+  function hiddenFlowFile(sidebar) {
+    if (!sidebar) return false;
+    return sidebar.root === 'system-flow' || (sidebar.root === 'user' && sidebar.path.startsWith('flow/'));
+  }
+
   function updateFileActions() {
     const location = current.fileLocation;
     fileActions.get('copy').disabled = !location;
-    fileActions.get('finder').disabled = !location || current.created;
-    fileActions.get('project').disabled = !location || current.created;
+    const unavailable = !location || current.created;
+    fileActions.get('finder').disabled = unavailable;
+    const hidden = hiddenFlowFile(location?.sidebar);
+    fileActions.get('project').disabled = unavailable || hidden;
   }
 
   async function loadFileLocation(session) {
@@ -581,5 +609,5 @@ export function createMarkdownEditor({ request, post, onError }) {
   });
   promptButtons.forEach((button) => button.addEventListener('click', () => clickChatPrompt(button)));
 
-  return { open, create, close };
+  return { open, create, close, discussFlow, flowTemplate: templates.flow };
 }

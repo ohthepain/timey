@@ -361,6 +361,7 @@ test('saving project profiles invalidates the selected issue storage choices bef
   const reloads = [];
   const settings = new Function(
     'window',
+    'markdownEditor',
     'composerDock',
     'json',
     'state',
@@ -368,6 +369,7 @@ test('saving project profiles invalidates the selected issue storage choices bef
     source.slice(start, end + '\n  });'.length) + '\nreturn projectSettingsUI;'
   )(
     { createProjectSettingsUI: (options) => options },
+    {},
     { moveTo() {} },
     async () => {},
     state,

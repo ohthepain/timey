@@ -209,6 +209,10 @@ export function replacesRoute(source) {
   return document(source).fields?.blocks !== undefined;
 }
 
+export function parseFlowDefaults(text, bundled = false) {
+  return (bundled ? defaultData : projectDefaults).parse(document(text).fields).defaults;
+}
+
 function readDefaults(root) {
   const base = document(readMarkdown(join(bundled, 'defaults.md')));
   const data = defaultData.parse(base.fields);
