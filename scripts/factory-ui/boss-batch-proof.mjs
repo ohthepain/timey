@@ -1,3 +1,4 @@
+import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
@@ -869,9 +870,34 @@ async function replayBossCheck(
   candidate,
   command,
   execute,
-  { policy, repair, requireTests }
+  { policy, repair, requireTests, githubCoverage, target }
 ) {
   mkdirSync(directory, { recursive: true });
+  const pass = githubNodePass(githubCoverage, { ...candidate, target }, { command }, repair || requireTests);
+  if (pass) {
+    const log = retainGithubPass(ctx, join(directory, 'github.json'), pass);
+    return {
+      check: {
+        candidate: { commit: candidate.head, tree: candidate.tree },
+        command,
+        exit: 0,
+        log,
+        files: [],
+        github: pass,
+      },
+    };
+  }
+  return runLocalBossCheck(ctx, workspace, directory, candidate, command, execute, { policy, repair, requireTests });
+}
+async function runLocalBossCheck(
+  ctx,
+  workspace,
+  directory,
+  candidate,
+  command,
+  execute,
+  { policy, repair, requireTests }
+) {
   const origin = repair && { repairAttemptId: repair.repairAttemptId, repairOrigin: repair.repairOrigin };
   const record = flowBrowserCommand(command)
     ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
@@ -894,7 +920,7 @@ export async function replayBossContributions(
   contributions,
   execute,
   timing = untimedBossReplay,
-  { repair, target, onReplay } = {}
+  { repair, target, onReplay, githubCoverage } = {}
 ) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const identity = bossReplayIdentity(candidate, target, repair);
@@ -907,6 +933,8 @@ export async function replayBossContributions(
       replayBossCheck(ctx, workspace, directory, candidate, command, execute, {
         policy,
         repair,
+        githubCoverage,
+        target,
         requireTests: timing === untimedBossReplay,
       });
     const record = await timing.measure(phase, { ...identity, command }, replay, replayTiming);

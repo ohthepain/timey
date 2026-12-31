@@ -458,3 +458,155 @@ test('CI applies the saved filter and requires cases from every stacked entry fi
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /Expected Node cases did not pass: delivery 2/);
 });
+
+function githubFixture(t) {
+  const { root, git } = gitFixture(t, 'github-coverage-');
+  for (const path of [
+    '.github/workflows/test.yml',
+    '.github/actions/verify-suite/action.yml',
+    'scripts/verify.mjs',
+    'scripts/verify-ci-suites.mjs',
+    'scripts/verify-merge-checks.mjs',
+    'scripts/flow-integration-tests.json',
+    'scripts/verify-test-results.mjs',
+    'scripts/pr-repair-tests.mjs',
+    'package.json',
+  ]) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), readFileSync(new URL('../' + path, import.meta.url)));
+  }
+  git('add', '.');
+  git('commit', '-qm', 'Base');
+  const target = git('rev-parse', 'HEAD');
+  const tests = ['covered', 'remaining'].map((name) => {
+    writeFileSync(join(root, name + '.check.mjs'), "import {test} from 'node:test';test('" + name + "',()=>{});");
+    return {
+      name,
+      command: ['node', '--test', '--test-name-pattern=^' + name + '$', name + '.check.mjs'],
+      expectedTests: [name],
+    };
+  });
+  plan(root, tests);
+  git('add', '.');
+  git('commit', '-qm', 'Tests');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const config = { repository: 'org/timey', target: 'number_2' };
+  const run = {
+    event: 'pull_request',
+    path: '.github/workflows/test.yml',
+    head_sha: head,
+    repository: { full_name: config.repository },
+    id: 13,
+    run_attempt: 2,
+    pull_requests: [{ number: 651, head: { sha: head }, base: { sha: target, ref: config.target } }],
+  };
+  const job = {
+    name: 'PR repairs 0',
+    id: 41,
+    head_sha: head,
+    run_id: 13,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'success',
+    steps: [{ name: 'Previously failing PR tests first', conclusion: 'success' }],
+  };
+  const jobs = [job, { ...job, id: 42, name: 'PR repairs 1', conclusion: 'failure' }];
+  const provider = {
+    config,
+    gh: async ([, path]) =>
+      JSON.stringify(path.includes('/attempts/') ? { jobs, total_count: jobs.length } : { workflow_runs: [run] }),
+  };
+  const candidate = { head, tree, target };
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  return { candidate, tests, root, run, job, jobs, provider, ctx };
+}
+
+async function githubProof({ candidate, root, provider, ctx }) {
+  const { githubTestCoverage } = await import('./factory-ui/github-test-coverage.mjs');
+  return githubTestCoverage(ctx, provider, 651, root, root, candidate);
+}
+
+function affectedOutput({ root, candidate: { head, tree, target } }, file) {
+  const result = spawnSync(
+    process.execPath,
+    [runner, '--affected', '--base', target, '--github-coverage', JSON.stringify(file)],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TIMEY_RETRO_CANDIDATE: JSON.stringify({ phase: 'merge', commit: head, tree }) },
+    }
+  );
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  return result.stdout;
+}
+
+void test('Merge runs only the repairs outside passing GitHub shards and falls back on damaged evidence', async (t) => {
+  const fixture = githubFixture(t);
+  const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+  const proof = await githubProof(fixture);
+  const { candidate, tests } = fixture;
+  assert.equal(githubPass(proof, candidate, tests[0]).job.id, 41);
+  for (const change of [
+    { expectedTests: ['another'] },
+    { environment: { CI: 'true' } },
+    { timeoutMs: 240000 },
+    { command: ['node', '--test', 'other.mjs'] },
+  ]) {
+    assert.equal(githubPass(proof, candidate, { ...tests[0], ...change }), undefined);
+  }
+  for (const key of ['tree', 'head', 'target'])
+    assert.equal(githubPass(proof, { ...candidate, [key]: 'changed' }, tests[0]), undefined);
+  const output = affectedOutput(fixture, proof.file);
+  assert.match(output, /REUSE GitHub job 41: covered/);
+  assert.doesNotMatch(output, /RUN PR repair: covered/);
+  assert.match(output, /PASS PR repair: remaining/);
+  writeFileSync(proof.file.path, '{}');
+  assert.match(affectedOutput(fixture, proof.file), /PASS PR repair: covered/);
+});
+
+void test('Merge rejects unrelated runs, stale attempts, skipped steps and unavailable GitHub results', async (t) => {
+  const fixture = githubFixture(t);
+  for (const change of [{ event: 'push' }, { head_sha: 'old' }, { pull_requests: [] }, { path: 'other.yml' }]) {
+    const run = { ...fixture.run };
+    Object.assign(fixture.run, change);
+    assert.equal(await githubProof(fixture), undefined);
+    Object.assign(fixture.run, run);
+  }
+  for (const change of [
+    { run_attempt: 1 },
+    { head_sha: 'old' },
+    { run_id: 15 },
+    { conclusion: 'skipped' },
+    { steps: [] },
+  ]) {
+    const job = { ...fixture.job };
+    Object.assign(fixture.job, change);
+    assert.equal(await githubProof(fixture), undefined);
+    Object.assign(fixture.job, job);
+  }
+  fixture.provider.gh = async () => {
+    throw Error('offline');
+  };
+  assert.equal(await githubProof(fixture), undefined);
+});
+
+void test('Merge requires all Factory shards but can reuse a separately passing app suite', async (t) => {
+  const fixture = githubFixture(t);
+  const { ciSuites, factorySuiteIds } = await import('./verify-ci-suites.mjs');
+  for (const id of [...factorySuiteIds, 'non-browser-app', 'early']) {
+    fixture.jobs.push({
+      ...fixture.job,
+      id: fixture.jobs.length + 50,
+      name: ciSuites[id].name,
+      steps: [{ name: 'Run ./.github/actions/verify-suite', conclusion: 'success' }],
+    });
+  }
+  const suites = async () => JSON.parse(readFileSync((await githubProof(fixture)).file.path)).suites;
+  assert.equal((await suites()).factory.shards.length, factorySuiteIds.length);
+  fixture.jobs[2].conclusion = 'cancelled';
+  const partial = await suites();
+  assert.equal(partial.factory, undefined);
+  assert.equal(partial.tests.name, ciSuites['non-browser-app'].name);
+  assert.equal(partial.typecheck.name, ciSuites.early.name);
+});

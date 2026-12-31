@@ -1,3 +1,4 @@
+import { githubPass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
@@ -406,7 +407,9 @@ function compatibilityFailureReasons(record, original, output, error) {
   return [checkpointFailure(output, error), diagnostic];
 }
 
-function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute) {
+function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute, pass) {
+  if (pass) return hostedCompatibility(ctx, folder, record, pass);
+  ctx.onProgress('Running ' + record.name + '\n', true);
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
@@ -499,6 +502,11 @@ function stopCompatibility(shared, checks, next) {
   return diskExhausted(failed);
 }
 
+function hostedCompatibility(ctx, directory, record, pass) {
+  const file = retainGithubPass(ctx, join(directory, 'github.json'), pass);
+  return { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
+}
+
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
   const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
   if (!records.length) return [];
@@ -508,9 +516,9 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
   for (const [index, { plan, ...record }] of records.entries()) {
     const directory = join(folder, String(index + 1));
     mkdirSync(directory, { recursive: true });
-    ctx.onProgress('Running ' + record.name + '\n', true);
+    const pass = githubPass(comparison.githubCoverage, { ...candidate, target: comparison.target }, record);
     const started = performance.now();
-    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
+    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute, pass);
     const result = compatibilityResult(check, candidate, directory, plan, started);
     report.checks.push(result);
     evidence.push(...result.files);

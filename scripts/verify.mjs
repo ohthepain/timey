@@ -97,6 +97,7 @@ const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_RETRO_CANDIDATE;
 delete isolatedEnv.TIMEY_MERGE_PREFLIGHT;
+delete isolatedEnv.TIMEY_MERGE_GITHUB;
 delete isolatedEnv.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 delete isolatedEnv.TIMEY_FACTORY_TEST_CONCURRENCY;
@@ -324,10 +325,48 @@ function matchingPreflight(command) {
   }
 }
 
+let github;
+function verifiedGithubTests() {
+  if ([ciSuite, workMerge, pushing, staged, step, auditOnly].some(Boolean)) return;
+  return readGithubReceipt(githubReference());
+}
+function githubReference() {
+  const index = args.indexOf('--github-coverage');
+  return index >= 0 ? args[index + 1] : sourceEnv.TIMEY_MERGE_GITHUB;
+}
+function readGithubReceipt(reference) {
+  if (!reference) return;
+  try {
+    const { path, sha256 } = JSON.parse(reference);
+    const { head, tree, target, suites, run, attempt, repository, number } = JSON.parse(verifiedFile(path, sha256));
+    if ([head === report.revision, tree === report.snapshot_tree, target === report.base].every(Boolean))
+      return { reference, suites, source: { head, tree, target, run, attempt, repository, number } };
+  } catch {
+    return;
+  }
+}
+
+function recordGithubSuite(name, command, job) {
+  const startedAt = new Date().toISOString();
+  const log = join(reportDir, stamp + '-' + name + '.log');
+  const reusedFrom = { ...github.source, job };
+  writeReport(log, JSON.stringify(reusedFrom, null, 2));
+  const timing = { name, startedAt, finishedAt: new Date().toISOString(), passed: true };
+  report.phases.push(timing);
+  report.checks.push({ ...timing, command, exit: 0, log, reusedFrom });
+  console.log('REUSE GitHub ' + job.name + ' for ' + name + ' from run ' + github.source.run);
+}
+
+function githubArgs() {
+  return github ? ['--github-coverage', github.reference] : [];
+}
+
 async function runAffected(base) {
   const args = ['scripts/pr-repair-tests.mjs', '--affected', '--base', base];
+  args.push(...githubArgs());
   const prior = matchingPreflight([process.execPath, ...args]);
-  const environment = prior ? { TIMEY_MERGE_AFFECTED_FINGERPRINT: prior.fingerprint } : affectedEnvironment();
+  const environment = affectedEnvironment();
+  if (prior) environment.TIMEY_MERGE_AFFECTED_FINGERPRINT = prior.fingerprint;
   const { check, output } = await run('affected-compatibility', process.execPath, args, { environment });
   if (workChecks) check.outputHash = hash(output);
   if ([prior, /^REUSE PR repair: /m.test(output)].every(Boolean)) {
@@ -337,7 +376,7 @@ async function runAffected(base) {
 }
 
 function affectedEnvironment() {
-  if (!workChecks) return {};
+  if (!workChecks && !github) return {};
   return {
     TIMEY_RETRO_CANDIDATE: JSON.stringify({
       phase: workMerge ? 'work' : 'merge',
@@ -543,11 +582,20 @@ async function runWorkMergeChecks() {
   await runParallelChecks(checks);
 }
 
+function parallelFactory(commands) {
+  if (factoryWorkerLimit && commands[0]?.[0] === 'factory') return commands.shift();
+}
+
 async function runDeliveryChecks() {
   mkdirSync(testResultOutput, { recursive: true });
-  const commands = verificationCommands();
+  const commands = verificationCommands().filter(([name, ...command]) => {
+    const job = github?.suites?.[name];
+    if (!job) return true;
+    recordGithubSuite(name, command, job);
+    return false;
+  });
   const browsers = runStackBrowserParts();
-  const factory = factoryWorkerLimit ? commands.shift() : undefined;
+  const factory = parallelFactory(commands);
   if (factory) {
     const [name, command, ...args] = factory;
     const environment = { TIMEY_FACTORY_TEST_CONCURRENCY: String(factoryWorkerLimit) };
@@ -690,6 +738,7 @@ try {
     if (existsSync(join(root, workspace, 'node_modules'))) exportDependencies(workspace);
   if (!pushing) git(snapshot, 'add', '--all');
   report.snapshot_tree = git(snapshot, 'write-tree').trim();
+  github = verifiedGithubTests();
   report.changed_files = git(snapshot, 'diff', '--cached', '--name-only', '-z', base).split('\0').filter(Boolean);
   git(snapshot, 'cat-file', '-e', base + '^{commit}');
   git(snapshot, 'cat-file', '-e', report.snapshot_tree + '^{tree}');

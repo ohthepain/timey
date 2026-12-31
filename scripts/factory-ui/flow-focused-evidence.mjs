@@ -1,3 +1,4 @@
+import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
@@ -76,7 +77,7 @@ export async function* replayFocusedCommands(
   candidate,
   plans,
   execute,
-  { repair, timing, target, readPasses = observedFocusedPasses, offset = 0 }
+  { repair, timing, target, githubCoverage, readPasses = observedFocusedPasses, offset = 0 }
 ) {
   const { repairAttemptId } = repair ?? {};
   for (const [index, records] of plans.entries()) {
@@ -93,10 +94,20 @@ export async function* replayFocusedCommands(
       repairAttemptId,
       command,
     };
+    const pass = githubNodePass(
+      githubCoverage,
+      { ...candidate, target },
+      { ...record, expectedCases: selectedCases },
+      repair
+    );
     const verification = await timing.measure(
       'focused-command',
       identity,
       async () => {
+        if (pass) {
+          retainGithubPass(ctx, log, pass);
+          return { commandExit: 0, exit: 0, observed: new Set(selectedCases) };
+        }
         const commandExit = await focusedExit(ctx, checkout, runner, log, execute);
         const observed = readPasses(focusedOutput(log) ?? '');
         const exit = commandExit === 0 ? checkFocusedResult(log, selectedCases, observed) : commandExit;
@@ -117,7 +128,7 @@ export async function* replayFocusedCommands(
       comparisonTarget: target,
       commandExit,
       repairAttemptId,
-      environment: { ...focusedEnvironment, kind: 'local' },
+      environment: pass ? { kind: 'github', github: pass } : { ...focusedEnvironment, kind: 'local' },
       exit,
       log: focusedLog(log, output),
       ...focusedTestEvidence(outputFolder),

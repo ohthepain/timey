@@ -1,3 +1,4 @@
+import { githubTestCoverage } from './github-test-coverage.mjs';
 import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
@@ -1411,7 +1412,11 @@ async function prepareBossEvidence(ctx, workspace, execute, state) {
     state.bossContributions,
     execute,
     state.timing,
-    { repair: repairReplayOrigin(workspace, state, head), target: state.comparisonTarget }
+    {
+      repair: repairReplayOrigin(workspace, state, head),
+      target: state.comparisonTarget,
+      githubCoverage: state.githubCoverage,
+    }
   );
   if (state.shared) requireSharedChecks(records, state.bossContributions);
   state.bossReplays.set(head, records);
@@ -1495,6 +1500,7 @@ async function prepareCommandEvidence(
   for await (const replay of replayFocusedCommands(ctx, workspace, directory, candidate, pending, execute, {
     offset: replays.length,
     readPasses: readFocusedPasses,
+    githubCoverage: state.githubCoverage,
     repair,
     timing: state.timing,
     target: state.comparisonTarget,
@@ -1910,7 +1916,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
   await verificationStep(state.shared, identity, 'preflight');
   ctx.onPhase('verification', { pr: state.pr?.number });
   const folder = join(state.folder, 'audit-' + head + '-' + target);
-  const auditWorkspace = { ...workspace, base: target };
+  const auditWorkspace = { ...workspace, base: target, githubCoverage: state.githubCoverage };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
   const verify = (directory) =>
     state.timing.measure(
@@ -1965,7 +1971,12 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
   const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
-  const comparison = { ...state.candidate, jobs: state.failedJobs, shared: combinedDelivery(state) };
+  const comparison = {
+    ...state.candidate,
+    jobs: state.failedJobs,
+    shared: combinedDelivery(state),
+    githubCoverage: state.githubCoverage,
+  };
   const evidence = await state.timing.measure(
     'local-compatibility',
     timingOf(state.candidate),
@@ -1987,7 +1998,13 @@ async function checkMergeStack(ctx, workspace, options, state) {
   const folder = join(state.folder, 'stack-suite-' + head + '-' + target);
   const verify = options.verifyStack ?? runStackVerification;
   const evidence = await measureMergeSuite(state, 'assembled-stack', () =>
-    verifyMergeStack(verify, ctx, { ...workspace, base: target }, folder, options.execute)
+    verifyMergeStack(
+      verify,
+      ctx,
+      { ...workspace, base: target, githubCoverage: state.githubCoverage },
+      folder,
+      options.execute
+    )
   );
   requireCleanCandidate(workspace, head);
   state.evidence.push(...evidence);
@@ -2191,7 +2208,7 @@ function sharedPreflight(workspace, state) {
 }
 
 function batchWorkspace(workspace, state) {
-  const result = { ...workspace, base: state.candidate.target };
+  const result = { ...workspace, base: state.candidate.target, githubCoverage: state.githubCoverage };
   if (state.affected && JSON.stringify(state.affected) === JSON.stringify(sharedPreflight(workspace, state)))
     result.affected = state.affected.report;
   return result;
@@ -2405,6 +2422,39 @@ async function publishedFailure(ctx, workspace, provider, pr, state) {
   }
 }
 
+async function observePublishedTests(ctx, workspace, provider, pr, state) {
+  const { head, target } = state.candidate;
+  const key = head + ':' + target;
+  if (state.coverageKey === key) return;
+  state.githubCoverage = undefined;
+  state.refreshCoverage = undefined;
+  if ([!samePublishedCandidate(pr, provider, state.candidate), process.env.FACTORY_IMPORT_ROOT].some(Boolean)) return;
+  state.coverageKey = key;
+  requireCleanCandidate(workspace, head);
+  const candidate = state.candidate;
+  const read = (polls) =>
+    githubTestCoverage(ctx, provider, pr.number, workspace.checkout, state.folder, candidate, polls);
+  state.githubCoverage = await read(8);
+  rememberGithubEvidence(state);
+  state.refreshCoverage = refreshNeeded(state.githubCoverage, read);
+}
+
+function refreshNeeded(coverage, read) {
+  if (!coverage?.suites.factory) return () => read(0);
+}
+function rememberGithubEvidence(state) {
+  const file = state.githubCoverage?.file;
+  if (file && !state.evidence.some((item) => item.path === file.path)) state.evidence.push(file);
+}
+
+async function refreshCoverage(state) {
+  if (!state.refreshCoverage) return;
+  const latest = await state.refreshCoverage();
+  state.refreshCoverage = undefined;
+  state.githubCoverage = latest;
+  rememberGithubEvidence(state);
+}
+
 async function advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state) {
   const { head, target } = state.candidate;
   requireThat(
@@ -2412,6 +2462,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     'The PR branch changed independently. Reconcile it before merging.'
   );
   await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
+  await observePublishedTests(ctx, workspace, provider, pr, state);
   await checkLocalMergeEvidence(service, ctx, workspace, options, state).catch(async (error) => {
     await collectConcurrentFailure(ctx, workspace, provider, pr, state, error);
     throw error;
@@ -2470,6 +2521,7 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
   await checkBossCompatibility(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
+  await refreshCoverage(state);
   await checkCombinedCandidate(service, ctx, workspace, options, state);
   await prepareBossEvidence(ctx, workspace, options.execute, state);
   requireCleanCandidate(workspace, head);
