@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import { readAttemptFinish } from './flow-merge-recovery.mjs';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { latestCurrentAttempt } from './flow-block-data.mjs';
+import { BossDelivery } from './boss-delivery.mjs';
+import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { archivePending } from './flow-store.mjs';
 import { memberReceipt, missingMemberMerge, recoveryHeld } from './shared-delivery-recovery.mjs';
-import { sameOwner, cloneRecord } from './stores/coordination.mjs';
+import { sameOwner, cloneRecord, inputDigest } from './stores/coordination.mjs';
 
 function originalResult(pending, publication) {
   const restored = cloneRecord(pending.flow);
@@ -14,11 +15,11 @@ function originalResult(pending, publication) {
   const { status, summary } = attempt.confirmationFailure;
   delete attempt.confirmationFailure;
   Object.assign(attempt, { status, summary });
-  if (equal(restored, publication.flow)) return { ...attempt, recoveredPublication: attempt.result.sharedDelivery.id };
+  if (equal(restored, publication.flow)) return attempt;
 }
 
 function lostConfirmation({ status, confirmationFailure } = {}) {
-  return status === 'uncertain' && confirmationFailure?.status === 'completed';
+  return status === 'uncertain' && ['blocked', 'completed'].includes(confirmationFailure?.status);
 }
 
 function compatibleOwner(snapshot, owner) {
@@ -60,9 +61,14 @@ async function finishPublication(stores, owner, publication, result, operationId
   if (!(await stillOwned(stores, owner))) return;
   const { flow } = await stores.readIssue(owner.issueId);
   if (![currentPublish(flow, result.id), ready()].every(Boolean)) return;
-  const saved = await restoreDestination(stores, owner, flow, publication);
+  const saved = await publicationFlow(stores, owner, flow, publication, result);
   if ([saved, ready()].every(Boolean))
     await stores.finishAttempt(owner, { result, operationId, recoveryRevision: saved.revision });
+}
+
+function publicationFlow(stores, owner, flow, publication, result) {
+  if (result.status === 'blocked') return flow.revision === publication.flow.revision ? flow : undefined;
+  return restoreDestination(stores, owner, flow, publication);
 }
 
 function currentPublish(flow, id) {
@@ -115,6 +121,27 @@ async function restoreDestination(stores, owner, flow, publication) {
   });
 }
 
+async function pausedMember(flows, flow, owner) {
+  const { repository } = flows.deliveryProvider(flow).config;
+  const boss = new BossDelivery(flows.service.projectStores.coordination, repository, deliveryTarget(flow).branch);
+  const target = await boss.store.get(boss.key);
+  return target && matchingMember(target.value, owner);
+}
+
+function matchingMember({ deliveries = [], deliveryGroups = {} }, owner) {
+  const entry = deliveries.find((item) => item.issue === owner.issueId);
+  const group = deliveryGroups[entry?.groupId];
+  if (!group) return false;
+  return [
+    entry.state === 'member',
+    entry.attempt === owner.attemptId,
+    entry.runner === owner.runnerId,
+    entry.claim === inputDigest(owner.token),
+    group.members.includes(owner.issueId),
+    deliveries.some((item) => item.issue === group.leader && item.state === 'paused'),
+  ].every(Boolean);
+}
+
 async function pendingRecovery(flows, id, pending) {
   const { store, service } = flows;
   const stores = service.projectStores;
@@ -122,11 +149,20 @@ async function pendingRecovery(flows, id, pending) {
   const publication = store.flowPublication(id);
   const result = originalResult(pending, publication);
   if (!result) return;
-  const block = missingMemberMerge(publication.flow);
-  if (!(await memberReceipt(stores, publication.flow, block))) return;
   const owner = await originalClaim(stores, id, result.id);
-  if ([pending, publication].every((snapshot) => compatibleOwner(snapshot, owner)))
-    return { owner, pending, publication, result };
+  if (![pending, publication].every((snapshot) => compatibleOwner(snapshot, owner))) return;
+  if (await validPublication(flows, publication.flow, owner, result))
+    return { owner, pending, publication, result: recoveryResult(result) };
+}
+
+function recoveryResult(attempt) {
+  if (attempt.status === 'blocked') return attempt;
+  return { ...attempt, recoveredPublication: attempt.result.sharedDelivery.id };
+}
+
+function validPublication(flows, flow, owner, result) {
+  if (result.status === 'blocked') return pausedMember(flows, flow, owner);
+  return memberReceipt(flows.service.projectStores, flow, missingMemberMerge(flow));
 }
 
 export function needsMemberConfirmation(store, row) {

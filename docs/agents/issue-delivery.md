@@ -83,6 +83,12 @@ resume that issue after restoring access. Resume retries a timed-out GitHub
 branch lookup even when the lead has no linked PR number. A failed lookup
 blocks publication until Factory can check for an existing PR.
 
+If a follower loses confirmation while the shared PR is paused, the original
+runner compares the uncertain copy with the saved blocked Publish result.
+It can confirm that result only while the original claim and flow revision
+still match. Confirmation leaves the follower blocked and preserves Pause
+and Stop. It does not push a branch or create a PR.
+
 If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose
 confirmed finish released its claim. Boss also checks for interrupted uploads

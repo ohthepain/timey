@@ -8,7 +8,7 @@ import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { publishFlowPR } from './factory-ui/flow-delivery.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
-import { inputDigest } from './factory-ui/stores/coordination.mjs';
+import { inputDigest, storeFailure } from './factory-ui/stores/coordination.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { configureFixtureBranch } from './git-fixture.mjs';
 
@@ -177,7 +177,6 @@ async function launchGroup(state) {
 
 export { open, read, last, start, entries, waitFor, settle, ownership, prepareSharedGroup, launchGroup };
 
-import { storeFailure } from './factory-ui/stores/coordination.mjs';
 export const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
 
 export function interruptUpload(state) {
