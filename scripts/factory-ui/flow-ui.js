@@ -1793,6 +1793,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<span data-run-wait="${escape(issueId)}">${prefix}${escape(wait.reason)} ${links.join(', ')}</span>`;
   }
 
+  function backlogBadge(issue, queued) {
+    return queued && issue?.state === 'backlog' ? '<span class="issue-badge">Backlog</span>' : '';
+  }
+
   function sidebarRunWait(issue, row) {
     if (!issue?.runWait) return row;
     return `<div>${row}${runWaitMarkup(issue.id, issue.runWait)}</div>`;
@@ -2186,7 +2190,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         label: issue.issueNumber ? `#${issue.issueNumber} - ${issue.title}` : issue.title,
         status: issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`),
         github: issue.github,
-        extra: issueBadges(issue, true) + issueInputLabel(issue),
+        extra: backlogBadge(issue, issue.runWait) + issueBadges(issue, true) + issueInputLabel(issue),
         className: selected ? ' selected' : '',
         attributes:
           sidebarIssueDragAttributes(issue) +
@@ -5481,6 +5485,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function submitFlowAction(input, snapshot) {
     const previous = failureKey(snapshot?.issueErrorHistory?.latest);
+    const proposal = snapshot?.issue;
+    if (
+      proposal?.reportBasis &&
+      proposal.id === input.issueId &&
+      ['play', 'start', 'continue', 'run-request', 'confirm-publish'].includes(input.action)
+    )
+      input = { ...input, reportBasis: proposal.reportBasis };
     const result = await postFlowAction(input);
     if (result.error) throw new Error(result.error);
     const started = result.accepted ?? (input.action === 'play' && result.flow?.issueId === input.issueId);
@@ -5695,7 +5706,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const badges = issue?.badges?.filter((badge) => badge !== 'master-issue');
     updateFolderMarkup(
       $('issue-heading-badges'),
-      window.issueGroupUI.issueBadges({ badges, incomingReferenceCount: issue?.incomingReferenceCount })
+      backlogBadge(issue, state.view?.runRequest?.state === 'queued') +
+        window.issueGroupUI.issueBadges({ badges, incomingReferenceCount: issue?.incomingReferenceCount })
     );
     renderIssueAnnotations(issue);
     renderBlockingError();

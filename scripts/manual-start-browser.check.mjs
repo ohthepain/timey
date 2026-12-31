@@ -9,8 +9,9 @@ async function checkQueued(page, queue, id) {
   for (const selector of ['#issue-heading', `#open-issues [data-issue="${id}"]`]) {
     const surface = page.locator(selector);
     await surface.filter({ hasText: 'Backlog' }).waitFor();
-    const wait = surface.locator('[data-activity="run-capacity"]');
-    await wait.waitFor({ state: 'attached' });
+    const status = selector === '#issue-heading' ? surface.locator('#playback-status') : surface;
+    const wait = status.locator('[data-activity="run-capacity"]');
+    assert.ok(await wait.count(), id + ' on ' + selector + ': ' + (await surface.textContent()));
     assert.match(await wait.textContent(), /Waiting for Run capacity.*Position 1/);
     assert.equal(await surface.locator('[data-issue-badge="needs-approval"]').count(), 0);
   }
@@ -23,12 +24,13 @@ async function checkQueued(page, queue, id) {
 
 async function exercise(app, action) {
   const { flows, root } = app.service;
-  const queue = flows.runCapacity.queue();
-  const holder = await queue.grant(await queue.request({ issueId: 'holder' }), flows.runCapacity.session);
-  assert.ok(holder);
   const retry = action === 'Resume';
   const single = action === 'Run';
   const issue = await savedIssue(app.service, action.toLowerCase(), { blocked: retry });
+  const queue = flows.runCapacity.queue();
+  await queue.configure(1);
+  const holder = await queue.grant(await queue.request({ issueId: 'holder' }), flows.runCapacity.session);
+  assert.ok(holder);
   const selected = () => flows.selected(issue.id);
   await updateStoredIssueMetadata(root, selected(), { state: 'needs-approval' });
   assert.equal(selected().state, 'needs-approval');
@@ -98,7 +100,6 @@ test(
   { timeout: 90000 },
   async (t) => {
     const app = await flowChromeFixture(t);
-    await app.service.flows.runCapacity.queue().configure(1);
     const walkthroughs = [];
     for (const action of ['Start', 'Resume', 'Run']) walkthroughs.push(await exercise(app, action));
     mkdirSync('.issues/evidence', { recursive: true });

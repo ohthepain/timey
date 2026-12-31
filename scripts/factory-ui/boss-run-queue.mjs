@@ -37,6 +37,7 @@ function sameSubmission(entry, intent, runnerId) {
     !entry.owner,
     ['action', 'route'].includes(intent.kind),
     entry.kind === intent.kind,
+    entry.reviewedReportDigest === intent.reviewedReportDigest,
     entry.playbackGeneration === intent.playbackGeneration,
     entry.blockId === intent.blockId,
     entry.revision === intent.revision,

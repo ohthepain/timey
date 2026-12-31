@@ -80,8 +80,17 @@ test('manual start with stale revision or missing protected confirmation leaves 
   const { flows, issue, runs, input, confirmation, chat } = await fixture(t);
   await holdSlot(flows);
   await assert.rejects(chat({ ...input, revision: input.revision + 1 }), /changed/);
+  await assert.rejects(
+    flows.action({ ...input, reportBasis: digest('outdated report') }, { manual: true }),
+    /proposed issue changed/
+  );
+  await assert.rejects(
+    flows.action({ ...input, action: 'start', blockId: 'missing' }, { manual: true }),
+    /Choose a saved block/
+  );
   await assert.rejects(chat({ ...input, action: 'start', blockId: confirmation.id }), /Confirm this specific/);
   assert.equal(issue().state, 'needs-approval');
+  assert.ok(!(await flows.runCapacity.queue().find(input.issueId)));
   assert.deepEqual(
     flows.read(issue()).blocks.flatMap((b) => b.attempts),
     []
@@ -130,6 +139,7 @@ async function holdSlot(flows) {
 async function drained(flows, id) {
   for (let i = 0; i < 100 && (await flows.runCapacity.queue().find(id)); i++) await delay(50);
   assert.ok(!(await flows.runCapacity.queue().find(id)));
+  await flows.active.get(id)?.task;
 }
 
 for (const [entry, action] of [
@@ -192,6 +202,17 @@ test('grant, retry and dequeue cannot use a legacy approval basis to start a pro
   });
   const slot = await queue.grant(ticket, flows.runCapacity.session);
   assert.ok(slot);
+  await assert.rejects(
+    flows.service.projectStores.beginAttempt({
+      issueId: input.issueId,
+      blockId: 'work',
+      attempt: { id: 'unapproved', status: 'running' },
+      expectedRevision: input.revision,
+      operationId: 'unapproved-start',
+      runSlot: slot,
+    }),
+    /Approve this issue/
+  );
   await assert.rejects(flows.resumeRunRequest(slot), /Approve this issue/);
   await queue.requeue(slot);
   await pumpRunCapacity(flows.runCapacity);
