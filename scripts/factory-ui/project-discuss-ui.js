@@ -283,7 +283,10 @@
       timer = setTimeout(() => void saveDraft(), 450);
     }
     function selectConversation(id) {
-      if (id !== selectedId) openingScroll = true;
+      if (id !== selectedId) {
+        openingScroll = true;
+        if (selectedId) view.write('discuss-note-navigation:' + selectedId, null);
+      }
       selectedId = id;
     }
     function acceptConversation(id) {
@@ -440,8 +443,13 @@
         error(failure.message);
       }
     }
+    function rememberNoteNavigation(name, { messageId, clientId = messageId }) {
+      if (!session()?.noteContext || !['send', 'retry', 'edit-queued'].includes(name)) return;
+      view.write('discuss-note-navigation:' + selectedId, clientId);
+    }
     function action(name, fields = {}) {
       if (!canAct()) return Promise.resolve(null);
+      rememberNoteNavigation(name, fields);
       if (name !== 'create') loading = null;
       return enqueueAction(name, fields);
     }
@@ -749,7 +757,6 @@
         await Promise.allSettled([draftSave, settingsSave]);
         if (selectedId !== conversationId) return;
         const clientId = crypto.randomUUID();
-        view.write('discuss-note-navigation:' + conversationId, clientId);
         const selected = settings();
         if (id === 'context-catch-up') {
           selected.skills = ['catch-up'];
@@ -979,15 +986,10 @@
     }
     function sendDraft({ text, attachments, editId, settings, suggestionId }) {
       const clientId = editId || crypto.randomUUID();
-      rememberNoteCommand(text, settings.skills, clientId);
       const fields = { text, settings, attachments };
       return editId
         ? action('edit-queued', { ...fields, messageId: editId })
         : action('send', { ...fields, clientId, suggestionId });
-    }
-    function rememberNoteCommand(text, skills, clientId) {
-      if (text.trim() === '/dnextnote' || skills.includes('dnextnote'))
-        view.write('discuss-note-navigation:' + selectedId, clientId);
     }
     function finishSubmission(submitted) {
       if (draftRevision === submitted.revision && draft.value === submitted.draft) {
