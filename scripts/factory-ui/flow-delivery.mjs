@@ -8,6 +8,7 @@ import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport } from './import-delivery.mjs';
 import { importedOperations, runImported } from './import-operations.mjs';
 import { repairPath, verifySubsequentRepair, retainRequiredRepair } from './required-repair.mjs';
+import { commitIdentity } from './flow-merge-identity.mjs';
 import { withPullRequestFiles } from './close-delivery-record.mjs';
 import {
   deliveryProofRevisions,
@@ -1245,24 +1246,39 @@ function standaloneDelivery({ flow, issue }) {
   return !flow.bossBatch && !individualBossContribution(flow) && !groupChildren(issue).length;
 }
 
-function closureFiles(ctx, workspace, candidate, record) {
-  return !ctx.flow.bossBatch && (record.batchDelivery || !record.changedFiles)
-    ? git(workspace.checkout, 'diff', '--name-only', workspace.base + '...' + candidate.head).split('\n')
-    : record.changedFiles;
+function contributionFiles(workspace, { head, mergeCommit }) {
+  if (localDeliveryIdentity(workspace.checkout, mergeCommit)?.tree) {
+    const { parents } = commitIdentity(workspace, mergeCommit);
+    if (parents.length === 2 && parents[1] === head)
+      return git(workspace.checkout, 'diff', '--name-only', parents[0], mergeCommit).split('\n').filter(Boolean);
+  }
+  return workspaceFiles(workspace, head);
 }
 
-function closureWalkthroughs(ctx, workspace, candidate, record, read) {
-  const changedFiles = closureFiles(ctx, workspace, candidate, record);
+function workspaceFiles({ checkout, base }, head) {
+  return git(checkout, 'diff', '--name-only', base + '...' + head)
+    .split('\n')
+    .filter(Boolean);
+}
+
+function closurePullRequest(ctx, workspace, delivered) {
+  const record = withPullRequestFiles(delivered);
+  if (ctx.flow.bossBatch) return record;
+  if (record.batchDelivery)
+    return { ...record, batchChangedFiles: record.changedFiles, changedFiles: contributionFiles(workspace, record) };
+  return record.changedFiles ? record : { ...record, changedFiles: workspaceFiles(workspace, record.head) };
+}
+
+function closureWalkthroughs(ctx, candidate, record, read) {
   const workProof = singleRunMaster(ctx.issue)
     ? deliveryWorkProof(ctx, candidate, record.delivered?.tree)
     : record.workProof;
-  return deliveryTutorials(ctx.evidenceRoot, ctx.issue, { ...record, changedFiles, workProof }, read);
+  return deliveryTutorials(ctx.evidenceRoot, ctx.issue, { ...record, workProof }, read);
 }
 
 function recoverTutorialRequirement(ctx, workspace, candidate, identity, prRecord, workProof) {
   if (standaloneDelivery(ctx) && workProof.attempts.every((a) => !a.attemptId)) {
-    const files = closureFiles(ctx, workspace, candidate, prRecord);
-    if (requiresTutorial(files))
+    if (requiresTutorial(prRecord.changedFiles))
       workProof.tutorialRecovery = invalidatedTutorial(ctx, workspace.checkout, candidate, identity);
   }
 }
@@ -1305,7 +1321,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   ]);
   ctx.signal.throwIfAborted();
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
-  const prRecord = withPullRequestFiles(delivered);
+  const prRecord = closurePullRequest(ctx, workspace, delivered);
   recoverTutorialRequirement(ctx, workspace, candidate, identity, prRecord, workProof);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
 
@@ -1365,7 +1381,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
-  const { walkthroughs, tutorialRequirements } = closureWalkthroughs(ctx, workspace, candidate, record, read);
+  const { walkthroughs, tutorialRequirements } = closureWalkthroughs(ctx, candidate, record, read);
   const retained = closeReceiptProof(ctx, deliveryReceipt, read);
   const snapshot = { ...record, tutorialRequirements, ...retained.recovered };
   const proofRevisions = deliveryProofRevisions(read, snapshot, retained.receipt);
@@ -1378,6 +1394,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     delivered: identity,
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
+    changedFiles: record.changedFiles,
     verifiedChecks: verifiedChecks(featureProof?.current),
     walkthroughs,
     tutorialRequirements,

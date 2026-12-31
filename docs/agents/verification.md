@@ -1571,6 +1571,14 @@ command and its diagnostic. It keeps recordings from successful checks with
 the attempt. Once the checks pass, a missing required recording still blocks
 delivery. Run `pnpm run test:factory:merge-tutorials` to verify all three cases.
 
+For a Boss contribution, Close compares the contribution merge with its first
+parent after checking that the second parent is the issue head. Daily and Retro
+use that same file list. A UI file inherited from an earlier batch member only
+counts if this contribution changes it. When the merge is unavailable or lacks
+matching parents, Close falls back to the workspace comparison. Run
+`node --test --test-name-pattern='Daily Boss contribution' scripts/flow-delivery.check.mjs`
+to check both cases.
+
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
 and tutorial files against their digests before reusing them on retry. Failed

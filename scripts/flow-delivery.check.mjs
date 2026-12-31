@@ -3435,6 +3435,42 @@ async function tutorialRetro(f, issue = f.ctx.issue) {
   return delivery;
 }
 
+for (const editsUI of [false, true]) {
+  test('Daily Boss contribution ' + (editsUI ? 'edits' : 'inherits') + ' another issue’s UI file', async (t) => {
+    const f = fixture(t);
+    const { git, root } = f.source;
+    const ui = 'src/sibling.tsx';
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, ui), 'export const label = "Sibling";');
+    git('add', ui);
+    const sibling = git('commit-tree', git('write-tree'), '-p', f.workspace.base, '-m', 'Earlier UI contribution');
+    const own = 'startup.mjs';
+    writeFileSync(join(root, own), 'export const startup = true;');
+    if (editsUI) writeFileSync(join(root, ui), 'export const label = "Updated";');
+    git('add', own, ui);
+    const tree = git('write-tree');
+    const head = git('commit-tree', tree, '-p', sibling, '-m', 'Issue after batch refresh');
+    const merge = git('commit-tree', tree, '-p', sibling, '-p', head, '-m', 'Integrate issue');
+    const delivered = git('commit-tree', tree, '-p', merge, '-m', 'Deliver batch');
+    batchClosureFixture(f, head, delivered, { commit: merge, tree, parents: [merge] });
+    const inspect = f.provider.inspectExternalDelivery;
+    f.provider.inspectExternalDelivery = async (...args) => ({ ...(await inspect(...args)), files: [ui, own] });
+    const directory = join(f.root, '.issues/tutorial-reviews');
+    if (editsUI) {
+      await assert.rejects(f.close(), /Reassess Daily tutorials/);
+      const scope = JSON.parse(readFileSync(join(directory, readdirSync(directory)[0])));
+      assert.deepEqual(scope.changedFiles, [ui, own]);
+      return;
+    }
+    await f.close();
+    const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+    const delivery = await tutorialRetro(f, issue);
+    const manifest = JSON.parse(readFileSync(delivery.manifest.path));
+    assert.deepEqual(manifest.changedFiles, [own]);
+    assert.equal(existsSync(directory), false);
+  });
+}
+
 test('Daily Close and Retro retain a justified exemption with browser checks and interface files', async (t) => {
   const { f, id, result } = tutorialDelivery(t);
   result.focusedTests = [['node', '--test', 'scripts/restart-pull-browser.check.mjs']];
