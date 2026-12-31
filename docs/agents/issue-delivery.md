@@ -634,6 +634,14 @@ in separate deliveries. Work waits for the contribution on the destination
 and a clean Factory startup revision containing the delivery commit. An unknown
 revision or a restart on older code leaves Work blocked.
 
+For a direct merge without a Factory receipt, Factory looks for the saved
+standalone Work commit in the destination history and checks that its changes
+remain. Later insertions can coexist with those changes. Archiving the issue
+does not prove delivery. If Factory cannot verify the changes, check the
+destination and any required restart yourself. To release the wait after
+verification, open **Annotations** on the dependent issue and select **Clear**
+on the matching **Depends on** entry. This removes the requirement.
+
 In Night Run, put the prerequisite first. When the dependency needs a restart,
 the run waits at that issue. A verified **Restart server** or **Auto-restart**
 resumes the saved order and rechecks eligibility. Stop the run to cancel the
