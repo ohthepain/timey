@@ -1,3 +1,4 @@
+import { verifiedCandidate } from './boss-ready-delivery.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { BossDelivery } from './boss-delivery.mjs';
 import { git, requireThat } from './common.mjs';
@@ -86,33 +87,9 @@ async function requireFinish(stores, entry, attempt) {
   );
 }
 
-export function confirmedWork(flow, candidate) {
-  const block = flow.blocks.findLast((item) => item.kind === 'work');
-  const work = block && latestCurrentAttempt(block);
-  if (!work?.result) return false;
-  return [
-    candidate.workAttempt,
-    candidate.commit,
-    candidate.tree,
-    work.status === 'completed',
-    work.id === candidate.workAttempt,
-    !work.confirmationFailure,
-    !work.pauseRequestedAt,
-    !work.stopRequested,
-    !work.verificationOrigin,
-    !work.result.uncommitted,
-    work.result.head === candidate.commit,
-    work.result.tree === candidate.tree,
-    candidate.workHead === candidate.commit,
-  ].every(Boolean);
-}
-
 function requireWork(flow, candidate, group, leader) {
-  const checks = flow.blocks
-    .filter((item) => item.kind === 'work')
-    .flatMap((item) => latestCurrentAttempt(item)?.result?.focusedTests ?? []);
   requireThat(
-    confirmedWork(flow, candidate) && isDeepStrictEqual(candidate.checks, checks),
+    verifiedCandidate(flow, candidate),
     'Work changed. Restore the selected Work attempt and tree before resuming Publish.'
   );
   const { workspace } = flow;

@@ -221,10 +221,10 @@ export class FlowRunCapacity {
     }
   }
 
-  async cancel(issueId) {
+  async cancel(issueId, generation) {
     const queue = this.queue();
     if (!queue) return false;
-    if (!(await queue.cancel(issueId))) return false;
+    if (!(await queue.cancel(issueId, undefined, generation))) return false;
     this.notify();
     return true;
   }
@@ -274,9 +274,9 @@ function runnableTicket(capacity, entry, runner) {
   ].every(Boolean);
 }
 
-export function pendingPublications(queue) {
+export function pendingPlayback(queue) {
   return queue.store.list('route-playback/', ({ value }) =>
-    value.action === 'play' && value.pendingPublish === true ? value : undefined
+    value.action === 'play' && (value.pendingPublish === true || value.initialWork) ? value : undefined
   );
 }
 
@@ -294,7 +294,7 @@ export async function pumpRunCapacity(capacity, startingSnapshot, routes, decisi
   }
   await restoreRoutes(capacity.flows, routes ?? (await savedRoutes(queue.store)), entries);
   await recoverPending(capacity, queue, entries);
-  await recoverPublications(capacity.flows, queue, entries, decisions);
+  await recoverPlayback(capacity.flows, queue, entries, decisions);
   await reconcilePlayback(capacity.flows, queue, capacity.flows.autoplay);
 }
 
@@ -324,12 +324,12 @@ async function reconcilePlayback(flows, queue, autoplay = []) {
   }
 }
 
-async function recoverPublications(flows, queue, entries, decisions) {
+async function recoverPlayback(flows, queue, entries, decisions) {
   const queued = new Set(entries.map((entry) => entry.issueId));
-  for (const decision of decisions ?? (await pendingPublications(queue))) {
+  for (const decision of decisions ?? (await pendingPlayback(queue))) {
     if (queued.has(decision.issueId)) continue;
     await restoreSavedRoute(flows, queue, decision).catch((error) =>
-      console.warn('Could not restore Publish playback: ' + redactValue(error.message))
+      console.warn('Could not restore playback: ' + redactValue(error.message))
     );
   }
 }

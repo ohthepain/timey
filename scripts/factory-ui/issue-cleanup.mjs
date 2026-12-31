@@ -144,6 +144,7 @@ async function detachLocalWorktree(service, issue, expected) {
   const { id } = issue;
   assertWorktreeDeletion(service, issue, expected);
   await requireDetachableChats(service, id);
+  await authorizeCleanup(service);
   assertWorktreeDeletion(service, issue, expected);
   requireThat(
     branchWorktreePath(service.root, expected.branch) === expected.path,
@@ -300,29 +301,32 @@ function bindBranchReview(service, item) {
   }
 }
 
+function describeLocalDiscard(root, remote, target, resource) {
+  const base = [`refs/remotes/${remote}/${target}`, `refs/heads/${target}`].find((ref) => {
+    try {
+      git(root, 'show-ref', '--verify', '--hash', ref);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  requireThat(base, 'The target revision is unavailable.');
+  const range = base + '..' + resource.revision;
+  resource.discardCount = Number(git(root, 'rev-list', '--count', range));
+  resource.discard = git(root, 'log', '-10', '--format=%h %s', range).split('\n').filter(Boolean);
+}
 async function describeBranchDiscard(service, work, resource, provider) {
-  if (!resource.eligible || !['local-branch', 'remote-branch'].includes(resource.kind)) return;
+  if (![resource.eligible, ['local-branch', 'remote-branch'].includes(resource.kind)].every(Boolean)) return;
   try {
     const { target, remote, repository } = work.config;
     requireThat(target !== resource.name, 'The delivery branch is protected.');
     if (resource.kind === 'local-branch') {
-      const base = [`refs/remotes/${remote}/${target}`, `refs/heads/${target}`].find((ref) => {
-        try {
-          git(service.root, 'show-ref', '--verify', '--hash', ref);
-          return true;
-        } catch {
-          return false;
-        }
-      });
-      requireThat(base, 'The target revision is unavailable.');
-      const range = base + '..' + resource.revision;
-      resource.discardCount = Number(git(service.root, 'rev-list', '--count', range));
-      resource.discard = git(service.root, 'log', '-10', '--format=%h %s', range).split('\n').filter(Boolean);
+      describeLocalDiscard(service.root, remote, target, resource);
     } else {
       const comparison = encodeURIComponent(target) + '...' + resource.revision;
       const result = JSON.parse(await provider.gh(['api', `repos/${repository}/compare/${comparison}?per_page=10`]));
       requireThat(
-        Number.isInteger(result.ahead_by) && Array.isArray(result.commits),
+        [Number.isInteger(result.ahead_by), Array.isArray(result.commits)].every(Boolean),
         'The branch comparison is unavailable.'
       );
       resource.discardCount = result.ahead_by;
@@ -557,20 +561,19 @@ async function validateCleanupSelection(service, issueId, input, issue) {
   return validateCleanupResourceSnapshots(issueId, input);
 }
 
+function selectableSnapshot(item, automatic) {
+  if (!item) return false;
+  if (automatic && ['workspace', 'chat'].includes(item.kind)) return true;
+  return [item.eligible, item.state === 'present'].every(Boolean);
+}
+
 function validateCleanupResourceSnapshots(issueId, input) {
   const selected = new Set(input.selected);
   requireThat(selected.size === input.selected.length, 'A cleanup resource was selected more than once.');
   const snapshots = new Map((input.selectedResources || []).map((item) => [item.id, item]));
   requireThat(snapshots.size === selected.size, 'Refresh selected cleanup checks before continuing.');
   requireThat(
-    [...selected].every((id) => {
-      const item = snapshots.get(id);
-      return (
-        item &&
-        ((item.eligible && item.state === 'present') ||
-          (input.automaticWorkspace && ['workspace', 'chat'].includes(item.kind)))
-      );
-    }),
+    [...selected].every((id) => selectableSnapshot(snapshots.get(id), input.automaticWorkspace)),
     'Select only resources whose checks completed and confirmed they are available.'
   );
   return { preview: { issueId, resources: [...selected].map((id) => snapshots.get(id)) }, selected: [...selected] };
@@ -618,10 +621,9 @@ const cleanupIdentityFields = [
 ];
 function sameCleanupIdentity(saved, current) {
   if (!saved || !current) return false;
-  return (
-    cleanupIdentityFields.every((key) => saved[key] === current[key]) &&
-    JSON.stringify(saved.chatThreadIds || []) === JSON.stringify(current.chatThreadIds || []) &&
-    JSON.stringify(saved.chats || []) === JSON.stringify(current.chats || [])
+  if (!cleanupIdentityFields.every((key) => saved[key] === current[key])) return false;
+  return ['chatThreadIds', 'chats'].every(
+    (key) => JSON.stringify(saved[key] || []) === JSON.stringify(current[key] || [])
   );
 }
 
@@ -637,6 +639,12 @@ function cleanupOwner(attemptId) {
   return attemptId ? { attemptId } : { source: 'manual' };
 }
 
+function mergeCleanupResources(previous, input, preview, selected) {
+  const resources = input.selectedResources || preview.resources.filter((item) => selected.includes(item.id));
+  const all = [...(previous?.selectedResources || []), ...resources];
+  return [...new Map(all.map((item) => [item.id, item])).values()];
+}
+
 function makeCleanupRecord(issue, input, previous, preview, selected, attemptId) {
   return {
     version: 1,
@@ -646,14 +654,7 @@ function makeCleanupRecord(issue, input, previous, preview, selected, attemptId)
     closure: issue.closure || null,
     resolution: cleanupResolution(input, issue),
     selected,
-    selectedResources: [
-      ...new Map(
-        [
-          ...(previous?.selectedResources || []),
-          ...(input.selectedResources || preview.resources.filter((item) => selected.includes(item.id))),
-        ].map((item) => [item.id, item])
-      ).values(),
-    ],
+    selectedResources: mergeCleanupResources(previous, input, preview, selected),
     preview,
     status: 'running',
     created: new Date().toISOString(),
@@ -1423,9 +1424,16 @@ function sharedWorkspace(service, issueId, path) {
   return active || saved;
 }
 
+function hasIssueTask(service, id) {
+  return service.lifecycleTasks.has(id) || service.issueChats?.tasks?.has(id);
+}
+
 export function issueHasActiveWork(service, issueId, displayFlow) {
   if (flowOwnsIssue(service, issueId, displayFlow)) return true;
-  if (service.lifecycleTasks.has(issueId) || service.issueChats?.tasks?.has(issueId)) return true;
+  if (hasIssueTask(service, issueId)) return true;
+  return hasActiveIssueRun(service, issueId);
+}
+function hasActiveIssueRun(service, issueId) {
   const currentRunId = service.lifecycleRuns?.[issueId]?.work?.runId;
   return service.store.runs.some((run) => activeIssueRun(service, issueId, currentRunId, run));
 }
@@ -1677,7 +1685,12 @@ function changedCleanupResource(current, item) {
     : { status: 'failed', reason: 'Resource changed after preview; refresh and retry.' };
 }
 
+function authorizeCleanup(service) {
+  return service.authorizeCleanup?.();
+}
+
 async function performCleanup(service, item) {
+  await authorizeCleanup(service);
   if (item.kind === 'remote-branch') return removeRemoteBranch(service, item);
   if (item.kind === 'local-branch') return removeLocalBranch(service, item);
   if (item.kind === 'workspace') return removeWorkspace(service, item);
@@ -1725,6 +1738,7 @@ function removeLocalBranch(service, item) {
 async function removeWorkspace(service, item) {
   const path = resolve(item.name);
   for (const chat of item.chats || []) await archiveChat(service, chat);
+  await authorizeCleanup(service);
   assertWorktreeIdle(service, item.issueId);
   const snapshot = inspectCheckout(service.root, path, item.branch);
   requireThat(!snapshot.reason, snapshot.reason);
@@ -1824,10 +1838,12 @@ async function archiveChat(service, item) {
   });
   if (thread.archived) return { status: 'complete', reason: 'Chat already archived.' };
   requireThat(thread.status?.type === 'idle', 'Chat is not idle; it was preserved.');
+  await authorizeCleanup(service);
   await service.codex.call('thread/name/set', {
     threadId: item.threadId,
     name: item.name.replace(/ · active$/, ' · archived'),
   });
+  await authorizeCleanup(service);
   await service.codex.call('thread/archive', { threadId: item.threadId });
   return { status: 'complete', reason: 'Associated chat archived.' };
 }

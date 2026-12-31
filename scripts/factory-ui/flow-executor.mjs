@@ -123,6 +123,7 @@ export function createFlowExecutor(service, options = {}) {
         'A block for this issue is already running. Stop it before starting another.'
       );
       const scopedService = operationService(service, ctx.issue.id);
+      scopedService.authorizeCleanup = ctx.authorizeExecution;
       assertIdle(scopedService, ctx.issue.id);
       const definition =
         ctx.definition ?? catalog.read().entries.find((entry) => entry.id === blockDefinitionId(ctx.block));
@@ -1491,6 +1492,11 @@ function reportModelPhase(ctx, failedChecks = []) {
   if (ctx.block.kind === 'investigate') ctx.onPhase?.('investigation');
 }
 
+async function authorizeTurn(ctx) {
+  await ctx.authorizeExecution?.();
+  ctx.signal.throwIfAborted();
+}
+
 async function runModel(service, ctx, owned, options, preparedWorkspace) {
   ctx = liveProofContext(withGroupProof(ctx));
   const liveProof = modelLiveProof(ctx, options);
@@ -1648,7 +1654,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     });
     recordModelMessage(service, ctx, options, threadId, 'request', prompt);
     for (let round = 1; round <= rounds; round++) {
-      ctx.signal.throwIfAborted();
+      await authorizeTurn(ctx);
       progress.begin(modelProgressText(ctx, repairPrompt, round, rounds));
       turnDispatched = true;
       terminalObserved = false;

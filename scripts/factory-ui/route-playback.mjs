@@ -22,12 +22,12 @@ export async function readPlayback(stores, id) {
   return stores?.coordination.get(keyFor(id));
 }
 
-export async function decidePlayback(stores, flow, action, previous, runId, targetKey) {
+export async function decidePlayback(stores, flow, action, previous, runId, targetKey, initialWork) {
   if (!stores) return;
   const { issueId } = flow;
   const key = keyFor(issueId);
   const generation = randomUUID();
-  const value = { issueId, action, generation, runId, runnerId: stores.runnerId, route: route(flow) };
+  const value = { issueId, action, generation, runId, initialWork, runnerId: stores.runnerId, route: route(flow) };
   if (action === 'play') resumePublication(value, flow);
   await saveDecision(stores.coordination, key, previous, value, targetKey, flow);
   return generation;
@@ -73,7 +73,7 @@ async function regroup(store, targetKey, issueId, expected, writes) {
 
 async function retryHold(store, key, previous, value, targetKey, error) {
   const current = await store.get(key);
-  if (current?.value.generation !== previous?.value.generation && !enabled(current?.value)) throw error;
+  if (current?.value.generation !== previous?.value.generation) throw error;
   return saveDecision(store, key, current, value, targetKey);
 }
 
@@ -192,6 +192,7 @@ function publicationIntent(flow, blockId, row, attempt) {
     key: row.key,
     value: {
       ...row.value,
+      initialWork: undefined,
       pendingPublish,
       publishAttempt: pendingPublish ? attempt.id : undefined,
       publishGeneration: attempt.playbackGeneration,
@@ -343,4 +344,18 @@ export async function deliveryDispatch(ctx, group, request, boss, revalidate = (
     );
     return write();
   };
+}
+
+export function coordinatedPlayback(stores, flow) {
+  return stores?.records?.kind === 'postgres' || flow.blocks.some((b) => b.kind === 'publish');
+}
+
+export async function authorizeExecution(stores, owner, attempt, signal) {
+  signal.throwIfAborted();
+  if ([!owner, stores?.records?.kind !== 'postgres'].some(Boolean)) return;
+  const store = stores.coordination;
+  const claim = await store.owned(owner);
+  requireCurrent([owner.runnerId === store.runnerId, !claim.value.stopRequested].every(Boolean));
+  if (attempt.playbackChecks) requireCurrent(await currentTicketChecks(store, attempt.playbackChecks));
+  signal.throwIfAborted();
 }
