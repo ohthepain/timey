@@ -19,7 +19,14 @@ import { routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
-import { memberReceipt, memberRecovery, pausedSharedMerge, recoveryHeld } from './shared-delivery-recovery.mjs';
+import { needsMemberConfirmation, recoverMemberPublication } from './shared-member-publication.mjs';
+import {
+  memberReceipt,
+  memberRecovery,
+  pausedSharedMerge,
+  recoveryHeld,
+  missingMemberMerge,
+} from './shared-delivery-recovery.mjs';
 import { startGroupCapture } from './group-recovery.mjs';
 import {
   issueActivity,
@@ -2916,7 +2923,7 @@ class IssueFlows {
         const row = this.store.readForIssueList(issue, target);
         if (row?.blocks.some(blockedPublish))
           dispatch('shared-publish-' + issue.id, () => recoverPublishLead(this, issue.id, signal));
-        if (row?.blocks.some(pausedSharedMerge))
+        if (row && (row.blocks.some(pausedSharedMerge) || needsMemberConfirmation(this.store, row)))
           dispatch('shared-member-' + issue.id, () => this.resumeSharedMember(issue.id, signal));
       } catch (error) {
         console.warn('Could not inspect shared delivery for ' + issue.id + ': ' + redactValue(error.message));
@@ -2953,10 +2960,13 @@ class IssueFlows {
     const { entries: catalog } = this.catalog.read();
     const flow = this.read(issue, catalog);
     const block = nextRouteBlock(issue, flow);
-    if (!pausedSharedMerge(block) || mergeApprovalRequired(block, catalog)) return;
+    const publication = missingMemberMerge(flow);
+    if (publication && block === publication) return recoverMemberPublication(this, issue, signal);
+    if (block?.kind !== 'merge' || !(publication || pausedSharedMerge(block)) || mergeApprovalRequired(block, catalog))
+      return;
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
     if (definition?.mergeWorkflow?.policy !== 'automatic') return;
-    const receipt = await memberReceipt(this.service.projectStores, flow, block);
+    const receipt = await memberReceipt(this.service.projectStores, flow, publication ?? block);
     if (!receipt || signal.aborted || recoveryHeld(this, issueId)) return;
     if (await this.reconcileMemberClaim(flow, block)) return;
     const input = {
@@ -6341,7 +6351,7 @@ class IssueFlows {
   attemptMetadata(block, run) {
     return block.kind === 'update-branch' ? runMetadataOperation(this.service.projectStores, run) : run();
   }
-  changeAttempt(issue, blockId, attemptId, change = () => {}) {
+  changeAttempt(issue, blockId, attemptId, change = () => {}, owner) {
     const flow = this.store.read(issue, flowTarget(this.service.root));
     const block = [...flow.blocks, ...(flow.retiredBlocks || [])].find((item) => item.id === blockId);
     const attempt = block?.attempts.find((item) => item.id === attemptId);
@@ -6349,7 +6359,7 @@ class IssueFlows {
     change(attempt, flow);
     checkpointPhase(this.active.get(issue.id), attempt);
     if (['running', 'stopping'].includes(attempt.status)) attempt.lastActiveAt = new Date().toISOString();
-    this.store.stage(reconcileInvestigationFindings(flow, block), flow.revision);
+    this.store.stage(reconcileInvestigationFindings(flow, block), flow.revision, owner);
   }
   changeAttemptStep(issue, blockId, attemptId, step) {
     this.changeAttempt(issue, blockId, attemptId, (current) => {
@@ -6599,60 +6609,66 @@ class IssueFlows {
           (result.artifacts.values.type === 'investigation') === this.groups.investigative(issue, flow),
           'Request clarification must preserve the work type of the master’s sub-issues.'
         );
-      this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
-        Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
-        if (current.status === 'completed' && !current.invalidatedAt) {
-          const resolution = { status: 'fixed', at: current.endedAt, method: 'Successful retry' };
-          const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
-          if (savedBlock) resolveAttemptErrors(saved, savedBlock, current, resolution);
-          resolveMemberReceiptErrors(saved, input[memberRecovery], current.result, resolution);
-          resolveRetryErrors(saved, blockId, this.active.get(issue.id)?.purpose === 'play', resolution);
-        } else if (current.status === 'skipped' && !current.invalidatedAt) {
-          const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
-          if (savedBlock)
-            handleBlockErrors(saved, savedBlock, {
-              status: 'handled',
-              at: current.endedAt,
-              method: 'Block skipped',
-            });
-        }
-        if (timing) current.evidence = [...(current.evidence ?? []), timing.evidence(current)];
-        recordFactoryBlocker(issue, saved, block, current, result, owner?.runnerId);
-        const operational = operationalFlowResult(result);
-        if (operational) current.operationalBlocker = operational;
-        outcome = current;
-        if (result.workspace && !input.stacked) saved.workspace = result.workspace;
-        this.recordAttemptDestination(saved, block, result.result);
-        if (
-          block.kind === 'request' &&
-          !current.invalidatedAt &&
-          current.status === 'completed' &&
-          JSON.stringify(current.groupIssueIds) ===
-            JSON.stringify(this.selected(issue.id).issue_group && groupScope(this.selected(issue.id)))
-        ) {
-          const request = requestBlock(saved);
-          for (const previous of request.attempts.filter(
-            (entry) => entry.id !== current.id && unresolvedAttempt(entry)
-          )) {
-            previous.status = 'uncertain';
-            previous.reconciledAt = current.endedAt;
-            previous.reconciliation = 'Request clarification was replaced by this explicit run.';
+      this.changeAttempt(
+        issue,
+        blockId,
+        attemptId,
+        (current, saved) => {
+          Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
+          if (current.status === 'completed' && !current.invalidatedAt) {
+            const resolution = { status: 'fixed', at: current.endedAt, method: 'Successful retry' };
+            const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
+            if (savedBlock) resolveAttemptErrors(saved, savedBlock, current, resolution);
+            resolveMemberReceiptErrors(saved, input[memberRecovery], current.result, resolution);
+            resolveRetryErrors(saved, blockId, this.active.get(issue.id)?.purpose === 'play', resolution);
+          } else if (current.status === 'skipped' && !current.invalidatedAt) {
+            const savedBlock = saved.blocks.find((entry) => entry.id === blockId);
+            if (savedBlock)
+              handleBlockErrors(saved, savedBlock, {
+                status: 'handled',
+                at: current.endedAt,
+                method: 'Block skipped',
+              });
           }
-          const previous =
-            request.data.lastVerificationCriteria ??
-            block.attempts.slice(0, -1).findLast((entry) => entry.status === 'completed')?.artifacts?.values;
-          const changesVerification = ['goal', 'requestedProof'].some(
-            (key) => (previous?.[key] || '') !== (result.artifacts.values[key] || '')
-          );
-          if (changesVerification)
-            invalidateBlocks(
-              saved,
-              new Set(saved.blocks.filter((item) => ['publish', 'merge'].includes(item.kind)).map((item) => item.id))
+          if (timing) current.evidence = [...(current.evidence ?? []), timing.evidence(current)];
+          recordFactoryBlocker(issue, saved, block, current, result, owner?.runnerId);
+          const operational = operationalFlowResult(result);
+          if (operational) current.operationalBlocker = operational;
+          outcome = current;
+          if (result.workspace && !input.stacked) saved.workspace = result.workspace;
+          this.recordAttemptDestination(saved, block, result.result);
+          if (
+            block.kind === 'request' &&
+            !current.invalidatedAt &&
+            current.status === 'completed' &&
+            JSON.stringify(current.groupIssueIds) ===
+              JSON.stringify(this.selected(issue.id).issue_group && groupScope(this.selected(issue.id)))
+          ) {
+            const request = requestBlock(saved);
+            for (const previous of request.attempts.filter(
+              (entry) => entry.id !== current.id && unresolvedAttempt(entry)
+            )) {
+              previous.status = 'uncertain';
+              previous.reconciledAt = current.endedAt;
+              previous.reconciliation = 'Request clarification was replaced by this explicit run.';
+            }
+            const previous =
+              request.data.lastVerificationCriteria ??
+              block.attempts.slice(0, -1).findLast((entry) => entry.status === 'completed')?.artifacts?.values;
+            const changesVerification = ['goal', 'requestedProof'].some(
+              (key) => (previous?.[key] || '') !== (result.artifacts.values[key] || '')
             );
-          request.data.fields = result.artifacts.values;
-          delete request.data.lastVerificationCriteria;
-        }
-      });
+            if (changesVerification)
+              invalidateBlocks(
+                saved,
+                new Set(saved.blocks.filter((item) => ['publish', 'merge'].includes(item.kind)).map((item) => item.id))
+              );
+            request.data.fields = result.artifacts.values;
+            delete request.data.lastVerificationCriteria;
+          }
+        },
+        owner
+      );
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {

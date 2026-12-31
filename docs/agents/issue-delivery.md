@@ -148,7 +148,12 @@ destination, head, parents and tree before intervening. A verified receipt
 allows a disconnected lead to replay its checks without a second merge.
 
 When Boss saves a shared receipt, it automatically retries members
-blocked at Merge by that lead's pause. It checks again on startup. The saved
+blocked at Merge by that lead's pause. It also checks members whose first
+Merge never started because Publish lost confirmation. The original runner
+compares its pending result with the completed publication and the archived
+member attempt. Only an exact match with the original claim permits finishing
+that attempt. Factory archives the local copies after confirming the finish
+and checks again on startup. The saved
 group, PR, selected candidate and delivered merge must match. Each member
 runs its own checks against the delivered tree before saving its receipt.
 If Resume reported a missing shared receipt for that member and PR, Boss

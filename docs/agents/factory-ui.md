@@ -313,6 +313,15 @@ need attention. Once Factory confirms the merge for every member, the group
 leaves Queue even if the issues are still open. You can still find the PR
 in **Boss** under **PR delivery history**.
 
+If a shared PR member loses confirmation between Publish and Merge, Factory
+checks the original runner, claim, saved Publish result and archived delivery.
+It can finish that same Publish attempt and replay the member’s checks on the
+delivered tree when Merge is automatic. A stop, changed ownership or mismatched
+evidence prevents recovery. Factory never publishes or merges again during
+this recovery. A matching shared receipt confirms the target branch for
+**Resolved**, including older receipts that recorded it only in the shared
+delivery manifest. Each issue still requires its own acceptance.
+
 Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a
 prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to

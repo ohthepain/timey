@@ -303,3 +303,84 @@ for (const scenario of ['automatic', 'restart', 'expired reservation', 'failure'
     assert.equal(factory.flows.issues().filter((issue) => !issue.closed).length, 4);
   });
 }
+
+async function losePublishConfirmation(factory, actor, result) {
+  const { stores, flows } = factory;
+  const { issue, attempt } = actor.ctx;
+  const issueId = issue.id;
+  actor.ctx.flow.blocks[1].attempts = [];
+  await seed(stores, actor);
+  const before = (await stores.readIssue(issueId)).flow;
+  delete before.destination;
+  delete before.workspace.pr;
+  const { flow, owner } = await stores.beginAttempt({
+    flow: before,
+    issueId,
+    blockId: 'publish',
+    attempt,
+    expectedRevision: before.revision,
+    operationId: 'attempt-' + attempt.id,
+  });
+  flow.workspace.pr = result.pr;
+  flow.destination = { branch: result.target, pr: result.pr, url: result.url };
+  const publish = flow.blocks.find((b) => b.kind === 'publish').attempts.at(-1);
+  const summary = 'Shared PR #614.';
+  Object.assign(publish, { status: 'completed', result, summary, endedAt: new Date().toISOString() });
+  flows.store.stage(flow, flow.revision);
+  await assert.rejects(flows.store.flush(issueId), { code: 'STORE_CLAIMED' });
+  Object.assign(publish, {
+    status: 'uncertain',
+    confirmationFailure: { status: 'completed', summary, message: 'Another runner or attempt owns this issue.' },
+    summary: 'Result confirmation failed: Another runner or attempt owns this issue.',
+  });
+  flows.store.stage(flow, flow.revision);
+  return owner;
+}
+
+test('Publish confirmation lost before a member starts Merge recovers after restart', { timeout: 60000 }, async (t) => {
+  const { shared, runners, actors, result, factory } = await setup(t);
+  const [lead, member, stopped, changed] = actors;
+  for (const actor of [member, stopped]) actor.git('fetch', lead.root, 'HEAD');
+  await losePublishConfirmation(factory, member, result);
+  await losePublishConfirmation(factory, changed, result);
+  const pending = factory.flows.store.pendingFlow(changed.ctx.issue.id);
+  pending.flow.workspace.branch = 'other-branch';
+  factory.flows.store.writePending(changed.ctx.issue.id, pending);
+  const owner = await losePublishConfirmation(factory, stopped, result);
+  await factory.stores.requestStop({
+    issueId: owner.issueId,
+    attemptId: owner.attemptId,
+    ownerToken: owner.token,
+    operationId: 'stop-member',
+  });
+  await merge(lead, () => ({ result: landed(lead, result) }));
+  await factory.close();
+  const restarted = await open(t, shared.root, runners);
+  await tick(restarted);
+  await tick(restarted);
+  await tick(restarted);
+  const id = member.ctx.issue.id;
+  const { flow } = await restarted.stores.readIssue(id);
+  assert.equal(flow.blocks.find((b) => b.kind === 'publish').attempts.at(-1).status, 'completed');
+  assert.equal(restarted.flows.store.pendingFlow(id), undefined);
+  assert.equal((await attempts(restarted, member)).length, 1);
+  assert.equal((await attempts(restarted, stopped)).length, 0);
+  assert.equal((await attempts(restarted, changed)).length, 0);
+  assert.ok(restarted.flows.store.pendingFlow(changed.ctx.issue.id));
+  assert.equal(flow.workspace.pr, result.pr);
+  assert.equal(flow.destination.branch, result.target);
+  assert.deepEqual(runners.operations, ['merge']);
+  assert.equal(member.checks, 1);
+  const saved = flow.blocks.find((b) => b.kind === 'merge').attempts.at(-1);
+  assert.equal(saved.status, 'completed', saved.summary);
+  assert.equal(restarted.flows.issueDelivered({ id }, flow), true);
+  flow.destination.branch = 'other-target';
+  assert.equal(restarted.flows.issueDelivered({ id }, flow), false);
+  flow.destination.branch = result.target;
+  flow.destination.pr++;
+  assert.equal(restarted.flows.issueDelivered({ id }, flow), false);
+  flow.destination.pr = result.pr;
+  assert.equal(restarted.flows.issueDelivered({ id }, flow), true);
+  saved.result.delivered.parents.reverse();
+  assert.equal(restarted.flows.issueDelivered({ id }, flow), false);
+});

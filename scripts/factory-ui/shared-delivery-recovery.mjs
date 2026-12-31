@@ -1,3 +1,4 @@
+import { matchesDeliveredMerge } from './issue-resolution.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { memberReceiptError } from './block-errors.mjs';
 import { commitIdentity } from './flow-merge-identity.mjs';
@@ -15,6 +16,21 @@ export function pausedSharedMerge(block) {
   const last = latestCurrentAttempt(block);
   if ([!last, last !== block.attempts.at(-1)].some(Boolean)) return false;
   return resumableAttempt(last);
+}
+
+export function missingMemberMerge(flow) {
+  const merge = flow.blocks.find((b) => b.kind === 'merge');
+  if (merge?.attempts.length !== 0) return;
+  const publish = flow.blocks.find((b) => b.kind === 'publish');
+  if (publish && sharedAttempt(publish, flow.issueId)) return publish;
+}
+
+function sharedAttempt(publish, issueId) {
+  const last = latestCurrentAttempt(publish);
+  if (!last || last !== publish.attempts.at(-1)) return false;
+  const { result = {}, sharedMember } = last;
+  const { sharedDelivery: { members = [] } = {} } = result;
+  return [['completed', 'uncertain'].includes(last.status), sharedMember || members.includes(issueId)].every(Boolean);
 }
 
 function resumableAttempt(last) {
@@ -93,17 +109,13 @@ function currentSelection(flow, group) {
 function matchesReceipt(group, publication) {
   const receipt = group.receipt;
   if (!receipt?.delivered) return false;
-  const { delivered, revision, head, target, tree } = receipt;
+
   return [
     receipt.pr === publication.pr,
     receipt.url === publication.url,
     isDeepStrictEqual(deliveryManifest(group), publication.sharedDelivery),
     isDeepStrictEqual(receipt.sharedDelivery, publication.sharedDelivery),
-    revision,
-    delivered.commit === revision,
-    tree,
-    delivered.tree === tree,
-    isDeepStrictEqual(delivered.parents, [target, head]),
+    matchesDeliveredMerge(receipt),
   ].every(Boolean);
 }
 
@@ -136,13 +148,20 @@ function interruptedMember(group, issueId, attempt) {
   return [attempt.summary === sharedPause, memberAttempts[issueId] === attempt.id].some(Boolean);
 }
 
+function publishedMember(group, id, publication, block) {
+  if (block.kind !== 'publish') return true;
+  return group.leader !== id && isDeepStrictEqual(group.pr, publication);
+}
+
 export async function memberReceipt(stores, flow, block) {
   const publication = publicationForMember(flow);
   if ([!publication, unrelatedBlocker(flow, block, publication)].some(Boolean)) return;
   const group = await archivedGroup(stores, flow.issueId, latestCurrentAttempt(block).id, publication.sharedDelivery);
   if (!group) return;
+
   if (
     [
+      publishedMember(group, flow.issueId, publication, block),
       interruptedMember(group, flow.issueId, latestCurrentAttempt(block)),
       matchesReceipt(group, publication),
       currentSelection(flow, group),
