@@ -34,8 +34,12 @@ issue still gets the same 30-second fill window when the slot opens after cutoff
 
 The repository and destination share one deadline. Arrivals, polls, retries,
 a change of leader and restarts keep it while the queue remains nonempty.
-An empty queue cancels it. Issues arriving after expiry wait for the next
-group. A limit of one, mandatory solo publication (including individual
+An empty queue cancels it. Issues queued exactly at the deadline remain
+eligible. Later arrivals wait for the next group. Delivery history retains
+the deadline and distinguishes issues that missed it from those waiting
+behind an earlier queue barrier.
+
+A limit of one, mandatory solo publication (including individual
 approval), existing PRs and resumed groups skip the wait.
 
 When confirmed Work advances to automatic Publish, its Run request saves

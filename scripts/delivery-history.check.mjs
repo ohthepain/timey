@@ -42,8 +42,8 @@ function sharedClock(boss, peer) {
   const now = () => new Date(time).toISOString();
   boss.store.now = now;
   peer.store.now = now;
-  return () => {
-    time += 30_000;
+  return (elapsed = 30_000) => {
+    time += elapsed;
   };
 }
 
@@ -79,11 +79,16 @@ test('two runners preserve queue order, admission evidence and late Work after c
   const expireWindow = sharedClock(boss, peer);
   await boss.setMaxIssuesPerPr(2);
   assert.equal(await boss.requestDelivery(a), false);
-  expireWindow();
+  expireWindow(30_001);
+  assert.equal(await peer.requestDelivery(b), false);
   assert.ok(await boss.requestDelivery(a));
-  for (const item of [b, c, d, extra, solo, f]) assert.equal(await peer.requestDelivery(item), false);
+  assert.equal(await peer.requestDelivery(c), false);
+  assert.equal(await boss.requestDelivery(d), false);
+  for (const item of [extra, solo, f]) assert.equal(await peer.requestDelivery(item), false);
   const first = await deliver(boss, a, 1);
-  assert.match(first.summary, /No other ready/);
+  assert.deepEqual(first.omissions[0], { issue: 'B', phase: 'Selection', reason: 'Arrived after the fill deadline' });
+  assert.equal(first.fillDeadline, Date.parse('2026-12-28T19:00:30Z'));
+  assert.match(first.summary, /Other candidates excluded/);
   assert.deepEqual(first.members, [id]);
   assert.equal(first.omissions.length, 6);
   const full = await deliver(peer, b, 2);
