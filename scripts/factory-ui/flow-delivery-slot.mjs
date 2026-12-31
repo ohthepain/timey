@@ -22,7 +22,7 @@ import {
   deliveryManifest,
   sharedReceipt,
 } from './shared-delivery.mjs';
-import { setDeliveryDraft } from './delivery-draft.mjs';
+import { reviewPausedSlot, setDeliveryDraft } from './delivery-draft.mjs';
 
 function notifyInbox(service) {
   service.flowChanges?.notify('inbox');
@@ -289,9 +289,18 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
     delete request.groupId;
     return runDelivery(service, ctx, workspace, options, execute, boss, request);
   } finally {
-    if (!retain) await boss.releaseDelivery(request.attempt);
+    if (!retain) await pauseSlot(boss, request, group, options.provider, ctx);
     notify();
   }
+}
+
+async function pauseSlot(boss, request, group = {}, provider, ctx) {
+  if (request.claim) await boss.pauseDelivery(request);
+  else await boss.releaseDelivery(request.attempt);
+  if (group.leader === request.issueId && group.pr)
+    await reviewPausedSlot(boss, group.id, provider).catch((error) =>
+      ctx.onProgress('Boss retained admission. ' + error.message + '\n')
+    );
 }
 
 function recoveryReceipt(input, provider) {
@@ -430,7 +439,7 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
 }
 
 async function changeDraft({ group, update }, options, workspace, draft) {
-  if (draft) await update({ draft: 'pending', activity: 'Pausing for repair' });
+  await update({ draftIntent: draft, draft: 'pending', activity: draft ? 'Pausing for repair' : 'Resuming checks' });
   await setDeliveryDraft(
     options.provider,
     { ...workspace, deliveryHead: group.pr.head },
@@ -438,7 +447,7 @@ async function changeDraft({ group, update }, options, workspace, draft) {
     draft,
     options.deliverySlot
   );
-  await update({ draft, activity: draft ? 'Repair paused' : 'Resuming checks' });
+  await update({ draftIntent: null, draft, activity: draft ? 'Repair paused' : 'Resuming checks' });
 }
 
 async function runWithDraftGuard(options, workspace, execute, shared) {
@@ -459,7 +468,7 @@ function exhausted(error) {
 }
 
 async function reconcileDraft(shared, options, workspace) {
-  if (shared.group.draft === 'pending') await changeDraft(shared, options, workspace, true);
+  requireThat(shared.group.draft !== 'pending', 'Reconcile the previous draft change before continuing.');
   if (shared.group.draft) await changeDraft(shared, options, workspace, false);
 }
 

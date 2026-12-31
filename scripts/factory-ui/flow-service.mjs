@@ -1,3 +1,11 @@
+import {
+  acceptanceBasis,
+  acceptanceStatus,
+  assessClosure,
+  deliveryFacts,
+  watchEvidence,
+  reviewFailure,
+} from './acceptance.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { readProjectGitSettings } from './project-git-settings.mjs';
 import { deliveryTargetKey } from './boss-ready-delivery.mjs';
@@ -1066,6 +1074,7 @@ function readyDecision(block, flow) {
 }
 
 class IssueFlows {
+  acceptanceReviews = new Map();
   constructor(service, options) {
     this.service = service;
     const config = join(service.root, 'factory.config.json');
@@ -1536,6 +1545,9 @@ class IssueFlows {
       Object.assign(row, this.activityFields(issue, flow, queues.claims.get(issue.id)));
     }
     const delivered = this.issueDelivered(issue, flow, contribution);
+    Object.assign(row, deliveryFacts(flow, delivered));
+    if (delivered && !issue.closed)
+      row.acceptance = acceptanceStatus(issue, flow, row.historicalAttempt, this.acceptanceReviews.get(issue.id));
     if (!issue.closed && delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
     if (row.disconnected && !delivered) row.status = 'need-input';
     const run = queues.runRequests.get(issue.id);
@@ -1593,13 +1605,15 @@ class IssueFlows {
       const display = { ...row, ...this.activityFields(issue, flow, queues.claims.get(issue.id)) };
       this.projectExecution(display, issue, flow, queues);
       row.activity = display.activity;
+      const { delivered, historicalAttempt, activeBlockers, acceptance } = display;
+      Object.assign(row, { delivered, historicalAttempt, activeBlockers, acceptance });
     }
     trackChildren(rows, issues);
   }
   async requireResolved(id) {
     requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
   }
-  async badgedList(result, rows = this.issues()) {
+  async badgedList(result, rows = this.issues(), projectActions) {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
@@ -1630,6 +1644,7 @@ class IssueFlows {
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
+            ...projectActions?.(issue, row, flow, resolved),
             githubUrl: githubWorkflowLink(issue)?.url,
             ...(resolved && { status: 'resolved' }),
             badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
@@ -2006,6 +2021,10 @@ class IssueFlows {
         status: selectedRow.status,
         executionStatus: selectedRow.executionStatus,
         activity: selectedRow.activity,
+        delivered: selectedRow.delivered,
+        acceptance: selectedRow.acceptance,
+        historicalAttempt: selectedRow.historicalAttempt,
+        activeBlockers: selectedRow.activeBlockers,
         disconnected: selectedRow.disconnected,
         isMaster: selectedRow.isMaster,
         ...(await groupingVisibility(this.service, id, savedFlow, ownership)),
@@ -2471,7 +2490,42 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async reviewRequiredRepair(id) {
+  async reviewAcceptance(id, batch) {
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    const basis = acceptanceBasis(issue, flow);
+    const previous = this.acceptanceReviews.get(id)?.acceptance?.repairReview;
+    const entry = { basis };
+    const paths = [];
+    this.acceptanceReviews.set(id, entry);
+    let context;
+    const acceptance = await assessClosure(
+      this.service,
+      issue,
+      flow,
+      async () => {
+        if (batch) context = await this.reviewBossClosure(id);
+        else {
+          const repair = await this.reviewRequiredRepair(id, paths);
+          const checkout = flowWorkspace(this.service, flow)?.checkout;
+          const { groupProof } = groupClosureSnapshot(this.service.root, issue, flow, checkout);
+          context = { ...repair, groupProof: groupProof ?? undefined };
+        }
+        return context;
+      },
+      previous,
+      paths
+    );
+    if (
+      this.acceptanceReviews.get(id) !== entry ||
+      basis !== acceptanceBasis(this.selected(id), this.read(this.selected(id)))
+    )
+      throw new Error('The issue changed. Review Close again.');
+    entry.current = watchEvidence(paths);
+    entry.acceptance = acceptance;
+    return { ...context, acceptance: entry.acceptance, repairReview: entry.acceptance.repairReview };
+  }
+  async reviewRequiredRepair(id, paths) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const flow = this.read(issue);
@@ -2481,7 +2535,7 @@ class IssueFlows {
       flow.sourceCheckpoint && mergedDelivery(flow)?.head
         ? await manualClosureWorkspace(this.service, issue, flow)
         : workspace;
-    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions);
+    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions, paths);
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {
@@ -2509,7 +2563,11 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof);
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof).catch((error) => {
+      const entry = this.acceptanceReviews.get(id);
+      if (entry) entry.acceptance = reviewFailure(error, entry.acceptance?.repairReview);
+      throw error;
+    });
     assertCurrent();
     return artifact;
   }

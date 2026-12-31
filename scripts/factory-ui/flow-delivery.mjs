@@ -7,7 +7,7 @@ import { recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport } from './import-delivery.mjs';
 import { importedOperations, runImported } from './import-operations.mjs';
-import { verifySubsequentRepair, retainRequiredRepair } from './required-repair.mjs';
+import { repairPath, verifySubsequentRepair, retainRequiredRepair } from './required-repair.mjs';
 import { withPullRequestFiles } from './close-delivery-record.mjs';
 import {
   deliveryProofRevisions,
@@ -860,7 +860,7 @@ export async function assertPublicationIdle(provider, pr, branch, target = provi
   );
   const observed = result.data?.repository?.pullRequest;
   requireThat(
-    observed && !observed.autoMergeRequest && !observed.mergeQueueEntry,
+    !result.errors?.length && observed?.autoMergeRequest === null && observed.mergeQueueEntry === null,
     'Remove this PR from auto-merge and the merge queue before publishing a candidate.'
   );
 }
@@ -1000,12 +1000,13 @@ async function inspectClosurePR(service, provider, source, flow, merged, number)
   return delivered;
 }
 
-export async function previewRequiredRepair(service, issue, flow, workspace, options) {
+export async function previewRequiredRepair(service, issue, flow, workspace, options, paths) {
   const merged = mergedDelivery(flow);
   if (!merged?.head || merged.batch || !workspace) return;
   const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
   const source = { ...closureSource(flow, workspace, merged), preview: true };
   const delivered = await inspectClosurePR(service, provider, source, flow, merged, merged.pr);
+  if (delivered.requiredRepair) paths?.push(repairPath(service, provider, merged));
   return delivered.requiredRepair;
 }
 

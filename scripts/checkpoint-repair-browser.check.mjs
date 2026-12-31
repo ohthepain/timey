@@ -1,3 +1,4 @@
+import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join, basename } from 'node:path';
@@ -26,7 +27,7 @@ async function checkpoint(service, id, checkout) {
   };
 }
 
-async function restoredDelivery(service) {
+async function restoredDelivery(service, observe = () => {}) {
   const { root, flows } = service;
   writeFileSync(join(root, '.gitignore'), '/.issues/\n');
   git(root, 'config', 'user.name', 'Fixture');
@@ -47,6 +48,7 @@ async function restoredDelivery(service) {
   const { original } = state;
   extend({ state, source: { git: git.bind(null, root) } }, 29);
   advanceRepair(state, git.bind(null, root), '104e0d4e2');
+  observe(state);
   flows.deliveryOptions = options;
   writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(options.provider.config));
   const id = delivery.issueId;
@@ -168,3 +170,47 @@ async function closeInBrowser({ browser, server, service }, id) {
     '20261228T041244257-639427968954edfa'
   );
 }
+
+test('Discuss distinguishes #497 delivery from failed checks, verified repair and a changed target', async (t) => {
+  const { service, executions } = await flowChromeFixture(t);
+  const { flows } = service;
+  let state;
+  const flow = await restoredDelivery(service, (value) => {
+    state = value;
+  });
+  const id = flow.issueId;
+  const tools = createProjectDiscussTools(service);
+  async function check(expected) {
+    for (const input of [{}, { issueId: id }]) {
+      const row = (await tools.invoke('issues_list', input)).issues.find((row) => row.id === id);
+      assert.equal(row.delivered, true);
+      assert.equal(row.historicalAttempt.status, 'blocked');
+      assert.deepEqual(row.activeBlockers, []);
+      assert.equal(row.acceptance.state, expected, row.acceptance.reason);
+      if (input.issueId) assert.equal(row.blocks.find((b) => b.kind === 'merge').status, 'blocked');
+    }
+  }
+  await check('review');
+  const target = state.target;
+  state.target = state.original.pr.merge_commit_sha;
+  const review = () => flows.reviewAcceptance(id, false);
+  const accept = () => flows.manualClosureArtifact(id, flow.revision);
+  const failed = await review();
+  assert.equal(failed.repairReview?.original.run, 52029559071, failed.acceptance.reason);
+  assert.match(failed.acceptance.reason, /No later merged PR|Failed checks/);
+  await check('blocked');
+  await assert.rejects(accept);
+  state.target = target;
+  const verified = await review();
+  assert.equal(verified.repairReview?.matched, 17, verified.acceptance.reason);
+  await check('ready');
+  state.target = state.original.pr.merge_commit_sha;
+  await assert.rejects(accept);
+  await check('blocked');
+  const changed = await review();
+  assert.equal(changed.repairReview.stale, true);
+  assert.equal(changed.repairReview.original.run, 52029559071);
+  await check('blocked');
+  assert.deepEqual(executions, []);
+  assert.equal(flows.selected(id).closed, false);
+});

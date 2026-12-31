@@ -653,7 +653,7 @@ class StackedWork {
       const pr = await lookupFlowPR(provider, workspace.branch, identity.pr);
       if (!pr?.merged_at) {
         assertStackPR(pr, identity.head, this.stack.branch);
-        return 'rejected';
+        return 'unknown';
       }
       requireThat(pr.base.ref === this.stack.branch, 'The interrupted child PR target changed.');
       const { merge } = await provider.ready(pr, workspace.branch, identity.head);

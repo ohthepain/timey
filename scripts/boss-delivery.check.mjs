@@ -1,3 +1,4 @@
+import { reviewPausedSlot } from './factory-ui/delivery-draft.mjs';
 import { scheduleMorning, runMorningHandoff } from './factory-ui/boss-handoff.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -788,7 +789,10 @@ test('sleep does not transfer the claim and changed claims fence stale writes', 
   );
   await assert.rejects(boss.markWrite('owner', identity), { code: 'BOSS_NOT_OWNER' });
   assert.deepEqual((await store.get(boss.key)).value.writes, {});
-  await boss.finish('owner', { paused: true });
+  await assert.rejects(boss.finish('owner', { paused: true }), { code: 'BOSS_NOT_OWNER' });
+  assert.equal(await boss.admission('second', 'waiter'), false);
+  await store.release({ ...claim, token: 'replacement' }, 'release-replacement');
+  await boss.recover('owner', () => assert.fail('No write was dispatched'));
   assert.ok(await boss.admission('second', 'waiter'));
   await boss.finish('waiter');
   await boss.remove('first', 'owner', false);
@@ -819,7 +823,9 @@ test('exclusive delivery survives restart, drains in publication admission order
   const restarted = await runner();
   const read = async () => (await restarted.store.get(restarted.key)).value;
   assert.equal((await read()).maxIssuesPerPr, 1);
-  assert.equal(await restarted.requestDelivery(alpha), true);
+  await assert.rejects(restarted.requestDelivery(alpha), { code: 'BOSS_NOT_OWNER' });
+  await restarted.releaseDelivery(alpha.attempt);
+  await a.assertDelivery(alpha);
   assert.deepEqual(
     (await read()).deliveries.map((item) => item.issue),
     ['alpha', 'beta', 'gamma']
@@ -1007,12 +1013,31 @@ test('pause fences the owner, two intervening groups deliver, restart retains th
   for (const request of [a, b, c]) await boss.requestDelivery(request);
   await deliver(boss, a, ['A']);
   assert.ok(await boss.requestDelivery(b));
-  const pr = { pr: 'shared' };
+  const pr = { pr: 1, head: 'AB', url: 'https://github.com/fixture/timey/pull/1' };
   await boss.updateDelivery(b, { pr, repairs: 2 });
   await assert.rejects(boss.updateDelivery(b, { members: ['B'] }), { code: 'BOSS_MEMBERSHIP' });
   await boss.pauseDelivery(b);
   await assert.rejects(boss.assertDelivery(b), { code: 'BOSS_NOT_OWNER' });
   await assert.rejects(boss.requestDelivery(b), { code: 'BOSS_NOT_OWNER' });
+  assert.equal(await boss.requestDelivery(d), false);
+  const repo = { full_name: 'fixture/timey' };
+  await reviewPausedSlot(boss, (await boss.deliveryGroup(c)).id, {
+    config: { repository: repo.full_name, target: 'dev' },
+    credentials: { session: async () => ({ slug: 'factory' }) },
+    inspect: async () => ({
+      state: 'open',
+      number: 1,
+      node_id: 'id',
+      html_url: pr.url,
+      user: { login: 'factory[bot]' },
+      head: { ref: b.candidate.branch, sha: pr.head, repo },
+      base: { ref: 'dev', repo },
+      draft: false,
+      auto_merge: null,
+    }),
+    gh: async () =>
+      JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } }),
+  });
   await deliver(boss, d, ['D']);
   await deliver(boss, e, ['E']);
   const next = new BossDelivery(await open(), 'fixture/timey', 'dev');

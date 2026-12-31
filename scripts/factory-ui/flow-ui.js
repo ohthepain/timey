@@ -1563,7 +1563,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
     $('close-with-reason').disabled = busy;
-    document.querySelectorAll('[data-close-issue]').forEach((button) => {
+    document.querySelectorAll('[data-close-issue], [data-review-acceptance]').forEach((button) => {
       button.disabled = busy || Boolean(state.view?.closureBusy) || state.view?.flow?.blocks.some(isRunning);
     });
     $('reopen-issue').hidden = !closed;
@@ -2136,6 +2136,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </div></div>`;
   }
 
+  function acceptanceLine(acceptance) {
+    if (!acceptance) return '';
+    const { label, reason, action } = acceptance;
+    return `<small data-acceptance="${escape(acceptance.state)}" title="${escape(reason + ' · ' + action)}">${escape(label)}</small>`;
+  }
+
   function sidebarIssueLink({
     href,
     title,
@@ -2191,7 +2197,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         label: issue.issueNumber ? `#${issue.issueNumber} - ${issue.title}` : issue.title,
         status: issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`),
         github: issue.github,
-        extra: backlogBadge(issue, issue.runWait) + issueBadges(issue, true) + issueInputLabel(issue),
+        extra:
+          backlogBadge(issue, issue.runWait) +
+          issueBadges(issue, true) +
+          issueInputLabel(issue) +
+          acceptanceLine(issue.acceptance),
         className: selected ? ' selected' : '',
         attributes:
           sidebarIssueDragAttributes(issue) +
@@ -2295,7 +2305,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
               label: `#${issue.number} ${issue.title}`,
               status,
               github: true,
-              extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
+              extra: workflow
+                ? window.issueGroupUI.issueBadges(workflow, true) +
+                  issueInputLabel(workflow) +
+                  acceptanceLine(workflow.acceptance)
+                : '',
               className: current ? ' selected' : '',
               attributes:
                 ' data-sidebar-github-issue' +
@@ -3902,17 +3916,26 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : 'Merged externally. GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
   }
 
+  function acceptanceSummary(block) {
+    const { acceptance, historicalAttempt } = state.view.issue;
+    if (block.kind === 'close') return acceptance;
+    if (block.id === historicalAttempt?.blockId)
+      return { state: 'delivered', label: 'Delivered', reason: 'Previous attempt blocked · View history' };
+  }
+
   function cardContents(block, style) {
     const attempt = displayedAttempt(block);
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
-    const description = blockDescription(block, style);
+    const summary = acceptanceSummary(block);
+    const description = summary?.reason || blockDescription(block, style);
+    const badge = summary ? ` data-acceptance="${escape(summary.state)}"` : '';
     const timing =
       state.view?.databaseWait?.blockId === block.id
         ? 'Waiting for database'
-        : blockTiming(block, attempt, currentStatus);
+        : escape(summary?.label || '') || blockTiming(block, attempt, currentStatus);
     const parts = {
-      status: `<span class="block-topline"><span class="block-icon" aria-hidden="true">${style.icon}</span>${escape(words(block.kind))}<span class="block-status${isRunning(block) && !attempt?.inputRequestedAt ? ' running' : ''}">${timing || escape(statusText(currentStatus, attempt))}</span></span>`,
+      status: `<span class="block-topline"><span class="block-icon" aria-hidden="true">${style.icon}</span>${escape(words(block.kind))}<span class="block-status${isRunning(block) && !attempt?.inputRequestedAt ? ' running' : ''}"${badge}>${timing || escape(statusText(currentStatus, attempt))}</span></span>`,
       title: `<span class="block-label">${escape(block.label || words(block.kind))}</span>`,
       description: `<span class="block-description">${escape(description)}</span>`,
       footer: `<span class="block-bottomline"><span data-skill-picker="${escape(block.id)}" title="Choose this block’s skill">${escape(block.effectiveSkill || block.skill || 'Choose a skill')} ▾</span><span>${hasEvidence ? `${hasEvidence} evidence` : attempt ? `Attempt ${block.attempts.length}` : block.lane > 0 ? `Lane ${block.lane + 1}` : 'View details ↗'}</span></span>`,
@@ -5652,7 +5675,36 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     document.querySelectorAll('[data-activity-issue]').forEach(updateActivityNode);
   }
 
+  function renderAcceptance(issue) {
+    const banner = $('acceptance-banner');
+    banner.hidden = !issue?.acceptance;
+    if (banner.hidden) return;
+    const { state: assessment, label, reason, action } = issue.acceptance;
+    banner.dataset.acceptance = assessment;
+    const history = issue.historicalAttempt
+      ? '<div data-acceptance-history>Previous attempt blocked · <button type="button" data-merge-history>Merge history</button></div>'
+      : '';
+    view.render(
+      banner,
+      `<div><strong id="acceptance-label">${escape(label)}</strong>
+      <div>${escape(reason)}</div>${history}</div>
+      <button class="primary-button" type="button" data-review-acceptance aria-haspopup="dialog">${escape(action)}</button>`
+    );
+  }
+
+  $('acceptance-banner').addEventListener('click', (event) => {
+    if (event.target.closest('[data-review-acceptance]')) return openClosure();
+    if (!event.target.closest('[data-merge-history]')) return;
+    const { blockId, attemptId } = state.view.issue.historicalAttempt;
+    openIssueBlockError(blockId);
+    const attempt = $('attempt-' + attemptId);
+    const history = attempt?.closest('.attempt-history');
+    if (history) history.open = true;
+    attempt?.scrollIntoView({ block: 'center' });
+  });
+
   function renderIssueActivity(issue) {
+    renderAcceptance(issue);
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
@@ -5818,7 +5870,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderMergedIssueNotice(issue) {
-    const awaitingClose = issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
+    const awaitingClose =
+      !issue?.acceptance && issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
     const batchNotice = ['Deferred', 'Removed from batch'].includes(issue?.bossBatch?.status)
       ? issue.bossBatch.reason
       : null;
@@ -7461,12 +7514,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function reviewClosure(preview, flow) {
     const id = encodeURIComponent(preview.issueId);
-    if (flow.bossBatch) return json('/api/issue-closure?kind=boss-close&issue=' + id);
-    if (!preview.resolved) return preview;
+
+    if (!preview.resolved && !flow.bossBatch) return preview;
     try {
-      return { ...preview, ...(await json('/api/issue-closure?kind=repair&issue=' + id)) };
+      const kind = flow.bossBatch ? 'boss-close' : 'repair';
+      const result = await json('/api/issue-closure?kind=' + kind + '&issue=' + id);
+      void load(true);
+      return { ...preview, ...result };
     } catch (error) {
-      return { ...preview, repairReview: { unavailable: error.message } };
+      return {
+        ...preview,
+        acceptance: { state: 'review', label: 'Review required', reason: 'Verification unavailable. ' + error.message },
+      };
     }
   }
 
@@ -7858,6 +7917,84 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a class="issue-row" href="${escape(href)}"${target}>${text}</a>`;
   }
 
+  function chatSearchRow({ id, title, closed, excerpt, messageId }) {
+    return `<button type="button" class="issue-row" data-search-chat="${escape(id)}" data-message="${escape(messageId)}">
+      <strong>Chat · ${closed ? 'Closed · ' : ''}${escape(title)}</strong>
+      <span>${escape(excerpt)}</span>
+    </button>`;
+  }
+
+  let chatResults = '';
+  let chatSearchTimer;
+  let chatSearchRequest;
+
+  function searchChats(query) {
+    clearTimeout(chatSearchTimer);
+    chatSearchRequest?.abort();
+    chatResults = '';
+    if (!query) return;
+    chatSearchRequest = new AbortController();
+    const { signal } = chatSearchRequest;
+    chatResults = '<p class="sidebar-empty">Searching chats…</p>';
+    chatSearchTimer = setTimeout(async () => {
+      try {
+        const chats = await json('/api/chat-search?' + new URLSearchParams({ q: query }), { signal });
+        if (signal.aborted) return;
+        chatResults = chats.map(chatSearchRow).join('');
+      } catch {
+        if (signal.aborted) return;
+        chatResults = '<p class="sidebar-empty">Chat search unavailable.</p>';
+      }
+      renderSearchResults();
+    }, 180);
+  }
+
+  function highlightMatch(text, query) {
+    const start = text.toLowerCase().indexOf(query);
+    if (start < 0) return escape(text);
+    const end = start + query.length;
+    return (
+      escape(text.slice(0, start)) + '<mark>' + escape(text.slice(start, end)) + '</mark>' + escape(text.slice(end))
+    );
+  }
+
+  function previewMessage({ id, role, text, attachments }, message, query) {
+    const body = id === message ? highlightMatch(text, query) : escape(text);
+    const files = attachments.map(({ name }) => `<div>Attachment · ${escape(name)}</div>`).join('');
+    return `<article><strong>${escape(words(role))}</strong><p>${body}</p>${files}</article>`;
+  }
+
+  async function previewChat({ searchChat, message }) {
+    const dialog = $('chat-search-preview');
+    const title = $('chat-search-title');
+    const history = $('chat-search-history');
+    const query = $('issue-search').value.trim().toLowerCase();
+    const request = new AbortController();
+    dialog.addEventListener(
+      'close',
+      () => {
+        request.abort();
+        history.replaceChildren();
+        title.textContent = '';
+        $('issue-search').focus();
+      },
+      { once: true }
+    );
+    title.textContent = 'Loading chat…';
+    dialog.showModal();
+    try {
+      const params = new URLSearchParams({ conversation: searchChat });
+      const chat = await json('/api/chat-search?' + params, { signal: request.signal });
+      if (request.signal.aborted) return;
+      title.innerHTML =
+        (chat.closed ? 'Closed · ' : '') + (message ? escape(chat.title) : highlightMatch(chat.title, query));
+      history.innerHTML = chat.messages.map((entry) => previewMessage(entry, message, query)).join('');
+      history.querySelector('mark')?.scrollIntoView({ block: 'center' });
+    } catch {
+      if (!request.signal.aborted) title.textContent = 'This chat is unavailable.';
+    }
+  }
+
   function renderSearchResults() {
     const results = $('sidebar-search-results');
     const query = $('issue-search').value.trim().toLowerCase();
@@ -7869,7 +8006,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (/^\d+$/.test(number)) matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
     view.render(
       results,
-      matches.map(searchRow).join('') || '<p class="sidebar-empty">No matching notes or issues.</p>'
+      matches.map(searchRow).join('') + chatResults ||
+        '<p class="sidebar-empty">No matching notes, issues or chats.</p>'
     );
   }
 
@@ -7877,14 +8015,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('issue-search').addEventListener('input', () => {
     const results = $('sidebar-search-results');
     const opening = results.hidden;
+    searchChats($('issue-search').value.trim());
     renderSearchResults();
     results.scrollTop = 0;
     if (opening && !results.hidden && !state.archivedIssues) void loadArchive();
   });
   $('sidebar-search-results').addEventListener('click', (event) => {
-    const row = event.target.closest('[data-search-issue], [data-search-note]');
+    const row = event.target.closest('[data-search-issue], [data-search-note], [data-search-chat]');
     if (!row || !view.isPlainClick(event)) return;
     event.preventDefault();
+    if (row.dataset.searchChat) return void previewChat(row.dataset);
+    searchChats('');
     $('issue-search').value = '';
     renderSearchResults();
     if (row.dataset.searchNote) window.localNotesUI.edit(row.dataset.searchNote);
