@@ -1,7 +1,7 @@
 import { currentTicketChecks } from './route-playback.mjs';
 import { matchesRoute } from './route-handoff.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { deliveryGrantChecks } from './boss-ready-delivery.mjs';
+import { deliveryGrantChecks, portablePublication } from './boss-ready-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
 import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
@@ -43,6 +43,10 @@ function sameSubmission(entry, intent, runnerId) {
     isDeepStrictEqual(entry.input, intent.input),
     isDeepStrictEqual(entry.executionConnection, intent.executionConnection),
   ].every(Boolean);
+}
+
+function replacesHandoff(entry, previous) {
+  return entry.id === previous?.id && entry.reservation === previous.reservation;
 }
 
 function clearHandoff({ key, revision }) {
@@ -181,7 +185,7 @@ export function bossRunQueue(store) {
       assertStoreState(playback, 'BOSS_RUN_CANCELLED', 'Playback changed before the Run request.');
       const checks = await sharedChecks(intent);
       state.entries = state.entries.filter(
-        (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && entry.id !== previous?.id)
+        (entry) => entry.issueId !== intent.issueId || (!implicitRunRequest(entry) && !replacesHandoff(entry, previous))
       );
       const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
       if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
@@ -277,11 +281,22 @@ export function bossRunQueue(store) {
     return skipped;
   }
 
-  function currentMerge(flow, entry) {
-    return (
-      flow?.revision === entry.revision &&
-      flow?.blocks.some((block) => block.id === entry.blockId && block.kind === 'merge')
+  function portableRequest(block, entry) {
+    return [store.records.kind === 'postgres', !block.attempts.length, !entry.executionConnection, !entry.retry].every(
+      Boolean
     );
+  }
+  function transferableBlock(flow, entry, block) {
+    if (block.kind === 'merge') return true;
+    if (!portableRequest(block, entry)) return false;
+    if (block.kind === 'publish') return portablePublication(flow, entry.delivery);
+    return [block.kind === 'work', !flow.workspace, !flow.sourceUnavailable, !flow.sourceCheckpoint].every(Boolean);
+  }
+
+  function currentTransfer(flow, entry) {
+    if (flow?.revision !== entry.revision) return false;
+    const block = flow.blocks.find((row) => row.id === entry.blockId);
+    return block && transferableBlock(flow, entry, block);
   }
 
   async function reserveWithClaim(entry, session, skipped) {
@@ -295,7 +310,7 @@ export function bossRunQueue(store) {
   async function transfer(entry, skipped) {
     if (entry.runnerId !== store.runnerId) {
       const { value: flow, key, revision } = (await store.get('flows/' + entry.issueId)) ?? {};
-      if (!currentMerge(flow, entry)) return;
+      if (!currentTransfer(flow, entry)) return;
       skipped.push({ key, revision });
       entry.runnerId = store.runnerId;
     }
@@ -359,7 +374,15 @@ export function bossRunQueue(store) {
     const current = await store.get(key);
     const entry = current?.value.entries.find(({ id }) => id === ticket.id);
     assertStoreState(
-      entry?.state === 'granted' && entry.reservation === ticket.reservation && entry.reservedUntil > Date.now(),
+      entry &&
+        [
+          entry.state === 'granted',
+          entry.reservation === ticket.reservation,
+          entry.reservedUntil > Date.now(),
+          entry.runnerId === store.runnerId,
+          entry.issueId === owner.issueId,
+          owner.runnerId === store.runnerId,
+        ].every(Boolean),
       'BOSS_RUN_CANCELLED',
       'The Boss Run reservation ended before the attempt could start.'
     );
@@ -420,14 +443,27 @@ export function bossRunQueue(store) {
     });
   }
 
-  function cancel(issueId, ticketId) {
+  function cancel(issueId, ticketId, generation) {
     return update(async (state) => {
       const entry = state.entries.find((row) => cancellable(row, issueId, ticketId));
       const handoff = !ticketId && (await store.get('route-handoffs/' + issueId));
       if (![entry, handoff].some(Boolean)) return;
       state.entries = state.entries.filter((row) => row !== entry);
-      return { result: true, ...(handoff && clearHandoff(handoff)) };
+      const effect = handoff ? clearHandoff(handoff) : { expected: [], writes: [] };
+      effect.expected.push(...(await holdConditions(issueId, generation)));
+      return { result: true, ...effect };
     });
+  }
+
+  async function holdConditions(issueId, generation) {
+    if (!generation) return [];
+    const decision = await store.get('route-playback/' + issueId);
+    assertStoreState(
+      decision?.value.generation === generation,
+      'BOSS_RUN_CANCELLED',
+      'Playback changed before cancellation. Refresh the current route.'
+    );
+    return [{ key: decision.key, revision: decision.revision }];
   }
 
   function cancellable(row, issueId, ticketId) {
@@ -456,7 +492,8 @@ export function bossRunQueue(store) {
     const localRunner = entry.runnerId === store.runnerId;
     if ([localRunner, entry.createdBy, entry.createdBy !== session].every(Boolean)) return false;
     if (!entry.session) return retainQueued(entry, session, isActive);
-    if ([!localRunner, !entry.owner, entry.playbackGeneration].every(Boolean)) return true;
+    if ([!localRunner, !entry.owner, entry.playbackGeneration, store.records.kind !== 'postgres'].every(Boolean))
+      return true;
     return retainReservation(entry, [localRunner, entry.session !== session].every(Boolean), isActive);
   }
 

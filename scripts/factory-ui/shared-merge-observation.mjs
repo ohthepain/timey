@@ -1,3 +1,4 @@
+import { deliveryConnection } from './delivery-connection.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { saveSharedObservation } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
@@ -72,7 +73,9 @@ async function observe(group, scope, source, workspace, write = {}) {
       Object.entries(write).every(([key, value]) => isDeepStrictEqual(value, group.mergeIntent[key])),
       'Boss recorded a different merge request. Inspect the original write.'
     );
-    return await observeReceipt(group, scope, provider, workspace);
+    return await deliveryConnection({}).read('Shared Merge observation', () =>
+      observeReceipt(group, scope, provider, workspace)
+    );
   } catch (error) {
     const recovery = unavailable
       ? { status: 'unreachable', reason: 'Could not read GitHub merge evidence. Check access and connectivity.' }

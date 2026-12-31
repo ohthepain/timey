@@ -989,6 +989,7 @@ function requireMembership(group, patch) {
 
 function confirmPublication(group, pr, now) {
   assertStoreState(!group.pr || pr.pr === group.pr.pr, 'BOSS_MEMBERSHIP', 'Resume the original shared pull request.');
+  delete group.publicationIntent;
   group.publishedAt ??= now;
 }
 
@@ -1663,24 +1664,30 @@ export class BossDelivery {
     const result = write ? await observe(write) : undefined;
     const outcome = recoveryStatus(result);
     assertStoreState(
-      [!write, ['merged', 'rejected'].includes(outcome)].some(Boolean),
+      [!write, ['merged', 'rejected'].includes(outcome), confirmedBossUpdate(write, outcome)].some(Boolean),
       'BOSS_UNCERTAIN_MERGE',
       'Reconcile the original GitHub merge before retrying this target.'
     );
-    await this.update(
+    return this.update(
       (current) => {
+        if (write && !current.writes[attempt]) return false;
         assertStoreState(
           isDeepStrictEqual(current.writes[attempt], write),
           'BOSS_UNCERTAIN_MERGE',
           'The outstanding write changed during reconciliation.'
         );
         finishAttempt(current, attempt, { paused: outcome !== 'merged', result }, this.store.now());
+        return Boolean(write);
       },
       undefined,
       false,
       { attempt, path: 'recovery', details: write }
     );
   }
+}
+
+function confirmedBossUpdate(write, outcome) {
+  return write?.operation && outcome === 'confirmed';
 }
 
 function pendingMerge(target, attempt) {

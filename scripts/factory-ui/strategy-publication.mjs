@@ -1,3 +1,4 @@
+import { parseGitHubJson } from './github-request-failure.mjs';
 import { requireThat } from './common.mjs';
 import { predatesIssueCapture } from './merged-issue.mjs';
 
@@ -9,7 +10,7 @@ async function findPR(provider, branch, target, number) {
     head: provider.config.repository.split('/')[0] + ':' + branch,
   });
   if (target) query.set('base', target);
-  const candidates = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/pulls?${query}`]));
+  const candidates = parseGitHubJson(await provider.gh(['api', `repos/${provider.config.repository}/pulls?${query}`]));
   const existing = matchingPRs(candidates, provider.config.issueId, number);
   requireThat(existing.length <= 1, 'Multiple PRs match this issue branch; reconcile them before publication.');
   return existing[0] || null;
@@ -41,31 +42,36 @@ async function createPR(provider, work, head, publication) {
     publication?.title?.trim() && publication?.body?.trim(),
     'Prepare the PR title and body before publication.'
   );
-  const ref = JSON.parse(
+  const ref = parseGitHubJson(
     await provider.gh(['api', `repos/${provider.config.repository}/git/ref/heads/${encodeURIComponent(work.branch)}`])
   );
   requireThat(ref.object?.sha === head, 'Push the verified issue candidate before PR publication.');
-  return JSON.parse(
-    await provider.gh([
-      'api',
-      `repos/${provider.config.repository}/pulls`,
-      '--method',
-      'POST',
-      '-f',
-      'head=' + work.branch,
-      '-f',
-      'base=' + provider.config.target,
-      '-f',
-      'title=' + publication.title,
-      '-f',
-      'body=' + publication.body,
-      '-F',
-      'draft=' + (publication.draft === true),
-    ])
-  );
+  try {
+    return parseGitHubJson(
+      await provider.gh([
+        'api',
+        `repos/${provider.config.repository}/pulls`,
+        '--method',
+        'POST',
+        '-f',
+        'head=' + work.branch,
+        '-f',
+        'base=' + provider.config.target,
+        '-f',
+        'title=' + publication.title,
+        '-f',
+        'body=' + publication.body,
+        '-F',
+        'draft=' + (publication.draft === true),
+      ])
+    );
+  } catch (error) {
+    error.creationUnconfirmed = error.incompleteGitHubJson;
+    throw error;
+  }
 }
 
-function assertPublishedPR(provider, pr, branch, head, slug, draft) {
+export function assertPublishedPR(provider, pr, branch, head, slug, draft) {
   requireThat(
     pr.user?.login === slug + '[bot]',
     'This issue PR was opened by a personal account. It cannot be made App-authored in place; preserve it for an explicit replacement decision.'

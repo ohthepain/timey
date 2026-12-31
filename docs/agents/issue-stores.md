@@ -613,3 +613,18 @@ explicit ownership recovery.
 Local Stop remains available during a storage outage. Remote Stop stays requested
 until the owning runner confirms cancellation. Neither an elapsed timeout nor a
 Stop request releases ownership by itself.
+
+### Playback across Postgres runners
+
+Servers for the same project share Run capacity and playback decisions. A
+reservation that expires before admission returns to the queue. Another runner
+can take fresh Work without a workspace or pinned execution connection. Publish
+requires the same completed Work attempt, commit, tree, branch, source checkpoint
+and verification commands. Merge still checks the delivery slot and member
+decisions. A newer Pause or Stop prevents the next dispatch.
+
+Once an attempt owns a claim, expiry alone cannot authorize a retry. Check
+Ownership and reconcile outstanding provider turns and GitHub writes before
+recovering the exact attempt. A returning runner keeps its checkout and records
+a superseded result in its local progress journal. Review that result locally
+before reusing any work. The replacement retains its own claim and evidence.

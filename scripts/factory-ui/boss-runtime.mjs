@@ -3,7 +3,7 @@ import { temporaryCleanup } from './temporary-checkout.mjs';
 import { savedRoutes } from './route-handoff.mjs';
 import { discoverManualMerge } from './manual-merge.mjs';
 import { runImported } from './import-operations.mjs';
-import { pumpRunCapacity, pendingPublications } from './flow-run-capacity.mjs';
+import { pumpRunCapacity, pendingPlayback } from './flow-run-capacity.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { reportBatchDelivery } from './boss-batch-flow.mjs';
@@ -167,7 +167,8 @@ function reconcileTarget(service, config, boss, target) {
       service.ownServer();
       return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
     },
-    service.recoveringSharedMerges
+    service.recoveringSharedMerges,
+    service.flows
   );
 }
 
@@ -269,7 +270,7 @@ async function dispatchRunQueue(service, openFlows, periodic) {
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
   const current = await queue.snapshot();
-  const [routes, decisions] = await Promise.all([savedRoutes(queue.store), pendingPublications(queue)]);
+  const [routes, decisions] = await Promise.all([savedRoutes(queue.store), pendingPlayback(queue)]);
   if (
     ![
       current.value.entries.length,

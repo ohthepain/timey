@@ -1,3 +1,4 @@
+import { parseGitHubJson } from './github-request-failure.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
@@ -420,6 +421,25 @@ function confirmPublicationReceipt(receipt, { preview, provider, pr }) {
   );
 }
 
+function confirmPublicationIntent(intent, { preview, destinationRevision, pr }) {
+  if (!intent) return;
+  const pushed = intent.operation === 'Git push';
+  requireThat(
+    [
+      preview.head === intent.head,
+      preview.branch === intent.branch,
+      preview.target === intent.target,
+      destinationRevision === intent.revision,
+      preview.title === intent.title,
+      !preview.push,
+      pushed ? (pr?.number ?? null) === intent.pr : preview.status === 'current',
+      !intent.pr || pr?.number === intent.pr,
+      !pushed || !pr || pr.title === intent.previousTitle,
+    ].every(Boolean),
+    'The dispatched publication is not confirmed. Check the branch, PR and destination on GitHub before retrying Publish.'
+  );
+}
+
 async function preparePublicationAttempt(service, ctx, workspace, options, updating = false) {
   const automatic = ctx.input?.automaticPublication === true;
   requireThat(
@@ -428,10 +448,25 @@ async function preparePublicationAttempt(service, ctx, workspace, options, updat
   );
   const receipt = automatic && pendingPublication(ctx);
   const source = receipt && !workspace.pr ? { ...workspace, pr: receipt.pr } : workspace;
-  const prepared = await prepareFlowPublication(service, ctx, source, options);
+  const load = () => prepareFlowPublication(service, ctx, source, options);
+  const intent = options.shared?.group.publicationIntent;
+  const prepared = intent
+    ? await publicationConnection(ctx, options).read('dispatched publication confirmation', async () => {
+        const current = await load();
+        if (current.preview.status === 'blocked') return current;
+        if (current.preview.push || (!current.pr && intent.operation !== 'Git push')) {
+          throw Object.assign(
+            Error('The dispatched publication is not visible. Verify the branch and PR before continuing.'),
+            { transient: true }
+          );
+        }
+        return current;
+      })
+    : await load();
   const { preview, provider, pr, connection } = prepared;
   requireThat(preview.status !== 'blocked', preview.message);
   if (receipt) confirmPublicationReceipt(receipt, prepared);
+  confirmPublicationIntent(options.shared?.group.publicationIntent, prepared);
   const group = options.shared?.group;
   if ([pr, group?.resumedAt, !group?.pr, group?.selected.length > 1].every(Boolean))
     requireThat(
@@ -534,6 +569,19 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
     await options.shared?.observe?.();
     const authorize = () => authorizePublication(service, ctx, workspace, options, prepared);
+    if (options.shared) {
+      const { head, branch, target, title, previousTitle } = prepared.preview;
+      options.shared.group.nextPublication = {
+        head,
+        branch,
+        target,
+        title,
+        previousTitle: previousTitle ?? null,
+        pr: prepared.pr?.number ?? null,
+        revision: prepared.destinationRevision,
+        automatic: ctx.input.automaticPublication === true,
+      };
+    }
     if (options.shared)
       options.shared.revalidate = async () => {
         requirePublicationHead(workspace, prepared.preview.head);
@@ -671,6 +719,7 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
       summary: preview.status === 'current' ? 'PR is up to date.' : 'Published the issue PR.',
     };
   } catch (error) {
+    ctx.signal.throwIfAborted();
     retainPublicationLog(evidence, log);
     retainPublicationFailure(error, { ctx, candidate, preview, folder, evidence });
     return handlePublicationFailure(error, workspace, prepared, evidence, completed);
@@ -765,22 +814,41 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     return previous;
   }
   const operation = previous ? 'GitHub PR title update' : 'GitHub PR creation';
+  const resume = resumeDeliveryWrite(ctx, operation);
+  let observeOnly = !previous && resume;
   return connection.reconcile(operation, {
-    resume: resumeDeliveryWrite(ctx, operation),
+    resume,
     async observe() {
       const actual = await lookupFlowPR(provider, workspace.branch, previous?.number);
+      if (!actual && observeOnly)
+        throw Object.assign(
+          Error('The PR creation is unconfirmed. Verify the issue branch on GitHub before continuing.'),
+          { transient: true }
+        );
       requireThat(actual || !previous, 'The existing PR is no longer available.');
       return observedPublicationPR(actual, { ...prepared, previous, draft: options.stackedDraft });
     },
-    async validate() {
+    async validate(replaying) {
       requirePublicationHead(workspace, preview.head);
+      if (replaying && !options.deliverySlot) {
+        const branches = await flowRemoteBranches(provider);
+        requireThat(
+          branches.get(preview.target) === prepared.destinationRevision,
+          'The destination changed. Review Publish again.'
+        );
+      }
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
       await prepared.authorize();
     },
-    write: () =>
-      previous
-        ? updatePRTitle(provider, previous.number, preview.title)
-        : createPublicationPR(workspace, prepared, options.stackedDraft),
+    async write() {
+      if (previous) return updatePRTitle(provider, previous.number, preview.title);
+      try {
+        return await createPublicationPR(workspace, prepared, options.stackedDraft);
+      } catch (error) {
+        observeOnly = error.creationUnconfirmed;
+        throw error;
+      }
+    },
   });
 }
 
@@ -817,7 +885,7 @@ async function createPublicationPR(workspace, prepared, draft) {
 }
 
 async function updatePRTitle(provider, number, title) {
-  const published = JSON.parse(
+  const published = parseGitHubJson(
     await provider.gh([
       'api',
       `repos/${provider.config.repository}/pulls/${number}`,
@@ -844,7 +912,7 @@ export async function assertPublicationIdle(provider, pr, branch, target = provi
   );
   requireThat(!pr.auto_merge, 'Remove this PR from auto-merge before publishing a candidate.');
   const [owner, name] = config.repository.split('/');
-  const result = JSON.parse(
+  const result = parseGitHubJson(
     await provider.gh([
       'api',
       'graphql',

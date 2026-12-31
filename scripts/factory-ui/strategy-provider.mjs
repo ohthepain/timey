@@ -4,7 +4,7 @@ import { githubAppCredentials } from './github-app.mjs';
 import { assertChecks, inspectReadiness, inspectRequiredPRChecks, latestChecks } from './strategy-readiness.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 import { findIssueBranchPR, findStrategyPR, publishStrategyPR } from './strategy-publication.mjs';
-import { safeGitHubFailure } from './github-request-failure.mjs';
+import { safeGitHubFailure, parseGitHubJson, readGitHubJson } from './github-request-failure.mjs';
 
 function cliEnvironment(session) {
   const env = cleanEnvironment();
@@ -48,13 +48,13 @@ export class StrategyProvider {
       );
       return stdout?.trim();
     } catch (error) {
-      throw githubFailure(error, session);
+      throw githubFailure(error, session, expectsJson(args, outputPath));
     }
   }
 
   async inspect(number) {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Return the actual issue PR number.');
-    return JSON.parse(await this.gh(['api', `repos/${this.config.repository}/pulls/${number}`]));
+    return parseGitHubJson(await this.gh(['api', `repos/${this.config.repository}/pulls/${number}`]));
   }
   async inspectExternalDelivery(number, { requiredChecksOnly = false, verifyRepair, checkScope } = {}) {
     requireThat(Number.isSafeInteger(number) && number > 0, 'Enter the pull request number to verify.');
@@ -105,7 +105,7 @@ export class StrategyProvider {
       const identity = await this.credentials.session();
       if (![owner, identity.slug + '[bot]'].includes(pr.user?.login)) return false;
     } else {
-      const viewer = JSON.parse(await this.gh(['api', 'user']));
+      const viewer = parseGitHubJson(await this.gh(['api', 'user']));
       if (!viewer.login || viewer.login !== owner || pr.user?.login !== viewer.login) return false;
     }
     await this.assertHandoffBypassProtection();
@@ -145,7 +145,7 @@ export class StrategyProvider {
     return assertTargetFreshnessProtection(this);
   }
   async merge(number, head, { beforeMerge, onConfirming = () => {}, requireFreshTarget = false } = {}) {
-    const repository = JSON.parse(await this.gh(['api', 'repos/' + this.config.repository]));
+    const repository = parseGitHubJson(await this.gh(['api', 'repos/' + this.config.repository]));
     requireThat(
       repository.allow_merge_commit === true,
       'Enable merge commits in the GitHub repository settings before using Full Send.'
@@ -154,7 +154,7 @@ export class StrategyProvider {
     // The REST merge compares the head SHA. Strict checks protect the target
     // even if it advances after this final observation.
     await beforeMerge?.();
-    const merged = JSON.parse(
+    const merged = parseGitHubJson(
       await this.gh([
         'api',
         `repos/${this.config.repository}/pulls/${number}/merge`,
@@ -183,14 +183,12 @@ function requireConfirmedMerge(pr, head, revision) {
 
 async function activeTargetRules(provider) {
   const { repository, target } = provider.config;
-  const pages = JSON.parse(
-    await provider.gh([
-      'api',
-      `repos/${repository}/rules/branches/${encodeURIComponent(target)}?per_page=100`,
-      '--paginate',
-      '--slurp',
-    ])
-  );
+  const pages = await readGitHubJson(provider, [
+    'api',
+    `repos/${repository}/rules/branches/${encodeURIComponent(target)}?per_page=100`,
+    '--paginate',
+    '--slurp',
+  ]);
   requireThat(
     Array.isArray(pages) && pages.length && pages.every(Array.isArray),
     'GitHub did not return the active branch rules.'
@@ -199,7 +197,7 @@ async function activeTargetRules(provider) {
 }
 
 async function readRuleset(provider, id) {
-  return JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/rulesets/${id}`]));
+  return await readGitHubJson(provider, ['api', `repos/${provider.config.repository}/rulesets/${id}`]);
 }
 
 async function targetRulesets(provider, rules) {
@@ -214,9 +212,10 @@ function strictStatusRule({ type, parameters = {} }) {
 
 async function readClassicTargetProtection(provider) {
   const { repository, target } = provider.config;
-  return JSON.parse(
-    await provider.gh(['api', `repos/${repository}/branches/${encodeURIComponent(target)}/protection`])
-  );
+  return await readGitHubJson(provider, [
+    'api',
+    `repos/${repository}/branches/${encodeURIComponent(target)}/protection`,
+  ]);
 }
 
 async function classicTargetProtection(provider) {
@@ -357,20 +356,24 @@ async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly
 }
 
 async function compareExternalTarget(provider, merged, target) {
-  const comparison = JSON.parse(
-    await provider.gh([
-      'api',
-      `repos/${provider.config.repository}/compare/${encodeURIComponent(merged)}...${encodeURIComponent(target)}`,
-    ])
-  );
+  const comparison = await readGitHubJson(provider, [
+    'api',
+    `repos/${provider.config.repository}/compare/${encodeURIComponent(merged)}...${encodeURIComponent(target)}`,
+  ]);
   assertCurrentTargetContainsPR(comparison);
   return comparison;
 }
 
 async function externalPRFields(provider, number, fields) {
-  return JSON.parse(
-    await provider.gh(['pr', 'view', String(number), '--repo', provider.config.repository, '--json', fields])
-  );
+  return await readGitHubJson(provider, [
+    'pr',
+    'view',
+    String(number),
+    '--repo',
+    provider.config.repository,
+    '--json',
+    fields,
+  ]);
 }
 
 function assertExternalPRState(pr) {
@@ -415,11 +418,16 @@ function assertExternalFiles(files) {
   requireThat(files?.length, 'GitHub returned no changed files for the pull request.');
 }
 
+function expectsJson(args, outputPath) {
+  if ([outputPath, args.includes('--silent'), /\/logs$/.test(args[1])].some(Boolean)) return false;
+  return args[0] === 'api' || args.includes('--json');
+}
+
 function githubStatus(error) {
   return /HTTP (\d{3})/.exec(error.stderr || '')?.[1];
 }
 
-function githubFailure(error, session) {
+function githubFailure(error, session, json) {
   if ([error.deliveryNotDispatched, error.code === 'GITHUB_QUOTA'].some(Boolean)) return error;
   const status = githubStatus(error);
   if (status === '409')
@@ -428,5 +436,5 @@ function githubFailure(error, session) {
       'GitHub rejected the merge because its candidate or target changed. Fetch and merge the current target, then verify the repaired candidate.'
     );
   if (!session) return error;
-  return safeGitHubFailure(error, status, session);
+  return safeGitHubFailure(error, status, session, json);
 }

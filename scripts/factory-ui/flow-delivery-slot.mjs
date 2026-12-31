@@ -1,8 +1,9 @@
+import { confirmedWork } from './boss-ready-delivery.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
 import { memberRecovery, recoveryCandidate, selectedCheckout, sharedPause } from './shared-delivery-recovery.mjs';
-import { confirmedWork, sharedPublish } from './shared-publish-admission.mjs';
+import { sharedPublish } from './shared-publish-admission.mjs';
 import { completedCandidates } from './delivery-observations.mjs';
 import { beforePublish } from './delivery-explanation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';

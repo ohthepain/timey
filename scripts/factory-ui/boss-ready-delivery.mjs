@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 
 export function deliveryTargetKey({ repository, branch }) {
@@ -93,4 +95,45 @@ export async function requireQueuedMembers(boss, target, group, tickets) {
       'Shared delivery eligibility changed for ' + entry.issue + '.'
     );
   }
+}
+
+export function confirmedWork(flow, candidate) {
+  const block = flow.blocks.findLast((item) => item.kind === 'work');
+  const work = block && latestCurrentAttempt(block);
+  if (!work?.result) return false;
+  return [
+    candidate.workAttempt,
+    candidate.commit,
+    candidate.tree,
+    work.status === 'completed',
+    work.id === candidate.workAttempt,
+    !work.confirmationFailure,
+    !work.pauseRequestedAt,
+    !work.stopRequested,
+    !work.verificationOrigin,
+    !work.result.uncommitted,
+    work.result.head === candidate.commit,
+    work.result.tree === candidate.tree,
+    candidate.workHead === candidate.commit,
+  ].every(Boolean);
+}
+
+export function verifiedCandidate(flow, candidate) {
+  const checks = flow.blocks
+    .filter((item) => item.kind === 'work')
+    .flatMap((item) => latestCurrentAttempt(item)?.result?.focusedTests ?? []);
+  return confirmedWork(flow, candidate) && isDeepStrictEqual(candidate.checks, checks);
+}
+
+export function portablePublication(flow, { candidate } = {}) {
+  const checkpoint = flow.sourceCheckpoint;
+  if (!checkpoint || !candidate) return false;
+  return [
+    !flow.sourceUnavailable,
+    candidate.branch === flow.workspace?.branch,
+    candidate.commit === checkpoint.head,
+    candidate.tree === checkpoint.tree,
+    isDeepStrictEqual(candidate.checkpoint, checkpoint),
+    verifiedCandidate(flow, candidate),
+  ].every(Boolean);
 }

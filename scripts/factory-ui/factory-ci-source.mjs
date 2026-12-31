@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-request-failure.mjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ const artifactShape = z.object({
 });
 
 async function pages(provider, path, field) {
-  const data = JSON.parse(await provider.gh(['api', '--paginate', '--slurp', path]));
+  const data = await readGitHubJson(provider, ['api', '--paginate', '--slurp', path]);
   return data.flatMap((entry) => entry[field] ?? []);
 }
 
@@ -129,7 +130,7 @@ async function collectAttempt(store, provider, prefix, run, since, checkedAt) {
 
 async function loadAttempt(provider, prefix, latest, attempt) {
   if (latest.run_attempt === attempt) return latest;
-  return JSON.parse(await provider.gh(['api', prefix + '/runs/' + latest.id + '/attempts/' + attempt]));
+  return await readGitHubJson(provider, ['api', prefix + '/runs/' + latest.id + '/attempts/' + attempt]);
 }
 
 async function collectRun(store, provider, prefix, latest, since, { checkedAt, retryAfter }) {

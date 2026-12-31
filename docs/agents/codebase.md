@@ -905,7 +905,11 @@ and submits an exact-head merge. Flow Merge and Full Send follow GitHub's
 readiness decision. Full Stop handoff evaluates its configured review bypass
 and independent strict CI ruleset.
 `github-request-failure.mjs` preserves bounded, sanitized GitHub validation fields
-without raw process output or credentials. Flow publication retains those fields
+without raw process output or credentials. It classifies an unexpected end of
+GitHub JSON at the CLI and required response parser boundaries. Merge reads
+include parsing inside the retry budget. Writes return to the delivery
+connection for observation and authorization before another attempt.
+Flow publication retains those fields
 with its exact proposed head and target, including failures after a branch push.
 `strategy-inclusion.mjs` inspects the original base against the fetched target,
 records exact branch/checkout/commit evidence, and blocks unreviewed earlier work
