@@ -1617,7 +1617,7 @@ class IssueFlows {
   async requireResolved(id) {
     requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
   }
-  async badgedList(result, rows = this.issues()) {
+  async badgedList(result, rows = this.issues(), projectActions) {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
@@ -1648,6 +1648,7 @@ class IssueFlows {
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
+            ...projectActions?.(issue, row, flow, resolved),
             githubUrl: githubWorkflowLink(issue)?.url,
             ...(resolved && { status: 'resolved' }),
             badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),

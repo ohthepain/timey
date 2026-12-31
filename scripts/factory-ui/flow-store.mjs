@@ -201,6 +201,11 @@ function listFlow(flow) {
   return {
     version,
     issueId,
+    revision: flow.revision,
+    routeStarted: flow.blocks.some(({ attempts }) =>
+      reopen ? attempts.some(({ reopenId }) => reopenId === reopen.id) : attempts.length > 0
+    ),
+    routeLocked: Boolean(flow.discarding || (flow.closing && !flow.closing.complete) || flow.bossBatchKilled),
     routeType,
     target,
     destination,

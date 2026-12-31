@@ -119,7 +119,7 @@ summary:focus-visible {
   border: 1px solid transparent;
 }
 .issue-sidebar-item.has-selector {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .issue-sidebar-item[draggable='true'] {
   cursor: grab;

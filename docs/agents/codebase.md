@@ -1511,7 +1511,11 @@ Continue through the existing guarded operation.
 The project Issues tab uses `factory-ui/project-issues.html` for the issue list,
 bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
-on the server. `http.mjs` redirects legacy browser links
+on the server. Rows and selection controls share the same eligible actions and
+flow revision. Approve leaves a proposal idle. Start sends `play` for the planned
+route. Admission grants approval even when the route waits for capacity.
+The list reconciles the search control in place as report matches arrive.
+`http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
 the failed command’s output and its matching verification report for Progress.
 It checks the pending merge for unresolved files. The full log retains earlier
