@@ -51,15 +51,17 @@ function protectUpdate(boss, attempt, operation, request) {
     await boss.beginUpdate(attempt, { operation, ...request.update });
     marked = true;
   }
-  async function end() {
+  async function end(confirmed = true) {
     if (!marked) return;
-    await boss.endUpdate(attempt);
+    await boss.endUpdate(attempt, confirmed);
     marked = false;
   }
   return {
     ...request,
     async observe() {
       const observed = await request.observe();
+      if (marked && !observed)
+        throw reportUnavailable(Error('The original write may still land. Check GitHub.'), operation, true);
       await end();
       return observed;
     },
@@ -70,7 +72,7 @@ function protectUpdate(boss, attempt, operation, request) {
         await end();
         return result;
       } catch (error) {
-        if (error.deliveryNotDispatched) await end();
+        if (error.deliveryNotDispatched) await end(false);
         throw error;
       }
     },
@@ -193,8 +195,14 @@ export function recoverDeliveryPush(
   return connection.reconcile('Git push', {
     update: { branch, head, before, target, pr },
     resume,
-    validate: revalidate,
-    write: () => invoke('git', ['push', remote, `${head}:refs/heads/${branch}`]),
+    async validate(replaying) {
+      if (before) git(workspace.checkout, 'merge-base', '--is-ancestor', before, head);
+      await revalidate?.(replaying);
+    },
+    write: () => {
+      const ref = 'refs/heads/' + branch;
+      return invoke('git', ['push', remote, head + ':' + ref, '--force-with-lease=' + ref + ':' + (before ?? '')]);
+    },
     async observe() {
       validateRemote();
       const actual = await remoteHead(workspace, { remote, branch }, invoke);

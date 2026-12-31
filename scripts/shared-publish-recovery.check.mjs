@@ -312,7 +312,7 @@ async function protectedMerge(state, actor, attempt) {
   const result = last(state).result;
   const { head, pr } = result;
   const target = actor.workspace.base;
-  const identity = { head, pr, target };
+  const identity = { head, pr, target, branch: 'dev', url: result.url };
   assert.equal(await boss.admission(leader, attempt), true);
   let landed;
   try {
@@ -324,14 +324,15 @@ async function protectedMerge(state, actor, attempt) {
       await boss.beginUpdate(attempt, { operation: 'push', ...identity });
       throw Error('Lost repair response');
     }
-    await boss.markWrite(attempt, identity);
-    if (cut === 'intent') throw Error('Interrupted after write intent');
     const tree = actor.git('rev-parse', head + '^{tree}');
+    await boss.markWrite(attempt, identity, { tree, sharedDelivery: result.sharedDelivery, checks: [] });
+    if (cut === 'intent') throw Error('Interrupted after write intent');
     const revision = actor.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
     state.revision = revision;
     const provider = actor.options.provider;
     Object.assign(await provider.inspect(), {
       state: 'closed',
+      merged: true,
       merged_at: new Date().toISOString(),
       merge_commit_sha: revision,
     });
@@ -396,6 +397,7 @@ async function restart628(t, state) {
       stores,
       state.actors.get(leader).options.provider,
       (e) => {
+        if (state.cut === 'draft') return assert.match(e.message, /Draft inspection unavailable/);
         throw e;
       },
       () => false
@@ -434,15 +436,24 @@ const interruptions = [
   { cut: 'prewrite', merge: 'blocked' },
   { cut: 'orphan grant', merge: 'blocked', owner: true },
   { cut: 'repair push', merge: 'blocked', fenced: true },
-  { cut: 'draft', merge: 'blocked', held: true },
+  { cut: 'draft', merge: 'blocked', review: true },
   { cut: 'intent', merge: 'blocked', fenced: true },
   { cut: 'postwrite', merge: 'blocked', landed: true, fenced: true },
-  { cut: 'release failure', merge: 'blocked', landed: true, fenced: true, owner: true },
+  { cut: 'release failure', merge: 'blocked', landed: true },
   { cut: 'before receipt', merge: 'blocked', landed: true },
   { cut: 'lost confirmation', merge: 'uncertain', landed: true },
   { cut: 'receipt', merge: 'completed', landed: true },
 ];
-for (const { cut, missing = [], held = false, merge, landed = false, owner = false, fenced = false } of interruptions) {
+for (const {
+  cut,
+  missing = [],
+  held = false,
+  merge,
+  landed = false,
+  owner = false,
+  fenced = false,
+  review = false,
+} of interruptions) {
   test('#628 restart characterizes ' + cut, { timeout: 60000 }, async (t) => {
     const state = await prepareGroup(t, 628);
     state.cut = cut;
@@ -485,7 +496,7 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
     assert.equal(observed.held, held ? leader : undefined);
     assert.equal(observed.owner, owner);
     assert.equal(observed.writes, Number(fenced));
-    assert.equal(observed.admitted, !held && !fenced && !owner);
+    assert.equal(observed.admitted, !held && !fenced && !owner && !review);
     if (cut === 'all saved' || cut === 'three missing') await compareSavedPlayback(t, state);
   });
 }

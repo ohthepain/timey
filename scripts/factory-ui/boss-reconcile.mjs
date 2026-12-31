@@ -1,9 +1,16 @@
+import { bossBranchRevision } from './boss-batch-github.mjs';
+import { reviewPausedSlot } from './delivery-draft.mjs';
 import { retireDeletedDeliveries } from './boss-deletion.mjs';
 import { legacyIntent, reconcileSharedMerge } from './shared-merge-observation.mjs';
 import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
-import { pauseDisconnectedBossEntry, reconcileBossEntry } from './boss-delivery.mjs';
+import {
+  releaseDisconnected,
+  confirmRepairPush,
+  pauseDisconnectedBossEntry,
+  reconcileBossEntry,
+} from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { reconcileStoppedBossWrite } from './flow-merge.mjs';
@@ -198,7 +205,7 @@ async function reconcileDelivery(boss, entry, stores, localAttemptActive) {
     const issue = await stores.readIssue(entry.issue);
     if (publishedSlot(issue, entry, boss.scope.branch)) return;
   }
-  await boss.releaseDelivery(entry.attempt);
+  await releaseDisconnected(boss, entry, claim);
 }
 
 function disconnectedClaim(boss, entry, claim, active) {
@@ -242,11 +249,26 @@ export async function reconcileBossQueue(boss, target, stores, provider, onError
   }
 }
 
+async function observeRepair(boss, group, provider, attempt) {
+  const read = await boss.store.get(boss.key);
+  const target = read.value;
+  const write = target.writes[attempt];
+  if ([write?.operation !== 'Git push', await boss.store.get('claims/' + group.leader)].some(Boolean)) return;
+  if ((await bossBranchRevision(provider, write.branch)) === write.head) await confirmRepairPush(boss, read, attempt);
+}
+
+async function reconcilePaused(boss, target, group, provider) {
+  const row = target.queue.find((entry) => entry.issue === group.leader);
+  if (row && target.writes[row.attempt]) await observeRepair(boss, group, provider, row.attempt);
+  if (group.slotReview) await reviewPausedSlot(boss, group.id, provider);
+}
+
 async function reconcileGroups(boss, target, stores, provider, onError, active, recovering) {
   const pending = new Set();
   const { deliveryGroups = {} } = target;
   for (const group of Object.values(deliveryGroups)) {
-    if (!group.mergeIntent && !legacyIntent(target, group)) continue;
+    await reconcilePaused(boss, target, group, provider).catch(onError);
+    if (![group.mergeIntent, legacyIntent(target, group)].some(Boolean)) continue;
     pending.add(group.leader);
     await reconcileSharedMerge(boss, group.id, stores, provider, active, recovering).catch(onError);
   }

@@ -317,6 +317,14 @@ export async function deliveryDispatch(ctx, group, request, boss, revalidate = (
     const [target, claim] = await store.getMany(keys);
     const current = requireGroup(target?.value, group, request);
     boss.checkDeliveryClaim(claim, request);
+    const writer = target.value.deliveries.find((row) => row.issue === request.issueId);
+    requireCurrent(writer.runner === boss.store.runnerId);
+    assertStoreState(
+      !current.publicationPending,
+      'BOSS_UNCERTAIN_PUBLICATION',
+      'Confirm the original PR on GitHub before attempting another write.'
+    );
+    if (target.value.owner) requireCurrent(target.value.owner.runner === boss.store.runnerId);
     const expected = [condition(boss.key, target), condition(keys[1], claim)];
     await fenceMembers(boss, target.value, group, checks, expected);
     const id = randomUUID();

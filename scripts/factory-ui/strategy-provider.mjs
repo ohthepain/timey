@@ -1,3 +1,4 @@
+import { requestDirectMerge } from './shared-merge-api.mjs';
 import { runGitHubCli } from './github-cli.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 import { githubAppCredentials } from './github-app.mjs';
@@ -144,7 +145,7 @@ export class StrategyProvider {
   targetFreshnessProtection() {
     return assertTargetFreshnessProtection(this);
   }
-  async merge(number, head, { beforeMerge, onConfirming = () => {}, requireFreshTarget = false } = {}) {
+  async merge(number, head, { beforeMerge, saveRequest, onConfirming = () => {}, requireFreshTarget = false } = {}) {
     const repository = JSON.parse(await this.gh(['api', 'repos/' + this.config.repository]));
     requireThat(
       repository.allow_merge_commit === true,
@@ -154,18 +155,7 @@ export class StrategyProvider {
     // The REST merge compares the head SHA. Strict checks protect the target
     // even if it advances after this final observation.
     await beforeMerge?.();
-    const merged = JSON.parse(
-      await this.gh([
-        'api',
-        `repos/${this.config.repository}/pulls/${number}/merge`,
-        '--method',
-        'PUT',
-        '-f',
-        'sha=' + head,
-        '-f',
-        'merge_method=merge',
-      ])
-    );
+    const merged = await requestDirectMerge(this, number, head, saveRequest);
     requireThat(merged.merged === true, 'The merge was not confirmed. Inspect the existing PR before retrying.');
     onConfirming();
     const pr = await this.inspect(number);

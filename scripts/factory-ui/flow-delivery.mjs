@@ -860,7 +860,7 @@ export async function assertPublicationIdle(provider, pr, branch, target = provi
   );
   const observed = result.data?.repository?.pullRequest;
   requireThat(
-    observed && !observed.autoMergeRequest && !observed.mergeQueueEntry,
+    !result.errors?.length && observed?.autoMergeRequest === null && observed.mergeQueueEntry === null,
     'Remove this PR from auto-merge and the merge queue before publishing a candidate.'
   );
 }

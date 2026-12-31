@@ -156,7 +156,7 @@ function dispatchTarget(service, config, boss, target, { dispatch, signal, runne
 }
 
 function reconcileTarget(service, config, boss, target) {
-  const provider = new StrategyProvider(service.root, config);
+  const provider = new StrategyProvider(service.root, { ...config, target: target.branch });
   return reconcileBossQueue(
     boss,
     target,
