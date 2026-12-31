@@ -3097,7 +3097,7 @@ class IssueFlows {
     const flow = this.read(issue, catalog);
     const block = nextRouteBlock(issue, flow);
     const publication = missingMemberMerge(flow);
-    if (publication && block === publication) return recoverMemberPublication(this, issue, signal);
+    if (block?.kind === 'publish') return recoverMemberPublication(this, issue, signal);
     if (block?.kind !== 'merge' || !(publication || pausedSharedMerge(block)) || mergeApprovalRequired(block, catalog))
       return;
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
