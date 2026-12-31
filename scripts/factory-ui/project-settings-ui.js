@@ -5,6 +5,7 @@
     ['setup', 'Setup guide'],
     ['issues', 'Issues'],
     ['flow', 'Flow'],
+    ['skills', 'Skills'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
     ['git', 'Git'],
@@ -13,7 +14,6 @@
     ['storage', 'Data Storage'],
     ['providers', 'AI providers'],
     ['merge-repairs', 'Merge Repairs'],
-    ['skills', 'Skills'],
     ['prompts', 'Prompts'],
     ['hotkeys', 'Hotkeys'],
   ];
@@ -1113,14 +1113,14 @@
     }
     function designEditors() {
       if (!data.designCatalog) return '';
-      return `<h3>Design skills</h3><p>These skills apply to Project Discuss and connected apps. Request templates are shared with connected apps. Keep private details out of templates.</p>
+      return `<details><summary>Design skills</summary><p>These skills apply to Project Discuss and connected apps. Request templates are shared with connected apps. Keep private details out of templates.</p>
       <form data-settings-form>${data.designCatalog.entries.map(designEditor).join('')}${saveButton}</form>
       <details><summary>Add design skill</summary><form data-new-design>
       <label class="field">Command<input name="name" required pattern="[a-z][a-z0-9\\-]{0,63}" placeholder="visual-polish"></label>
       <label class="field">Button label<input name="label" required maxlength="48"></label>
       <label class="field">Request template<textarea name="request" rows="3" required maxlength="4000" placeholder="Review {target} for…"></textarea></label>
       <label class="field">Skill instructions<textarea name="instructions" rows="5" required maxlength="8000"></textarea></label>
-      <button class="small-button" type="submit">Create design skill</button></form></details>`;
+      <button class="small-button" type="submit">Create design skill</button></form></details></details>`;
     }
     function restoreDesign(name) {
       const { defaults } = data.designCatalog.entries.find((entry) => entry.name === name);
@@ -1183,8 +1183,9 @@
     }
     function renderSkills() {
       return (
+        '<section data-skill-inspector></section>' +
         designEditors() +
-        `<h3>Installed skills</h3><ul>${data.skills.map((skill) => `<li>${esc(skill.name)}${source(skill.path || skill.source || 'Installed project skill catalogue')}</li>`).join('')}</ul><h3>Required skill libraries</h3>${data.setup.sets.map((set) => `<p>${esc(set.name)} · ${set.missing.length ? 'Missing ' + esc(set.missing.join(', ')) : 'Available'}${source(set.source || 'user/skills/requirements.json')}</p>`).join('') || '<p>No required libraries configured.</p>'}`
+        `<h3>Required skill libraries</h3>${data.setup.sets.map((set) => `<p>${esc(set.name)} · ${set.missing.length ? 'Missing ' + esc(set.missing.join(', ')) : 'Available'}${source(set.source || 'user/skills/requirements.json')}</p>`).join('') || '<p>No required libraries configured.</p>'}`
       );
     }
     function renderPrompts() {
@@ -1300,6 +1301,10 @@
       const section = sectionPage();
       document.getElementById('settings-page-title').textContent = pageLabels.get(page) ?? pageLabels.get(section);
       content.innerHTML = renderers[page]();
+      if (page === 'skills')
+        window.mountSkillInspector(content.querySelector('[data-skill-inspector]'), (input) =>
+          post('/api/skill-collections', input)
+        );
       if (page === 'flow') library = window.createFlowLibrary(content.firstElementChild, data, esc, post, changed);
       clearTimeout(loginTimer);
       if (content.querySelector('[data-guide-action="login-status"]')) loginTimer = setTimeout(pollLogin, 2500);

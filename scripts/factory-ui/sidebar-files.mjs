@@ -11,13 +11,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { parse, stringify } from 'yaml';
 import { requireAvailableDirectory } from './folder-trash.mjs';
-import { systemFlowDirectory, uiDirectory } from './ui-source.mjs';
+import { systemFlowDirectory } from './ui-source.mjs';
 import {
   createIssueFolderSettings,
   giveIssueFolderCopyNewId,
@@ -110,13 +110,6 @@ export class SidebarFiles {
   roots() {
     return [
       { id: 'system-flow', name: 'flow', section: 'System', base: systemFlowDirectory(), writable: false },
-      {
-        id: 'system-skills',
-        name: 'skills',
-        section: 'System',
-        base: resolve(uiDirectory(), '../..', '.agents/skills'),
-        writable: false,
-      },
       { id: 'user', name: 'user', section: '', base: join(this.project, 'user'), writable: true },
       ...this.pins().map(({ id, base }) => ({
         id,
@@ -169,6 +162,7 @@ export class SidebarFiles {
     const { entry, path } = this.locate(input, 'directory');
     const rows = info(path)
       ? readdirSync(path, { withFileTypes: true })
+          .filter((item) => entry.id !== 'user' || input.path || !['skills', 'skill-overrides'].includes(item.name))
           .filter((item) => validName(item.name) && (item.isDirectory() || (item.isFile() && markdown.test(item.name))))
           .map((item) => ({ name: item.name, directory: item.isDirectory() }))
       : [];

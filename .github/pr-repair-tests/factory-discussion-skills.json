@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Temporary discussion skill catalog",
+  "expectedTests": [
+    "temporary discussion lists enabled skills and invokes selected skills without persisting the transcript"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^temporary discussion lists enabled skills and invokes selected skills without persisting the transcript$",
+    "scripts/factory-discussion.check.mjs"
+  ],
+  "source": {
+    "runId": "52980334651",
+    "jobId": "164038122390",
+    "checkout": "b10f77193818b81c6d7fbbf9cc584717b0345a5a",
+    "tree": "438502a758a922e2e6b0faf85075096da1d0b361"
+  }
+}

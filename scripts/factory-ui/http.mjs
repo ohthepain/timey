@@ -49,6 +49,7 @@ import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
 import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
+import { skillCollections } from './skill-collections.mjs';
 import { projectUserSkills } from './skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
@@ -759,6 +760,12 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/flow-library': () => {
       service.ownServer();
       return flowLibrary(service.root, value);
+    },
+    '/api/skill-collections': () => {
+      service.ownServer();
+      return skillCollections(service.codex, service.root, value, {
+        hosted: service.hosted || Boolean(openAiOperator.getStore()),
+      });
     },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
@@ -1712,6 +1719,8 @@ function readResource(service, request, response, owner) {
     '/developer-session-ui.js': 'developer-session-ui.js',
     '/project-publish-ui.js': 'project-publish-ui.js',
     '/flow-library-ui.js': 'flow-library-ui.js',
+    '/skill-inspector.js': 'skill-inspector.js',
+    '/skill-inspector.css': 'skill-inspector.css',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
     '/project-settings.css': 'project-settings.css',
