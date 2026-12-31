@@ -398,6 +398,7 @@ async function runMerge(f, world, pr, id, runs, setup) {
   mkdirSync(folder, { recursive: true });
   return mergeFlowPR(service, ctx, pr, folder, {
     shared: setup?.shared,
+    authorizeMembers: setup?.authorizeMembers,
     provider: world.provider,
     execute: world.execute,
     mergeDelay: setup?.mergeDelay ?? (() => {}),
@@ -4867,7 +4868,7 @@ function savedSuiteFixture(t) {
   return { checkout, attempt, originalInputs, inputs, save, read };
 }
 
-test('Shared Merge retries interrupted member checks without repeating the completed suite', async (t) => {
+async function sharedMemberFixture(t, checks) {
   const f = await fixture(t, { destination: 'dev' });
   const world = repositoryWorld(f.root, f.destination);
   const pr = pullRequest(f, world, 'lead', 42, published[0]);
@@ -4881,8 +4882,57 @@ test('Shared Merge retries interrupted member checks without repeating the compl
     repository,
     members,
     pr: { pr: pr.number, head },
-    selected: members.map((issue) => ({ issue, candidate: { commit: head, tree, checks: [testCommand] } })),
+    selected: members.map((issue) => ({ issue, candidate: { commit: head, tree, checks } })),
   };
+  const shared = {
+    group,
+    async update(patch) {
+      Object.assign(group, patch);
+    },
+  };
+  return { f, world, pr, shared };
+}
+
+test('Shared Merge retains all failed member checks and reruns only those checks before push', async (t) => {
+  const checks = ['first', 'passing', 'last'].map((name) => ['node', '--test', 'scripts/' + name + '.check.mjs']);
+  const { f, world, pr, shared } = await sharedMemberFixture(t, checks);
+  world.prs.get(pr.number).base.sha = pr.base;
+  const execute = world.execute;
+  const events = [];
+  let repaired = false;
+  world.execute = async (input) => {
+    const { command, args, log } = input;
+    if (command !== 'node') return execute(input);
+    const file = args.at(-1);
+    events.push(file);
+    writeFileSync(log, file);
+    if (!repaired && file !== checks[1].at(-1)) throw Object.assign(Error(file), { exitCode: 1 });
+    return '';
+  };
+  const merge = runMerge(f, world, pr, 'member-repair', [], {
+    authorizeMembers() {
+      throw Error('Reached push authorization');
+    },
+    shared,
+    workResult: { focusedTests: [] },
+    verifySuite: (candidate) => passingFullSuite(candidate),
+    repair(_error, _round, { failedChecks }) {
+      assert.deepEqual(
+        failedChecks.map(({ command, exit, log }) => [command, exit, readFileSync(log, 'utf8')]),
+        [checks[0], checks[2]].map((command) => [command, 1, command.at(-1)])
+      );
+      events.length = 0;
+      repaired = true;
+      addChange(pr.checkout, 'repair.txt');
+      return {};
+    },
+  });
+  await assert.rejects(merge, /Reached push authorization/);
+  assert.deepEqual(events, [checks[0].at(-1), checks[2].at(-1)]);
+});
+
+test('Shared Merge retries interrupted member checks without repeating the completed suite', async (t) => {
+  const { f, world, pr, shared } = await sharedMemberFixture(t, [testCommand]);
   const runs = [];
   let checks = 0;
   const execute = world.execute;
@@ -4893,12 +4943,7 @@ test('Shared Merge retries interrupted member checks without repeating the compl
   };
   const retry = (id, previous) =>
     runMerge(f, world, pr, id, runs, {
-      shared: {
-        group,
-        async update(patch) {
-          Object.assign(group, patch);
-        },
-      },
+      shared,
       workResult: { focusedTests: [] },
       verifySuite: (candidate) => passingFullSuite(candidate),
       previous,

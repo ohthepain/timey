@@ -3090,8 +3090,10 @@ still match. Cancellation, uncertain process cleanup and recorded test failures
 prevent this retry. A second timeout follows the ordinary failure path.
 
 When repairing an open PR with a replayable test failure, Merge runs the
-retained failed checks locally and pushes as soon as they pass. It waits for
-GitHub on the repaired commit before collecting remaining evidence. Matching
+retained failed checks locally and pushes as soon as they pass. On a shared
+PR, Merge keeps the command and log for each failed member check so the
+repair can rerun the named failures together. It waits for GitHub on the
+repaired commit before collecting remaining evidence. Matching
 passing jobs count toward that evidence. Local-only checks and approval still
 gate the merge. A changed target or candidate, missing replay instructions,
 an imported project or a protected batch update uses normal verification.

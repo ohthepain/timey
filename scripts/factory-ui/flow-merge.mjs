@@ -1436,13 +1436,21 @@ function requireSharedChecks(records, contributions) {
     records.length === commands.size,
     'A required member check cannot run on this candidate. Review the selected Work evidence.'
   );
-  const failed = records.find(({ check, browser }) => (check ?? browser).exit !== 0);
-  if (failed)
-    throw repairableBlocker(
-      'ci-failure',
-      'Shared PR check failed: ' + (failed.check ?? failed.browser).command.join(' '),
-      bossReplayEvidence(failed)
-    );
+  const failed = records.filter(({ check, browser }) => (check ?? browser).exit !== 0);
+  if (!failed.length) return;
+  const retainedChecks = failed.map(sharedFailure);
+  const error = repairableBlocker(
+    'ci-failure',
+    'Shared PR check failed: ' + retainedChecks.map(({ name }) => name).join('\n'),
+    failed.flatMap(bossReplayEvidence)
+  );
+  error.retainedChecks = retainedChecks;
+  throw error;
+}
+
+function sharedFailure({ check, browser }) {
+  const { command, exit, log } = check ?? browser;
+  return { name: command.join(' '), command, exit, log };
 }
 
 function bossReplayEvidence({ browser, check }) {
