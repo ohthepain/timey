@@ -70,8 +70,8 @@ export function activeSkill(skill, root) {
 
 export const installationSkills = fileURLToPath(new URL('../../.agents/skills', import.meta.url));
 
-function mayReplace(previous, local) {
-  return !previous || (previous.source !== 'Factory' && local !== installationSkills);
+function mayReplace(previous) {
+  return previous?.source !== 'Factory';
 }
 
 function addLocalSkills(found, local, source) {
@@ -87,8 +87,7 @@ function addSkill(found, local, folder, source) {
   const content = readFileSync(path, 'utf8');
   const metadata = skillMetadata(content);
   if (!generalSkill(metadata)) return;
-  const previous = found.get(metadata.name);
-  if (!mayReplace(previous, local)) return;
+  if (!mayReplace(found.get(metadata.name))) return;
   found.set(metadata.name, localSkill(path, source, content, metadata));
 }
 function localSkill(path, source, content, metadata) {
@@ -126,7 +125,6 @@ async function discoverSkills(connection, cwd, projectRoot) {
   addLocalSkills(byName, fileURLToPath(new URL('../../factory/system/skills/', import.meta.url)), 'Factory');
   addLocalSkills(byName, join(cwd, 'user/skills'), 'Project');
   if (cwd !== projectRoot) addLocalSkills(byName, join(projectRoot, 'user/skills'), 'Project');
-  addLocalSkills(byName, installationSkills, 'Factory');
   return [...byName.values()];
 }
 
