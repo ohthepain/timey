@@ -7802,10 +7802,14 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
           assert.equal(resumed.resumedFrom.attemptId, original.attemptId);
         }
       } else {
-        assert.equal(result.result.revision, 'actual-merge');
+        if (failure === 'temporary') {
+          assert.equal(result.status, 'blocked');
+          assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+          assert.match(result.summary, /may still land/);
+        } else assert.equal(result.result.revision, 'actual-merge');
         assert.deepEqual(state.delays, [1000]);
       }
-      assert.equal(state.writes, failure === 'temporary' ? 2 : 1);
+      assert.equal(state.writes, 1);
       assert.ok(state.observations > 0);
       t.diagnostic(
         `${state.writes} write attempts, ${state.observations} remote observations, backoff ${state.delays.join('/')} ms.`
@@ -8167,7 +8171,8 @@ test('Merge bounds unsuccessful merge requests and reports the last GitHub error
   assert.equal(result.status, 'blocked');
   assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
   assert.match(result.summary, /HTTP 502 merge gateway unavailable/);
-  assert.equal(requests, 4);
+  assert.match(result.summary, /may still land/);
+  assert.equal(requests, 1);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
 });
 

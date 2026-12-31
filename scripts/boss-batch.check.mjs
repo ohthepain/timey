@@ -4683,8 +4683,12 @@ test('Boss advances a stopped batch only after its target is eligible', async (t
         world.refs.set(target, head);
         await reconcile();
         assert.deepEqual(reads, Array(2).fill('repos/' + repository + '/git/ref/heads/' + target));
-        assert.deepEqual((await boss.store.get(boss.key)).value.writes, {});
-        t.diagnostic('Boss read the exact target ref and kept the interrupted write while the target differed.');
+        await tick();
+        assert.deepEqual((await boss.store.get(boss.key)).value.writes, lookup.writes);
+        assert.deepEqual(starts, [first.issue]);
+        assert.deepEqual(readMerge(first).attempts, [saved]);
+        t.diagnostic('The open PR and unchanged target did not settle the interrupted write or admit another batch.');
+        return;
       }
       service.serverControl.pause();
       await tick();
