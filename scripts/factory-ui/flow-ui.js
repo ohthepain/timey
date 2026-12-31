@@ -245,6 +245,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     openConversation: openComposerConversation,
   });
   const projectSettingsUI = window.createProjectSettingsUI({
+    markdownEditor,
     visibilityChanged: composerDock.moveTo,
     request: json,
     changed: () => {

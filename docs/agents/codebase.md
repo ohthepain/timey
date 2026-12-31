@@ -1532,6 +1532,13 @@ to inspect, preview and save project Markdown through the same catalogs.
 A definition extension adds prompt text and inherits the route unless its YAML
 supplies `blocks`, which replaces the whole route. Duplicate creates a user file
 without sharing the source extension. Reset removes the selected extension after confirmation.
+Select a route block to inspect its instructions. Back restores the definition and filters.
+New flow starts with Request. Duplicate copies the effective system or customized route.
+The Bug, Feature and Investigation selectors update `user/flow/extensions/defaults.md`
+for new issues. Unspecified types inherit the bundled defaults.
+Edit `user/flow/overrides/block-inspector.md` from Blocks to rename inspector tabs.
+Discuss opens the shared Markdown editor. Closing it returns the draft to Settings.
+Saving checks the Flow schema and original file revision before writing.
 An optional `skill` on a block entry becomes that block’s explicit skill.
 `factory-ui/flow-builder.mjs` runs one optional prompt or skill in a temporary
 discussion to produce the block list. The controller applies the list or

@@ -124,7 +124,7 @@ export async function flowFolderSettingsBrowserChecks({
     await page.goto('/');
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
     const tree = page.locator('#sidebar-file-tree');
-    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').click();
+    await page.goto('/?fileRoot=system-flow');
     await page.getByText('System folder', { exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#folder-settings-panel [data-settings-create]').count(), 0);

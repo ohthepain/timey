@@ -1871,6 +1871,8 @@ try {
   }
 
   await check(flowBrowserScenarioNames['--sidebar-markdown'], async () => {
+    mkdirSync(dirname(workOverride), { recursive: true });
+    mkdirSync(dirname(workExtension), { recursive: true });
     await page.goto('/');
     const tree = page.locator('#sidebar-file-tree');
     const sidebar = page.locator('.sidebar');
@@ -1878,7 +1880,9 @@ try {
       assert.equal(await sidebar.getByText(label, { exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'Add Folder…', exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'New File', exact: true }).count(), 0);
-    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').first().click();
+    await tree.locator('a[data-file-root="user"][data-file-path=""]').waitFor();
+    assert.equal(await tree.locator('[data-file-root="system-flow"]').count(), 0);
+    await page.goto('/?fileRoot=system-flow');
     await page.getByRole('heading', { name: 'flow', exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#graph-scroll').isVisible(), false);
@@ -1889,11 +1893,13 @@ try {
     await page.locator('#delete-sidebar-folder').click();
     await page.waitForFunction(() => !document.getElementById('delete-sidebar-folder').disabled);
     assert.ok(existsSync(join(root, 'factory/system/flow')));
-    await tree
-      .locator('[data-directory-root="system-flow"][data-directory-path=""] > summary > .folder-disclosure')
-      .first()
-      .click();
-    await tree.locator('.sidebar-file-link[data-file-root="system-flow"][data-file-path="defaults.md"]').click();
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent('factory-open-markdown', {
+          detail: { root: 'system-flow', path: 'defaults.md' },
+        })
+      )
+    );
     await page.getByRole('region', { name: 'defaults.md' }).waitFor();
     assert.ok((await page.locator('#markdown-source').getAttribute('readonly')) !== null);
     await page.locator('#markdown-close').click();
@@ -1909,6 +1915,12 @@ try {
       .click();
     await tree.locator('.sidebar-file-link[data-file-root="user"][data-file-path="Notes/checklist.md"]').click();
     await page.getByRole('region', { name: 'checklist.md', exact: true }).waitFor();
+    assert.equal(
+      await tree
+        .locator('[data-file-root="user"][data-file-path="flow"], [data-file-root="user"][data-file-path^="flow/"]')
+        .count(),
+      0
+    );
     assert.equal(await page.locator('#markdown-source').inputValue(), '# Checklist');
     assert.equal(await page.locator('#markdown-template').inputValue(), 'none');
     await checkMarkdownFileMenu(tree);
@@ -3020,6 +3032,23 @@ try {
     assert.ok(updated.flow.revision > linked.flow.revision);
     const rebuilt = await clickAction(wand);
     assert.equal(rebuilt.flow.revision, updated.flow.revision);
+    await menu.click();
+    await page.locator('[data-action="edit-flow-markdown"]').click();
+    await page.getByRole('region', { name: 'team-delivery.md' }).waitFor();
+    assert.equal(await page.locator('#markdown-source').inputValue(), readFileSync(path, 'utf8'));
+    await page.locator('#markdown-close').click();
+    await block(rebuilt.flow.blocks.find(({ kind }) => kind === 'work').id);
+    assert.equal(await page.locator('#block-form [name="prompt-mode"] option[value="skill"]').count(), 1);
+    await page.locator('.block-markdown-menu summary').click();
+    await page.locator('[data-action="edit-definition-markdown"]').click();
+    await page.getByRole('region', { name: 'work.md' }).waitFor();
+    assert.equal(
+      await page.locator('#markdown-source').inputValue(),
+      readFileSync(join(root, 'factory/system/flow/blocks/work.md'), 'utf8')
+    );
+    assert.equal(await page.locator('#markdown-source').isEditable(), false);
+    await page.locator('#markdown-close').click();
+    await block(rebuilt.flow.blocks.find(({ kind }) => kind === 'request').id);
     for (const data of [linked, updated, rebuilt]) {
       assert.deepEqual(data.flow.blocks.find((block) => block.kind === 'request').attempts, expected);
     }

@@ -722,3 +722,89 @@ body[data-settings-open] {
     background: transparent;
   }
 }
+
+[data-editing-flows] [id='settings-page-title'],
+[data-flow-discuss] > :not(.markdown-editor) {
+  display: none;
+}
+[data-editing-flows] > .markdown-editor {
+  grid-area: 1 / 1 / -1 / -1;
+}
+[data-page-tools] h2 {
+  margin: 0 auto 0 0;
+}
+[data-flow-tabs] {
+  border-bottom: 1px solid var(--line);
+  gap: 18px;
+}
+[data-flow-tabs] button {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+}
+[data-defaults] {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: light-dark(var(--light-panel), #25272d);
+}
+[data-defaults] label {
+  flex: 1 1 145px;
+  min-width: 0;
+  font-size: 13px;
+}
+[data-defaults] select {
+  display: block;
+  margin-top: 5px;
+}
+[data-search-tools] input,
+[data-search-tools] select,
+[data-defaults] select {
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: inherit;
+  background: light-dark(#f7f9fb, #30323a);
+  font: inherit;
+}
+[data-search-tools] input {
+  flex: 0 1 400px;
+}
+[data-route-block] {
+  background: light-dark(#eff8f8, #303946);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+[data-route-block] small {
+  display: block;
+  margin-top: 4px;
+}
+[data-route-block]:hover {
+  border-color: var(--flow-accent);
+}
+[data-flow-inspector] > [data-flow-detail]:only-child {
+  grid-column: 1/-1;
+}
+@container (width >= 680px) {
+  [data-flow-list] {
+    position: sticky;
+    top: 0;
+  }
+  [data-flow-detail] {
+    max-height: 65vh;
+    overflow: auto;
+  }
+}
