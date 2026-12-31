@@ -141,9 +141,10 @@ export async function* replayFocusedCommands(
       exit,
       log: focusedLog(log, output),
       ...focusedTestEvidence(outputFolder),
+      context: identity.environment,
     };
     const path = join(folder, `focused-${offset + index + 1}.json`);
-    const serialized = JSON.stringify({ ...result, context: identity.environment }, null, 2) + '\n';
+    const serialized = JSON.stringify(result, null, 2) + '\n';
     writeFileSync(path, serialized, { mode: 0o600 });
     yield { ...result, record: { path, sha256: digest(serialized), label: 'Focused Merge replay result' } };
   }
