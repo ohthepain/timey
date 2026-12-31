@@ -1,3 +1,4 @@
+import { repairIdentity } from '../verify-test-results.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -245,5 +246,23 @@ function pushSelection(root, check, policy, checkout) {
 export function pushTestReplays(root, checks, policy, checkout) {
   const groups = checks.map((check) => pushSelection(root, check, policy, checkout));
   if (groups.some((group, index) => !group.length && checks[index].command)) return [];
-  return groups.flat();
+  const replays = groups.flat();
+  const named = replays.filter((row) => row.expectedCase);
+  const files = new Set(named.filter(isNamedNode).map(nodeFileIdentity));
+  return [...named, ...replays.filter((row) => needsPushReplay(row, files))];
+}
+
+function isNamedNode({ command }) {
+  return [command.length === 4, command[1] === '--test', command[2]?.startsWith('--test-name-pattern=')].every(Boolean);
+}
+
+function nodeFileIdentity({ command, environment, timeoutMs, originalCwd }) {
+  const file = [command[0], '--test', command.at(-1)];
+  return JSON.stringify([originalCwd, repairIdentity({ command: file, environment, timeoutMs })]);
+}
+
+function needsPushReplay(row, files) {
+  if (row.expectedCase) return false;
+  if (row.command.length !== 3 || row.command[1] !== '--test') return true;
+  return !files.has(nodeFileIdentity(row));
 }

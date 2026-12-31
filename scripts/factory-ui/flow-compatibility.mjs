@@ -1,8 +1,9 @@
+import { verificationPlan } from './verification-plan.mjs';
 import { githubPass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
-import { replayEnvironment } from '../verify-test-results.mjs';
+import { repairIdentity, replayEnvironment } from '../verify-test-results.mjs';
 import { hasNodeReporter, withoutNodeReporters } from '../node-test-reporter-options.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { readCompatibilityPlan, retainCompatibilityPlan } from './compatibility-repair-plan.mjs';
@@ -258,7 +259,7 @@ export function compatibilityChecks(checkout, originalHead, comparison) {
   ].filter(Boolean);
   const unique = new Map();
   for (const check of planned) {
-    const command = JSON.stringify(check.command);
+    const command = repairIdentity(check);
     if (!unique.has(command)) unique.set(command, check);
   }
   return [...unique.values()];
@@ -507,36 +508,50 @@ function stopCompatibility(shared, checks, next) {
   return diskExhausted(failed);
 }
 
-function appendHostedCheck(ctx, directory, { pass, record, plan }, report, evidence) {
-  const started = performance.now();
-  mkdirSync(directory, { recursive: true });
+function hostedCheck(ctx, directory, pass, record) {
   const file = retainGithubPass(ctx, join(directory, 'github.json'), pass);
-  const check = { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
-  report.checks.push(compatibilityResult(check, report.candidate, directory, plan, started));
-  evidence.push(file);
+  return { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
 }
 
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
   const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
-  const report = { candidate, target: comparison.target, originalHead, jobs: comparison.jobs, checks: [] };
-  const evidence = [];
-  for (const [index, { plan, ...record }] of records.entries()) {
+  const target = comparison.target;
+  const schedule =
+    workspace.verificationPlan ??
+    verificationPlan(
+      { ...candidate, target },
+      candidateBrowserTestPolicy(workspace.checkout, candidate.head),
+      comparison.shared ? undefined : 1
+    );
+  const run = async ({ plan, ...record }, index) => {
     const directory = join(folder, String(index + 1));
-    const pass = githubPass(workspace.githubCoverage, { ...candidate, target: comparison.target }, record);
-    if (pass) {
-      appendHostedCheck(ctx, directory, { pass, record, plan }, report, evidence);
-      continue;
-    }
+    const pass = githubPass(workspace.githubCoverage, { ...candidate, target }, record);
     mkdirSync(directory, { recursive: true });
     const started = performance.now();
-    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute, comparison, plan);
-    const result = compatibilityResult(check, candidate, directory, plan, started);
-    report.checks.push(result);
-    evidence.push(...result.files);
-    if (stopCompatibility(comparison.shared, report.checks, records[index + 1])) break;
-  }
-  return finishCompatibility(folder, report, evidence);
+    const check = pass
+      ? hostedCheck(ctx, directory, pass, record)
+      : await runCompatibilityCheck(
+          ctx,
+          { ...workspace, verificationPlan: schedule, verificationTarget: target },
+          directory,
+          candidate,
+          record,
+          execute,
+          comparison,
+          plan
+        );
+    return compatibilityResult(check, candidate, directory, plan, started);
+  };
+  const checks = await schedule.run(records, ctx.signal, run, (check, next) =>
+    stopCompatibility(comparison.shared, [check], next)
+  );
+  const report = { candidate, target, originalHead, jobs: comparison.jobs, checks };
+  return finishCompatibility(
+    folder,
+    report,
+    checks.flatMap((check) => check.files)
+  );
 }
 
 function finishCompatibility(folder, report, evidence) {

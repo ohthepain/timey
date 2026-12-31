@@ -3127,3 +3127,27 @@ PR identity (including its published head) still match the interrupted repair.
 It reruns the failures before pushing. Older shared repairs can recover failed
 commands from the same attempt's timing report and matching failure logs.
 These records select tests to run and never count as passing results.
+
+### Shared verification plan
+
+After a repair, the failed checks still run before pushing. Once GitHub
+confirms the published head, Merge compares the Work and repair results,
+GitHub jobs, compatibility checks and shared PR member requirements for that
+commit, tree and target. A member check may use matching GitHub evidence
+after the repair passed locally. An independent proof request still runs.
+
+When every Factory shard passes, Merge also reads the individual test reports
+from that run attempt. A filtered Node check can use a broader file run if
+every required case has one passing result in that file with compatible
+settings. Missing reports, duplicate names, skipped cases and unsupported
+selectors leave the filtered check local. The receipt records the job and
+case IDs. A passing file alone cannot establish an individual result.
+
+Merge retains successful local browser evidence for matching scenario
+prefixes in the same plan. It checks the recorded output hashes, environment,
+CI part, timeout and scenario order. Reverse-order runs stay independent.
+Independent checks use up to four workers per group. Work checkpoints and
+the initial named failure group finish before broader compatibility checks.
+A repaired shared PR with passing Factory shards can run the remaining batch
+suite alongside compatibility. Merge drains started checks before repair,
+keeps results in plan order and still requires approval and a clean candidate.

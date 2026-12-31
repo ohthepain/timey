@@ -1,3 +1,4 @@
+import { localProofRequired } from './verification-plan.mjs';
 import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
   flowBrowserCommand,
   focusedBrowserPasses,
   focusedContext,
+  focusedReplayKey,
   focusedTestEvidence,
   focusedTestOutput,
   workFocusedCommands,
@@ -864,6 +866,10 @@ function requireUnchangedCandidate(checkout, head) {
   );
 }
 
+function replayOrigin(repair) {
+  return repair && { repairAttemptId: repair.repairAttemptId, repairOrigin: repair.repairOrigin };
+}
+
 async function replayBossCheck(
   ctx,
   workspace,
@@ -874,7 +880,12 @@ async function replayBossCheck(
   { policy, repair, requireTests, githubCoverage, target }
 ) {
   mkdirSync(directory, { recursive: true });
-  const pass = githubNodePass(githubCoverage, { ...candidate, target }, { command }, repair || requireTests);
+  const pass = githubNodePass(
+    githubCoverage,
+    { ...candidate, target },
+    { command },
+    localProofRequired(repair, requireTests, githubCoverage?.source.verified)
+  );
   if (pass) {
     const log = retainGithubPass(ctx, join(directory, 'github.json'), pass);
     return {
@@ -885,11 +896,27 @@ async function replayBossCheck(
         log,
         files: [],
         github: pass,
+        ...replayOrigin(repair),
       },
     };
   }
+  const local = verifiedFocusedCheck(workspace, { ...candidate, target }, command, requireTests, repair);
+  if (local) return local;
   return runLocalBossCheck(ctx, workspace, directory, candidate, command, execute, { policy, repair, requireTests });
 }
+function verifiedFocusedCheck(workspace, candidate, command, requireTests, repair) {
+  if (localProofRequired(repair, requireTests)) return;
+  const saved = workspace.verificationPlan?.local({ command }, focusedReplayKey({ command }), candidate);
+  if (!saved) return;
+  return {
+    check: {
+      ...saved,
+      candidate: { commit: candidate.head, tree: candidate.tree },
+      files: [saved.record, ...saved.files],
+    },
+  };
+}
+
 async function runLocalBossCheck(
   ctx,
   workspace,
@@ -899,7 +926,7 @@ async function runLocalBossCheck(
   execute,
   { policy, repair, requireTests }
 ) {
-  const origin = repair && { repairAttemptId: repair.repairAttemptId, repairOrigin: repair.repairOrigin };
+  const origin = replayOrigin(repair);
   const record = flowBrowserCommand(command)
     ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
     : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute, requireTests) };
@@ -928,10 +955,9 @@ export async function replayBossContributions(
     ...bossReplayIdentity(candidate, target, repair),
     environment: focusedContext(workspace.checkout),
   };
-  const records = [];
   const commands = contributionCommands(contributions).filter((command) => supportedCommand(command, policy));
-  for (const command of commands) {
-    const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
+  const run = async ({ command }, index) => {
+    const directory = join(folder, 'boss-focused-' + candidate.head + '-' + index);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
     const replay = () =>
       replayBossCheck(ctx, workspace, directory, candidate, command, execute, {
@@ -942,6 +968,17 @@ export async function replayBossContributions(
         requireTests: timing === untimedBossReplay,
       });
     const record = await timing.measure(phase, { ...identity, command }, replay, replayTiming);
+    return record;
+  };
+  const items = Array.from(commands, (command) => ({ command }));
+  if (workspace.verificationPlan && !onReplay) return workspace.verificationPlan.run(items, ctx.signal, run);
+  return replayInOrder(items, run, onReplay);
+}
+
+async function replayInOrder(items, run, onReplay) {
+  const records = [];
+  for (const [i, item] of items.entries()) {
+    const record = await run(item, i);
     onReplay?.(record);
     records.push(record);
   }

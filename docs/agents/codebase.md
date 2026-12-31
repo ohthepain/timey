@@ -1484,6 +1484,10 @@ and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
 records the merged PR receipt and the candidate tree alongside Work proof.
+`verification-plan.mjs` schedules independent compatibility and shared PR
+checks and matches local Work, repair and browser evidence. `github-test-coverage.mjs`
+binds individual Factory case reports to passing shards of the same run attempt.
+See the [shared verification plan](verification.md#shared-verification-plan).
 `flow-factory-blocker.mjs` recognizes an explicit `factoryBug` diagnosis in
 Investigate and in Work or Merge on a bug issue. It retains the blocked attempt, evidence, and
 originating runner. `boss-restart.mjs` saves the recovery operation and Boss

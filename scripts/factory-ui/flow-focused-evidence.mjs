@@ -1,3 +1,4 @@
+import { localProofRequired } from './verification-plan.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,10 +88,6 @@ export function applicableFocusedCommands(checkout, head, commands) {
   });
 }
 
-function requiresLocalReplay(repair) {
-  return repair && !repair.replayedBeforePush;
-}
-
 export async function* replayFocusedCommands(
   ctx,
   { checkout },
@@ -121,7 +118,7 @@ export async function* replayFocusedCommands(
       githubCoverage,
       { ...candidate, target },
       { ...record, expectedCases: selectedCases },
-      requiresLocalReplay(repair)
+      localProofRequired(repair)
     );
     const verification = await timing.measure(
       'focused-command',

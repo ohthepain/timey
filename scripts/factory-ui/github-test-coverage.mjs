@@ -1,3 +1,5 @@
+import { importArtifacts } from './factory-ci-source.mjs';
+import { indexCases, casePass } from './verification-plan.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,6 +123,19 @@ function singleJobSuites(jobs) {
   return suites;
 }
 
+async function factoryCases(provider, run, checkout, suites, passes) {
+  if (!suites.factory) return [];
+  try {
+    if (!matchingInputs(checkout, ['scripts/ci-test-result-reporter.mjs', 'scripts/verify-test-results.mjs']))
+      return [];
+    const names = factorySuiteIds.map((id) => 'factory-test-results-' + id + '-' + id + '-attempt-' + run.run_attempt);
+    const reports = await importArtifacts(provider, run.id, names);
+    return indexCases(reports, suites.factory.shards, passes);
+  } catch {
+    return [];
+  }
+}
+
 async function observeJobs(api, run, plan, ctx, maxPolls) {
   const path = 'runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100';
   for (let poll = 0; ; poll++) {
@@ -162,13 +177,25 @@ export async function githubTestCoverage(ctx, provider, number, checkout, folder
     const jobs = await observeJobs(api, run, plan, ctx, maxPolls);
     const passes = collectPasses(jobs, plan);
     const suites = suitePasses(jobs, passes, checkout);
+    const cases = await factoryCases(provider, run, checkout, suites, passes);
 
     return retainCoverage(
       ctx,
       folder,
-      { repository, number, head, tree, target, run: run.id, attempt: run.run_attempt, repairPlan: plan.length > 0 },
+      {
+        repository,
+        number,
+        head,
+        tree,
+        target,
+        run: run.id,
+        attempt: run.run_attempt,
+        verified: run.conclusion === 'success',
+        repairPlan: plan.length > 0,
+      },
       suites,
-      passes
+      passes,
+      cases
     );
   } catch {
     ctx.signal.throwIfAborted();
@@ -176,17 +203,17 @@ export async function githubTestCoverage(ctx, provider, number, checkout, folder
   }
 }
 
-function retainCoverage(ctx, folder, source, suites, passes) {
+function retainCoverage(ctx, folder, source, suites, passes, cases) {
   if (passes.size + Object.keys(suites).length === 0) return;
   const { run } = source;
 
-  const bytes = JSON.stringify({ ...source, suites, passes: [...passes] }, null, 2);
+  const bytes = JSON.stringify({ ...source, suites, passes: [...passes], cases }, null, 2);
   const sha256 = digest(bytes);
   const path = join(folder, 'github-tests-' + sha256 + '.json');
   writeFileSync(path, bytes, { mode: 0o600 });
   const file = { path, sha256, label: 'Passing GitHub tests' };
   ctx.onProgress('Matched ' + passes.size + ' test commands in GitHub Verify run ' + run + '.\n', true);
-  return { source, file, passes, suites };
+  return { source, file, passes, suites, cases };
 }
 
 export function githubPass(coverage, candidate, record) {
@@ -194,6 +221,7 @@ export function githubPass(coverage, candidate, record) {
   if (!['head', 'tree', 'target'].every((key) => coverage.source[key] === candidate[key])) return;
   const job = coverage.passes.get(repairIdentity(record));
   if (job) return { ...coverage.source, job };
+  return casePass(coverage, record);
 }
 
 export function githubNodePass(coverage, candidate, record, localOnly) {

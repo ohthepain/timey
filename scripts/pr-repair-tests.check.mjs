@@ -466,6 +466,7 @@ function githubFixture(t, prepare) {
     '.github/actions/verify-suite/action.yml',
     'scripts/verify.mjs',
     'scripts/verify-ci-suites.mjs',
+    'scripts/ci-test-result-reporter.mjs',
     'scripts/verify-merge-checks.mjs',
     'scripts/node-test-reporter-options.mjs',
     'scripts/browser-scenario-policy.mjs',
@@ -653,4 +654,52 @@ void test('Merge requires all Factory shards but can reuse a separately passing 
   assert.equal(partial.factory, undefined);
   assert.equal(partial.tests.name, ciSuites['non-browser-app'].name);
   assert.equal(partial.typecheck.name, ciSuites.early.name);
+});
+
+void test('Merge credits only individually reported Factory cases from the matching attempt', async (t) => {
+  const fixture = githubFixture(t);
+  const { ciSuites, factorySuiteIds } = await import('./verify-ci-suites.mjs');
+  const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+  for (const id of factorySuiteIds)
+    fixture.jobs.push({
+      ...fixture.job,
+      id: fixture.jobs.length + 50,
+      name: ciSuites[id].name,
+      steps: [{ name: 'Run ./.github/actions/verify-suite', conclusion: 'success' }],
+    });
+  const original = fixture.provider.gh;
+  const suite = 'scripts/factory-restart.check.mjs';
+  const tests = ['one', 'two', 'duplicate', 'duplicate', 'failed'].map((name, i) => ({
+    id: suite + ':' + (i + 1) + ':1:' + name,
+    suite,
+    name,
+    status: name === 'failed' ? 'failed' : 'passed',
+  }));
+  fixture.provider.gh = async (args) => {
+    if (args[0] !== 'run') return original(args);
+    const root = args.at(-1);
+    for (const [i, id] of factorySuiteIds.entries()) {
+      const dir = join(root, 'factory-test-results-' + id + '-' + id + '-attempt-2');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'factory-test-results.json'),
+        JSON.stringify({ version: 1, configuration: ciSuites[id].name, tests: i === 0 ? tests : [] })
+      );
+    }
+  };
+  const proof = await githubProof(fixture);
+  const command = ['node', '--test', '--test-name-pattern=^(?:one|two)$', suite];
+  const check = (changes = {}) =>
+    githubPass(proof, fixture.candidate, { command, expectedCases: ['one', 'two'], ...changes });
+  assert.equal(check()?.cases.length, 2);
+  for (const name of ['missing', 'duplicate', 'failed'])
+    assert.equal(check({ expectedCases: ['one', name] }), undefined);
+  assert.equal(check({ environment: { NODE_OPTIONS: '--no-warnings' } }), undefined);
+  assert.equal(check({ timeoutMs: 90000 }), undefined);
+  assert.equal(
+    githubPass(proof, { ...fixture.candidate, target: 'moved' }, { command, expectedCases: ['one'] }),
+    undefined
+  );
+  fixture.provider.gh = original;
+  assert.equal((await githubProof(fixture)).cases.length, 0);
 });

@@ -1,3 +1,4 @@
+import { verificationPlan, drainVerification, focusedGroups } from './verification-plan.mjs';
 import { githubTestCoverage } from './github-test-coverage.mjs';
 import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
 import { inputDigest } from './stores/coordination.mjs';
@@ -1422,7 +1423,7 @@ async function prepareBossEvidence(ctx, workspace, execute, state) {
     execute,
     state.timing,
     {
-      repair: repairReplayOrigin(workspace, state, head),
+      repair: remainingRepair(state, head, repairReplayOrigin(workspace, state, head)),
       target: state.comparisonTarget,
       githubCoverage: state.githubCoverage,
     }
@@ -1508,11 +1509,11 @@ async function prepareCommandEvidence(
   root,
   interactive
 ) {
-  const { failed, plans } = repairReplayPlan(ctx, workspace, candidate, repair, root, {
+  const { failed, records } = repairReplayPlan(ctx, workspace, candidate, repair, root, {
     interactive,
     batch: state.batch || state.batchFinal,
   });
-  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, plans);
+  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records);
   if (!pending.length) return;
   if (!repair?.replayedBeforePush) reportFailedReplayFallback(ctx, repair, failed);
   reportFailedReplayStart(ctx, failed);
@@ -1550,11 +1551,10 @@ async function runFocusedPlans(
   }
 }
 
-function pendingFocusedReplays(state, ctx, candidate, failed, plans) {
+function pendingFocusedReplays(state, ctx, candidate, failed, records) {
   const replays = state.focused.get(candidate.head) ?? [];
   for (const replay of replays) requireFailedReplayPass(ctx, candidate, failed, replay);
-  const completed = new Set(replays.map((replay) => replay.replayKey));
-  return { replays, pending: plans.filter(([plan]) => !completed.has(focusedReplayKey(plan))) };
+  return { replays, pending: focusedGroups(records, focusedReplayKey, replays) };
 }
 
 function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive, batch }) {
@@ -1565,7 +1565,7 @@ function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive
   const extra = planned.filter((command) => !commands.has(JSON.stringify(command))).map((command) => ({ command }));
   return {
     failed,
-    plans: [...Map.groupBy([...failed, ...extra], focusedReplayKey).values()],
+    records: [...failed, ...extra],
   };
 }
 
@@ -1638,7 +1638,9 @@ async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, sta
       'focused-replay',
       { ...identity, command },
       async () => {
-        const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute);
+        const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute, {
+          ordered: true,
+        });
         bindReplayOrigin(check, origin);
         check.comparisonTarget = state.comparisonTarget;
         prior.push(check);
@@ -2008,26 +2010,9 @@ function mergeCandidateAuditFailure(error, head) {
   });
 }
 
-function coversCases(replay, { expectedCases = [] }) {
-  return expectedCases.every((name) => replay.selectedCases.includes(name));
-}
-
-function localRepairPass(state, record, candidate) {
-  if (record.command[1] !== '--test') return;
-  const key = focusedReplayKey(record);
-  const replay = state.focused.get(candidate.head)?.find((entry) => entry.replayKey === key);
-  if (!replay) return;
-  const matches = [
-    replay.exit === 0,
-    replay.repairAttemptId,
-    replay.environment.kind === 'local',
-    replay.candidate.head === candidate.head,
-    replay.candidate.tree === candidate.tree,
-    replay.comparisonTarget === state.candidate.target,
-    replay.log,
-    coversCases(replay, record),
-  ];
-  if (!matches.every(Boolean)) return;
+function localRepairPass(plan, record, candidate) {
+  const replay = plan.local(record, focusedReplayKey(record), candidate);
+  if (!replay?.repairAttemptId) return;
   return {
     ...record,
     passed: true,
@@ -2064,7 +2049,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
         {
           ...workspace,
           githubCoverage: state.githubCoverage,
-          repairPass: (record, candidate) => localRepairPass(state, record, candidate),
+          repairPass: (record) => localRepairPass(workspace.verificationPlan, record, state.candidate),
         },
         directory,
         state.originalHead,
@@ -2232,7 +2217,7 @@ async function checkBatchSuite(service, ctx, workspace, options, state, folder) 
     ));
   if (reused) return;
   ctx.onPhase('verification');
-  ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
+  ctx.onProgress('Checking remaining batch requirements and reusing matching results.\n', true);
   const evidence = await runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
   saveCurrentBossSuite(ctx, workspace, state, inputs, evidence);
@@ -2642,6 +2627,17 @@ function needsPublishedBatchCheck(provider, pr, state, key) {
   ].every(Boolean);
 }
 
+function verifiedSharedRepair(state) {
+  const { head, target } = state.candidate;
+  return [
+    combinedDelivery(state),
+    !state.batchFinal,
+    !state.stackBase,
+    state.githubRepair === head + ':' + target,
+    state.githubCoverage?.suites.factory,
+  ].every(Boolean);
+}
+
 async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {
   const { head, target } = state.candidate;
   recordVerificationGate(state, head, target);
@@ -2652,11 +2648,19 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
     await checkBossCompatibility(ctx, workspace, options, state);
     return checkCombinedCandidate(service, ctx, workspace, options, state);
   }
+  const plan = verificationPlan(state.candidate, candidateBrowserTestPolicy(workspace.checkout, head));
+  workspace = { ...workspace, verificationPlan: plan, verificationTarget: target };
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
   await checkBossCompatibility(ctx, workspace, options, state);
-  await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
-  await refreshCoverage(state);
-  await checkCombinedCandidate(service, ctx, workspace, options, state);
+  plan.remember(state.focused.get(head) ?? []);
+  const compatibility = () => prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
+  const combined = () => checkCombinedCandidate(service, ctx, workspace, options, state);
+  if (verifiedSharedRepair(state)) await drainVerification([compatibility(), combined()]);
+  else {
+    await compatibility();
+    await refreshCoverage(state);
+    await combined();
+  }
   await prepareBossEvidence(ctx, workspace, options.execute, state);
   requireCleanCandidate(workspace, head);
 }
@@ -4231,7 +4235,7 @@ async function replayBeforePush(root, ctx, workspace, options, state, repair) {
   state.coverageKey = undefined;
   reportFailedReplayStart(ctx, failed);
   try {
-    const pending = [...Map.groupBy(failed, focusedReplayKey).values()];
+    const pending = focusedGroups(failed, focusedReplayKey);
     await runFocusedPlans(ctx, workspace, directory, { head, tree }, options, state, repair, {
       failed,
       replays: [],
