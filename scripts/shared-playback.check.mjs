@@ -188,3 +188,67 @@ for (const [kind, pause] of [
     }
   );
 }
+
+for (const kind of ['work', 'merge', 'uncertain']) {
+  test('Fast restart respects provider acknowledgement for ' + kind, async (t) => {
+    const entered = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    const seen = [];
+    const { open, service, queue, seed, stores } = await fixture(t, async (ctx) => {
+      const { block, continuing, signal } = ctx;
+      seen.push([block.kind, continuing]);
+      if (block.kind === (kind === 'uncertain' ? 'work' : kind) && !continuing) {
+        ctx.onRestartableTurn(true);
+        entered.resolve(signal);
+        await stopped.promise;
+        throw Object.assign(
+          Error('Provider stopped'),
+          kind === 'uncertain' ? { uncertain: true } : { terminalStatus: 'interrupted', partialText: 'saved output' }
+        );
+      }
+      if (block.kind === 'publish') return { summary: 'Published', result: { pr: 628 } };
+      if (block.kind === 'merge')
+        return { status: 'blocked', summary: 'Approval', result: { mergeConfirmation: true } };
+      return { summary: 'Done' };
+    });
+    await queue.configure(null);
+    await seed('A', 'backlog', null, { delivery: true });
+    await stores.refresh();
+    const flows = open();
+    await flows.action({ action: 'play', issueId: 'A' });
+    const signal = await entered.promise;
+    const { task, blockId, attemptId } = flows.active.get('A');
+    service.autoRestart = { active: () => ({ phase: 'draining', fast: true }) };
+    flows.interruptRestartTurns();
+    assert.equal(signal.aborted, true);
+    const claim = () => stores.coordination.get('claims/A');
+    assert.equal((await claim()).value.attemptId, attemptId);
+    stopped.resolve();
+    await task;
+    const attempt = (await stores.readIssue('A')).flow.blocks.find((b) => b.id === blockId).attempts.at(-1);
+    const saved = structuredClone(flows.restartPlaybacks());
+    if (kind === 'uncertain') {
+      assert.equal(attempt.status, 'uncertain');
+      assert.equal((await claim()).value.attemptId, attemptId);
+      assert.ok(!attempt.restartWait);
+      return;
+    }
+    assert.ok(!(await claim()));
+    assert.equal(attempt.status, 'stopped');
+    assert.match(attempt.output, /saved output/);
+    assert.deepEqual(saved[0][1].retry, { blockId, attemptId, restartWait: true });
+    flows.close();
+    delete service.autoRestart;
+    const replacement = open();
+    await replacement.resumeRestartPlaybacks(saved);
+    await pumpRunCapacity(replacement.runCapacity);
+    await until(
+      () => replacement.autoplay.get('A')?.mode,
+      (mode) => mode === 'waiting'
+    );
+    assert.deepEqual(
+      seen.filter(([, retry]) => retry),
+      [[kind, true]]
+    );
+  });
+}

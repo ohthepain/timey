@@ -36,7 +36,13 @@ Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-
 to verify protected merges and both announcements on a deployed candidate.
 
 **Restart server** pauses new Flow blocks immediately and lets active work
-finish. **Pull latest changes** starts checked and remembers your last choice
+finish. Select **Fast restart** to interrupt acknowledged provider turns in
+Work and Merge on playing routes. Factory waits for confirmation, saves partial
+output and releases the execution claim through normal finalization. The new
+server continues the interrupted block only if the attempt and route still
+match. An uncertain interruption requires recovery. Manual blocks, stacked
+Work, Night Run, merge writes and other operations drain normally. Fast restart
+applies to one request. **Pull latest changes** starts checked and remembers your last choice
 in this browser. Clear it to reload the installed checkout without fetching.
 
 While the queue is running work, a banner warns you if an unfinished Git

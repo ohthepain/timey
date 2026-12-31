@@ -695,7 +695,25 @@ function blockPauseResult(block, attempt) {
   return attempt.summary || 'Check the saved attempt before resuming.';
 }
 
-class DeliveryRestart extends Error {}
+class BlockRestart extends Error {}
+
+function confirmedRestart(signal, error) {
+  return (
+    !error.uncertain &&
+    (error instanceof BlockRestart || (signal.reason instanceof BlockRestart && error.terminalStatus === 'interrupted'))
+  );
+}
+
+function restartableTurn(flows, issueId, active) {
+  const playback = flows.autoplay.get(issueId);
+  return [
+    active.restartRoute,
+    active.restartRoute === playback,
+    playback?.mode === 'playing',
+    !active.confirmingMerge,
+    !active.controller.signal.aborted,
+  ].every(Boolean);
+}
 
 function checkDeliveryRestart(flows, issueId, block, attempt, route) {
   const active = flows.active.get(issueId);
@@ -714,7 +732,7 @@ function checkDeliveryRestart(flows, issueId, block, attempt, route) {
     ].every(Boolean)
   )
     return;
-  throw new DeliveryRestart('Saved the delivery wait for Factory restart.');
+  throw new BlockRestart('Saved the delivery wait for Factory restart.');
 }
 
 function needsRetry(attempt) {
@@ -3341,6 +3359,12 @@ class IssueFlows {
     if (this.interruptPlay(issueId)) return this.pause(issueId, reason);
     const mode = this.autoplay.get(issueId)?.mode;
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
+  }
+  interruptRestartTurns() {
+    for (const [issueId, active] of this.active) {
+      if (restartableTurn(this, issueId, active))
+        active.controller.abort(new BlockRestart('Interrupted the conversation for Fast restart.'));
+    }
   }
   restartPlaybacks() {
     const routes = [...this.autoplay].filter(
@@ -6534,6 +6558,17 @@ class IssueFlows {
               mergeTiming: timing,
               onPhase,
               deliveryClaim: deliveryClaim(owner),
+              onRestartableTurn: (running) => {
+                const active = this.active.get(issue.id);
+                if (active?.attemptId !== attemptId) return;
+                active.restartRoute =
+                  running &&
+                  !attempt.nightRunId &&
+                  !stackedWork &&
+                  !input.stacked &&
+                  ['work', 'merge'].includes(block.kind) &&
+                  input[routePlayback];
+              },
               onMergeWrite: () => {
                 controller.signal.throwIfAborted();
                 const active = this.active.get(issue.id);
@@ -6672,10 +6707,12 @@ class IssueFlows {
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
-        if (error instanceof DeliveryRestart) {
+        if (confirmedRestart(controller.signal, error)) {
+          if (error.partialText) current.output = (current.output + error.partialText).slice(-64000);
+          retainExecutionFailure(current, error);
           current.status = 'stopped';
           current.restartWait = true;
-          current.summary = error.message;
+          current.summary = controller.signal.reason?.message ?? error.message;
           current.endedAt = new Date().toISOString();
           current.evidence = this.failureEvidence(error.evidence || current.evidence);
           outcome = current;

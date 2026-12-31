@@ -154,7 +154,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     poll();
   }
 
-  function requestUser(pull = updateEnabled()) {
+  function requestUser(pull = updateEnabled(), fast = false) {
     const current = active() ?? {};
     if (current.phase === 'restarting') return;
     if (current.source === 'user') return retryUser(current);
@@ -163,6 +163,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
       source: 'user',
       branch: identity.branch,
       pull,
+      fast,
       ...drainState(),
     };
     save([...queue.map((entry) => yieldToManualRestart(entry, current)), request]);

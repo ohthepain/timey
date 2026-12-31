@@ -179,13 +179,14 @@ export function serverControl(service, restart) {
     service.flowChanges?.notify('actions');
     if (currentPhase() === 'idle') service.wakeBossRunQueue?.();
   }
-  function request(pull) {
+  function request(pull, fast = false) {
+    requireThat(typeof fast === 'boolean', 'Choose whether to interrupt active conversations.');
     requireThat(pull === undefined || typeof pull === 'boolean', 'Choose whether to pull before restarting.');
     if (service.hosted) return requestOperatorDeployment();
     requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
     service.ownServer();
     if (service.autoRestart?.requestUser) {
-      service.autoRestart.requestUser(pull);
+      service.autoRestart.requestUser(pull, fast);
       localPhase = 'idle';
       return status();
     }
@@ -249,7 +250,9 @@ export function serverControl(service, restart) {
     if (localPhase === 'idle') await drainRestart();
   }
   async function drainRestart() {
-    if (pollRestart()?.phase !== 'draining') return;
+    const request = pollRestart();
+    if (request?.phase !== 'draining') return;
+    if (request.fast) service.flows?.interruptRestartTurns();
     if (!readyForRestart()) return;
     await service.autoRestart.start(restart, readyForRestart);
   }

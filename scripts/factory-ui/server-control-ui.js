@@ -148,12 +148,14 @@ const serverControlUI = (() => {
     const dialog = document.getElementById('restart-server-dialog');
     if (!dialog || state.hosted) return change('server-restart', request);
     const pull = dialog.querySelector('[name=pull]');
+    const fast = dialog.querySelector('[name=fast]');
+    fast.checked = false;
     const key = 'factory.restart.pull';
     pull.checked = localStorage.getItem(key) !== 'false';
     pull.onchange = () => localStorage.setItem(key, String(pull.checked));
     dialog.querySelector('[data-restart-cancel]').onclick = () => dialog.close();
     dialog.querySelector('form').onsubmit = () => {
-      void change('server-restart', request, showProblem, { pull: pull.checked });
+      void change('server-restart', request, showProblem, { pull: pull.checked, fast: fast.checked });
     };
     dialog.showModal();
   }

@@ -688,6 +688,7 @@ function trackModelTurns(ctx, options, retain, folder) {
             if (options.repair) options.repair.conversation.turnId = turnId;
           }
           retain({ flowReceipt: { ...receipt, attemptId: ctx.attempt.id, round } });
+          ctx.onRestartableTurn?.(true);
         },
       };
     },
@@ -1667,7 +1668,7 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
           settings,
           turns.receipt(round)
         ),
-      ]);
+      ]).finally(() => ctx.onRestartableTurn?.(false));
       terminalObserved = true;
       ctx.signal.throwIfAborted();
       requireThat(typeof text === 'string' && text.trim(), 'The block returned no result. Reconcile its saved turn.');

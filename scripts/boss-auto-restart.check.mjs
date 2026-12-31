@@ -40,7 +40,16 @@ const waitForFile = async (label) => {
 const flows = createIssueFlows(service, {
   observer: { observe: async () => ({}) },
   executor: {
-    async run({ issue, block }) {
+    async run({ issue, block, signal, continuing, onRestartableTurn }) {
+      if (issue.id === 'fast-route') {
+        note({ issue: issue.id, continuing });
+        if (!continuing) {
+          onRestartableTurn(true);
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          throw Object.assign(Error('Stopped'), { terminalStatus: 'interrupted' });
+        }
+        return { summary: 'Continued Work.' };
+      }
       note({ issue: issue.id, block: block.id });
       if (issue.id === 'active-route' && block.id === 'first') await waitForFile('finish-active');
       return { summary: 'Fixture block completed.' };
@@ -107,7 +116,7 @@ async function seedRoute(id) {
   const flow = newFlow(issue, { remote: 'origin', branch: 'number_2' });
   const request = requestBlock(flow);
   request.data.fields = { type: 'feature', goal: 'Exercise restart admission' };
-  const first = { ...makeBlock(id === 'approval-route' ? 'delete-worktree' : 'understand', [request.id]), id: 'first' };
+  const first = { ...makeBlock(id === 'fast-route' ? 'work' : id === 'approval-route' ? 'delete-worktree' : 'understand', [request.id]), id: 'first' };
   const blocks = id === 'active-route'
     ? [first, { ...makeBlock('understand', [first.id]), id: 'second' }]
     : [first];
@@ -343,6 +352,20 @@ async function assertResumed(f, runtime) {
   assert.ok(started.slice(1).every(({ pid }) => pid === runtime.pid));
   return started;
 }
+
+test('Fast restart continues an interrupted Work block once on the replacement listener', async (t) => {
+  const f = await startFixture(t);
+  await f.send({ route: 'fast-route' });
+  await post(f, '/api/flow-action', { issueId: 'fast-route', action: 'play' });
+  await waitFor(() => f.blocks().length, 'first Work turn');
+  await post(f, '/api/server-restart', { pull: false, fast: true });
+  const runtime = await replacement(f, f.initial);
+  await waitFor(() => f.blocks().length >= 2, 'continued Work turn');
+  assert.deepEqual(f.blocks(), [
+    { issue: 'fast-route', continuing: false, pid: f.child.pid },
+    { issue: 'fast-route', continuing: true, pid: runtime.pid },
+  ]);
+});
 
 test('user restart pauses immediately, drains active work and resumes queued work at the same revision', async (t) => {
   const f = await startFixture(t);
