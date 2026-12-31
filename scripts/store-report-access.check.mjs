@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
-import { registerProjectStores, commitStoredReport } from './factory-ui/stores/report-access.mjs';
+import { gitFixture } from './git-fixture.mjs';
+import { readSnapshot, snapshotIssueIndex } from './factory-ui/stores/snapshots.mjs';
+import {
+  registeredProjectStores,
+  registerProjectStores,
+  commitStoredReport,
+} from './factory-ui/stores/report-access.mjs';
 import { updateStoredIssueMetadata, moveStoredIssue } from './factory-ui/issue-report-storage.mjs';
 import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { appendCompletion } from './factory-completion.mjs';
 
-async function fixture(t, { s3Client, location = 'open', state = 'backlog' } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'timey-report-authority-'));
+async function fixture(
+  t,
+  { s3Client, location = 'open', state = 'backlog', root = mkdtempSync(join(tmpdir(), 'timey-report-authority-')) } = {}
+) {
   mkdirSync(join(root, '.issues'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const options = { root, projectId: 'writer-fixture' };
@@ -37,6 +45,31 @@ async function fixture(t, { s3Client, location = 'open', state = 'backlog' } = {
   t.after(unregister);
   return { root, stores, issues, id, content, issue: { id, content, location, state } };
 }
+
+test('aliased report moves update the archive and snapshot only in the registered checkout', async (t) => {
+  const { root, git } = gitFixture(t, 'timey-store-alias-');
+  git('commit', '--allow-empty', '-qm', 'Initial');
+  const worktree = join(root, 'worktree');
+  git('worktree', 'add', '--detach', worktree);
+  const other = await fixture(t);
+  const alias = join(other.root, 'alias');
+  symlinkSync(root, alias, 'dir');
+  const { stores, id, content } = await fixture(t, { root });
+  const linked = await fixture(t, { root: join(alias, 'worktree') });
+  assert.equal(registeredProjectStores(worktree), linked.stores);
+  assert.equal(registeredProjectStores(alias), stores);
+  assert.equal(snapshotIssueIndex(readSnapshot(root)).get(id).location, 'open');
+  await moveStoredIssue(alias, id, 'open', 'archive');
+  for (const path of [root, alias]) {
+    assert.equal(snapshotIssueIndex(readSnapshot(path)).get(id).location, 'archive');
+    assert.equal(readFileSync(join(path, '.issues/archive', id + '.md'), 'utf8'), content);
+    assert.equal(existsSync(join(path, '.issues', id + '.md')), false);
+  }
+  for (const path of [worktree, other.root]) {
+    assert.equal((await registeredProjectStores(path).readIssue(id)).location, 'open');
+    assert.equal(readFileSync(join(path, '.issues', id + '.md'), 'utf8'), content);
+  }
+});
 
 test('metadata and completion wait for real canonical Issue commits before refreshing report projections', async (t) => {
   const f = await fixture(t);
