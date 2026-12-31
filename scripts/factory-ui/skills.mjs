@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
 import { digest, requireThat } from './common.mjs';
@@ -35,7 +35,79 @@ function generalSkill({ name, metadata }) {
   return typeof name === 'string' && name.length > 0 && !metadata?.['design-label'];
 }
 
-export async function listAvailableSkills(connection, cwd, { noteDiscussion = false } = {}) {
+export function overrideFolder(root, name) {
+  return join(root, 'user/skill-overrides', digest(name));
+}
+
+export async function listAvailableSkills(
+  connection,
+  cwd,
+  { noteDiscussion = false, originals = false, projectRoot = cwd } = {}
+) {
+  const skills = await discoverSkills(connection, cwd, projectRoot);
+  return skills
+    .map((skill) => (originals ? skill : activeSkill(skill, projectRoot)))
+    .filter((skill) => noteDiscussion || !skill.noteDiscussionOnly);
+}
+
+export function activeSkill(skill, root) {
+  const folder = overrideFolder(root, skill.name);
+  const path = join(folder, 'SKILL.md');
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return skill;
+  for (const directory of [join(root, 'user'), dirname(folder), folder])
+    requireThat(lstatSync(directory).isDirectory(), 'Invalid override directory.');
+  const content = readFileSync(path, 'utf8');
+  const { description } = skillMetadata(content);
+  return {
+    ...skill,
+    source: 'Project',
+    path,
+    description: String(description || skill.description),
+    sha256: digest(content),
+    ...skillPolicy(path),
+  };
+}
+
+export const installationSkills = fileURLToPath(new URL('../../.agents/skills', import.meta.url));
+
+function mayReplace(previous) {
+  return previous?.source !== 'Factory';
+}
+
+function addLocalSkills(found, local, source) {
+  if (!existsSync(local)) return;
+  for (const directory of readdirSync(local, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+    addSkill(found, local, directory.name, source);
+  }
+}
+
+function addSkill(found, local, folder, source) {
+  const path = join(local, folder, 'SKILL.md');
+  if (!existsSync(path)) return;
+  const content = readFileSync(path, 'utf8');
+  const metadata = skillMetadata(content);
+  if (!generalSkill(metadata)) return;
+  if (!mayReplace(found.get(metadata.name))) return;
+  found.set(metadata.name, localSkill(path, source, content, metadata));
+}
+function localSkill(path, source, content, metadata) {
+  return {
+    name: metadata.name,
+    path,
+    description: String(metadata.description ?? 'Project skill').slice(0, 180),
+    source,
+    sha256: digest(content),
+    ...skillPolicy(path),
+  };
+}
+
+function firstByName(found) {
+  const byName = new Map();
+  for (const skill of found) if (!byName.has(skill.name)) byName.set(skill.name, skill);
+  return byName;
+}
+
+async function discoverSkills(connection, cwd, projectRoot) {
   await connection.ready();
   const result = await connection.call('skills/list', { cwds: [cwd], forceReload: true });
   const found = (result.data || [])
@@ -49,34 +121,11 @@ export async function listAvailableSkills(connection, cwd, { noteDiscussion = fa
       sha256: digest(readFileSync(skill.path)),
       ...skillPolicy(skill.path),
     }));
-  const directories = [
-    { directory: fileURLToPath(new URL('../../factory/system/skills/', import.meta.url)), source: 'Factory' },
-    { directory: join(cwd, 'user/skills'), source: 'Project' },
-  ];
-  for (const { directory: local, source } of directories) {
-    if (!existsSync(local)) continue;
-    for (const directory of readdirSync(local, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
-      const path = join(local, directory.name, 'SKILL.md');
-      if (!existsSync(path) || found.some((entry) => entry.path === path)) continue;
-      const content = readFileSync(path, 'utf8');
-      const metadata = skillMetadata(content);
-      if (!generalSkill(metadata)) continue;
-      const duplicate = found.findIndex((entry) => entry.name === metadata.name);
-      if (duplicate !== -1) {
-        if (found[duplicate].source === 'Factory') continue;
-        found.splice(duplicate, 1);
-      }
-      found.push({
-        name: metadata.name,
-        path,
-        description: String(metadata.description || 'Project skill').slice(0, 180),
-        source,
-        sha256: digest(content),
-        ...skillPolicy(path),
-      });
-    }
-  }
-  return found.filter((skill) => noteDiscussion || !skill.noteDiscussionOnly);
+  const byName = firstByName(found);
+  addLocalSkills(byName, fileURLToPath(new URL('../../factory/system/skills/', import.meta.url)), 'Factory');
+  addLocalSkills(byName, join(cwd, 'user/skills'), 'Project');
+  if (cwd !== projectRoot) addLocalSkills(byName, join(projectRoot, 'user/skills'), 'Project');
+  return [...byName.values()];
 }
 
 export function skillMetadata(content) {
