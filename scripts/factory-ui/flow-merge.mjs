@@ -1,4 +1,10 @@
-import { monitorVerification, verificationPlan, drainVerification, focusedGroups } from './verification-plan.mjs';
+import {
+  prepareIndependentChecks,
+  monitorVerification,
+  verificationPlan,
+  drainVerification,
+  focusedGroups,
+} from './verification-plan.mjs';
 import { localCheckSelector, githubTestCoverage } from './github-test-coverage.mjs';
 import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
 import { inputDigest } from './stores/coordination.mjs';
@@ -1529,6 +1535,7 @@ async function prepareCommandEvidence(
   });
   const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records, workspace.localOnly);
   if (!pending.length) return;
+  pending.forEach(([record]) => workspace.pendingFocused?.add(focusedReplayKey(record)));
   if (!repair?.replayedBeforePush) reportFailedReplayFallback(ctx, repair, failed);
   reportFailedReplayStart(ctx, failed);
   return runFocusedPlans(ctx, workspace, directory, candidate, { execute, readFocusedPasses }, state, repair, {
@@ -1623,6 +1630,19 @@ function focusedReplayFailure(candidate, replay, check, failed) {
   return error;
 }
 
+function sameWorkSnapshot(checkout, attempt, candidate) {
+  if (attempt.head === candidate.head) return true;
+  if (![attempt.tree, attempt.tree === candidate.tree, attempt.head].every(Boolean)) return false;
+  try {
+    return [
+      isAncestor(checkout, attempt.head, candidate.head),
+      git(checkout, 'rev-parse', attempt.head + '^{tree}') === candidate.tree,
+    ].every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
 function focusedReplayCommands(ctx, workspace, candidate, repair, batch) {
   const { attempts } = deliveryWorkProof(ctx, candidate);
   const { fingerprint } = focusedContext(workspace.checkout);
@@ -1632,7 +1652,7 @@ function focusedReplayCommands(ctx, workspace, candidate, repair, batch) {
       !fingerprint,
       attempt.status !== 'retained',
       attempt.uncommitted,
-      attempt.head !== candidate.head,
+      !sameWorkSnapshot(workspace.checkout, attempt, candidate),
       attempt.focusedContext?.fingerprint !== fingerprint,
     ].some(Boolean);
   });
@@ -1984,7 +2004,12 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
   await verificationStep(state.shared, identity, 'preflight');
   ctx.onPhase('verification', { pr: state.pr?.number });
   const folder = join(state.folder, 'audit-' + head + '-' + target);
-  const auditWorkspace = { ...workspace, base: target, githubCoverage: state.githubCoverage };
+  const auditWorkspace = {
+    ...workspace,
+    base: target,
+    githubCoverage: state.githubCoverage,
+    localCoverage: preparedCoverage(state, head, target),
+  };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
   const verify = (directory) =>
     state.timing.measure(
@@ -2044,9 +2069,17 @@ function localRepairPass(plan, record, candidate) {
   };
 }
 
+function preparedCoverage(state, head, target) {
+  if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation.report;
+}
+
 function compatibilityKey(state, head, target) {
   const jobs = combinedDelivery(state) && state.failedJobs;
   return head + ':' + target + (jobs ? ':' + digest(JSON.stringify(jobs)) : '');
+}
+
+function localReport(selector, evidence) {
+  if (selector.affected?.length) return evidence.find((file) => file.key === 'compatibility');
 }
 
 async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
@@ -2070,6 +2103,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
         {
           ...workspace,
           githubCoverage: state.githubCoverage,
+          checkHistory: state.checkHistory,
           preparedChecks: state.preparation?.key === key ? state.preparation.checks : undefined,
           repairPass: (record) => localRepairPass(workspace.verificationPlan, record, state.candidate),
         },
@@ -2080,12 +2114,17 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
       ),
     (evidence) => ({ status: evidence.length ? 'passed' : 'skipped', evidence })
   );
-  if (workspace.localOnly) return;
+  if (workspace.localOnly) {
+    state.preparation.report = localReport(workspace.localOnly, evidence);
+    state.evidence.push(...evidence);
+    return;
+  }
   state.compatibility.set(
     key,
     evidence.find(({ key }) => key === 'compatibility')
   );
-  state.evidence.push(...evidence);
+  const retained = new Set(state.evidence.map((file) => file.path));
+  state.evidence.push(...evidence.filter((file) => !retained.has(file.path)));
 }
 
 async function checkMergeStack(ctx, workspace, options, state) {
@@ -2581,6 +2620,14 @@ async function replayInterruptedRepair(root, ctx, workspace, options, state) {
   await replayBeforePush(root, ctx, workspace, options, state, repair);
 }
 
+function canPreparePublished(pr, provider, state, workspace) {
+  if ([state.batchFinal, state.batch, state.stackBase, process.env.FACTORY_IMPORT_ROOT].some(Boolean)) return false;
+  return (
+    samePublishedCandidate(pr, provider, state.candidate) &&
+    existsSync(join(workspace.checkout, 'scripts/pr-repair-tests.mjs'))
+  );
+}
+
 async function advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state) {
   const { head, target } = state.candidate;
   requireThat(
@@ -2589,7 +2636,10 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   );
   await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
   await replayInterruptedRepair(service.root, ctx, workspace, options, state);
-  const deferred = state.githubRepair === head + ':' + target;
+  const deferred = [
+    state.githubRepair === head + ':' + target,
+    canPreparePublished(pr, provider, state, workspace),
+  ].some(Boolean);
   const verify = () => verifyPublishedOrLocal(service, ctx, workspace, provider, pr, options, state);
   if (!deferred) await verify();
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
@@ -2639,12 +2689,21 @@ async function prepareDuringCI(service, ctx, workspace, provider, pr, options, s
   state.preparation = { key, checks: new Map() };
   ctx.onProgress('Running local-only checks while GitHub verifies the pushed commit.\n', true);
   await watchPublished(ctx, workspace, provider, pr, state, async (scheduleSignal) => {
-    const plan = verificationPlan(state.candidate, candidateBrowserTestPolicy(workspace.checkout, head));
-    const early = { ...workspace, localOnly, scheduleSignal, verificationPlan: plan, verificationTarget: target };
-    await prepareFocusedEvidence(service, ctx, early, head, options, state);
-    scheduleSignal.throwIfAborted();
+    const policy = candidateBrowserTestPolicy(workspace.checkout, head);
+    const plan = verificationPlan(state.candidate, policy);
+    const early = {
+      ...workspace,
+      localOnly,
+      pendingFocused: new Set(),
+      verificationPlan: plan,
+      verificationTarget: target,
+    };
     plan.remember(state.focused.get(head) ?? []);
-    await prepareCompatibilityEvidence(ctx, early, options.execute, state);
+    const focused = (signal) =>
+      prepareFocusedEvidence(service, ctx, { ...early, scheduleSignal: signal }, head, options, state);
+    const compatibility = (signal, pendingPool) =>
+      prepareCompatibilityEvidence(ctx, { ...early, scheduleSignal: signal, pendingPool }, options.execute, state);
+    await prepareIndependentChecks(scheduleSignal, focused, compatibility);
     requireCleanCandidate(workspace, head);
   });
   return true;
@@ -3648,6 +3707,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     focused: new Map(),
     previousRepairs: previousRepairRevisions(service.root, ctx.block.attempts),
     compatibility: new Map(),
+    checkHistory: new Map(),
     repairs: 0,
     blockers: new Map(),
     liveProofRequirements: new Map(),

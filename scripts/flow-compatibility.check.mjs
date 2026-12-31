@@ -454,6 +454,50 @@ test('shared playback collects related failures before broad checks and binds re
   assert.deepEqual(calls.toSorted(), patterns.toSorted());
 });
 
+test('pending compatibility can fill a spare slot beside a named group', async () => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const jobs = [
+    { command: ['node', '--test', 'slow'], expectedCases: ['slow'] },
+    { command: ['node', '--test', 'other'] },
+  ];
+  const started = [];
+  const result = verificationPlan({}, null, 3).run(jobs, undefined, async (_, i) => started.push(i), undefined, {
+    width: 2,
+  });
+  assert.deepEqual(started, [0, 1]);
+  await result;
+});
+
+test('a freed focused worker starts queued checks while the other worker is busy', async () => {
+  const { prepareIndependentChecks, verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const focus = Promise.withResolvers(),
+    slow = Promise.withResolvers();
+  const jobs = ['a', 'b'].map((name) => ({ command: ['node', '--test', name] }));
+  const calls = [];
+  const result = prepareIndependentChecks(
+    new AbortController().signal,
+    () => focus.promise,
+    (signal, pool) =>
+      verificationPlan({}, null, 2).run(
+        jobs,
+        signal,
+        async (_, i) => {
+          calls.push(i);
+          if (!i) await slow.promise;
+        },
+        undefined,
+        pool
+      ),
+    2
+  );
+  assert.deepEqual(calls, [0]);
+  focus.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [0, 1]);
+  slow.resolve();
+  await result;
+});
+
 test('verification plan bounds independent checks, drains failures and preserves order', async () => {
   const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
   const plan = verificationPlan({}, null, 2);
@@ -565,6 +609,32 @@ test('GitHub failure stops dispatch and drains running compatibility checks', as
   assert.deepEqual(drained, [0, 1]);
 });
 
+test('pending compatibility defers a standalone focused command but requires its result at reconciliation', async (t) => {
+  const { focusedReplayKey } = await import('./factory-ui/flow-focused-evidence.mjs');
+  const fixture = gitFixture(t, 'pending-standalone-');
+  const target = commit(fixture, 'README.md', 'base');
+  const path = 'scripts/demo-recovery.check.mjs';
+  const head = commit(fixture, path, '');
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const pendingFocused = new Set([focusedReplayKey({ command: ['node', '--test', path] })]);
+  let calls = 0;
+  const run = (localOnly) =>
+    runMergeCompatibility(
+      ctx,
+      { checkout: fixture.root, pendingFocused, localOnly, preparedChecks: new Map() },
+      join(fixture.root, 'evidence'),
+      head,
+      { head, target },
+      async () => {
+        calls++;
+      }
+    );
+  await run(() => true);
+  assert.equal(calls, 0);
+  await run();
+  assert.equal(calls, 1);
+});
+
 test('pending compatibility results survive final reconciliation only with intact files', async (t) => {
   const fixture = gitFixture(t, 'prepared-compatibility-');
   const target = commit(fixture, 'README.md', 'base');
@@ -593,4 +663,39 @@ test('pending compatibility results survive final reconciliation only with intac
   writeFileSync([...preparedChecks.values()][0].log, 'corrupt');
   await run();
   assert.equal(calls, 2);
+});
+
+test('independent focused and compatibility work overlap within the worker budget and drain on failure', async () => {
+  const { prepareIndependentChecks, scheduledChecks } = await import('./factory-ui/verification-plan.mjs');
+  const { repairIdentity } = await import('./verify-test-results.mjs');
+  const controller = new AbortController();
+  const calls = [];
+  const items = ['short', 'long', 'failed'].map((name, index) => ({
+    command: ['node', '--test', name],
+    estimatedSeconds: index + 1,
+  }));
+  const history = new Map([[repairIdentity(items[2]), { passed: false, runtimeMs: 1 }]]);
+  assert.deepEqual(
+    scheduledChecks(items, history).map((x) => x.command.at(-1)),
+    ['failed', 'long', 'short']
+  );
+  const failure = Error('regression');
+  await assert.rejects(
+    prepareIndependentChecks(
+      controller.signal,
+      async (signal) => {
+        calls.push('focused');
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        calls.push('drained');
+      },
+      async (_, pool) => {
+        calls.push(pool.width);
+        throw failure;
+      },
+      4
+    ),
+    failure
+  );
+  assert.deepEqual(calls, ['focused', 4, 'drained']);
+  assert.equal(controller.signal.aborted, false);
 });

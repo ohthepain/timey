@@ -1889,7 +1889,7 @@ export function mergeFixture(
   };
 }
 
-for (const change of ['alias', 'environment', 'candidate']) {
+for (const change of ['alias', 'environment', 'candidate', 'unchanged upstream tree']) {
   test('Work and Merge compare focused evidence after a change of ' + change, async (t) => {
     const calls = [];
     const f = mergeFixture(t, {
@@ -1932,12 +1932,14 @@ for (const change of ['alias', 'environment', 'candidate']) {
     });
     f.publishHead(result.head);
     if (change === 'candidate') f.advanceTarget();
+    if (change === 'unchanged upstream tree')
+      f.git('commit', '--allow-empty', '-qm', 'Advance target without changing inputs');
     process.env.TMPDIR = change === 'environment' ? join(f.root, '.issues') : alias;
     const merged = await f.run('merge');
     const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
     const [work] = receipt.workProof.attempts;
     assert.deepEqual(work.focusedContext, result.focusedContext);
-    assert.deepEqual(calls, change === 'alias' ? [] : [command]);
+    assert.deepEqual(calls, ['alias', 'unchanged upstream tree'].includes(change) ? [] : [command]);
     if (calls.length) {
       const [replay] = receipt.focusedReplays;
       const { context } = JSON.parse(readFileSync(replay.record.path));

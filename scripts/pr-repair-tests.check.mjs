@@ -716,3 +716,59 @@ test('pending GitHub verification reserves repair shards and Factory files while
   assert.equal(local({ command: ['node', 'scripts/flow-browser.mjs', '--sidebar-markdown'] }), true);
   assert.equal(local({ command: ['node', 'scripts/verify.mjs', '--ci-suite', 'early'] }), false);
 });
+
+test('a changed stacked runner runs locally during CI and the affected audit validates its exact receipt', async (t) => {
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { runMergeCompatibility } = await import('./factory-ui/flow-compatibility.mjs');
+  const { digest } = await import('./factory-ui/common.mjs');
+  const { root, candidate, ctx } = stackedFixture(t, 'master');
+  const { head, tree, target } = candidate;
+  const localOnly = localCheckSelector(root, target);
+  assert.equal(localOnly.affected.length, 1);
+  const [test] = localOnly.affected;
+  assert.ok(test.estimatedSeconds >= test.expectedCases.length * 20);
+  const dir = join(root, '.issues', 'prepared');
+  const preparedChecks = new Map();
+  const evidence = await runMergeCompatibility(
+    ctx,
+    { checkout: root, localOnly, preparedChecks },
+    dir,
+    head,
+    { head, target },
+    async ({ log }) => {
+      writeFileSync(log, test.expectedCases.map((name, i) => 'ok ' + (i + 1) + ' - ' + name).join('\n') + '\n');
+      return 0;
+    }
+  );
+  const file = evidence.find((item) => item.key === 'compatibility');
+  const verify = (ref) =>
+    spawnSync(process.execPath, [runner, '--affected', '--base', target, '--local-coverage', JSON.stringify(ref)], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TIMEY_RETRO_CANDIDATE: JSON.stringify({ phase: 'merge', commit: head, tree }) },
+    });
+  const passed = verify(file);
+  assert.equal(passed.status, 0, passed.stderr + passed.stdout);
+  assert.ok(passed.stdout.includes('REUSE local Merge check: ' + test.name));
+  assert.match(passed.stdout, /PASS PR repair: remaining/);
+  const report = JSON.parse(readFileSync(file.path));
+  for (const patch of [
+    { target: head },
+    { candidate: { head: target, tree } },
+    { candidate: { head, tree: head } },
+    ...[
+      { exit: 1 },
+      { environment: { CI: 'false' } },
+      { environment: { CI: 'true' } },
+      { expectedCases: ['other'] },
+      { timeoutMs: 123456 },
+    ].map((change) => ({ checks: [{ ...report.checks[0], ...change }] })),
+  ]) {
+    const bytes = JSON.stringify({ ...report, ...patch });
+    writeFileSync(file.path, bytes);
+    assert.notEqual(verify({ path: file.path, sha256: digest(bytes) }).status, 0, JSON.stringify(patch));
+  }
+  writeFileSync(file.path, JSON.stringify(report));
+  writeFileSync(report.checks[0].log, 'damaged');
+  assert.notEqual(verify({ path: file.path, sha256: digest(readFileSync(file.path)) }).status, 0);
+});

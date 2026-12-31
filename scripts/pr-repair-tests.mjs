@@ -364,8 +364,57 @@ function filterPassedRepairs(named, jobs) {
   });
 }
 
+function readProofFile({ path, sha256 }) {
+  const bytes = readFileSync(path);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256);
+  return bytes;
+}
+
+function preparedPass(check, head, tree) {
+  try {
+    return verifiedPass(check, head, tree);
+  } catch {
+    return false;
+  }
+}
+
+function verifiedPass(check, head, tree) {
+  assert.deepEqual(replayEnvironment(check.environment), check.environment ?? {});
+  if (
+    ![check.passed === true, check.exit === 0, check.candidate.head === head, check.candidate.tree === tree].every(
+      Boolean
+    )
+  )
+    return false;
+  if (!check.files.some((file) => file.path === check.log && file.sha256 === check.sha256)) return false;
+  check.files.forEach(readProofFile);
+  return true;
+}
+
+function localPasses() {
+  const index = args.indexOf('--local-coverage');
+  if ([!candidate, index < 0].some(Boolean)) return new Set();
+  try {
+    const report = JSON.parse(readProofFile(JSON.parse(args[index + 1])));
+    const { head, tree } = report.candidate;
+    if (!matchesGithubCandidate(head, tree, report.target)) return new Set();
+    return new Set(report.checks.filter((check) => preparedPass(check, head, tree)).map(repairIdentity));
+  } catch {
+    return new Set();
+  }
+}
+
+function remainingLocal(named) {
+  const passes = localPasses();
+  return named.filter((test) => {
+    if (retroRecord(test) || !passes.has(repairIdentity(test))) return true;
+    console.log('REUSE local Merge check: ' + test.name);
+    return false;
+  });
+}
+
 async function verifyAffected(named) {
-  named = uncoveredRepairs(named);
+  named = remainingLocal(uncoveredRepairs(named));
   const proof = mergeProof(named);
   if (proof && proof.fingerprint === previous) return runRemaining(proof.entries, named);
   await runCandidate(named);
@@ -495,7 +544,35 @@ function coveredByShard(test) {
   return [stackedFile, ...stackedParts].every(matchesStackedRunner);
 }
 
+function printLocalPlan(tests) {
+  if (!args.includes('--local-plan')) return;
+  writeFileSync(1, JSON.stringify(localPlan(tests)));
+  process.exit();
+}
+
+function localEstimate(test) {
+  const weight = replayWeight(test);
+  if (!test.command.includes(stackedFile)) return weight;
+  // #616 took 83–90 seconds for groups of three or four stacked cases.
+  return Math.max(weight, 20 * test.expectedTests.length);
+}
+
+function localPlan(tests) {
+  return tests
+    .filter((test) => test.expectedTests && validArguments(test) && !retroRecord(test))
+    .filter((test) => !hasNodeReporter(test.command, replayEnvironment(test.environment).NODE_OPTIONS))
+    .map((test) => ({
+      name: test.name,
+      command: test.command,
+      expectedCases: test.expectedTests,
+      environment: replayEnvironment(test.environment),
+      timeoutMs: test.timeoutMs ?? 120000,
+      estimatedSeconds: localEstimate(test),
+    }));
+}
+
 function selectedRepairs(tests) {
+  printLocalPlan(tests);
   if (args.includes('--ci-coverage')) {
     const plan = repairShards(tests).map(({ tests }) =>
       tests.filter(coveredByShard).map((test) => {

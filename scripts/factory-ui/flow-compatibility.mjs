@@ -1,4 +1,4 @@
-import { verificationPlan, validFile } from './verification-plan.mjs';
+import { verificationPlan, validFile, scheduledChecks } from './verification-plan.mjs';
 import { githubPass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError, focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
-import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
+import { focusedReplayKey, focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { reuseStandalone, standaloneNodeFile } from './focused-node-reuse.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
@@ -521,13 +521,36 @@ function preparedCheck(workspace, record) {
 }
 
 function stageCheck(ctx, workspace, record, result) {
-  if (workspace.localOnly) workspace.preparedChecks.set(repairIdentity(record), result);
+  const key = repairIdentity(record);
+  workspace.checkHistory?.set(key, { passed: result.passed, runtimeMs: result.runtimeMs });
+  if (workspace.localOnly) workspace.preparedChecks.set(key, result);
   ctx.stageEvidence?.(result.files);
   return result;
 }
 
 function selectedChecks(workspace, planned) {
-  return workspace.localOnly ? planned.filter(workspace.localOnly) : planned;
+  if (!workspace.localOnly) return planned;
+  const early = planned.filter(workspace.localOnly).filter((check) => !pendingStandalone(workspace, check));
+  return includeAffected(early, workspace);
+}
+
+function pendingStandalone({ pendingFocused }, check) {
+  const { command } = check;
+  return [
+    !check.plan,
+    command.length === 3,
+    standaloneNodeFile(command[2]),
+    pendingFocused?.has(focusedReplayKey(check)),
+  ].every(Boolean);
+}
+
+function includeAffected(early, workspace) {
+  const unique = new Map(early.map((check) => [repairIdentity(check), check]));
+  for (const check of workspace.localOnly.affected ?? []) {
+    const existing = unique.get(repairIdentity(check));
+    unique.set(repairIdentity(check), { ...(existing ?? check), estimatedSeconds: check.estimatedSeconds });
+  }
+  return scheduledChecks([...unique.values()], workspace.checkHistory);
 }
 
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
@@ -564,8 +587,12 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
     const result = compatibilityResult(check, candidate, directory, plan, started);
     return stageCheck(ctx, workspace, record, result);
   };
-  const checks = await schedule.run(records, workspace.scheduleSignal ?? ctx.signal, run, (check, next) =>
-    stopCompatibility(comparison.shared, [check], next)
+  const checks = await schedule.run(
+    records,
+    workspace.scheduleSignal ?? ctx.signal,
+    run,
+    (check, next) => stopCompatibility(comparison.shared, [check], next),
+    workspace.pendingPool
   );
   const report = { candidate, target, originalHead, jobs: comparison.jobs, checks };
   return finishCompatibility(

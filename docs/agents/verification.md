@@ -3152,9 +3152,21 @@ A repaired shared PR with passing Factory shards can run the remaining batch
 suite alongside compatibility. Merge drains started checks before repair,
 keeps results in plan order and still requires approval and a clean candidate.
 
-For a pushed repair with pending checks on the same PR head and target, Merge
-runs focused and compatibility checks outside the GitHub plan during the wait.
-It checks the retained files before using prepared compatibility results.
+While GitHub checks a published candidate or a pushed repair, Merge reserves
+one worker for focused checks and uses up to three for independent compatibility
+and affected checks outside the GitHub plan. The focused worker joins that
+queue as soon as it finishes. A single worker runs them in
+sequence. Within the attempt, prior failures take priority, followed by long
+checks using measured durations or estimates. The pending queue can start
+independent work beside a named group after the pre-push gate has passed.
+
+The final affected pass verifies the prepared report and file hashes, commit,
+tree, target, command, environment, timeout and case selection. Missing or
+changed evidence leaves that check local. Retro runs separately. After
+upstream integration, retained clean Work evidence can still cover a focused
+check when the original commit is an ancestor with the same Git tree and
+the execution context still matches.
+
 The final pass still requires GitHub readiness, approval, a clean checkout
 and the current target. A hosted failure stops scheduling more local checks
 and lets running checks finish before repair. During CI, the poll delay is

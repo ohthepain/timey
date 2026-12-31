@@ -20,14 +20,21 @@ const previousInputs = new Map([
   ['scripts/verify.mjs', 'df94dfbc282155a5733e828402d417878d02b8dfe30f1d3ed862df83727fe15f'],
   ['scripts/verify-test-results.mjs', '0d73cd4d64075a6bea134f4b1e07d5073cb83a5828a19eae3e8a203297cf494e'],
 ]);
+const beforeLocalPlan = new Map([
+  [planner, '8134871534b806834856f4070e57e5ca1101db37168061787c99373f9829f084'],
+  ['scripts/verify.mjs', 'cc05a07802737c159dc3c40b84386e3de274365a3866a7a0a8741ca1a4638e24'],
+]);
 function matchingInputs(checkout, paths) {
   return paths.every((path) => {
     const bytes = readFileSync(join(checkout, path));
-    return bytes.equals(readFileSync(installed(path))) || digest(bytes) === previousInputs.get(path);
+    return (
+      bytes.equals(readFileSync(installed(path))) ||
+      [previousInputs.get(path), beforeLocalPlan.get(path)].includes(digest(bytes))
+    );
   });
 }
 
-function repairPlan(checkout, target) {
+function repairPlan(checkout, target, mode = '--ci-coverage') {
   if (
     !matchingInputs(checkout, [
       planner,
@@ -42,7 +49,7 @@ function repairPlan(checkout, target) {
   )
     return [];
   return JSON.parse(
-    execFileSync(process.execPath, [fileURLToPath(installed(planner)), '--base', target, '--ci-coverage'], {
+    execFileSync(process.execPath, [fileURLToPath(installed(planner)), '--base', target, mode], {
       cwd: checkout,
       env: cleanEnvironment(),
       encoding: 'utf8',
@@ -54,10 +61,14 @@ function repairPlan(checkout, target) {
 export function localCheckSelector(checkout, target) {
   const hosted = new Set(repairPlan(checkout, target).flat());
   const files = new Set(factoryFiles(checkout));
-  return (record) => {
+  const select = (record) => {
     if (hosted.has(repairIdentity(record))) return false;
     return outsideFactoryFiles(record.command, files);
   };
+  select.affected = repairPlan(checkout, target, '--local-plan').filter(
+    (record) => !hosted.has(repairIdentity(record))
+  );
+  return select;
 }
 
 function outsideFactoryFiles([tool, mode, ...args], files) {

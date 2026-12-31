@@ -23,6 +23,21 @@ function batchKind({ command, expectedCases }) {
   return expectedCases ? 'named' : 'independent';
 }
 
+function dispatchKind(record, pendingPool) {
+  const first = batchKind(record);
+  return pendingPool && first ? 'independent' : first;
+}
+function dispatchPool(limit, pendingPool) {
+  return pendingPool ?? { width: limit };
+}
+
+function launchWorkers({ width, focused }, count, worker) {
+  const immediate = focused ? width - 1 : width;
+  const pool = Array.from({ length: Math.min(immediate, count) }, worker);
+  if (focused && count > immediate) pool.push(focused.then(worker));
+  return drainVerification(pool);
+}
+
 function batchEnd(items, start, kind) {
   if (!kind) return start + 1;
   let end = start + 1;
@@ -34,13 +49,50 @@ function compatibleGroup(kind, next) {
   return kind === 'independent' ? Boolean(next) : kind === next;
 }
 
+export async function prepareIndependentChecks(signal, focused, compatibility, workers = availableParallelism()) {
+  const width = Math.max(1, Math.min(workers, 4));
+  if (width === 1) {
+    await focused(signal);
+    signal.throwIfAborted();
+    return compatibility(signal, { width });
+  }
+  const stop = new AbortController();
+  const schedule = AbortSignal.any([signal, stop.signal]);
+  async function start(task, focusedTask) {
+    try {
+      await task(schedule, { width, focused: focusedTask });
+    } catch (error) {
+      stop.abort(error);
+      throw error;
+    }
+  }
+  const active = start(focused);
+  await drainVerification([active, start(compatibility, active)]);
+}
+
+function priority(record, history) {
+  const previous = history?.get(repairIdentity(record));
+  if (previous) return previous.passed ? previous.runtimeMs : Infinity;
+  return estimatedRuntime(record);
+}
+
+function estimatedRuntime(record) {
+  if (record.command.includes('scripts/shared-publish-recovery.check.mjs')) return 210000;
+  if (record.command.includes('--inbox-discuss')) return 120000;
+  return (record.estimatedSeconds ?? 0) * 1000;
+}
+
+export function scheduledChecks(records, history) {
+  return records.toSorted((a, b) => priority(b, history) - priority(a, history));
+}
+
 export async function drainVerification(pool) {
   const outcomes = await Promise.allSettled(pool);
   const failure = outcomes.find((item) => item.status === 'rejected');
   if (failure) throw failure.reason;
 }
 
-async function runGroup(group, offset, width, signal, run, stop) {
+async function runGroup(group, offset, pool, signal, run, stop) {
   const results = [];
   let next = 0;
   let stopped = false;
@@ -61,7 +113,7 @@ async function runGroup(group, offset, width, signal, run, stop) {
     }
   }
   signal ??= new AbortController().signal;
-  await drainVerification(Array.from({ length: Math.min(width, group.length) }, worker));
+  await launchWorkers(pool, group.length, worker);
   return { results, stopped };
 }
 
@@ -154,12 +206,19 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
       rememberScenarios(passes, keys, result);
       return result;
     },
-    async run(items, signal, run, stop = () => false) {
+    async run(items, signal, run, stop = () => false, pendingPool) {
       const ordered = [];
       while (ordered.length < items.length) {
         const start = ordered.length;
-        const end = batchEnd(items, start, batchKind(items[start]));
-        const { results, stopped } = await runGroup(items.slice(start, end), start, limit, signal, run, stop);
+        const end = batchEnd(items, start, dispatchKind(items[start], pendingPool));
+        const { results, stopped } = await runGroup(
+          items.slice(start, end),
+          start,
+          dispatchPool(limit, pendingPool),
+          signal,
+          run,
+          stop
+        );
         ordered.push(...results);
         if (stopped || results.some((result) => stop(result, items[end]))) break;
       }

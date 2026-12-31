@@ -211,10 +211,17 @@ async function verifyTimeyWork(ctx, workspace, folder, execute) {
   }
 }
 
+function coverageArguments(workspace) {
+  const args = [];
+  if (workspace.githubCoverage) args.push('--github-coverage', JSON.stringify(workspace.githubCoverage.file));
+  if (workspace.localCoverage) args.push('--local-coverage', JSON.stringify(workspace.localCoverage));
+  return args;
+}
+
 function workVerificationArgs(ctx, workspace) {
   const args = [workVerificationScript, '--work-checks', '--base', workspace.base];
   if (ctx.block?.kind === 'work') args.push('--work-merge-checks');
-  else if (workspace.githubCoverage) args.push('--github-coverage', JSON.stringify(workspace.githubCoverage.file));
+  else args.push(...coverageArguments(workspace));
   return args;
 }
 

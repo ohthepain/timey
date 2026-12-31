@@ -360,10 +360,23 @@ function recordGithubSuite(name, command, job) {
   console.log('REUSE GitHub ' + job.name + ' for ' + name + ' from run ' + github.source.run);
 }
 
+function preparedMergeReference() {
+  const index = args.indexOf('--local-coverage');
+  if ([workChecks, !workMerge, !ciSuite, index >= 0].every(Boolean)) return args[index + 1];
+}
+
+function affectedCoverage() {
+  const refs = [];
+  const local = preparedMergeReference();
+  if (github?.repairPlan) refs.push('--github-coverage', github.reference);
+  if (local) refs.push('--local-coverage', local);
+  return refs;
+}
+
 function affectedArguments(base) {
-  const args = ['--affected', '--base', base];
-  if (!github?.repairPlan) return ['scripts/pr-repair-tests.mjs', ...args];
-  return [join(import.meta.dirname, 'pr-repair-tests.mjs'), ...args, '--github-coverage', github.reference];
+  const refs = affectedCoverage();
+  const script = refs.length ? join(import.meta.dirname, 'pr-repair-tests.mjs') : 'scripts/pr-repair-tests.mjs';
+  return [script, '--affected', '--base', base, ...refs];
 }
 
 async function runAffected(base) {
