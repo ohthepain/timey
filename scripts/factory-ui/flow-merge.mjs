@@ -910,7 +910,7 @@ async function requestVerifiedMerge(
     if (!canReconcileMergeError(error)) throw error;
     onConfirming();
     onConfirmationResume();
-    return reconcileMergeRequest(provider, observePR, workspace.branch, head, error);
+    return reconcileMergeRequest(provider, observePR, workspace.branch, { head, target, refreshTarget }, error);
   }
 }
 
@@ -922,13 +922,20 @@ function canReconcileMergeError(error) {
   );
 }
 
-async function reconcileMergeRequest(provider, observePR, branch, head, error) {
+async function rejectedOnAdvancedTarget(error, actual, { head, target, refreshTarget }) {
+  const { state, head: observed = {} } = actual ?? {};
+  if (![error.mergeFailed, state === 'open', observed.sha === head].every(Boolean)) return false;
+  return (await refreshTarget()) !== target;
+}
+
+async function reconcileMergeRequest(provider, observePR, branch, candidate, error) {
   const actual = await inspectMergeOutcome(observePR, error);
   if (actual?.merged_at) {
-    const { merge } = await provider.ready(actual, branch, head);
+    const { merge } = await provider.ready(actual, branch, candidate.head);
     return { ...merge, mergeOrigin: 'observed-merged' };
   }
-
+  if (await rejectedOnAdvancedTarget(error, actual, candidate))
+    throw pending('The target advanced during the rejected merge request. Preparing the PR again.');
   throw error;
 }
 

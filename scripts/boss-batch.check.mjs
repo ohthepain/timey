@@ -137,6 +137,10 @@ function pullRequest(f, world, issue, number, at, branch = 'issue/' + issue) {
   return { issue, number, at, checkout, base, branch };
 }
 
+function pushRefspec(args) {
+  return args.find((arg) => arg.includes(':refs/heads/'));
+}
+
 function repositoryWorld(root, destination = target, mergeTimestamp = () => '2026-12-01T05:00:00Z') {
   const refs = new Map([[destination, git(root, 'rev-parse', destination)]]);
   const prs = new Map();
@@ -169,7 +173,10 @@ function repositoryWorld(root, destination = target, mergeTimestamp = () => '202
     },
     async gh(args) {
       const [, path] = args;
-      if (path === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (path === 'graphql')
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       if (path.includes('/git/ref')) return refsResponse(refs, path, args);
       if (path.includes('/git/commits/')) return gitCommitResponse(root, path.split('/').at(-1));
       const target = encodeURIComponent(destination);
@@ -273,7 +280,7 @@ function repositoryWorld(root, destination = target, mergeTimestamp = () => '202
         return git(cwd, 'update-ref', tracking, refs.get(source.slice('refs/heads/'.length)));
       }
       if (args[0] === 'push') {
-        const [sha, ref] = args.at(-1).split(':');
+        const [sha, ref] = pushRefspec(args).split(':');
         const branch = ref.slice('refs/heads/'.length);
         assert.ok(!branch.startsWith('boss/batch/'), 'Do not push directly to a protected integration branch.');
         const pr = [...prs.values()].find(({ head }) => head.ref === branch);
@@ -567,7 +574,7 @@ test('Boss only publishes verified contributions, directly to the batch after ea
   const execute = world.execute;
   world.execute = (input) => {
     if (input.args[0] === 'push') {
-      const [head, ref] = input.args.at(-1).split(':');
+      const [head, ref] = pushRefspec(input.args).split(':');
       assert.ok(verified.has(head), 'Factory pushed before the local checks passed.');
       writes.push(ref.slice('refs/heads/'.length));
     }
@@ -1870,7 +1877,7 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
   const { execute, provider } = world;
   const { findByBranch, publish, ready, merge } = provider;
   world.execute = (input) => {
-    if (input.args[0] === 'push') events.push({ action: 'push', ref: input.args.at(-1) });
+    if (input.args[0] === 'push') events.push({ action: 'push', ref: pushRefspec(input.args) });
     return execute(input);
   };
   provider.findByBranch = async function (branch) {
@@ -2673,7 +2680,10 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   const execute = world.execute;
   world.execute = (input) => {
     if (input.args[0] === 'push')
-      assert.ok(verified.has(input.args.at(-1).split(':')[0]), 'Factory pushed an unverified protected batch repair.');
+      assert.ok(
+        verified.has(pushRefspec(input.args).split(':')[0]),
+        'Factory pushed an unverified protected batch repair.'
+      );
     return execute(input);
   };
   const result = await runMerge(f, world, finalPR, 'successful-batch-repair', runs, {
@@ -3234,7 +3244,7 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
       return '';
     }
     if (input.args[0] === 'push') {
-      const head = input.args.at(-1).split(':')[0];
+      const head = pushRefspec(input.args).split(':')[0];
       assert.ok(verified.has(head), 'Factory pushed without passing the full local suite.');
       writes.push('repair push');
     }
@@ -4133,7 +4143,7 @@ for (const destination of ['dev', target]) {
       if (cwd === second.checkout && args[0] === 'merge' && args.includes('--no-edit'))
         events.push({ operation: 'merge', target: args.at(-1) });
       if (cwd === second.checkout && args[0] === 'push')
-        events.push({ operation: 'push', head: args.at(-1).split(':')[0] });
+        events.push({ operation: 'push', head: pushRefspec(args).split(':')[0] });
       return execute(input);
     };
     const gh = world.provider.gh;
