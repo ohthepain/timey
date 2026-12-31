@@ -127,6 +127,13 @@ for (const [label, transform] of [
   ['callback event', (text) => text.replace(".on('message'", ".on('ready'")],
   ['registration condition to false', (text) => text.replace('enabled && emitter', 'false && emitter')],
   ['registration operator', (text) => text.replace('enabled && emitter', 'enabled || emitter')],
+  [
+    'registration operand position',
+    (text) =>
+      text
+        .replace('enabled && emitter', 'emitter')
+        .replace('retryConnection();\n  });', 'retryConnection();\n  }) && enabled;'),
+  ],
   ['receiver channel', (text) => text.replace("channel('errors')", "channel('status')")],
 ]) {
   test('Fixed rejects green CI after changing only the ' + label, async (t) => {
