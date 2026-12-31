@@ -15,7 +15,7 @@
     "Missing and unsafe replay inputs leave the mandatory verification gate in place"
   ],
   "source": {
-    "attemptId": "0459fc67-6bcb-4f55-85d5-cb26cdf15b95-repair-3",
+    "attemptId": "0459fc67-6bcb-4f55-85d5-cb26cdf15b95",
     "checkout": "929ac0255cc255b7256e05564cc743ad9171c8d9",
     "tree": "f1f3c30503290ba95cf080158df033c8ceb5b4ed"
   }
