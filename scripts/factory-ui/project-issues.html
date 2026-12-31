@@ -556,7 +556,7 @@
           if (projectIssueMode === 'archive') return 'Archived';
           if (closedIssueState(issue.state)) return 'Closed';
           if (issue.status === 'resolved') return 'Resolved';
-          if (issue.actions?.includes('play')) return issue.stage;
+          if (issue.actions?.includes('play')) return issue.state === 'backlog' ? 'Backlog' : issue.stage;
           return [issue.strategy?.status, issue.stage, 'queued'].find(Boolean);
         }
         function projectIssueModeControls() {
