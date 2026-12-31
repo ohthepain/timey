@@ -43,9 +43,11 @@
       approve.disabled = true;
       dialog.showModal();
       try {
-        const { closureReasons, sharedQueue, subIssues, groupProof, repairReview, ...decision } = await getContext();
+        const { closureReasons, sharedQueue, subIssues, groupProof, repairReview, acceptance, ...decision } =
+          await getContext();
         if (!showing(session)) return;
         session.decision = decision;
+        session.acceptance = acceptance;
         session.requiresProofReason = addProofDecision(groupProof, decision.cleanupOnly);
         if (decision.cleanupOnly) {
           session.heading.textContent = 'Clean up this issue';
@@ -54,7 +56,7 @@
         initializeFields(session, closureReasons, sharedQueue);
         session.heading.insertAdjacentHTML(
           'afterend',
-          closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
+          acceptanceMessage(acceptance) + closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
         );
       } catch (failure) {
         showError(session, failure);
@@ -76,13 +78,21 @@
       return panel.querySelector('#close-with-unresolved-proof')?.checked ? { closeWithUnresolvedProof: true } : {};
     }
 
-    function closureFields({ decision, requiresProofReason }, reasons, sharedQueue) {
-      const fixedUnavailable = decision.resolved === false && !decision.cleanupOnly;
+    function acceptanceMessage(acceptance) {
+      return acceptance ? '<p><strong>' + esc(acceptance.label) + '</strong> ' + esc(acceptance.reason) + '</p>' : '';
+    }
+    function cannotAccept(decision, acceptance) {
+      if (decision.cleanupOnly) return false;
+      if (!acceptance) return decision.resolved === false;
+      return acceptance.state !== 'ready' && !acceptance.requiresConfirmation;
+    }
+    function closureFields({ decision, requiresProofReason, acceptance }, reasons, sharedQueue) {
+      const fixedUnavailable = cannotAccept(decision, acceptance);
       const explanation = closureExplanation(decision.cleanupOnly, sharedQueue);
       const options = reasons.map((choice) => reasonOption(choice, fixedUnavailable)).join('');
       const placeholder = fixedUnavailable ? '<option value="" selected disabled>Choose a reason</option>' : '';
       return `<p>${explanation}</p>
-        ${fixedUnavailable ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
+        ${decision.resolved === false ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
         <label>Reason<select class="closure-reason" id="closure-reason" aria-label="Reason">${placeholder}${options}</select></label>
         ${closureDetailsField(requiresProofReason)}`;
     }
@@ -252,16 +262,20 @@
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
   }
 
-  function requiredRepairSummary({ original, repair, current, matched, unavailable }) {
-    if (unavailable) return `<p>Could not verify required checks for Fixed. ${esc(unavailable)}</p>`;
-    const link = ({ pr, run, url }) => {
-      const label = `PR #${esc(pr)} run ${esc(run)}`;
-      return /^https:\/\/github\.com\//.test(url)
-        ? `<a href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
-        : label;
-    };
-    return `<p>Required check failed on ${link(original)}. Repair passed on ${link(repair)}.
-      ${current ? 'Current target verified on ' + link(current) + '.' : ''}
+  const repairRunLink = ({ pr, run, url }) => {
+    const label = `PR #${esc(pr)} run ${esc(run)}`;
+    return /^https:\/\/github\.com\//.test(url)
+      ? `<a href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
+      : label;
+  };
+  function targetVerification(current, stale) {
+    if (!current) return '';
+    return (stale ? 'Previous target verified on ' : 'Current target verified on ') + repairRunLink(current) + '.';
+  }
+  function requiredRepairSummary({ original, repair, current, matched, stale }) {
+    if (!repair) return `<p>Required check failed on ${repairRunLink(original)}.</p>`;
+    return `<p>${stale ? 'Previous review only. ' : ''}Required check failed on ${repairRunLink(original)}. Repair passed on ${repairRunLink(repair)}.
+      ${targetVerification(current, stale)}
       <strong>${esc(matched)}/${esc(matched)} previously failing tests passed.</strong></p>`;
   }
 

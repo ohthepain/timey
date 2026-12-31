@@ -3329,3 +3329,74 @@ li[data-github-issue-row] {
 .closure-fields > h2 {
   overflow-wrap: anywhere;
 }
+
+[data-acceptance] {
+  color: light-dark(#505a69, #b4c4d9);
+  background: light-dark(#eeeff1, #30353b);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-weight: 600;
+}
+
+[data-acceptance='delivered'],
+[data-acceptance='ready'] {
+  color: var(--green);
+  background: light-dark(#e5f4ec, #1b342b);
+}
+
+[data-acceptance='review'] {
+  color: light-dark(#77480a, #f2c17e);
+  background: light-dark(#fff3de, #3d301f);
+}
+
+[data-acceptance='blocked'] {
+  color: light-dark(#9f371b, #ffb9a6);
+  background: light-dark(#fceae6, #412520);
+}
+
+.issue-row [data-acceptance] {
+  display: block;
+  width: fit-content;
+  margin-top: 4px;
+}
+
+.acceptance-banner:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  border-radius: 6px;
+  padding: 12px 14px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.acceptance-banner > div {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.acceptance-banner strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 14px;
+}
+
+.acceptance-banner .primary-button {
+  font-size: 13px;
+  padding: 8px 12px;
+}
+
+[data-acceptance-history] {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+[data-merge-history] {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+}
