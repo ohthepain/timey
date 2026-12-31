@@ -70,6 +70,10 @@ export function applicableFocusedCommands(checkout, head, commands) {
   });
 }
 
+function requiresLocalReplay(repair) {
+  return repair && !repair.replayedBeforePush;
+}
+
 export async function* replayFocusedCommands(
   ctx,
   { checkout },
@@ -98,7 +102,7 @@ export async function* replayFocusedCommands(
       githubCoverage,
       { ...candidate, target },
       { ...record, expectedCases: selectedCases },
-      repair
+      requiresLocalReplay(repair)
     );
     const verification = await timing.measure(
       'focused-command',

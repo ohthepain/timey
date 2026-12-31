@@ -411,7 +411,7 @@ function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execut
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
-  return runCompatibilityNode(ctx, workspace, folder, record, execute);
+  return workspace.repairPass?.(record, candidate) ?? runCompatibilityNode(ctx, workspace, folder, record, execute);
 }
 
 function compatibilityResult(check, candidate, directory, plan, started) {

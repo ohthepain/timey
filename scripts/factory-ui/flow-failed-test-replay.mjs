@@ -165,3 +165,35 @@ export function observedFocusedPasses(output) {
   }
   return passes;
 }
+
+function failedBrowserSelection(check, output, policy) {
+  const names = [...output.matchAll(/^FAIL (.+)\r?$/gm)].map(([, title]) => title.trimEnd());
+  if (!names.length) return [];
+  const flags = names.map(policy.scenarioFlag);
+  requireThat(flags.every(Boolean), 'A failed browser scenario has no selector on the repaired commit.');
+  const modifiers = check.command.filter((arg) => policy.isCiPart(arg) || arg === flowBrowserOrderModifier);
+  return [{ name: names.join(', '), command: ['node', browserScript, ...modifiers, ...flags], expectedCases: names }];
+}
+
+function failedNodeSelection(output) {
+  return Array.from(output.matchAll(nodeFailure), ([, file, name]) => ({
+    name,
+    command: ['node', '--test', '--test-name-pattern=^' + regexLiteral(name) + '$', file],
+  }));
+}
+
+function pushSelection(root, check, policy, checkout) {
+  const { command = [] } = check;
+  const script = command[1];
+  if (![browserScript, '--test', 'run'].includes(script)) return failedTestReplays(root, [check], policy, checkout);
+  const output = savedOutput(root, check.log);
+  const cases = script === browserScript ? failedBrowserSelection(check, output, policy) : failedNodeSelection(output);
+  if (!cases.length) return failedTestReplays(root, [check], policy, checkout);
+  return cases.map((selected) => namedReplay({ ...check, originalCommand: check.command }, selected, policy));
+}
+
+export function pushTestReplays(root, checks, policy, checkout) {
+  const groups = checks.map((check) => pushSelection(root, check, policy, checkout));
+  if (groups.some((group, index) => !group.length && checks[index].command)) return [];
+  return groups.flat();
+}

@@ -103,6 +103,10 @@ function attemptRepairRevisions(root, attempt) {
   );
 }
 
+function pushChecks(failure) {
+  return failure.skipFocusedReplay ? failure.checks : repairReplayChecks(failure);
+}
+
 function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
@@ -114,6 +118,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       evidence: [file].filter(Boolean),
       before: failure.revision,
       failedChecks: repairReplayChecks(failure),
+      pushChecks: pushChecks(failure),
       candidate: repairedRevision,
       browserProof,
       replays,
