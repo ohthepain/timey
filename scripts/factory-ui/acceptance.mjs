@@ -97,21 +97,22 @@ function stillCurrent(review, issue, flow) {
   return review.basis === acceptanceBasis(issue, flow) && review.current();
 }
 
-export function reviewFailure(error, previous) {
+function failureGuidance(error) {
+  if (error.targetChanged) return ['review', 'Review the current delivery again.'];
   const unavailable =
     /unavailable|timeout|timed out|in progress|cooldown|pending|rate limit|retry close|could not|cannot load/i.test(
       error.message
     );
-  const guidance = unavailable
-    ? 'Verification unavailable. Review again when evidence is accessible.'
-    : 'Resolve this requirement and review again.';
+  return unavailable
+    ? ['review', 'Verification unavailable. Review again when evidence is accessible.']
+    : ['blocked', 'Resolve this requirement and review again.'];
+}
+
+export function reviewFailure(error, previous) {
   if (error.missingChecks)
     return { ...assessment('review', error.message, previous), missingChecks: error.missingChecks };
-  return assessment(
-    unavailable ? 'review' : 'blocked',
-    error.message + ' ' + guidance,
-    failedReview(error.failedRun, previous)
-  );
+  const [state, guidance] = failureGuidance(error);
+  return assessment(state, error.message + ' ' + guidance, failedReview(error.failedRun, previous));
 }
 
 function failedReview(original, previous) {
