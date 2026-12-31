@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
 import { readAttemptFinish } from './flow-merge-recovery.mjs';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { BossDelivery } from './boss-delivery.mjs';
-import { playbackCurrent } from './route-playback.mjs';
 import { flowHumanInput } from './flow-human-input.mjs';
-import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
+import { publishTarget } from './shared-publish-admission.mjs';
+import { completionCurrent, currentTicketChecks } from './route-playback.mjs';
+import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { archivePending } from './flow-store.mjs';
 import { memberReceipt, missingMemberMerge, recoveryHeld, sharedPause } from './shared-delivery-recovery.mjs';
 import { sameOwner, cloneRecord, inputDigest } from './stores/coordination.mjs';
@@ -61,7 +61,7 @@ function lostConfirmation({ status, confirmationFailure } = {}) {
 }
 
 function compatibleOwner(snapshot, owner) {
-  return owner && (!snapshot.owner || (snapshot.owner.issueId === owner.issueId && sameOwner(snapshot.owner, owner)));
+  return owner && (!snapshot.owner || sameOwner(snapshot.owner, owner));
 }
 
 async function originalClaim(stores, issueId, attemptId) {
@@ -71,10 +71,6 @@ async function originalClaim(stores, issueId, attemptId) {
   if (
     [
       kind === 'begin-attempt',
-      begin.value.id === 'attempt-' + attemptId,
-      owner.token,
-      owner.token === begin.value.token,
-      owner.runnerId === begin.value.runnerId,
       status === 'confirmed',
       owner.runnerId === stores.runnerId,
       owner.issueId === issueId,
@@ -95,18 +91,29 @@ function unchanged(store, id, pending, publication) {
 async function stillOwned(stores, owner) {
   const { issueId } = owner;
   const claim = (await stores.coordination.get('claims/' + issueId))?.value;
-  if (![claim?.issueId === issueId, sameOwner(claim, owner)].every(Boolean)) return;
-  return ![claim.stopRequested, (await stores.commands(owner)).length].some(Boolean);
+  if (!sameOwner(claim, owner)) return;
+  return !claim.stopRequested && !(await stores.commands(owner)).length;
 }
 
-async function finishPublication(flows, { owner, publication, result }, operationId, ready) {
-  const stores = flows.service.projectStores;
+function finishBasis(stores, flow, { owner, publication, result, target }) {
+  return target
+    ? pauseChecks(stores, flow, publication.flow, result, target)
+    : restoreDestination(stores, owner, flow, publication);
+}
+
+async function finishPublication(stores, recovery, operationId, ready) {
+  const { owner, result } = recovery;
   if (!(await stillOwned(stores, owner))) return;
-  const { flow } = await stores.readIssue(owner.issueId);
-  if (![currentPublish(flow, result.id), ready()].every(Boolean)) return;
-  const saved = await restoreDestination(stores, owner, flow, publication);
-  if ([saved, ready()].every(Boolean))
-    await stores.finishAttempt(owner, { result, operationId, recoveryRevision: saved.revision });
+  const { flow, closed } = await stores.readIssue(owner.issueId);
+  if (![!closed, currentPublish(flow, result.id), ready()].every(Boolean)) return;
+  const basis = await finishBasis(stores, flow, recovery);
+  if ([basis, ready()].every(Boolean))
+    await stores.finishAttempt(owner, {
+      result,
+      operationId,
+      recoveryRevision: basis.revision,
+      recoveryChecks: basis.recoveryChecks,
+    });
 }
 
 function currentPublish(flow, id) {
@@ -123,10 +130,11 @@ function currentPublish(flow, id) {
   ].every(Boolean);
 }
 
-function matchingSource(flow, saved, workspace = flow.workspace) {
+function matchingSource(flow, saved) {
   const work = (entry) => entry.blocks.filter((block) => block.kind === 'work').map(latestCurrentAttempt);
   return [
-    equal(workspace, saved.workspace),
+    saved.destination,
+    equal({ ...flow.workspace, pr: saved.workspace.pr }, saved.workspace),
     equal(work(flow), work(saved)),
     equal(flow.sourceCheckpoint, saved.sourceCheckpoint),
     equal(flow.target, saved.target),
@@ -138,8 +146,7 @@ function matchingSource(flow, saved, workspace = flow.workspace) {
 
 async function restoreDestination(stores, owner, flow, publication) {
   const { workspace, destination, revision } = publication.flow;
-  if (![destination, matchingSource(flow, publication.flow, { ...flow.workspace, pr: workspace.pr })].every(Boolean))
-    return;
+  if (!matchingSource(flow, publication.flow)) return;
 
   if (
     [
@@ -157,29 +164,6 @@ async function restoreDestination(stores, owner, flow, publication) {
     owner,
     operationId: 'restore-publish-' + owner.attemptId,
   });
-}
-
-function pausedMember(target, owner, blockId) {
-  const { deliveries = [], deliveryGroups = {}, writes = {} } = target;
-  const entry = deliveries.find((e) => e.issue === owner.issueId);
-  const group = deliveryGroups[entry?.groupId];
-  if (!group) return false;
-  const { state, groupId } = deliveries.find((e) => e.issue === group.leader) ?? {};
-  return [
-    entry.state === 'member',
-    entry.attempt === owner.attemptId,
-    entry.blockId === blockId,
-    entry.runner === owner.runnerId,
-    entry.claim === inputDigest(owner.token),
-    state === 'paused',
-    groupId === group.id,
-    group.id === entry.groupId,
-    group.members.includes(owner.issueId),
-    !group.pr,
-    !writes[owner.attemptId],
-    !group.receipt,
-    !group.publicationPending,
-  ].every(Boolean);
 }
 
 function sameRunningPublish(flow, checkpoint, result) {
@@ -209,42 +193,57 @@ function sameRunningPublish(flow, checkpoint, result) {
     return block;
 }
 
-async function finishPause(flows, { owner, publication, result }, operationId, ready) {
-  const stores = flows.service.projectStores;
-  const { flow, closed } = await stores.readIssue(owner.issueId);
-  const block = sameRunningPublish(flow, publication.flow, result);
-  if ([closed, !block].some(Boolean)) return;
-  const { repository } = flows.deliveryProvider(flow).config;
-  const boss = new BossDelivery(stores.coordination, repository, deliveryTarget(flow).branch);
-  const target = await stores.coordination.get(boss.key);
-  if (!target) return;
-  const dispatches = await stores.coordination.list('delivery-dispatch/');
-  const recoveryChecks = [{ key: boss.key, revision: target.revision }];
+async function pauseChecks(stores, flow, saved, result, target) {
+  const block = sameRunningPublish(flow, saved, result);
+  if (!block) return;
+  const running = latestCurrentAttempt(block);
   if (
     ![
-      pausedMember(target.value, owner, block.id),
-      !dispatches.some(({ value }) => value.attempt === result.id),
-      await playbackCurrent(stores, flow, result.playbackGeneration, recoveryChecks),
-      await stillOwned(stores, owner),
-      ready(),
+      flow.issueId === saved.issueId,
+      equal(running.playbackChecks, result.playbackChecks),
+      !result.stopRequested,
+      !result.pauseRequestedAt,
+      result.endedAt,
     ].every(Boolean)
   )
     return;
-  await stores.finishAttempt(owner, {
-    result,
-    operationId,
-    recoveryRevision: flow.revision,
-    recoveryChecks,
-  });
+  return playbackBasis(stores, flow, running, target);
 }
 
-async function verifiedResult(stores, pending, publication) {
-  const paused = pausedResult(pending, publication);
-  if (paused) return { result: paused, finish: finishPause };
-  const result = originalResult(pending, publication);
-  if (!result) return;
-  const block = missingMemberMerge(publication.flow);
-  if (await memberReceipt(stores, publication.flow, block)) return { result, finish: finishPublication };
+async function playbackBasis(stores, flow, running, target) {
+  const checks = running.playbackChecks ?? [
+    { key: 'route-playback/' + flow.issueId, generation: running.playbackGeneration ?? null },
+  ];
+  const expected = await currentTicketChecks(stores.coordination, checks);
+  if ([expected, await completionCurrent(stores, flow, running)].every(Boolean))
+    return { revision: flow.revision, recoveryChecks: [...expected, { key: target.key, revision: target.revision }] };
+}
+
+function pausedMember({ deliveries = [], deliveryGroups = {} } = {}, flow, owner) {
+  const entry = deliveries.find((e) => e.issue === owner.issueId);
+  const group = deliveryGroups[entry?.groupId];
+  if (!group) return;
+  const lead = deliveries.find((e) => e.issue === group.leader);
+  if (!lead) return;
+  const block = flow.blocks.find((b) => b.kind === 'publish');
+  return [
+    entry.state === 'member',
+    entry.attempt === owner.attemptId,
+    entry.blockId === block.id,
+    entry.runner === owner.runnerId,
+    entry.claim === inputDigest(owner.token),
+    entry.playbackGeneration === latestCurrentAttempt(block).playbackGeneration,
+    group.members.includes(owner.issueId),
+    lead.state === 'paused',
+    lead.groupId === entry.groupId,
+    group.id === entry.groupId,
+    !group.pr,
+    !group.receipt,
+  ].every(Boolean);
+}
+
+function checkpointResult(pending, publication) {
+  return pausedResult(pending, publication) ?? originalResult(pending, publication);
 }
 
 async function pendingRecovery(flows, id, pending) {
@@ -252,12 +251,35 @@ async function pendingRecovery(flows, id, pending) {
   const stores = service.projectStores;
 
   const publication = store.flowPublication(id);
-  const verified = await verifiedResult(stores, pending, publication);
-  if (!verified) return;
-  const { result, finish } = verified;
+  const result = checkpointResult(pending, publication);
+  if (!result) return;
   const owner = await originalClaim(stores, id, result.id);
-  if ([pending, publication].every((snapshot) => compatibleOwner(snapshot, owner)))
-    return { owner, pending, publication, result, finish };
+  if (![pending, publication].every((snapshot) => compatibleOwner(snapshot, owner))) return;
+  const recovery = { owner, pending, publication, result };
+  if (result.status === 'blocked') return pausedRecovery(flows, recovery);
+  return completedRecovery(stores, recovery);
+}
+
+async function completedRecovery(stores, recovery) {
+  const { publication } = recovery;
+  const block = missingMemberMerge(publication.flow);
+  return (await memberReceipt(stores, publication.flow, block)) ? recovery : undefined;
+}
+
+async function pausedRecovery(flows, recovery) {
+  const { publication, owner } = recovery;
+  const target = await publishTarget(flows, publication.flow);
+  if (!pausedMember(target?.value, publication.flow, owner)) return;
+  if (await safePause(flows.service.projectStores, target.value, recovery)) return { ...recovery, target };
+}
+
+async function safePause(stores, { deliveries, deliveryGroups, writes = {} }, { pending, publication, owner }) {
+  const entry = deliveries.find((e) => e.issue === owner.issueId);
+  const group = deliveryGroups[entry.groupId];
+  if (writes[owner.attemptId]) return false;
+  if (group.publicationPending) return [pending.owner, publication.owner].every(Boolean);
+  const dispatches = await stores.coordination.list('delivery-dispatch/');
+  return !dispatches.some(({ value }) => value.attempt === owner.attemptId);
 }
 
 export function needsMemberConfirmation(store, row) {
@@ -275,20 +297,19 @@ export async function recoverMemberPublication(flows, { id }, signal) {
   if (!recovery) return;
   const { pending, publication } = recovery;
   const { service, store } = flows;
+  const stores = service.projectStores;
   const ready = () => !signal.aborted && !recoveryHeld(flows, id) && unchanged(store, id, pending, publication);
   if (!ready()) return;
   service.ownServer();
-  return confirmPublication(flows, recovery, ready);
+  return confirmPublication(stores, store, recovery, ready);
 }
 
-async function confirmPublication(flows, recovery, ready) {
+async function confirmPublication(stores, store, recovery, ready) {
   const { owner, pending, publication, result } = recovery;
-  const stores = flows.service.projectStores;
-  const store = flows.store;
   const id = owner.issueId;
   const operationId = 'finish-' + result.id;
   const finish = () => readAttemptFinish(stores, owner);
-  if (!(await finish())) await recovery.finish(flows, recovery, operationId, ready);
+  if (!(await finish())) await finishPublication(stores, recovery, operationId, ready);
   const receipt = await finish();
   if (!confirmed(receipt, result)) return;
   await stores.refresh({ issueIds: [id] });

@@ -28,6 +28,13 @@ export function missingMemberMerge(flow) {
 function sharedAttempt(publish, issueId) {
   const last = latestCurrentAttempt(publish);
   if (!last || last !== publish.attempts.at(-1)) return false;
+  return memberAttempt(last, issueId);
+}
+
+function memberAttempt(last, issueId) {
+  const { confirmationFailure = {} } = last;
+  if (confirmationFailure.status === 'blocked')
+    return last.status === 'uncertain' && confirmationFailure.summary === sharedPause;
   const { result = {}, sharedMember } = last;
   const { sharedDelivery: { members = [] } = {} } = result;
   return [['completed', 'uncertain'].includes(last.status), sharedMember || members.includes(issueId)].every(Boolean);

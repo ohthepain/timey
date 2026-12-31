@@ -160,6 +160,7 @@ function badgeAttempt(attempt) {
     endedAt,
     summary,
     recoveredPublication: attempt.recoveredPublication,
+    confirmationFailure: attempt.confirmationFailure,
     ...(result?.sharedDelivery?.members?.length > 1 && { sharedMember: true }),
     result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },
   };
