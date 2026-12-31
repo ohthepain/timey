@@ -248,10 +248,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     markdownEditor,
     visibilityChanged: composerDock.moveTo,
     request: json,
-    changed: () => {
-      state.storeSelection = null;
-      void load(true);
-    },
+    changed: issueStoreUI.createProfileReload(state, load),
   });
 
   const appButton = $('project-app');
