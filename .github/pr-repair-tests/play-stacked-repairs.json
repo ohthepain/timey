@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "name": "play-stacked-repairs",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Night Run repairs|Work All Night detaches|Work All Night verifies)",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": [
+    "Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it",
+    "Night Run repairs a target conflict and verifies the stack on the new target",
+    "Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only",
+    "Work All Night verifies an attributable reversion and withholds a stack that cannot pass"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "51492744122",
+    "jobId": "159132897322",
+    "checkout": "e06e4648d08a19adbad3efb196e01ec0ecebdb0a",
+    "tree": "61bf6d887d188e8e4287e215949a607fcff1f7fa"
+  }
+}

@@ -13,7 +13,8 @@ const name = 'Boss retries a failed contribution';
 const work = ['node', '--test', file];
 
 function githubFailure(args, head, source) {
-  if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+  if (args[1] === 'graphql')
+    return JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } });
   if (args[0] === 'api') return JSON.stringify({ head_sha: head, run_attempt: 1 });
   if (args[1] === 'view')
     return (

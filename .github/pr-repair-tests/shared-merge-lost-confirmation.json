@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Shared Merge restart after lost confirmation",
+  "expectedTests": [
+    "#628 restart characterizes lost confirmation",
+    "#628 restart characterizes legacy lost confirmation"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^#628 restart characterizes (legacy )?lost confirmation$",
+    "scripts/shared-publish-recovery.check.mjs"
+  ],
+  "source": {
+    "attemptId": "1523b742-5520-4fd6-8109-9db1dcf891fd",
+    "checkout": "51ce48af16abafe6b5f85c96efe9e33772716268",
+    "tree": "3f8769a5c574f0971588f23c10b1686dc33f7cc4"
+  }
+}

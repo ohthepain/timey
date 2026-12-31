@@ -83,7 +83,10 @@ export async function runner(t, shared, id) {
   const provider = {
     config,
     credentials: { session: async () => ({ slug: 'factory' }) },
-    gh: async () => 'dev\t' + shared.git('rev-parse', 'HEAD'),
+    gh: async (args) =>
+      args?.[1] === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
+        : 'dev\t' + shared.git('rev-parse', 'HEAD'),
     findIssueBranchPR: async () => pr,
     inspect: async () => pr,
     async publish(work, sha, { title }) {
@@ -95,6 +98,9 @@ export async function runner(t, shared, id) {
         title,
         user: { login: 'factory[bot]' },
         state: 'open',
+        node_id: 'pull-' + id,
+        draft: false,
+        auto_merge: null,
         head: { ref: branch, sha, repo },
         base: { ref: 'dev', repo },
       };

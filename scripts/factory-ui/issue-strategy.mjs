@@ -993,7 +993,7 @@ async function reconcileClassic(boss, attempt, provider, work) {
     requireThat(write.pr === work.pr && write.head === work.prHead, 'Reconcile the original Classic PR first.');
     const observed = await inspectMergeReadiness(provider, work);
     if (observed.merged) return observed.merge;
-    return observed.head === write.head ? 'rejected' : 'unknown';
+    return 'unknown';
   });
 }
 
