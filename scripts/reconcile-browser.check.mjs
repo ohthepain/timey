@@ -116,9 +116,16 @@ test('Review a mixed selection and close only ready reports without running chec
     ],
     '20261231T165610140-b5c7e4e7b39255c5'
   );
-  await service.flows.closureTasks.get(ready);
+  const { flows } = service;
+  await flows.closureTasks.get(ready);
+  await flows.active.get(ready)?.task;
+  await flows.closureTasks.get(ready);
   await page.locator('[data-select-issue="' + ready + '"]').waitFor({ state: 'detached' });
-  assert.deepEqual(executions, []);
+  const { blocks } = flows.read(flows.selected(ready));
+  assert.deepEqual(
+    executions.map(({ block }) => blocks.find(({ id }) => id === block)?.kind),
+    ['cleanup']
+  );
   save('reconcile-ui', tutorial);
 });
 
