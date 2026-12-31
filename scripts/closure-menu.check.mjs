@@ -805,3 +805,57 @@ test('HTTP flow actions reuse transport freshness while direct actions still ref
   assert.equal(queue.status, 200);
   assert.deepEqual(scopes, [undefined]);
 });
+
+test('Close requires a checked hosted proof exception and a reason only for Fixed', async (t) => {
+  const { dom, panel, approve, ui } = await closureDialogFixture(t);
+  const check = 'Verify the real Boss failure';
+  const groupProof = {
+    children: [],
+    featureProof: { outstandingHosted: [{ check, status: 'missing', attemptId: 'work' }] },
+  };
+  await ui.open(() => ({
+    issueId: 'one',
+    closureReasons: [
+      { id: 'fixed', label: 'Fixed' },
+      { id: 'duplicate', label: 'Duplicate' },
+    ],
+    acceptance: {
+      state: 'review',
+      requiresConfirmation: true,
+      hostedBasis: 'reviewed',
+      label: 'Review required',
+      reason: check,
+    },
+    groupProof,
+  }));
+  const box = panel.querySelector('#hosted-proof-exception');
+  const details = panel.querySelector('#reopen-reason');
+  assert.equal(approve.disabled, true);
+  box.click();
+  assert.equal(approve.disabled, true);
+  details.value = 'No failure since delivery.';
+  details.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(approve.disabled, false);
+  assert.equal(ui.decision().hostedProofException, 'reviewed');
+  box.click();
+  assert.equal(approve.disabled, true);
+  const select = panel.querySelector('#closure-reason');
+  select.value = 'duplicate';
+  select.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(approve.disabled, false);
+  assert.equal(ui.decision().hostedProofException, undefined);
+  const history = dom.window.renderSavedClosureProof(
+    {
+      ...groupProof,
+      proofDecision: {
+        resolution: 'fixed',
+        reason: details.value,
+        outstandingHosted: groupProof.featureProof.outstandingHosted,
+      },
+    },
+    'one',
+    'close'
+  );
+  assert.match(history, /Closed with outstanding hosted proof/);
+  assert.ok(history.includes(check) && history.includes(details.value));
+});

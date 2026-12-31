@@ -2,6 +2,7 @@ import {
   acceptanceBasis,
   acceptanceStatus,
   assessClosure,
+  hostedProofDecision,
   deliveryFacts,
   watchEvidence,
   reviewFailure,
@@ -2806,6 +2807,7 @@ class IssueFlows {
     const groupProof = await reviewBatchContributionClosures(this.service.projectStores, snapshot);
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
+    const exception = hostedProofDecision(input, groupProof?.featureProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
     const proofReason = closureProofReason(input, groupProof, outstanding, proofConfirmation);
     if (proofConfirmation) return { closureReview: proofConfirmation };
@@ -2822,14 +2824,7 @@ class IssueFlows {
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
       ...(resolution === 'fixed' && childProof?.length && { childProof }),
-      ...(groupProof && {
-        groupProof: {
-          ...groupProof,
-          ...(outstanding.length && {
-            proofDecision: { resolution, reason: proofReason },
-          }),
-        },
-      }),
+      ...closingProof(groupProof, exception, outstanding, resolution, proofReason),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
@@ -7943,6 +7938,12 @@ class IssueFlows {
     this.executor.close();
   }
 }
+function closingProof(groupProof, exception, outstanding, resolution, reason) {
+  if (!groupProof) return {};
+  const proofDecision = exception ?? (outstanding.length ? { resolution, reason } : undefined);
+  return { groupProof: proofDecision ? { ...groupProof, proofDecision } : groupProof };
+}
+
 function closureProofReason(input, groupProof, outstanding, confirmation) {
   if (!outstanding.length) return null;
   requireThat(

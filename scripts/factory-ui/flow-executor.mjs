@@ -506,6 +506,7 @@ export function manualClosureWorkspace(service, issue, flow) {
 
 export async function manualFlowClosureArtifact(service, issue, flow, options, replayBossProof = false) {
   const ctx = {
+    reviewHostedProofAtClose: true,
     issue,
     evidenceRoot: service.root,
     flow,

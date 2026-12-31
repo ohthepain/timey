@@ -110,6 +110,36 @@
       return 'Fixed requires the existing acceptance checks.';
     }
 
+    function exceptionDecision(resolution) {
+      if (resolution === 'fixed' && panel.querySelector('#hosted-proof-exception')?.checked)
+        return { hostedProofException: current.acceptance.hostedBasis };
+      return {};
+    }
+
+    function hostedException(session, reason, details) {
+      if (!session.acceptance?.hostedBasis || session.decision.cleanupOnly) return () => false;
+      const label = details.closest('label');
+      label.insertAdjacentHTML(
+        'beforebegin',
+        '<label data-closure-checkbox><input type="checkbox" id="hosted-proof-exception"> Accept as Fixed with outstanding hosted proof. Keep the missing checks in Close history.</label>'
+      );
+      const box = panel.querySelector('#hosted-proof-exception');
+      const original = label.firstChild.textContent;
+      box.addEventListener('change', () => session.updateApproval());
+      return () => {
+        const fixed = reason.value === 'fixed';
+        box.closest('label').hidden = !fixed;
+        if (!fixed) box.checked = false;
+        label.firstChild.textContent = fixed ? 'Reason for the hosted proof exception (required)' : original;
+        details.required = fixed;
+        return fixed && !box.checked;
+      };
+    }
+
+    function missingReason(details) {
+      return details.required && !details.value.trim();
+    }
+
     function initializeFields(session, reasons, sharedQueue) {
       session.heading.insertAdjacentHTML('afterend', closureFields(session, reasons, sharedQueue));
       const reason = panel.querySelector('#closure-reason');
@@ -121,8 +151,10 @@
         details.closest('label').hidden = true;
         reason.value = session.decision.resolution || reason.value;
       }
+      const needsException = hostedException(session, reason, details);
       session.updateApproval = () => {
-        approve.disabled = !reason.value || (session.requiresProofReason && !details.value.trim()) || session.checking;
+        const unchecked = needsException();
+        approve.disabled = unchecked || !reason.value || missingReason(details) || session.checking;
       };
       reason.addEventListener('change', session.updateApproval);
       details.addEventListener('input', session.updateApproval);
@@ -232,6 +264,7 @@
         reason: panel.querySelector('#reopen-reason').value,
         resolution,
         ...proofDecision(),
+        ...exceptionDecision(resolution),
         ...(fixedRetroDefault !== undefined
           ? { runClosureRetro: panel.querySelector('#run-closure-retro').checked }
           : {}),
@@ -304,8 +337,9 @@
 
   window.renderSavedClosureProof = (groupProof, issueId, attemptId) => {
     const decision = groupProof.proofDecision;
+    const proofLabel = decision?.outstandingHosted ? 'hosted' : 'child';
     const recorded = decision
-      ? `<p>Closed with outstanding child proof · ${esc(decision.resolution)} ${esc(decision.reason)}</p>`
+      ? `<p>Closed with outstanding ${proofLabel} proof · ${esc(decision.resolution)} ${esc(decision.reason)}</p>`
       : '';
     return recorded + closureProofSummary([], groupProof, issueId, 'closure-' + attemptId);
   };

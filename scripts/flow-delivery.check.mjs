@@ -3509,3 +3509,105 @@ for (const grouped of [false, true]) {
     }
   );
 }
+
+async function sharedHostedClose(t) {
+  const f = fixture(t);
+  f.edit((metadata) => {
+    metadata.title = 'Review shared delivery';
+    metadata.request_type = 'feature';
+  });
+  const id = f.ctx.issue.id;
+  const head = f.input.revision;
+  const tree = f.source.git('rev-parse', 'HEAD^{tree}');
+  const candidate = { commit: head, tree };
+  const checkout = join(realpathSync(f.root), '.issues', 'issue-work', id);
+  f.workspace.branch = 'codex/shared-hosted';
+  f.queue.git('fetch', f.source.root, head);
+  f.queue.git('worktree', 'add', '-b', f.workspace.branch, checkout, head);
+  const check = 'Observe a real GitHub Boss failure after delivery.';
+  const hosted = { check, status: 'missing', attemptId: 'work', head, tree };
+  const keep = (name, data) => {
+    const path = join(f.folder, name);
+    writeFileSync(path, JSON.stringify(data));
+    return { path, sha256: digest(readFileSync(path)), label: name };
+  };
+  const file = keep('work.json', { observations: ['fixture'] });
+  const workProof = {
+    attempts: [{ attemptId: 'work', head, tree, focusedTests: [], file, status: 'retained' }],
+    hostedProof: [hosted],
+  };
+  const deliveryReceipt = keep('delivery.json', { candidate, delivered: candidate, workProof });
+  const merged = {
+    pr: 17,
+    head,
+    revision: head,
+    branch: 'dev',
+    mergedAt: new Date().toISOString(),
+    deliveryReceipt,
+    sharedDelivery: {
+      members: [id, 'other'],
+      leader: id,
+      selected: [{ issue: id, candidate: { ...candidate, branch: f.workspace.branch, checks: [] } }],
+    },
+  };
+  githubClosureFixture(f, [{ ...failedCheck, conclusion: 'SUCCESS', isRequired: true }], merged);
+  f.queue.git('update-ref', 'refs/heads/dev', 'HEAD');
+  const flows = createIssueFlows(f.service, { deliveryOptions: f.options });
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  flow.target = { branch: 'dev', remote: 'origin' };
+  flow.resolvedBranch = 'dev';
+  flow.workspace = { ...f.workspace, checkout };
+  flow.blocks.find((b) => b.kind === 'request').data.fields = { type: 'feature' };
+  flow.blocks
+    .find((b) => b.kind === 'work')
+    .attempts.push({
+      id: 'work',
+      status: 'completed',
+      result: { head, tree, focusedTests: [], hostedProof: [check] },
+      artifacts: { files: { proof: file } },
+    });
+  flow.blocks.find((b) => b.kind === 'merge').attempts.push({ id: 'merge', status: 'completed', result: merged });
+  const saved = await flows.store.save(flow, flow.revision);
+  const input = {
+    kind: 'close',
+    issueId: id,
+    state: issue.state,
+    resolution: 'fixed',
+    flowRevision: saved.revision,
+    basis: decisionBasis(readQueue(f.root), issue),
+  };
+  return { f, id, flows, input, hosted };
+}
+
+test('shared PR Close retains a manual hosted proof exception in history', async (t) => {
+  const { f, id, flows, input, hosted } = await sharedHostedClose(t);
+  const { acceptance } = await flows.reviewAcceptance(id, false);
+  assert.ok(acceptance.hostedBasis, acceptance.reason);
+  const reason = 'No real failure occurred after delivery.';
+  await decideIssueAndCleanup(f.service, { ...input, hostedProofException: acceptance.hostedBasis, reason });
+  await flows.closureTasks.get(id);
+  await flows.active.get(id)?.task;
+  const closed = flows.selected(id);
+  assert.equal(closed.closure.reason, 'fixed');
+  const close = flows
+    .read(closed)
+    .blocks.find((b) => b.kind === 'close')
+    .attempts.at(-1);
+  assert.deepEqual(close.result.groupProof.proofDecision, { resolution: 'fixed', reason, outstandingHosted: [hosted] });
+  assert.deepEqual(close.result.groupProof.featureProof.outstandingHosted, [hosted]);
+  const manifest = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
+  assert.deepEqual(
+    JSON.parse(readFileSync(manifest.path)).childProof.proofDecision,
+    close.result.groupProof.proofDecision
+  );
+});
+
+test('shared PR Close rejects Fixed without an explicit hosted proof exception', async (t) => {
+  const { f, id, flows, input } = await sharedHostedClose(t);
+  await assert.rejects(
+    decideIssueAndCleanup(f.service, { ...input, reason: 'No live failure.', closeWithUnresolvedProof: true }),
+    /explicitly accept/
+  );
+  assert.equal(flows.selected(id).closed, false);
+});

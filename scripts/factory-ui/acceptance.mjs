@@ -1,8 +1,9 @@
 import { statSync } from 'node:fs';
 import { mergedDelivery } from './merged-issue.mjs';
-import { digest } from './common.mjs';
+import { digest, requireThat } from './common.mjs';
 import { requireClosingChecks } from './closure-approval.mjs';
 import { recordedResult, validateRecordedEvidence } from './recorded-result.mjs';
+import { missingHostedObservation } from './flow-delivery.mjs';
 import { outstandingChildProof } from './flow-group-closure.mjs';
 
 const states = {
@@ -131,24 +132,78 @@ export async function assessClosure(service, issue, flow, preview, previous, pat
   }
 }
 
+function hostedBasis(rows) {
+  return digest(JSON.stringify(rows.map(({ check, attemptId, head, tree }) => [check, attemptId, head, tree])));
+}
+
+function validException(input, gap) {
+  return !input.automatic && gap?.hostedBasis && gap.hostedBasis === input.hostedProofException;
+}
+
+function needsHostedDecision(input, rows) {
+  return (
+    (input.resolution ?? 'fixed') === 'fixed' && (input.hostedProofException || rows.some(missingHostedObservation))
+  );
+}
+
+function hostedRows({ outstandingHosted = [] } = {}) {
+  return outstandingHosted;
+}
+
+export function hostedProofDecision(input, proof) {
+  const rows = hostedRows(proof);
+  if (!needsHostedDecision(input, rows)) return;
+  const gap = featureGap(proof);
+  requireThat(
+    validException(input, gap),
+    'Review the current outstanding hosted proof and explicitly accept the exception in Close.'
+  );
+  requireThat(
+    typeof input.reason === 'string' && input.reason.trim(),
+    'Enter a reason for the hosted proof exception.'
+  );
+  return { resolution: 'fixed', reason: input.reason.trim(), outstandingHosted: rows };
+}
+
 function featureGap({ outstandingHosted = [], outstandingBrowser = [], current = {} } = {}) {
-  const missing = [...outstandingHosted, ...outstandingBrowser].map((item) => item.check);
+  const missing = outstandingBrowser.map((item) => item.check);
   if (missing.length)
     return assessment('blocked', 'Record required proof for ' + missing.join(', ') + '. Then review again.');
   const checks = current.checks?.filter((item) => item.status !== 'passed') ?? [];
   if (checks.length)
     return assessment('review', 'Review required checks: ' + checks.map((item) => item.command.join(' ')).join(', '));
+  return hostedGap(outstandingHosted);
+}
+
+function hostedGap(outstandingHosted) {
+  if (!outstandingHosted.length) return;
+  if (!outstandingHosted.every(missingHostedObservation))
+    return assessment('blocked', 'Resolve the outstanding verification requirements before accepting.');
+  return {
+    ...assessment(
+      'review',
+      'Review the outstanding hosted proof. To accept an exception, confirm it and enter a reason in Close.'
+    ),
+    requiresConfirmation: true,
+    hostedBasis: hostedBasis(outstandingHosted),
+  };
 }
 
 function reviewedProof(groupProof, repairReview) {
   if (groupProof.scopeUnavailable)
     return assessment('blocked', 'Restore the sealed Boss batch contribution list before accepting.', repairReview);
+  return (
+    childDecision(groupProof, repairReview) ?? featureGap(groupProof.featureProof) ?? confirmedChecks(repairReview)
+  );
+}
+
+function childDecision(groupProof, repairReview) {
+  if (hostedRows(groupProof.featureProof).some(missingHostedObservation)) return;
   if (outstandingChildProof(groupProof).length)
     return {
       ...assessment('review', 'Review the outstanding child proof and confirm any exception.', repairReview),
       requiresConfirmation: true,
     };
-  return featureGap(groupProof.featureProof) ?? confirmedChecks(repairReview);
 }
 function confirmedChecks(repairReview) {
   const reason = repairReview

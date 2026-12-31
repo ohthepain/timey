@@ -1518,6 +1518,13 @@ Hosted CI keeps its own candidate. Outstanding browser, historical, and hosted
 checks require evidence that covers the specific request. Close retains any
 explicit exception and the outstanding checks it accepted.
 
+When a hosted observation requested by Work is missing, choose **Fixed** in
+Close, check **Accept as Fixed with outstanding hosted proof**, and enter a
+reason. Close records the reason and missing observations in the Close attempt
+and delivery evidence. The observations stay missing. Automatic closure cannot
+accept this exception. Required CI, focused checks, browser evidence and human
+checks still apply. A changed request requires another review.
+
 `node scripts/flow-browser.mjs --close-feature-proof` opens Close for a saved
 receipt, reads the linked Work log, and checks the hosted proof status. It
 exercises absent replays, including when Work passed on the same candidate,

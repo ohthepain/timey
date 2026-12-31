@@ -1328,7 +1328,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     provider.config.repository
   );
   if (mergedDelivery(ctx.flow)?.sharedDelivery?.members.length > 1)
-    requireSharedEvidence(workProof, featureProof, deliveryReceipt);
+    requireSharedEvidence(workProof, featureProof, deliveryReceipt, ctx.reviewHostedProofAtClose);
   const browser = closureBrowser(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity, boss);
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
@@ -1727,7 +1727,15 @@ function investigationClosureArtifact(ctx, workspace) {
   };
 }
 
-function requireSharedEvidence(workProof, proof, receipt) {
+export function missingHostedObservation(row) {
+  return row.status === 'missing' && row.attemptId && !row.id;
+}
+
+function sharedHostedReady({ outstandingHosted = [] } = {}, reviewAtClose) {
+  return !outstandingHosted.length || (reviewAtClose && outstandingHosted.every(missingHostedObservation));
+}
+
+function requireSharedEvidence(workProof, proof, receipt, reviewHostedProofAtClose) {
   requireThat(receipt, 'Restore the matching shared delivery receipt before acceptance.');
   requireThat(
     workProof.attempts.length &&
@@ -1737,7 +1745,7 @@ function requireSharedEvidence(workProof, proof, receipt) {
     'Restore this issue’s original Work proof and focused checks before acceptance.'
   );
   requireThat(
-    !proof?.outstandingHosted?.length &&
+    sharedHostedReady(proof, reviewHostedProofAtClose) &&
       !proof?.outstandingBrowser?.length &&
       !proof?.current?.checks?.some((check) => check.status !== 'passed'),
     'This issue still needs passing proof on the delivered tree.'
