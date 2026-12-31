@@ -9,7 +9,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { hostname, release, version } from 'node:os';
+import { hostname, release, tmpdir, version } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import {
   bossBrowserChecks,
@@ -92,6 +92,7 @@ function verificationInputs(checkout, inputs) {
     const env = cleanEnvironment();
     // This variable selects the destination for telemetry, not the tests to run.
     delete env.TIMEY_FACTORY_LOCAL_RESULTS;
+    env.TMPDIR = realpathSync.native(tmpdir());
     const runtime = {
       checkout: realpathSync(checkout),
       host: [hostname(), process.platform, process.arch, release(), version()],

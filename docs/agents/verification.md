@@ -2658,6 +2658,18 @@ When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
 
+Work records the Factory runner's Node version, platform, architecture,
+checkout and temporary directory alongside its focused commands and candidate.
+The paths include their resolved names. Merge records the same context for
+focused command replays. These are runner observations. A check that overrides
+its environment should record the override in its proof.
+
+Merge can reuse retained Work commands on the same clean commit and tree
+when the runner fingerprints match. Repairs, interactive review and named
+authentication checks still request replay. Boss suite receipts compare
+the resolved temporary directory so a symlink to the same directory matches
+and a change of destination invalidates the receipt.
+
 Boss plans focused verification from the sealed contributions and their
 matching receipts. A conflict repair can complete without requiring a focused
 replay. A browser replay used as input to a receipt fixture is covered by the

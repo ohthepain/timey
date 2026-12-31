@@ -7,6 +7,7 @@ import {
   browserCommand,
   flowBrowserCommand,
   focusedBrowserPasses,
+  focusedContext,
   focusedTestEvidence,
   focusedTestOutput,
   workFocusedCommands,
@@ -897,7 +898,10 @@ export async function replayBossContributions(
   { repair, target, onReplay } = {}
 ) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
-  const identity = bossReplayIdentity(candidate, target, repair);
+  const identity = {
+    ...bossReplayIdentity(candidate, target, repair),
+    environment: focusedContext(workspace.checkout),
+  };
   const records = [];
   const commands = contributionCommands(contributions).filter((command) => supportedCommand(command, policy));
   for (const command of commands) {

@@ -1887,6 +1887,65 @@ export function mergeFixture(
   };
 }
 
+for (const change of ['alias', 'environment', 'candidate']) {
+  test('Work and Merge compare focused evidence after a change of ' + change, async (t) => {
+    const calls = [];
+    const f = mergeFixture(t, {
+      browser: async (input) => {
+        calls.push([input.command, ...input.args]);
+        return executeCommand(input);
+      },
+    });
+    const command = ['node', '--test', 'scripts/example.check.mjs'];
+    const original = process.env.TMPDIR;
+    t.after(() => {
+      if (original === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = original;
+    });
+    const alias = join(f.root, '.issues/temp');
+    fs.symlinkSync(tmpdir(), alias, 'dir');
+    f.connection.turn = async (_, checkout) => {
+      mkdirSync(join(checkout, 'scripts'));
+      writeFileSync(join(checkout, command[2]), "import test from 'node:test'; test('example', () => {});");
+      f.git('-C', checkout, 'add', 'scripts');
+      f.git('-C', checkout, 'commit', '-qm', 'Register example');
+      const proof = '.issues/example.log';
+      mkdirSync(join(checkout, '.issues'), { recursive: true });
+      const output = execFileSync('node', command.slice(1), {
+        cwd: checkout,
+        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+        encoding: 'utf8',
+      });
+      assert.match(output, /example/);
+      writeFileSync(join(checkout, proof), output);
+      const manifest = { tutorialRequirements, focusedTests: [command], files: { proof } };
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    };
+    const { result, artifacts } = await f.run('work');
+    assert.equal(result.focusedContext.resolvedTemporaryRoot, realpathSync(tmpdir()));
+    f.flow.blocks.push({
+      id: 'work',
+      kind: 'work',
+      attempts: [{ id: 'example', status: 'completed', result, artifacts }],
+    });
+    f.publishHead(result.head);
+    if (change === 'candidate') f.advanceTarget();
+    process.env.TMPDIR = change === 'environment' ? join(f.root, '.issues') : alias;
+    const merged = await f.run('merge');
+    const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
+    const [work] = receipt.workProof.attempts;
+    assert.deepEqual(work.focusedContext, result.focusedContext);
+    assert.deepEqual(calls, change === 'alias' ? [] : [command]);
+    if (calls.length) {
+      const [replay] = receipt.focusedReplays;
+      const { context } = JSON.parse(readFileSync(replay.record.path));
+      assert.equal(context.temporaryRoot, tmpdir());
+      assert.equal(context.resolvedTemporaryRoot, realpathSync(tmpdir()));
+      assert.equal(replay.exit, 0);
+    }
+  });
+}
+
 test('Work and Merge retain both named authentication fixtures on the candidate tree', async (t) => {
   const f = mergeFixture(t);
   const focusedTests = ['test:auth:browser', 'test:auth:saved'].map((name) => ['pnpm', 'run', name]);
