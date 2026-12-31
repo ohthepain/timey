@@ -3069,8 +3069,14 @@ to the PR repair plan. A passing shard covers its commands, named cases, replay
 environment and timeout. An unrecognized runner, missing result or skipped test step
 leaves the check local. Merge waits up to two minutes for active repair shards.
 PRs using the preceding runner from `c3d216a6b` use the installed planner
-after Factory checks the recorded source digests. The full Factory suite needs every Factory shard. The application tests, build
-and type check can each use their own passing job.
+after Factory checks the recorded source digests. The full Factory suite needs
+every Factory shard. The application tests, build and type check can each use
+their own passing job.
+
+GitHub splits stacked master repairs across three test files. Merge reuses
+a passing job when the runner matches the stacked master and all three files
+and the job checks every expected test name. If the files differ or the job
+cannot prove which tests passed, Merge runs the repair locally.
 
 The Merge evidence includes the GitHub run, attempt, jobs, commit, tree and
 comparison target. Work, local audits, browser checks requiring local artifacts

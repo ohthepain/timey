@@ -459,7 +459,7 @@ test('CI applies the saved filter and requires cases from every stacked entry fi
   assert.match(missing.stderr, /Expected Node cases did not pass: delivery 2/);
 });
 
-function githubFixture(t) {
+function githubFixture(t, prepare) {
   const { root, git } = gitFixture(t, 'github-coverage-');
   for (const path of [
     '.github/workflows/test.yml',
@@ -490,6 +490,7 @@ function githubFixture(t) {
       expectedTests: [name],
     };
   });
+  prepare?.(root, tests);
   plan(root, tests);
   git('add', '.');
   git('commit', '-qm', 'Tests');
@@ -543,6 +544,45 @@ function affectedOutput({ root, candidate: { head, tree, target } }, file) {
   );
   assert.equal(result.status, 0, result.stderr + result.stdout);
   return result.stdout;
+}
+
+function stackedFixture(t, change) {
+  return githubFixture(t, (root, tests) => {
+    const master = 'scripts/flow-stacked-master.check.mjs';
+    const parts = [1, 2, 3].map((part) => 'scripts/flow-replay-stacked-' + part + '.check.mjs');
+    for (const path of [master, ...parts]) {
+      if (path !== change) writeFileSync(join(root, path), readFileSync(new URL('../' + path, import.meta.url)));
+    }
+    const stacked = JSON.parse(
+      readFileSync(new URL('../.github/pr-repair-tests/stacked-night-run-detachment.json', import.meta.url))
+    );
+    if (change === 'master') writeFileSync(join(root, master), 'changed');
+    if (change === 'reporter') stacked.command.splice(2, 0, '--test-reporter=tap');
+    if (change === 'unnamed') {
+      delete stacked.expectedTests;
+      stacked.command = ['node', '--test', master];
+    }
+    tests[0] = stacked;
+  });
+}
+
+void test('Merge reuses named stacked cases from a matching passing repair shard', async (t) => {
+  const fixture = stackedFixture(t);
+  const proof = await githubProof(fixture);
+  const output = affectedOutput(fixture, proof.file);
+  assert.ok(output.includes('REUSE GitHub job 41: ' + fixture.tests[0].name));
+  assert.match(output, /PASS PR repair: remaining/);
+});
+
+for (const change of ['master', 'scripts/flow-replay-stacked-2.check.mjs', 'reporter', 'unnamed']) {
+  void test('Merge keeps stacked repairs local for ' + change, async (t) => {
+    const fixture = stackedFixture(t, change);
+    fixture.jobs[1].conclusion = 'success';
+    const proof = await githubProof(fixture);
+    const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+    assert.equal(githubPass(proof, fixture.candidate, fixture.tests[0]), undefined);
+    assert.ok(githubPass(proof, fixture.candidate, fixture.tests[1]));
+  });
 }
 
 void test('Merge runs only the repairs outside passing GitHub shards and falls back on damaged evidence', async (t) => {

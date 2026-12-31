@@ -480,15 +480,28 @@ function repairShards(tests) {
   return shards;
 }
 
+function matchesStackedRunner(path) {
+  try {
+    return readFileSync(path).equals(readFileSync(new URL('../' + path, import.meta.url)));
+  } catch {
+    return false;
+  }
+}
+
+function coveredByShard(test) {
+  if (!test.command.includes(stackedFile)) return true;
+  if (!test.expectedTests) return false;
+  if (hasNodeReporter(test.command, replayEnvironment(test.environment).NODE_OPTIONS)) return false;
+  return [stackedFile, ...stackedParts].every(matchesStackedRunner);
+}
+
 function selectedRepairs(tests) {
   if (args.includes('--ci-coverage')) {
     const plan = repairShards(tests).map(({ tests }) =>
-      tests
-        .filter((test) => !test.command.includes(stackedFile))
-        .map((test) => {
-          validArguments(test);
-          return repairIdentity(test);
-        })
+      tests.filter(coveredByShard).map((test) => {
+        validArguments(test);
+        return repairIdentity(test);
+      })
     );
     writeFileSync(1, JSON.stringify(plan));
     process.exit(0);
