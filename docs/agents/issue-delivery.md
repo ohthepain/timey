@@ -71,6 +71,11 @@ waiters. Factory repeats its checks against the current destination and
 requires matching approval. Repair pushes require the expected remote head
 and a descendant commit.
 
+If Factory loses confirmation of a member’s blocked Publish result, it checks
+the saved result against the original claim, attempt, Flow revision, paused
+group and playback decisions. Confirmation releases the claim and keeps the
+group paused. Resume from the lead issue when ready.
+
 When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.
@@ -82,6 +87,12 @@ on the paused group to see which checkpoint failed. Use **Open lead** and
 resume that issue after restoring access. Resume retries a timed-out GitHub
 branch lookup even when the lead has no linked PR number. A failed lookup
 blocks publication until Factory can check for an existing PR.
+
+If a follower loses confirmation while the shared PR is paused, the original
+runner compares the uncertain copy with the saved blocked Publish result.
+It can confirm that result only while the original claim and flow revision
+still match. Confirmation leaves the follower blocked and preserves Pause
+and Stop. It does not push a branch or create a PR.
 
 If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose

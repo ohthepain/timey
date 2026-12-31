@@ -335,7 +335,7 @@ function confirmedReceipt(operationId, kind, input, inputHash, runnerId, at) {
   };
 }
 
-async function finishRecoveredAttempt(project, owner, { result, operationId, recoveryRevision }) {
+async function finishRecoveredAttempt(project, owner, { result, operationId, recoveryRevision, recoveryChecks = [] }) {
   const { coordination } = project;
   const { key } = flowSaveKeys(owner.issueId, operationId);
   const input = { owner, result };
@@ -364,6 +364,7 @@ async function finishRecoveredAttempt(project, owner, { result, operationId, rec
   await coordination.commit(
     operationId + '/atomic',
     [
+      ...recoveryChecks,
       { key, revision: null },
       { key: record.key, revision: record.revision },
       { key: claim.key, revision: claim.revision },
