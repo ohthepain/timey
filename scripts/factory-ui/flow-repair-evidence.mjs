@@ -87,6 +87,75 @@ export function previousRepairRevisions(root, attempts) {
     .flatMap((attempt) => attemptRepairRevisions(root, attempt));
 }
 
+function interruptedReport(root, folder, attempt, label, name) {
+  const file = attempt.evidence?.findLast((item) => item.label === label);
+  if (file) return readEvidence(root, file) ?? {};
+  return localAttemptReport(folder, attempt, name);
+}
+
+function localAttemptReport(folder, attempt, name) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(attempt.id)) return;
+  const path = join(realpathSync(dirname(folder)), attempt.id, name);
+  if (!existsSync(path)) return;
+  requireThat(realpathSync(path) === path, 'Unexpected repair report path.');
+  return JSON.parse(readFileSync(path));
+}
+
+function failedMember(interval, before) {
+  return [
+    interval.status === 'failed',
+    interval.phase === 'focused-command',
+    interval.revision === before.commit,
+    interval.tree === before.tree,
+    interval.target === before.comparisonTarget,
+    interval.replay?.log?.label === 'Focused Boss check output',
+  ].every(Boolean);
+}
+
+function recoverMemberChecks(timing, attempt, failure) {
+  if (timing?.attemptId !== attempt.id) return [];
+  const checks = timing.intervals.filter((item) => failedMember(item, failure.revision)).map((item) => item.replay);
+  const logs = new Set(failure.evidence.map((file) => file.sha256));
+  if (!checks.some((check) => logs.has(check.log.sha256))) return [];
+  return checks.map(({ command, log, exit }) => ({ command, log, exit, name: command.join(' ') }));
+}
+
+function needsMemberLogs(checks, failure) {
+  return !checks.length && failure.message.startsWith('Shared PR check failed:');
+}
+
+function interruptedRevision(root, folder, attempt, report) {
+  if (report.attemptId !== attempt.id) return;
+  const round = report.attempts.at(-1);
+  const [repair] = repairRevision(attempt.id, round);
+  if (!repair) return;
+  if (needsMemberLogs(repair.pushChecks, round.failure)) {
+    const timing = interruptedReport(root, folder, attempt, 'Merge timing', 'merge-timing.json');
+    repair.pushChecks = recoverMemberChecks(timing, attempt, round.failure);
+  }
+  return repair;
+}
+
+function canResumeRepair(attempt) {
+  return !attempt.invalidatedAt && ['uncertain', 'blocked', 'failed', 'stopped'].includes(attempt.status);
+}
+
+function latestInterruptedRepair(root, folder, attempts) {
+  for (const attempt of attempts.toReversed()) {
+    if (!canResumeRepair(attempt)) return;
+    const report = interruptedReport(root, folder, attempt, 'Merge repair index', 'repair-index.json');
+    if (report) return interruptedRevision(root, folder, attempt, report);
+  }
+}
+
+export function restartRepair(root, folder, attempts) {
+  try {
+    return latestInterruptedRepair(root, folder, attempts);
+  } catch {
+    // An incomplete report cannot narrow verification.
+  }
+}
+
 function repairHistory(root, attempt) {
   const file = repairIndexes([attempt]).at(-1);
   const history = readEvidence(root, file);
@@ -103,6 +172,10 @@ function attemptRepairRevisions(root, attempt) {
   );
 }
 
+function pushChecks(failure) {
+  return failure.skipFocusedReplay ? failure.checks : repairReplayChecks(failure);
+}
+
 function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
@@ -114,6 +187,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       evidence: [file].filter(Boolean),
       before: failure.revision,
       failedChecks: repairReplayChecks(failure),
+      pushChecks: pushChecks(failure),
       candidate: repairedRevision,
       browserProof,
       replays,

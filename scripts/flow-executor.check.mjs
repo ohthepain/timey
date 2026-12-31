@@ -23,7 +23,7 @@ import {
   retainCloseDeliveryRecord,
   retainProofAttachments,
 } from './factory-ui/close-delivery-record.mjs';
-import { observedFocusedPasses } from './factory-ui/flow-failed-test-replay.mjs';
+import { observedFocusedPasses, pushTestReplays } from './factory-ui/flow-failed-test-replay.mjs';
 import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test as nodeTest } from 'node:test';
@@ -1889,7 +1889,7 @@ export function mergeFixture(
   };
 }
 
-for (const change of ['alias', 'environment', 'candidate']) {
+for (const change of ['alias', 'environment', 'candidate', 'unchanged upstream tree']) {
   test('Work and Merge compare focused evidence after a change of ' + change, async (t) => {
     const calls = [];
     const f = mergeFixture(t, {
@@ -1932,12 +1932,14 @@ for (const change of ['alias', 'environment', 'candidate']) {
     });
     f.publishHead(result.head);
     if (change === 'candidate') f.advanceTarget();
+    if (change === 'unchanged upstream tree')
+      f.git('commit', '--allow-empty', '-qm', 'Advance target without changing inputs');
     process.env.TMPDIR = change === 'environment' ? join(f.root, '.issues') : alias;
     const merged = await f.run('merge');
     const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
     const [work] = receipt.workProof.attempts;
     assert.deepEqual(work.focusedContext, result.focusedContext);
-    assert.deepEqual(calls, change === 'alias' ? [] : [command]);
+    assert.deepEqual(calls, ['alias', 'unchanged upstream tree'].includes(change) ? [] : [command]);
     if (calls.length) {
       const [replay] = receipt.focusedReplays;
       const { context } = JSON.parse(readFileSync(replay.record.path));
@@ -5155,6 +5157,52 @@ test('Merge blocks on the actual phase of a saved Work checkpoint replay', async
   }
 });
 
+test('Merge selects only the failed scenario and named Node test before a repair push', (t) => {
+  const { root } = fixture(t);
+  const policy = {
+    scenarioFlag: (name) => (name === 'Inbox status' ? '--inbox-status' : undefined),
+    isSelector: (flag) => flag === '--inbox-status',
+    isCiPart: (flag) => flag === '--ci-part=1a',
+  };
+  const saved = (command, output) => {
+    const path = join(root, '.issues', digest(output) + '.log');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, output);
+    return { command, log: { path, sha256: digest(output) }, expectedCases: ['Earlier', 'Inbox status'] };
+  };
+  const checks = [
+    saved(
+      ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--earlier', '--inbox-status'],
+      'PASS browser scenario: Earlier\nFAIL Inbox status\n'
+    ),
+    saved(
+      ['node', '--test', 'scripts/inbox.check.mjs'],
+      '✔ Earlier\ntest at scripts/inbox.check.mjs:2:1\n✖ Inbox status (1ms)\n'
+    ),
+  ];
+  const selected = pushTestReplays(root, checks, policy, root);
+  const whole = { command: checks[1].command };
+  const other = { command: ['node', '--test', 'scripts/other.check.mjs'] };
+  const separate = { ...whole, timeoutMs: 90000 };
+  const merged = pushTestReplays(root, [whole, other, ...checks, separate], policy, root);
+  assert.deepEqual(
+    merged.map((row) => row.command),
+    [...selected.map((row) => row.command), other.command, whole.command]
+  );
+  assert.equal(merged.at(-1).timeoutMs, 90000);
+  assert.deepEqual(
+    selected.map((row) => row.command),
+    [
+      ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--inbox-status'],
+      ['node', '--test', '--test-name-pattern=^Inbox status$', 'scripts/inbox.check.mjs'],
+    ]
+  );
+  assert.deepEqual(
+    selected.map((row) => row.expectedCases),
+    [['Inbox status'], ['Inbox status']]
+  );
+});
+
 test('Merge gates the candidate push on a saved repair check and then waits for required GitHub CI', async (t) => {
   const { inspectReadiness } = await import('./factory-ui/strategy-readiness.mjs');
   const manifest = '.github/pr-repair-tests/flow-controls-store-outage.json';
@@ -5165,22 +5213,32 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   let waiting = true;
   let boss;
   const f = mergeFixture(t, {
+    async verifyWork() {
+      if (repaired) {
+        assert.equal(waiting, false, 'Wait for green GitHub checks before collecting missing evidence');
+        assert.equal(f.observations[0].operation, 'push');
+      }
+      return { evidence: [] };
+    },
     async browser({ command, args, cwd, log }) {
       await assertBossOwns(boss, f.issue.id);
       assert.deepEqual(
         [command, ...args],
-        [
-          ...record.command.slice(0, 2),
-          '--test-reporter=tap',
-          '--test-reporter-destination=stdout',
-          ...record.command.slice(2),
-        ]
+        repaired
+          ? record.command
+          : [
+              ...record.command.slice(0, 2),
+              '--test-reporter=tap',
+              '--test-reporter-destination=stdout',
+              ...record.command.slice(2),
+            ]
       );
       assert.deepEqual(f.observations, []);
       if (!repaired) firstReport = join(dirname(dirname(log)), 'preflight.json');
       candidates.push(f.git('-C', cwd, 'rev-parse', 'HEAD'));
-      writeFileSync(log, repaired ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');
-      if (!repaired) throw Object.assign(Error('The focused check failed.'), { exitCode: 1 });
+      const passed = candidates.length === 3;
+      writeFileSync(log, passed ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');
+      if (!passed) throw Object.assign(Error('The focused check failed.'), { exitCode: 1 });
     },
     onReady(pr, branch, head, settings) {
       assert.equal(head, candidates.at(-1));
@@ -5238,7 +5296,7 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       [[record.command, false]]
     );
     assert.deepEqual(f.observations, []);
-    commit('source.txt', 'Repaired combined candidate.\n');
+    commit('source.txt', 'Repair attempt ' + candidates.length + '\n');
     repaired = true;
     return turn(...args);
   };
@@ -5248,16 +5306,16 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   assert.deepEqual(delivered.queue, []);
   const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
   const report = JSON.parse(readFileSync(receipt.compatibility.path, 'utf8'));
-  assert.equal(candidates.length, 2);
-  assert.notEqual(candidates[0], candidates[1]);
-  assert.equal(report.candidate.head, candidates[1]);
+  assert.equal(candidates.length, 3);
+  assert.equal(new Set(candidates).size, 3);
+  assert.equal(report.candidate.head, candidates[2]);
   assert.equal(report.candidate.tree, receipt.candidate.tree);
   assert.equal(report.target, f.git('rev-parse', 'dev'));
   assert.deepEqual(
     report.checks.map(({ command, passed }) => [command, passed]),
     [[record.command, true]]
   );
-  assert.ok(f.observations.every(({ head }) => head === candidates[1]));
+  assert.ok(f.observations.every(({ head }) => head === candidates[2]));
   assert.ok(
     f.observations.findIndex(({ operation }) => operation === 'push') <
       f.observations.findIndex(({ operation }) => operation === 'ready')

@@ -43,3 +43,56 @@ for (const [scenario, reason, code] of [
     }
   });
 }
+
+test('affected verification retries one expired deadline after a suspended runner and keeps the first log', async () => {
+  const { recoverInterruptedCheck } = await import('./verify-process.mjs');
+  const first = { timedOut: true, longestGapMs: 3691000, stdout: 'ok 1 - previous case', stderr: '' };
+  let attempts = 0;
+  const options = {
+    timeoutMs: 1200000,
+    signal: new AbortController().signal,
+    unchanged: () => true,
+    retain: (result) => result.stdout,
+    retry: async () => {
+      attempts++;
+      return { status: 0 };
+    },
+  };
+  const recovered = await recoverInterruptedCheck(first, options);
+  assert.equal(recovered.status, 0);
+  assert.equal(recovered.interrupted, first.stdout);
+  assert.equal(attempts, 1);
+  const repeat = await recoverInterruptedCheck(first, {
+    ...options,
+    retry: async () => {
+      attempts++;
+      return first;
+    },
+  });
+  assert.equal(repeat.timedOut, true);
+  assert.equal(attempts, 2);
+});
+
+test('recovery leaves ordinary failures, changed inputs, cancellation and uncertain cleanup alone', async () => {
+  const { recoverInterruptedCheck } = await import('./verify-process.mjs');
+  const first = { timedOut: true, longestGapMs: 3691000 };
+  const options = {
+    timeoutMs: 1200000,
+    signal: new AbortController().signal,
+    unchanged: () => true,
+    retain: assert.fail,
+    retry: assert.fail,
+  };
+  for (const overrides of [
+    { timedOut: false },
+    { longestGapMs: 15000 },
+    { cleanupFailed: true },
+    { stdout: 'not ok 1 - failure' },
+    { stderr: 'FAIL PR repair: unrelated case\nAssertion failed' },
+  ]) {
+    const result = { ...first, ...overrides };
+    assert.equal(await recoverInterruptedCheck(result, options), result);
+  }
+  assert.equal(await recoverInterruptedCheck(first, { ...options, signal: AbortSignal.abort() }), first);
+  assert.equal(await recoverInterruptedCheck(first, { ...options, unchanged: () => false }), first);
+});

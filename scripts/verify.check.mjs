@@ -713,7 +713,7 @@ test('interface dispatch sentinel', () => {
     const summary = JSON.parse(readFileSync(join(evidence, summaryPath), 'utf8'));
     return { result, summary, factory: summary.checks.find((check) => check.name === 'factory') };
   };
-  return { root, run, interfacePath, interfaceCheck };
+  return { root, run, interfacePath, interfaceCheck, git, base };
 }
 
 function formatFixtureFile(root, path) {
@@ -770,6 +770,35 @@ test('aggregate verification dispatches the package factory suite in an isolated
   );
   assert.equal(passed.summary.passed, true);
   assert.match(readFileSync(passed.factory.log, 'utf8'), /interface dispatch sentinel/);
+});
+
+test('Merge skips a covered Factory suite but runs uncovered checks and rejects a changed snapshot', (t) => {
+  const environment = {};
+  const { root, run, git, base, interfacePath } = aggregateFixture(t, environment);
+  git('add', 'index.js');
+  git('commit', '-qm', 'Candidate');
+  const reference = join(root, '.issues/github.json');
+  const job = { name: 'Factory tests', shards: [{ id: 41 }] };
+  const receipt = JSON.stringify({
+    head: git('rev-parse', 'HEAD'),
+    tree: git('rev-parse', 'HEAD^{tree}'),
+    target: base,
+    run: 13,
+    attempt: 1,
+    suites: { factory: job },
+  });
+  writeFileSync(reference, receipt);
+  environment.TIMEY_MERGE_GITHUB = JSON.stringify({ path: reference, sha256: digest(receipt) });
+  const first = run();
+  assert.equal(first.result.status, 0, first.result.stdout + first.result.stderr);
+  assert.deepEqual(first.factory.reusedFrom.job, job);
+  assert.doesNotMatch(readFileSync(first.factory.log, 'utf8'), /interface dispatch sentinel/);
+  assert.ok(first.summary.checks.some((check) => check.name === 'tests' && check.passed && !check.reusedFrom));
+  writeFileSync(interfacePath, "throw Error('uncovered change');\n");
+  formatFixtureFile(root, 'scripts/factory-interface.check.mjs');
+  const next = run();
+  assert.equal(next.factory.passed, false);
+  assert.match(readFileSync(next.factory.log, 'utf8'), /uncovered change/);
 });
 
 test('Verify stops before Fallow and tests on an unformatted change', (t) => {
@@ -1364,7 +1393,7 @@ test('failed checks print assertion details for every failed test in the CI cons
   const verifier = readFileSync('scripts/verify.mjs', 'utf8');
   const source = verifier.slice(
     verifier.indexOf('function browserEvidence('),
-    verifier.indexOf('function verificationEnvironment(')
+    verifier.indexOf('function coverageEnvironment(')
   );
   const lines = [];
   const record = new Function(

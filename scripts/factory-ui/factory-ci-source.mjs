@@ -41,7 +41,7 @@ function readableArtifact(directory) {
   return testResultJSON(path);
 }
 
-async function importArtifacts(provider, run, names) {
+export async function importArtifacts(provider, run, names) {
   if (!names.length) return [];
   const directory = mkdtempSync(join(tmpdir(), 'factory-ci-results-'));
   try {
