@@ -254,7 +254,8 @@ export async function convertNote(discuss, id, message, context, visit, turn) {
   async function requestCreation() {
     let completion;
     const result = await turn({ prepareIssueCreation, issueCreated: (issueId) => (completion ??= finish(issueId)) });
-    if (completion) return await completion;
+    const confirmed = await completion;
+    if (confirmed && steps.includes('start')) return { ...result, ...confirmed };
     return result;
   }
 }

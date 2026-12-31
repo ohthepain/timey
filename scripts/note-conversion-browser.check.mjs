@@ -44,7 +44,7 @@ function provider(service, observations, gate) {
         } finally {
           gate?.finished.resolve();
         }
-        return { text: 'Saved.' };
+        return { text: 'Saved.', recommendations: [{ steps: ['delete'] }] };
       },
       close() {},
     }),
@@ -133,6 +133,7 @@ test('A typed request after Create issue uses the same issue', async (t) => {
       async act() {
         await control.click();
         await page.locator('#discuss-messages a[href*="issue="]').first().waitFor();
+        await page.locator('#discuss-recommendations [data-prompt-id="delete"]').waitFor();
         assert.ok(notes.get(source.id).issueId);
         assert.deepEqual(fixture.observations.starts, []);
       },
