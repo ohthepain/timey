@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os';
 import { createIssueChatConnection, attachIssueChat } from './issue-chat-runtime.mjs';
 import { approvalOptions, scopedCommandApproval } from './approval-options.mjs';
 import { conversationState, saveConversationState, appendMessage } from './conversation-store.mjs';
-import { listAvailableSkills, projectUserSkills, selectedSkills, skillInputs } from './skills.mjs';
+import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 import { executionBlockSkill } from './issue-execution-settings.mjs';
 import { mergeRepairExecutionSettings } from './merge-repair-settings.mjs';
 import { readProjectPreferences } from './project-preferences.mjs';
@@ -1462,8 +1462,9 @@ async function modelIterations(block, connection, settings, root) {
 
 async function blockModelSkills(connection, root, workspace, name) {
   if (!name || connection.device) return [];
-  const skills = await listAvailableSkills(connection, workspace.temporary ? root : workspace.checkout);
-  if (!workspace.temporary && !skills.some((skill) => skill.name === name)) skills.push(...projectUserSkills(root));
+  const skills = await listAvailableSkills(connection, workspace.temporary ? root : workspace.checkout, {
+    projectRoot: root,
+  });
   return selectedSkills(skills, [name]);
 }
 

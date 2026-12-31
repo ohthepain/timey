@@ -760,8 +760,22 @@ If Factory does not confirm a note save within ten seconds, the editor keeps
 the draft and enables Save again. Retrying a new note uses the same note ID,
 so a lost response after a successful save does not create a duplicate.
 
-The sidebar shows the installation's flow and skill folders and the
-project's `user/` directory. Use the plus icon on a writable folder row to
+Open **Factory settings → Skills** beside **Flow**. Select a collection to
+inspect its skills, or search by name or description across collections.
+**Factory System** and **Uncollected** are permanent. Standalone project skills
+appear in **Uncollected**. Use **Override** to customize an original for this
+project. **Compare** shows the original beside your draft. **Reset** restores
+the latest original.
+
+Use **Add collection** to preview a trusted GitHub repository URL or a directory
+on the local Factory machine. Relative paths start at the project root.
+Resolve name conflicts before importing. **Update** previews the source again
+and keeps your overrides active. **Delete collection** lists the originals to
+remove and the customized copies to keep in **Uncollected**. Neither action
+changes the source.
+
+The sidebar shows the installation's flow folder and the project's other
+`user/` files. Use the plus icon on a writable folder row to
 create a subfolder. Drop an outside folder onto the sidebar to browse it
 in place. Files under `user/` are editable. Use **Install project skill** on
 `user/skills/<name>/SKILL.md` to make the skill visible to Codex. Custom flow
@@ -845,7 +859,7 @@ archive copy and selected branches; separate issue cleanup owns worktrees and
 conversation data. The issue's display number remains reserved.
 
 To use `$prune-worktrees` from Codex in another Factory project, copy the
-bundled `System / skills / prune-worktrees` folder into the project's
+bundled `.agents/skills/prune-worktrees` folder into the project's
 `user/skills/`, then use **Install project skill** on its `SKILL.md`. The skill
 uses the live project's Admin preview and confirmation.
 

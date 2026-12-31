@@ -1153,6 +1153,10 @@ conversation and draft with the last dictation to keep a standalone “go” as
 text on restart.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
+`skill-inspector.js` renders Settings → Skills. `skill-source.mjs` reads local or
+GitHub sources. `skill-collections.mjs` records membership and original Markdown
+in `user/skill-collections.json`. Imported and standalone skills run from
+`user/skills`. Overrides of external originals live in `user/skill-overrides`.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,
 the app bridge and Settings. `ChatSuggestions.tsx` uses this catalogue to collect
 inputs and submit slash commands. See [Design skills](../plans/project-discuss.md#design-skills).
