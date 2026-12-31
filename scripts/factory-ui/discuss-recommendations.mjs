@@ -120,8 +120,10 @@ export function discussionRecommendations(root, session, skills) {
 
 function currentTarget(notes, index, operation) {
   if (!operation.targetId) return;
-  const target = notes[index + (operation.steps.includes('prev') ? -1 : 1)];
+  const target = notes[index + { prev: -1, next: 1 }[operation.steps.at(-1)]];
   requireThat(target?.id === operation.targetId, 'The local note order changed. Choose a current prompt.');
+  if (operation.targetText !== undefined)
+    requireThat(target.text === operation.targetText, 'The destination note changed.');
   return target;
 }
 
@@ -141,19 +143,31 @@ export function currentNoteRecommendation(root, { recommendation: operation }, c
   return { operation, notes, basis: state.basis, source, target };
 }
 
+function validateLink(source, issueId) {
+  if (issueId) requireThat(source.issueId === issueId, 'The linked issue changed.');
+}
 function needsProvider(steps, issueId) {
   if (!steps || steps.includes('grill')) return true;
   return steps.includes('create') && !issueId;
 }
 
-export async function executeNoteRecommendation(root, message, visit, noteContext, issueId) {
+export async function executeNoteRecommendation(root, message, visit, noteContext, issueId, persist = () => {}) {
   const steps = message.recommendation?.steps;
   if (needsProvider(steps, issueId)) return null;
   const { notes, basis, source, target } = currentNoteRecommendation(root, message, noteContext);
-  if (issueId) requireThat(source.issueId === issueId, 'The linked issue changed.');
+  validateLink(source, issueId);
   const finish = () => {
     requireThat(notes.view().basis === basis, 'Local notes changed. Choose a current prompt.');
-    if (steps.includes('delete')) notes.deleteDiscussed(source, noteContext, basis);
+    if (steps.includes('delete')) {
+      persist({
+        deleting: notes
+          .read()
+          .filter((note) => note.id !== source.id)
+          .map((note) => note.id),
+      });
+      notes.deleteDiscussed(source, noteContext, basis);
+      persist({ deleted: true });
+    }
   };
   if (target) await visit(target, finish);
   else finish();

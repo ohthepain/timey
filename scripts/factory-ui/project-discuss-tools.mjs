@@ -381,7 +381,13 @@ export function createProjectDiscussTools(service, options = {}) {
         })
         .strict(),
       path: '/api/flow-action',
-      run: async (input) => receipt(await flows().action(input, { manual: !options.remote }), input.action),
+      run: async (input) => {
+        options.beforeIssueControl?.(input);
+        return receipt(
+          await flows().action(input, { manual: !options.remote, initialPlay: options.initialPlay }),
+          input.action
+        );
+      },
     },
     issue_archive: {
       description:

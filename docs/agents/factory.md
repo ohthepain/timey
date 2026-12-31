@@ -34,6 +34,18 @@ project, then uses the same guarded capture operation as the UI. It creates an
 idle issue in the folder's inherited Issue and Artifact stores. Continue the issue
 from its returned server link; creation starts no clarification or implementation.
 
+In a local note discussion, type “create issue” to use the agreed scope.
+You can also type “create and start issue, delete note, next note”. Omit
+Start, deletion or navigation to skip that step. Use “previous note” to go
+back. A request to create a separate issue stays independent of the note.
+
+Factory links the issue before starting its planned route. Deletion and
+navigation wait for admission or a saved route ticket waiting for Run
+capacity. Later approvals stay on the issue. If a step fails, review the
+linked issue and use Retry on the original message. Factory checks the
+saved capture, run and destination before finishing outstanding steps.
+If the note or destination changed, review the current notes first.
+
 During a restart drain, use New issue, Save draft as issue in Discuss, or
 Create issue in a note discussion. Review and edit the wording before saving.
 Note conversion starts from the original text and keeps the note linked.

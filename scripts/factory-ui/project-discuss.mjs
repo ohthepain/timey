@@ -29,12 +29,12 @@ import { digest, readJson, requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
 import { createProjectDiscussProvider } from './project-discuss-provider.mjs';
 import {
-  currentNoteRecommendation,
   deleteAndAdvance,
   discussionRecommendations,
   executeNoteRecommendation,
   isProjectDiscussionSuggestion,
 } from './discuss-recommendations.mjs';
+import { noteIssueUrl, typedConversion, conversionSnapshot, convertNote } from './note-conversion.mjs';
 import { LocalNotes } from './local-notes.mjs';
 import { agentRecovery, recoverAgentSession } from './agent-recovery.mjs';
 import { retainReportConversation } from './report-conversation.mjs';
@@ -944,6 +944,7 @@ export class ProjectDiscuss {
     delete result.startup;
     delete result.turnId;
     delete result.toolReceipts;
+    delete result.noteConversion;
     exposeNightPlan(result.nightPlan);
     const expose = (message) => {
       if (message.role === 'assistant') exposeAssistant(message);
@@ -993,7 +994,7 @@ export class ProjectDiscuss {
         recommendation,
       };
     }
-    return { ...input, recommendation: undefined };
+    return { ...input, recommendation: typedConversion(session, input.text) };
   }
   readOwned(id, ownership) {
     const session = this.read(id);
@@ -1054,7 +1055,7 @@ export class ProjectDiscuss {
       status: 'queued',
       ...reportMessageContext(input),
       ...editorMessageContext(session, input),
-      recommendation: input.recommendation,
+      recommendation: conversionSnapshot(this.service.root, session, input.recommendation),
       createdAt: stamp(),
     };
   }
@@ -1084,8 +1085,8 @@ export class ProjectDiscuss {
           status: 'completed',
           createdAt: stamp(),
           text:
-            'Created [the new issue](/?issue=' +
-            encodeURIComponent(note.issueId) +
+            'Created [the new issue](' +
+            noteIssueUrl(this.service.root, note.issueId) +
             '). We can continue discussing it here.',
           localNoteId: note.id,
         });
@@ -1543,47 +1544,24 @@ export class ProjectDiscuss {
       session.noteNavigation = { id: selected.id, messageId: message.id };
     });
   }
-  prepareNoteIssue(id, message, input) {
-    if (!isNoteCreation(message)) return input;
-    this.requireUnconvertedNote(id, message);
-    return { ...input, requestId: message.recommendation.noteId };
-  }
-  requireUnconvertedNote(id, message) {
-    this.active.get(id).controller.signal.throwIfAborted();
-    const session = this.read(id);
-    requireThat(!session.closedAt, 'This project conversation is closed.');
-    const { source } = currentNoteRecommendation(this.service.root, message, session.noteContext);
-    requireThat(!source.issueId, 'The note is already linked to an issue.');
-  }
-  async noteIssueCreated(id, message, issueId, visit) {
-    if (!isNoteCreation(message)) return;
-    const { noteContext } = this.read(id);
-    const { notes, basis, source } = currentNoteRecommendation(this.service.root, message, noteContext, false);
-    requireThat(!source.issueId, 'The note is already linked to an issue.');
-    notes.link(source.id, issueId, basis);
-    await this.prepareNote(notes.get(source.id));
-    this.active.get(id).controller.signal.throwIfAborted();
-    requireThat(!this.read(id).closedAt, 'This project conversation is closed.');
-    await executeNoteRecommendation(this.service.root, message, visit, noteContext, issueId);
-  }
-  runTurn(id, message, context) {
+  async runTurn(id, message, context) {
     const visit = (note, beforeNavigate) => this.visitNote(id, message, note, beforeNavigate);
-    return executeNoteRecommendation(this.service.root, message, visit, this.read(id).noteContext).then((outcome) => {
-      if (outcome) return outcome;
-      if (isNoteCreation(message)) this.requireUnconvertedNote(id, message);
-      const session = this.read(id);
-      requireSavedOperatorConnection(this.service, session.executionConnection);
-      return this.provider(id).turn(session, message, {
+    const session = this.read(id);
+    const outcome = await executeNoteRecommendation(this.service.root, message, visit, session.noteContext);
+    if (outcome) return outcome;
+    requireSavedOperatorConnection(this.service, session.executionConnection);
+    const turn = (controls) =>
+      this.provider(id).turn(session, message, {
         ...context,
+        ...controls,
         nightPlanScope: (input) => this.nightPlanScope(id, input),
         nightPlanPropose: (input) => this.nightPlanPropose(id, input),
-        prepareIssueCreation: (input) => this.prepareNoteIssue(id, message, input),
-        issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId, visit),
         retainPrototypeFiles: (paths) => this.retainPrototypeFiles(session, paths),
         confirmIssueDeletion: (proposal) => this.confirmIssueDecision(id, 'factory/issueDeletion', proposal, context),
         confirmIssueClosure: (preview) => this.confirmIssueDecision(id, 'factory/issueClosure', preview, context),
       });
-    });
+    if (isNoteCreation(message)) return convertNote(this, id, message, context, visit, turn);
+    return turn();
   }
   applyDesignReply(id, message, result) {
     if (result.discard && message.ids.length) {

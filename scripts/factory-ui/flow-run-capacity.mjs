@@ -263,7 +263,7 @@ function checksDependencies(ticket, flow) {
   return ticket.kind === 'route' || (block && requiresIssueDependencies(block));
 }
 
-function runnableTicket(capacity, entry, runner) {
+export function runnableTicket(capacity, entry, runner) {
   const { state, issueId, owner, createdBy, runnerId } = entry;
   return [
     state === 'queued',
