@@ -145,10 +145,14 @@ async function targetChanges(root, original, repair, target, matches) {
   return controls || tests;
 }
 
-async function laterChecks(provider, number, head, state, review) {
-  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, number, head, undefined, review);
+function requireCurrentTarget(state, targetRevision) {
   if (targetRevision !== state.targetRevision)
     throw Object.assign(Error('Target changed while reviewing repairs.'), { targetChanged: true });
+}
+
+async function laterChecks(provider, number, head, state, review) {
+  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, number, head, undefined, review);
+  requireCurrentTarget(state, targetRevision);
   const check = requiredSuccess(state.required, checks, state.failed);
   return { check, checks: checks.filter((item) => item.isRequired) };
 }
@@ -179,7 +183,7 @@ async function subsequentPage({ provider, state, api }, pr, review) {
   const observations = await subsequentPulls(provider, entries, review);
   const page = entries.map(({ sha, pr: number }, i) => {
     const { checks, targetRevision, mergedAt } = observations[i];
-    requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+    requireCurrentTarget(state, targetRevision);
     requireThat(Date.parse(mergedAt) > Date.parse(pr.merged_at), 'Cannot confirm later merged PR #' + number);
     requiredSuccess(state.required, checks, state.failed);
     return { sha, pr: number, checks };
@@ -265,7 +269,7 @@ async function confirmEarlierPages({ provider, state }, review, earlier) {
     const scope = confirmationScope(review, i);
     const live = await subsequentPulls(provider, entries, scope);
     live.forEach(({ checks, targetRevision }, index) => {
-      requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+      requireCurrentTarget(state, targetRevision);
       if (JSON.stringify(checks) !== JSON.stringify(entries[index].checks)) {
         finishReview(review);
         throw Error('Required checks changed on PR #' + entries[index].pr + '. Retry Close to review the new run.');

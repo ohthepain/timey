@@ -239,7 +239,7 @@ test('A target change during repair review requires fresh coverage before Fixed'
     await control.click();
     await fixed.waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('strong').first().innerText(), label, await dialog.innerText());
-    assert.equal(await fixed.isEnabled(), available);
+    assert.equal(await fixed.evaluate((option) => option.disabled), !available);
     await page.locator('#acceptance-label').getByText(label, { exact: true }).waitFor();
     const { issues } = await tools.invoke('issues_list', { issueId });
     const { acceptance } = issues.find((row) => row.id === issueId);
@@ -251,7 +251,10 @@ test('A target change during repair review requires fresh coverage before Fixed'
   const read = provider.gh;
   provider.gh = async (args) => {
     const response = await read(args);
-    if (args[1] === 'graphql') state.target = current;
+    if (args[1] === 'graphql') {
+      state.target = current;
+      provider.gh = read;
+    }
     return response;
   };
   const cancel = dialog.locator('#cancel-issue-closure');
