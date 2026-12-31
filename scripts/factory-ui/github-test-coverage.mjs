@@ -1,5 +1,5 @@
 import { importArtifacts } from './factory-ci-source.mjs';
-import { indexCases, casePass } from './verification-plan.mjs';
+import { indexCases, casePass, validFile } from './verification-plan.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -190,8 +190,23 @@ function verifiedCheckout(checkout, { head, tree, target }) {
   ].every(Boolean);
 }
 
-export async function githubTestCoverage(ctx, provider, number, checkout, folder, candidate, maxPolls = 8) {
-  const { head, target, tree } = candidate;
+function currentReceipt(prepared, run, number, candidate, repository) {
+  if (!prepared) return;
+  const expected = {
+    repository,
+    number,
+    head: candidate.head,
+    tree: candidate.tree,
+    target: candidate.target,
+    run: run.id,
+    attempt: run.run_attempt,
+  };
+  if (Object.entries(expected).every(([key, value]) => prepared.source[key] === value) && validFile(prepared.file))
+    return prepared;
+}
+
+export async function githubTestCoverage(ctx, provider, number, checkout, folder, candidate, maxPolls = 8, prepared) {
+  const { head } = candidate;
   try {
     if (!verifiedCheckout(checkout, candidate)) return;
     const { repository } = provider.config;
@@ -201,34 +216,73 @@ export async function githubTestCoverage(ctx, provider, number, checkout, folder
     );
     const run = runs.find((row) => matchingRun(row, number, candidate, provider.config));
     if (!run) return;
-    const plan = repairPlan(checkout, target);
-    const jobs = await observeJobs(api, run, plan, ctx, maxPolls);
-    const passes = collectPasses(jobs, plan);
-    const suites = suitePasses(jobs, passes, checkout);
-    const cases = await factoryCases(provider, run, checkout, suites, passes);
-
-    return retainCoverage(
+    return await collectCoverage({
       ctx,
+      provider,
+      number,
+      checkout,
       folder,
-      {
-        repository,
-        number,
-        head,
-        tree,
-        target,
-        run: run.id,
-        attempt: run.run_attempt,
-        verified: run.conclusion === 'success',
-        repairPlan: plan.length > 0,
-      },
-      suites,
-      passes,
-      cases
-    );
+      candidate,
+      maxPolls,
+      api,
+      run,
+      repository,
+      prepared,
+    });
   } catch {
     ctx.signal.throwIfAborted();
     ctx.onProgress('GitHub test coverage unavailable. Running local checks.\n', true);
   }
+}
+
+async function collectCoverage({
+  ctx,
+  provider,
+  number,
+  checkout,
+  folder,
+  candidate,
+  maxPolls,
+  api,
+  run,
+  repository,
+  prepared,
+}) {
+  const hit = currentReceipt(prepared, run, number, candidate, repository);
+  if (hit) return hit;
+  const { head, tree, target } = candidate;
+  const plan = repairPlan(checkout, target);
+  const jobs = await observeJobs(api, run, plan, ctx, maxPolls);
+  const passes = collectPasses(jobs, plan);
+  const suites = suitePasses(jobs, passes, checkout);
+  const cases = await factoryCases(provider, run, checkout, suites, passes);
+
+  return retainCoverage(
+    ctx,
+    folder,
+    {
+      repository,
+      number,
+      head,
+      tree,
+      target,
+      run: run.id,
+      attempt: run.run_attempt,
+      verified: run.conclusion === 'success',
+      repairPlan: plan.length > 0,
+      readyForPreflight: [
+        suites.factory,
+        suites.typecheck,
+        suites.tests,
+        suites.build,
+        plan.length,
+        plan.flat().every((id) => passes.has(id)),
+      ].every(Boolean),
+    },
+    suites,
+    passes,
+    cases
+  );
 }
 
 function retainCoverage(ctx, folder, source, suites, passes, cases) {

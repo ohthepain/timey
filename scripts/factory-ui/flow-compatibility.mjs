@@ -554,7 +554,7 @@ function includeAffected(early, workspace) {
     const existing = unique.get(repairIdentity(check));
     unique.set(repairIdentity(check), { ...(existing ?? check), estimatedSeconds: check.estimatedSeconds });
   }
-  return scheduledChecks([...unique.values()], workspace.checkHistory);
+  return scheduledChecks([...unique.values()], workspace.checkHistory, workspace.verificationPlan);
 }
 
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {

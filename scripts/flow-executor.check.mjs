@@ -5260,6 +5260,17 @@ test('Merge selects only the failed scenario and named Node test before a repair
   assert.deepEqual(browser.command, ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--inbox-status']);
   assert.equal(browser.focusedBrowserRepair, true);
   assert.deepEqual(pushTestReplays(root, [{ ...structured, failedScenarios: [] }], policy, root), []);
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  writeFileSync(join(root, 'scripts/inbox.check.mjs'), '');
+  execFileSync('git', ['add', 'scripts/inbox.check.mjs'], { cwd: root });
+  const raw = { name: 'github-job', log: checks[1].log };
+  const explicit = { ...checks[1], environment: { CI: 'true' }, timeoutMs: 1200000 };
+  assert.equal(pushTestReplays(root, [raw], policy, root).length, 1);
+  const unique = pushTestReplays(root, [raw, explicit, checks[1]], policy, root);
+  assert.deepEqual(
+    unique.map((row) => row.timeoutMs),
+    [1200000, undefined]
+  );
   const selected = pushTestReplays(root, checks, policy, root);
   assert.equal(selected[0].focusedBrowserRepair, true);
   const whole = { command: checks[1].command };
@@ -5344,11 +5355,14 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       };
       return inspectReadiness(provider, pr, branch, head, undefined, settings?.waitForChecks);
     },
-    async onWait() {
+    async onWait(_advance, interval) {
       await assertBossOwns(boss, f.issue.id);
       assert.equal(f.observations[0].operation, 'push');
       assert.ok(f.observations.every(({ operation }) => operation !== 'merge'));
-      if (f.observations.some(({ operation }) => operation === 'ready')) waiting = false;
+      if (f.observations.some(({ operation }) => operation === 'ready')) {
+        assert.ok(interval <= 1500, 'Final test poll delay was ' + interval);
+        waiting = false;
+      }
     },
   });
   mkdirSync(dirname(join(f.root, manifest)), { recursive: true });

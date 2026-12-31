@@ -255,10 +255,23 @@ function pushSelection(root, check, policy, checkout) {
 export function pushTestReplays(root, checks, policy, checkout) {
   const groups = checks.map((check) => pushSelection(root, check, policy, checkout));
   if (groups.some((group, index) => !group.length && checks[index].command)) return [];
-  const replays = groups.flat();
+  const replays = distinctPushCases(groups, checks);
   const named = replays.filter((row) => row.expectedCase);
   const files = new Set(named.filter(isNamedNode).map(nodeFileIdentity));
   return [...named, ...replays.filter((row) => needsPushReplay(row, files))];
+}
+
+function distinctPushCases(groups, checks) {
+  const explicit = groups.filter((_, i) => checks[i].name !== 'github-job').flat();
+  const covered = new Set(explicit.filter(isNamedNode).map((row) => JSON.stringify(row.command)));
+  const inferred = groups.filter((_, i) => checks[i].name === 'github-job').flat();
+  for (const row of inferred) {
+    const key = JSON.stringify(row.command);
+    if (covered.has(key)) continue;
+    covered.add(key);
+    explicit.push(row);
+  }
+  return explicit;
 }
 
 function isNamedNode({ command }) {
