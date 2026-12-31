@@ -236,8 +236,12 @@ function cleanLegacyFixture(data, commit, tree) {
   ].every(Boolean);
 }
 
-function repairReplayChecks({ skipFocusedReplay, checks }) {
-  return skipFocusedReplay ? [] : checks;
+function repairReplayChecks({ skipFocusedReplay, checks = [], evidence = [] }) {
+  if (skipFocusedReplay) return [];
+  const jobs = evidence
+    .filter(({ label }) => label?.startsWith('Failed GitHub job output'))
+    .map((log) => ({ name: 'github-job', log }));
+  return [...checks, ...jobs];
 }
 
 export function pausedMergeRepair(root, attempts = [], head) {

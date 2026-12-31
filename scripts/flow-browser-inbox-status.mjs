@@ -104,8 +104,10 @@ async function checkSelection(page, fixture, service) {
   const queueTile = page.locator(`#factory-queue-strip [data-queue-issue="${fixture.id}"]`);
   const queued = ['run', 'merge', 'implemented-merge'].includes(fixture.name);
   assert.equal(await queueTile.count(), Number(queued));
-  assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
-  assert.equal(await row.getAttribute('href'), '?issue=' + service.flows.selected(fixture.id).issueNumber);
+  const { issueNumber } = service.flows.selected(fixture.id);
+  const linkName = `#${issueNumber} - ${fixture.title}${fixture.name === 'run' ? ' Backlog' : ''}`;
+  assert.match(await row.ariaSnapshot(), new RegExp(`link "${linkName}"`));
+  assert.equal(await row.getAttribute('href'), '?issue=' + issueNumber);
   await checkHoverAndFocus(page, row, fixture);
   await page.keyboard.press('Enter');
   await page.locator('#issue-title').getByText(fixture.title).waitFor();

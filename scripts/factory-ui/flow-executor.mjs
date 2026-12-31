@@ -62,7 +62,7 @@ import { readQueue } from './data.mjs';
 import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.mjs';
 import { redactValue } from './activity.mjs';
 import { commandError, commandFailureMessage } from './flow-command-error.mjs';
-import { focusedBrowserCoverage } from './flow-focused-evidence.mjs';
+import { focusedBrowserCoverage, focusedContext } from './flow-focused-evidence.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
@@ -710,6 +710,7 @@ function workFocusedResult(ctx, output, checkout, head) {
   const result = ctx.integration ? { integration: ctx.integration } : {};
   if (focusedTests !== undefined)
     result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (result.focusedTests?.length) result.focusedContext = focusedContext(checkout);
   if (manifest.browserCoverage !== undefined)
     result.browserCoverage = focusedBrowserCoverage(manifest.browserCoverage, result.focusedTests);
   result.tutorialRequirements = workTutorialRequirements(ctx, manifest, result.focusedTests);

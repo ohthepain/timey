@@ -13,6 +13,7 @@ export class FlowRunCapacity {
     this.flows = flows;
     this.session = randomUUID();
     this.internalWaiters = new Set();
+    this.pendingApprovals = new Set();
     this.slots = new Map();
     this.handoffs = new Map();
     this.closed = false;
@@ -268,6 +269,7 @@ function runnableTicket(capacity, entry, runner) {
     state === 'queued',
     !owner,
     !createdBy,
+    !capacity.pendingApprovals.has(entry.reviewedReportDigest),
     runnerId === runner || transferableRoute(entry),
     !capacity.slots.has(issueId),
     !capacity.flows.overnight.owns(issueId),

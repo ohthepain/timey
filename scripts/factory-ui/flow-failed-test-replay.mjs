@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { flowBrowserOrderModifier } from '../browser-scenario-policy.mjs';
 import { maximumFocusedArguments, normalizeFocusedTests } from '../verify-merge-checks.mjs';
-import { requireThat } from './common.mjs';
+import { git, requireThat } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 
 const browserScript = 'scripts/flow-browser.mjs';
@@ -13,7 +13,11 @@ const regexLiteral = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function savedOutput(root, log) {
   if (!log) return '';
-  return stripVTControlCharacters(readFileSync(retainedEvidencePath(root, log.path, log.sha256), 'utf8'));
+  try {
+    return stripVTControlCharacters(readFileSync(retainedEvidencePath(root, log.path, log.sha256), 'utf8'));
+  } catch {
+    return '';
+  }
 }
 
 function browserCases(command, output, policy, records) {
@@ -58,16 +62,14 @@ function browserNames(command, policy) {
   return [...new Set(command.filter(policy.isSelector).map(policy.scenarioName))];
 }
 
-function nodeCases(command, output, _policy, records) {
+function nodeCases(_command, output, _policy, records) {
   return Array.from(output.matchAll(nodeFailure), ([, file, name]) => {
     const saved = records.find((record) => record.expectedTests?.includes(name) && record.command?.includes(file));
     if (saved) return { ...saved, expectedCases: saved.expectedTests };
     return {
       name,
       expectedCases: [name],
-      command: command.includes('--test')
-        ? command
-        : ['node', '--test', `--test-name-pattern=^${regexLiteral(name)}$`, file],
+      command: ['node', '--test', `--test-name-pattern=^${regexLiteral(name)}$`, file],
     };
   });
 }
@@ -108,31 +110,79 @@ function savedRecords(checkout) {
   return readdirSync(directory)
     .sort()
     .filter((file) => file.endsWith('.json'))
-    .map((file) => JSON.parse(readFileSync(join(directory, file), 'utf8')))
-    .filter(({ command }) => Array.isArray(command));
+    .flatMap((file) => {
+      try {
+        const record = JSON.parse(readFileSync(join(directory, file), 'utf8'));
+        return Array.isArray(record?.command) ? [record] : [];
+      } catch {
+        return [];
+      }
+    });
 }
 
 export function failedTestReplays(root, checks, policy, checkout = root) {
   const records = checks.length ? savedRecords(checkout) : [];
-  return checks
-    .filter(({ command }) => Array.isArray(command))
+  const replays = checks
+    .filter((check) => Array.isArray(check.command))
     .flatMap((check) => {
-      const originalCommand = check.originalCommand ?? check.command;
-      const [tool, ...args] = check.command;
-      const command = [/\/node$/.test(tool) ? 'node' : tool, ...args];
-      return selectCases(root, { ...check, originalCommand, command }, policy, records);
+      try {
+        return selectCases(root, replayInput(check), policy, records);
+      } catch {
+        return [];
+      }
     });
+  const named = replays.filter((replay) => replay.expectedCase);
+  const covered = new Set(
+    named.flatMap((replay) => replay.expectedCases.map((name) => JSON.stringify([replay.command.at(-1), name])))
+  );
+  const jobs = checks
+    .filter((check) => check.name === 'github-job')
+    .flatMap((check) => githubJobCases(root, checkout, check, policy))
+    .filter((replay) => !covered.has(JSON.stringify([replay.command.at(-1), replay.name])));
+  return [...named, ...jobs, ...replays.filter((replay) => !replay.expectedCase)];
+}
+
+function replayInput(check) {
+  const [tool, ...args] = check.command;
+  const command = [/\/node$/.test(tool) ? 'node' : tool, ...args];
+  return { ...check, originalCommand: check.originalCommand ?? check.command, command };
+}
+
+function githubJobCases(root, checkout, check, policy) {
+  const output = savedOutput(root, check.log).replace(/^.*?\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '');
+  const cases = nodeCases([], output, policy, []);
+  if (!cases.length) return [];
+  const files = new Set(git(checkout, 'ls-files', 'scripts/*.check.mjs').split('\n'));
+  return cases
+    .filter(({ command }) => files.has(command.at(-1)))
+    .flatMap((selected) => validatedCase(check, selected, policy));
+}
+
+function hasSelectedCases(check) {
+  return check.expectedCase || check.expectedCases?.length;
 }
 
 function selectCases(root, check, policy, records) {
-  const cases = check.expectedCase || check.expectedCases ? [check] : discoveredCases(root, check, policy, records);
-  if (cases.length) return cases.map((selected) => namedReplay(check, selected, policy));
-  return supportedReplay(check, policy);
+  if (hasSelectedCases(check)) return validatedCase(check, check, policy);
+  const cases = discoveredCases(root, check, policy, records);
+  const named = cases.flatMap((selected) => validatedCase(check, selected, policy));
+  if (!named.length) return supportedReplay(check, policy);
+  return check.command[1] === '--test' ? [...named, ...supportedReplay(check, policy)] : named;
+}
+
+function validatedCase(check, selected, policy) {
+  try {
+    const replay = namedReplay(check, selected, policy);
+    return replay.expectedCases.every((name) => typeof name === 'string' && name.trim()) ? [replay] : [];
+  } catch {
+    return [];
+  }
 }
 
 function supportedReplay(check, policy) {
   try {
-    return [{ ...check, command: normalizeFocusedTests([check.command], policy)[0] }];
+    const [command] = normalizeFocusedTests([check.command], policy);
+    return [{ ...check, command, expectedCases: [] }];
   } catch {
     return [];
   }

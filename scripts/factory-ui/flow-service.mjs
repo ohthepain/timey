@@ -3508,6 +3508,7 @@ class IssueFlows {
     if (needsRetry(attempt) && !retry && !readyDecision(next, flow))
       return this.pause(issueId, flowHumanInput(flow)?.message || `${next.label} needs a retry.`);
     if (confirmationBlocks.has(next.kind) || mergeApprovalRequired(next, catalog)) {
+      if (issue[manualStart]) await this.approveProposal(issue);
       this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: next.id });
       return;
     }
@@ -3520,7 +3521,6 @@ class IssueFlows {
         playbackGeneration: playback.playbackGeneration,
         playbackChecks: await ticketDecisions(this.service.projectStores, flow, next.id),
         handoffAttemptId: this.pendingRoutes.get(issueId)?.attemptId,
-        approvalBasis: issue[manualStart],
         ...this.connectionForTicket(issue, flow, next.id),
         issueId,
         issueNumber: issue.issueNumber,
@@ -3540,9 +3540,10 @@ class IssueFlows {
         assertStoreState(next.kind === 'merge', 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
         ticket.resumeGuard = guard;
       }
-      await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
+      await this.submitStart(issue, ticket);
       return;
     }
+    if (issue[manualStart]) await this.approveProposal(issue);
     if (retry?.blockId === next.id) delete playback.retry;
     if (next.kind === 'request') {
       await this.refreshRequest(issue, flow, next.data.wording, catalog, {
@@ -3814,7 +3815,7 @@ class IssueFlows {
   async performAction(input, { storesReady = false, deletionOptions, manual = false } = {}) {
     if (input.issueId && ['play', ...runActions].includes(input.action) && !input[admittedRunAction])
       input = { ...input, [playbackBasis]: await readPlayback(this.service.projectStores, input.issueId) };
-    if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: true };
+    if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: input.reportBasis ?? true };
     return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
   decisionChats() {
@@ -4148,7 +4149,12 @@ class IssueFlows {
   async resumeRunRequest(ticket) {
     const action = ticket.input?.action ?? 'play';
     this.service.serverControl?.allow('/api/flow-action', { action, issueId: ticket.issueId });
-    const issue = startSelection(this.selected(ticket.issueId), ticket.approvalBasis);
+    const issue = this.selected(ticket.issueId);
+    requireThat(issue.state !== 'needs-approval', 'Approve this issue before starting work.');
+    requireThat(
+      !ticket.reviewedReportDigest || digest(issue.content) === ticket.reviewedReportDigest,
+      'The proposed issue changed. Review it before starting.'
+    );
     await requireOpenGitHubWorkflow(this.service, issue);
     const flow = this.read(issue);
     this.requireActionRevision(ticket, flow);
@@ -4165,7 +4171,6 @@ class IssueFlows {
         {
           ...ticket.input,
           [admittedGeneration]: ticket.playbackGeneration,
-          [manualStart]: ticket.approvalBasis,
           [admittedRunAction]: true,
         },
         { storesReady: true }
@@ -4187,7 +4192,7 @@ class IssueFlows {
       runId: claim?.runId ?? ticket.runId,
       retry: ticket.retry,
     });
-    return this.advanceAutoplay(issue.id, true, ticket.approvalBasis);
+    return this.advanceAutoplay(issue.id, true);
   }
   async holdPlayback(flow, input) {
     const stores = this.service.projectStores;
@@ -4360,13 +4365,48 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
     await requireOpenGitHubWorkflow(this.service, issue);
+    if (issue[manualStart]) {
+      requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
+      if (input.action === 'confirm-publish')
+        return this.reviewPublication(issue, flow, input, this.catalog.read().entries, (reviewed) =>
+          this.queueRunAction(issue, reviewed, input)
+        );
+      this.requireProposalAction(issue, flow, input);
+    }
+    return this.queueRunAction(issue, flow, input);
+  }
+  requireRunnableDefinition(block, catalog) {
+    const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
+    requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');
+    requireThat(
+      !block.skill ||
+        definition.skills?.includes(block.skill) ||
+        projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
+      'Choose an installed user skill or a skill allowed by this block’s Markdown.'
+    );
+    return definition;
+  }
+  requireProposalAction(issue, flow, input) {
+    const block = flow.blocks.find((item) => item.id === input.blockId);
+    requireThat(block, 'Choose a saved block.');
+    if (input.action === 'run-request') {
+      requireThat(block === requestBlock(flow) && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
+      return;
+    }
+    requireThat(
+      !['retro', 'cleanup', 'close'].includes(block.kind),
+      'Use the issue’s Close controls to run this block.'
+    );
+    this.requireBlockAdmission(issue, flow, block, input);
+    this.requireRunnableDefinition(block, this.catalog.read().entries);
+  }
+  async queueRunAction(issue, flow, input) {
     const playbackGeneration = await this.manualGeneration(flow, input);
-    const { [playbackBasis]: _basis, ...ticketInput } = input;
+    const { [playbackBasis]: _basis, [manualStart]: _manual, ...ticketInput } = input;
     const ticket = {
       kind: 'action',
       playbackGeneration,
       playbackChecks: await ticketDecisions(this.service.projectStores, flow, input.blockId),
-      approvalBasis: issue[manualStart],
       ...this.connectionForTicket(issue, flow, input.blockId),
       issueId: issue.id,
       issueNumber: issue.issueNumber,
@@ -4376,7 +4416,35 @@ class IssueFlows {
       revision: flow.revision,
       input: ticketInput,
     };
-    return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
+    return this.submitStart(issue, ticket);
+  }
+  async submitStart(issue, intent) {
+    const capacity = this.runCapacity;
+    if (!issue[manualStart])
+      return capacity.submit(intent, () => this.resumeRunRequest(intent), { detached: intent.kind === 'route' });
+    const metadata = approvalMetadata();
+    const reviewedReportDigest = digest(changedMetadata(issue, metadata));
+    const queue = capacity.queue();
+    capacity.pendingApprovals.add(reviewedReportDigest);
+    let ticket;
+    try {
+      ticket = await capacity.request(queue, { ...intent, reviewedReportDigest });
+      await this.approveProposal(issue, metadata);
+    } catch (error) {
+      if (ticket) await queue.cancel(issue.id, ticket.id);
+      throw error;
+    } finally {
+      capacity.pendingApprovals.delete(reviewedReportDigest);
+    }
+    return capacity.accept(queue, ticket, () => this.resumeRunRequest(ticket), false);
+  }
+  async approveProposal(issue, metadata = approvalMetadata()) {
+    const shared = this.service.sharedIssues?.acquireForApproval(issue);
+    await updateStoredIssueMetadata(this.service.root, issue, metadata);
+    delete issue[manualStart];
+    Object.assign(issue, this.selected(issue.id));
+    if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
+    if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
   }
   async dispatch(input, deletionOptions) {
     this.service.ownServer();
@@ -4568,7 +4636,8 @@ class IssueFlows {
         intake,
       });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
-    if (issue[manualStart] || input[admittedRunAction] || this.githubClaims.source(issue))
+    if (issue[manualStart]) await this.approveProposal(issue);
+    if (input[manualStart] || input[admittedRunAction] || this.githubClaims.source(issue))
       return this.refreshRequest(issue, flow, wording, catalog, {
         background: true,
       });
@@ -5576,7 +5645,7 @@ class IssueFlows {
     this.pauseAutoplay(issue.id, 'Destination changed.');
     return this.view(issue.id);
   }
-  async reviewPublication(issue, flow, input, catalog) {
+  async reviewPublication(issue, flow, input, catalog, enqueue) {
     const active = this.active.get(issue.id);
     if (active?.blockId === requestBlock(flow).id) await active.task;
     requireThat(!this.active.has(issue.id), 'Wait for the running block before publishing.');
@@ -5632,6 +5701,7 @@ class IssueFlows {
       return { publication: { ...preview, flowRevision: flow.revision } };
     if (this.read(issue, catalog).revision !== flow.revision || this.selected(issue.id).title !== issue.title)
       return { previewChanged: true };
+    if (enqueue) return enqueue(flow);
     return this.start(
       issue,
       flow,
@@ -6027,14 +6097,7 @@ class IssueFlows {
     const block = flow.blocks.find((item) => item.id === input.blockId);
     requireThat(block, 'Choose a saved block.');
     this.requireBlockAdmission(issue, flow, block, input, publication);
-    const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
-    requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');
-    requireThat(
-      !block.skill ||
-        definition.skills?.includes(block.skill) ||
-        projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
-      'Choose an installed user skill or a skill allowed by this block’s Markdown.'
-    );
+    const definition = this.requireRunnableDefinition(block, catalog);
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await this.checkAttemptModel(issue, flow, block);
     if (builtInStackWork)
@@ -6044,6 +6107,7 @@ class IssueFlows {
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     this.requireActionsRecovery(flow, block, input[recoveryPlayback]);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
+    if (issue[manualStart]) await this.approveProposal(issue);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     await this.addGitHubAttemptContext(issue, attempt, input);
     this.markDeliveryAttempt(attempt, input);
@@ -6229,9 +6293,7 @@ class IssueFlows {
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
     requireThat(
-      issue.state !== 'needs-approval' ||
-        issue[manualStart] ||
-        (issue[wordingEdit] && block.kind === 'request' && !route),
+      issue.state !== 'needs-approval' || (issue[wordingEdit] && block.kind === 'request' && !route),
       'Approve this issue before starting work.'
     );
     const playback = this.autoplay.get(issue.id);
@@ -6272,7 +6334,6 @@ class IssueFlows {
       if (blocker) attempt.retryingBlocker = blocker;
       flow = await this.persistAttempt(issue, flow, block, attempt, owned);
       if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
-      if (issue[manualStart]) await this.finishStartApproval(issue, owned);
       admit?.({ status: 'completed' });
       this.service.flowChanges?.notify();
       return { flow, owned };
@@ -6315,16 +6376,9 @@ class IssueFlows {
     }
   }
   async persistAttempt(issue, flow, block, attempt, owned) {
-    const metadata = issue[manualStart] && approvalMetadata();
-    const approval = metadata && {
-      before: issue.content,
-      after: changedMetadata(issue, metadata),
-    };
-    if (approval) owned.approvalClaim = this.service.sharedIssues?.acquireForApproval(issue);
     if (this.service.projectStores) {
       const admitted = await this.attemptMetadata(block, () =>
         this.service.projectStores.beginAttempt({
-          approval,
           issueId: issue.id,
           blockId: block.id,
           attempt,
@@ -6340,25 +6394,8 @@ class IssueFlows {
     } else {
       block.attempts.push(attempt);
       flow = await this.store.save(flow, flow.revision);
-      if (approval) await this.approveLocalAttempt(issue, flow, block.id, attempt.id, metadata);
     }
     return flow;
-  }
-  async finishStartApproval(issue, { approvalClaim: shared }) {
-    delete issue[manualStart];
-    Object.assign(issue, this.selected(issue.id));
-    if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
-    if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
-  }
-  async approveLocalAttempt(issue, flow, blockId, attemptId, metadata) {
-    try {
-      await updateStoredIssueMetadata(this.service.root, issue, metadata);
-    } catch (error) {
-      const block = flow.blocks.find((item) => item.id === blockId);
-      block.attempts = block.attempts.filter((item) => item.id !== attemptId);
-      await this.store.save(flow, flow.revision);
-      throw error;
-    }
   }
   async retainedMergeTiming(issueId, attempt = {}) {
     const evidence = attempt.evidence?.findLast(({ key }) => key === 'mergeTiming');
@@ -7608,10 +7645,7 @@ class IssueFlows {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
     requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (input.action === 'approve-issue') {
-      const shared = this.service.sharedIssues?.acquireForApproval(issue);
-      await updateStoredIssueMetadata(this.service.root, issue, approvalMetadata());
-      if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
-      if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
+      await this.approveProposal(issue);
       return this.view(issue.id);
     }
     requireThat(input.title === issue.title, 'Confirm deletion of the current issue.');

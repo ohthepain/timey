@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -100,8 +101,10 @@ async function fixture(t, { withLockfile = false, destination = target } = {}) {
   );
   let clock = '2026-12-01T04:30:00.000Z';
   const reopen = async () => {
-    const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'batch' });
-    const store = createCoordination(recordStore(records, null));
+    const options = { root, projectId: 'batch' };
+    const artifacts = await openArtifactStore({ id: 'artifacts', kind: 'files' }, options);
+    const records = await openFilesRecords({ id: 'coordination' }, options);
+    const store = createCoordination(recordStore(records, artifacts));
     store.now = () => clock;
     return new BossDelivery(store, repository, destination);
   };
@@ -5071,6 +5074,24 @@ test('Boss suite reuse verifies the retained browser attachment manifest', (t) =
   assert.equal(read(), undefined);
   rmSync(path);
   assert.equal(read(), undefined);
+});
+
+test('Boss suite reuse follows the temporary directory when an alias changes target', (t) => {
+  const { checkout, inputs, save, read } = savedSuiteFixture(t);
+  const original = process.env.TMPDIR;
+  const alias = join(checkout, '.issues/alias');
+  symlinkSync(tmpdir(), alias, 'dir');
+  save();
+  try {
+    process.env.TMPDIR = alias;
+    assert.ok(read(inputs()));
+    unlinkSync(alias);
+    symlinkSync(join(checkout, '.issues'), alias, 'dir');
+    assert.equal(read(inputs()), undefined);
+  } finally {
+    if (original === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = original;
+  }
 });
 
 test('Boss suite reuse requires the original environment and installed dependency lock', (t) => {

@@ -1346,7 +1346,11 @@ a failed check and fetches it if missing. A newer branch head must
 contain the saved tip. Only the sealed contributions enter the candidate.
 The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
-During Merge repair, replay saved focused Work checks on the repaired candidate
+During Merge repair, run named failures on the repaired commit before command-only
+failures and saved Work checks. If GitHub supplies only job output, use Node
+failure locations in tracked check files and match the test name literally.
+A repeated failure stops that revision. A pass still requires the remaining
+Merge checks. Replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.
@@ -1394,6 +1398,14 @@ the outage check failing before the first push and passing on the repaired revis
 Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.
+
+For a changed recovery or verification file, Merge can reuse the file's
+result from a plain focused Node run in the same checkout. The clean commit,
+tree, target and environment must match. Merge checks the saved log and result
+digests and requires complete Node test counts for the grouped command.
+A failed file still blocks Merge and links to the original output. Missing or
+uncertain evidence triggers a fresh run. Repair manifests and CI snapshots
+still run independently.
 
 The preflight report records the candidate commit and tree, comparison target,
 command, elapsed time, and result. A focused browser failure retains the
@@ -2668,6 +2680,18 @@ tree.
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
+
+Work records the Factory runner's Node version, platform, architecture,
+checkout and temporary directory alongside its focused commands and candidate.
+The paths include their resolved names. Merge records the same context for
+focused command replays. These are runner observations. A check that overrides
+its environment should record the override in its proof.
+
+Merge can reuse retained Work commands on the same clean commit and tree
+when the runner fingerprints match. Repairs, interactive review and named
+authentication checks still request replay. Boss suite receipts compare
+the resolved temporary directory so a symlink to the same directory matches
+and a change of destination invalidates the receipt.
 
 Boss plans focused verification from the sealed contributions and their
 matching receipts. A conflict repair can complete without requiring a focused

@@ -72,6 +72,7 @@ import {
   flowBrowserCommand,
   replayFocusedCommands,
   focusedReplayKey,
+  focusedContext,
   workFocusedCommands,
 } from './flow-focused-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
@@ -1281,7 +1282,9 @@ function focusedCheckBlocker({ command, commandExit, log, record }, summary) {
   const evidence = [log, record].filter(Boolean);
   if (operationCode || commandExit === null)
     return Object.assign(Error(message), { code: 'CHECK_UNAVAILABLE', evidence });
-  return repairableBlocker('ci-failure', message, evidence);
+  const error = repairableBlocker('ci-failure', message, evidence);
+  error.retainedChecks = [{ name: 'focused', command, log, exit: commandExit }];
+  return error;
 }
 
 function candidateReview(ctx, workspace, state, candidate, root) {
@@ -1505,7 +1508,10 @@ async function prepareCommandEvidence(
   root,
   interactive
 ) {
-  const { failed, plans } = repairReplayPlan(ctx, workspace, candidate, repair, root, interactive);
+  const { failed, plans } = repairReplayPlan(ctx, workspace, candidate, repair, root, {
+    interactive,
+    batch: state.batch || state.batchFinal,
+  });
   const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, plans);
   if (!pending.length) return;
   if (!repair?.replayedBeforePush) reportFailedReplayFallback(ctx, repair, failed);
@@ -1551,10 +1557,10 @@ function pendingFocusedReplays(state, ctx, candidate, failed, plans) {
   return { replays, pending: plans.filter(([plan]) => !completed.has(focusedReplayKey(plan))) };
 }
 
-function repairReplayPlan(ctx, workspace, candidate, repair, root, interactive) {
+function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive, batch }) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const failed = failedTestReplays(root, repair?.failedChecks ?? [], policy, workspace.checkout);
-  const planned = focusedReplayCommands(ctx, workspace, candidate, repair || interactive);
+  const planned = focusedReplayCommands(ctx, workspace, candidate, repair || interactive, batch);
   const commands = new Set(failed.map(({ command }) => JSON.stringify(command)));
   const extra = planned.filter((command) => !commands.has(JSON.stringify(command))).map((command) => ({ command }));
   return {
@@ -1599,11 +1605,21 @@ function focusedReplayFailure(candidate, replay, check, failed) {
   return error;
 }
 
-function focusedReplayCommands(ctx, workspace, candidate, repair) {
+function focusedReplayCommands(ctx, workspace, candidate, repair, batch) {
   const { attempts } = deliveryWorkProof(ctx, candidate);
-  const changed = repair || attempts.some(({ tree }) => tree && tree !== candidate.tree);
+  const { fingerprint } = focusedContext(workspace.checkout);
+  const changed = attempts.some((attempt) => {
+    if (batch && !attempt.tree) return false;
+    return [
+      !fingerprint,
+      attempt.status !== 'retained',
+      attempt.uncommitted,
+      attempt.head !== candidate.head,
+      attempt.focusedContext?.fingerprint !== fingerprint,
+    ].some(Boolean);
+  });
   const commands = workFocusedCommands(attempts);
-  const planned = changed ? commands : commands.filter(authBrowserCommand);
+  const planned = repair || changed ? commands : commands.filter(authBrowserCommand);
   return applicableFocusedCommands(
     workspace.checkout,
     candidate.head,
@@ -2033,7 +2049,12 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
   const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
-  const comparison = { ...state.candidate, jobs: state.failedJobs, shared: combinedDelivery(state) };
+  const comparison = {
+    ...state.candidate,
+    jobs: state.failedJobs,
+    shared: combinedDelivery(state),
+    focused: state.focused.get(head),
+  };
   const evidence = await state.timing.measure(
     'local-compatibility',
     timingOf(state.candidate),
