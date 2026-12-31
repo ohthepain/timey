@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { deliveryExplanation } from './factory-ui/delivery-explanation.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
@@ -92,6 +93,21 @@ test('arrival, leader exit, retry, restart and polls preserve the first deadline
   assert.equal(group.admittedAt, now());
 });
 
+for (const arrival of [29999, 30000]) {
+  test(`arrival at ${arrival} ms joins the group through the fill deadline`, async (t) => {
+    const { boss, at } = await fixture(t);
+    const [a, b] = Array.from('AB', publish);
+    await boss.requestDelivery(a);
+    at(arrival);
+    await boss.requestDelivery(b);
+    at(30000);
+    assert.ok(await boss.requestDelivery(a));
+    const record = deliveryExplanation(await boss.deliveryGroup(a));
+    assert.deepEqual(record.members, ['A', 'B']);
+    assert.deepEqual(record.omissions, []);
+  });
+}
+
 test('empty queue cancels the wait and a post-expiry arrival misses the singleton even before a poll', async (t) => {
   const { boss, at } = await fixture(t);
   const [a, b, c] = Array.from('ABC', publish);
@@ -104,7 +120,12 @@ test('empty queue cancels the wait and a post-expiry arrival misses the singleto
   assert.equal(await boss.requestDelivery(b), false);
   at(50001);
   assert.equal(await boss.requestDelivery(c), false);
-  assert.deepEqual((await boss.deliveryGroup(b)).members, ['B']);
+  const group = await boss.deliveryGroup(b);
+  assert.deepEqual(group.members, ['B']);
+  assert.deepEqual(deliveryExplanation(group).omissions, [
+    { issue: 'C', phase: 'Selection', reason: 'Arrived after the fill deadline' },
+  ]);
+  assert.equal(group.selection.fillDeadline, Date.parse('2026-12-28T00:00:50Z'));
   assert.equal(await boss.deliveryGroup(c), undefined);
   await boss.updateDelivery(b, { receipt: { revision: 'done' } });
   at(80001);
