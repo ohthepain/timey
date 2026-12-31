@@ -8,7 +8,7 @@ import {
 import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 import { shareWorkCheck } from './verify-work-sharing.mjs';
-import { runVerificationProcess } from './verify-process.mjs';
+import { runVerificationProcess, recoverInterruptedCheck } from './verify-process.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
   bossBrowserChecks,
@@ -214,6 +214,7 @@ function recordCheck(name, command, result, runner) {
     log,
     ...evidence,
     shared: result.shared,
+    interrupted: result.interrupted,
     pid: result.pid,
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
@@ -459,7 +460,48 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
   return { check, output };
 }
 
+function unchangedVerification() {
+  return [
+    git(snapshot, 'rev-parse', 'HEAD').trim() === report.revision,
+    git(snapshot, 'write-tree').trim() === report.snapshot_tree,
+    !git(snapshot, 'diff', '--name-only'),
+    !git(snapshot, 'ls-files', '--others', '--exclude-standard'),
+    git(root, 'rev-parse', 'HEAD').trim() === report.revision,
+  ].every(Boolean);
+}
+
+function retainInterruption(first) {
+  const path = join(reportDir, stamp + '-interrupted-affected.log');
+  const bytes = [first.stdout, first.stderr, first.error].join('\n');
+  writeReport(path, bytes);
+  console.log(
+    'Retrying affected compatibility once after a ' +
+      Math.round(first.longestGapMs / 1000) +
+      's heartbeat gap. Previous output: ' +
+      path
+  );
+  return {
+    path,
+    sha256: hash(bytes),
+    startedAt: first.startedAt,
+    finishedAt: first.finishedAt,
+    gapMs: first.longestGapMs,
+  };
+}
+
 async function executeCheck(name, runnerArgs, env, execute) {
+  const first = await dispatchCheck(name, runnerArgs, env, execute);
+  if (name !== 'affected-compatibility') return first;
+  return recoverInterruptedCheck(first, {
+    signal: cancellation.signal,
+    timeoutMs,
+    unchanged: unchangedVerification,
+    retain: retainInterruption,
+    retry: execute,
+  });
+}
+
+async function dispatchCheck(name, runnerArgs, env, execute) {
   if (name !== 'affected-compatibility' || !workChecks || firstFailure) return execute();
   const environment = { ...env };
   delete environment.TIMEY_FACTORY_LOCAL_RESULTS;

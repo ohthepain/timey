@@ -1,8 +1,8 @@
-import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mjs';
+import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';

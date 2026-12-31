@@ -1971,16 +1971,19 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   const key = compatibilityKey(state, head, target);
   if (state.compatibility.has(key)) return;
   const directory = join(state.folder, 'compatibility-' + key.replaceAll(':', '-'));
-  const comparison = {
-    ...state.candidate,
-    jobs: state.failedJobs,
-    shared: combinedDelivery(state),
-    githubCoverage: state.githubCoverage,
-  };
+  const comparison = { ...state.candidate, jobs: state.failedJobs, shared: combinedDelivery(state) };
   const evidence = await state.timing.measure(
     'local-compatibility',
     timingOf(state.candidate),
-    () => runMergeCompatibility(ctx, workspace, directory, state.originalHead, comparison, execute),
+    () =>
+      runMergeCompatibility(
+        ctx,
+        { ...workspace, githubCoverage: state.githubCoverage },
+        directory,
+        state.originalHead,
+        comparison,
+        execute
+      ),
     (evidence) => ({ status: evidence.length ? 'passed' : 'skipped', evidence })
   );
   state.compatibility.set(

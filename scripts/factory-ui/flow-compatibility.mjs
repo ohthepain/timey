@@ -407,9 +407,7 @@ function compatibilityFailureReasons(record, original, output, error) {
   return [checkpointFailure(output, error), diagnostic];
 }
 
-function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute, pass) {
-  if (pass) return hostedCompatibility(ctx, folder, record, pass);
-  ctx.onProgress('Running ' + record.name + '\n', true);
+function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute) {
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
@@ -502,27 +500,39 @@ function stopCompatibility(shared, checks, next) {
   return diskExhausted(failed);
 }
 
-function hostedCompatibility(ctx, directory, record, pass) {
+function appendHostedCheck(ctx, directory, { pass, record, plan }, report, evidence) {
+  const started = performance.now();
+  mkdirSync(directory, { recursive: true });
   const file = retainGithubPass(ctx, join(directory, 'github.json'), pass);
-  return { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
+  const check = { ...record, github: pass, passed: true, exit: 0, reasons: [], log: file.path, files: [file] };
+  report.checks.push(compatibilityResult(check, report.candidate, directory, plan, started));
+  evidence.push(file);
 }
 
 export async function runMergeCompatibility(ctx, workspace, folder, originalHead, comparison, execute) {
   const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
-  if (!records.length) return [];
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
   const report = { candidate, target: comparison.target, originalHead, jobs: comparison.jobs, checks: [] };
   const evidence = [];
   for (const [index, { plan, ...record }] of records.entries()) {
     const directory = join(folder, String(index + 1));
+    const pass = githubPass(workspace.githubCoverage, { ...candidate, target: comparison.target }, record);
+    if (pass) {
+      appendHostedCheck(ctx, directory, { pass, record, plan }, report, evidence);
+      continue;
+    }
     mkdirSync(directory, { recursive: true });
-    const pass = githubPass(comparison.githubCoverage, { ...candidate, target: comparison.target }, record);
+    ctx.onProgress('Running ' + record.name + '\n', true);
     const started = performance.now();
-    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute, pass);
+    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
     const result = compatibilityResult(check, candidate, directory, plan, started);
     report.checks.push(result);
     evidence.push(...result.files);
     if (stopCompatibility(comparison.shared, report.checks, records[index + 1])) break;
   }
-  return compatibilityReport(folder, report, evidence);
+  return finishCompatibility(folder, report, evidence);
+}
+
+function finishCompatibility(folder, report, evidence) {
+  return report.checks.length ? compatibilityReport(folder, report, evidence) : [];
 }

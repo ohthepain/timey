@@ -3075,3 +3075,9 @@ The Merge evidence includes the GitHub run, attempt, jobs, commit, tree and
 comparison target. Work, local audits, browser checks requiring local artifacts
 and final GitHub approval and readiness checks still run. Run
 `pnpm run test:pr-repair:control` to exercise mixed results and fallback.
+
+When the affected compatibility command times out after a heartbeat gap
+at least as long as its entire deadline, the verifier retains the interrupted
+output and retries once. The checkout revision and exported snapshot must
+still match. Cancellation, uncertain process cleanup and recorded test failures
+prevent this retry. A second timeout follows the ordinary failure path.
