@@ -767,11 +767,12 @@ function closeReplayExport(replay, proof) {
 }
 
 function matchingCloseReplay(replay, proof) {
-  return closeReplayExport(replay, proof) ?? archivedBatchReplay(proof);
+  return closeReplayExport(replay, proof) ?? archivedCloseReplay(proof);
 }
 
-function archivedBatchReplay({ items }) {
-  const row = items.find(({ scope, finalCandidate }) => finalCandidate && scope === 'boss-batch');
+function archivedCloseReplay({ items }) {
+  const final = items.filter(({ finalCandidate }) => finalCandidate);
+  const row = final.find(({ scope }) => scope === 'boss-batch') ?? final.find(({ scope }) => scope === 'issue');
   if (!row) return;
   const {
     source: { commit: head, tree },
