@@ -20,6 +20,8 @@ import {
   ownership,
   prepareSharedGroup,
   launchGroup,
+  interruptUpload,
+  uploadFailure,
 } from './shared-publish-fixture.mjs';
 function prepareGroup(t, pr) {
   return prepareSharedGroup(t, pr, ids, merge628);
@@ -27,28 +29,6 @@ function prepareGroup(t, pr) {
 
 const ids = [608, 593, 609, 610].map((number) => '608-issue-' + number);
 const [leader, follower] = ids;
-const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
-
-function interruptUpload(state) {
-  const { stores, actors } = state;
-  const original = stores.issueArtifacts.bind(stores);
-  stores.issueArtifacts = async (id) => {
-    const artifacts = await original(id);
-    if (id !== leader) return artifacts;
-    return {
-      ...artifacts,
-      put(args) {
-        if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
-        stores.issueArtifacts = original;
-        const lead = actors.get(leader);
-        state.interruptedHead = lead.git('rev-parse', 'HEAD');
-        for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
-        throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
-      },
-    };
-  };
-}
-
 async function strand(t, loseResult = false) {
   const state = await prepareGroup(t, 608);
   state.loseResult = loseResult;

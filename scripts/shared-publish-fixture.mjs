@@ -176,3 +176,26 @@ async function launchGroup(state) {
 }
 
 export { open, read, last, start, entries, waitFor, settle, ownership, prepareSharedGroup, launchGroup };
+
+import { storeFailure } from './factory-ui/stores/coordination.mjs';
+export const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
+
+export function interruptUpload(state) {
+  const { stores, actors } = state;
+  const original = stores.issueArtifacts.bind(stores);
+  stores.issueArtifacts = async (id) => {
+    const artifacts = await original(id);
+    if (id !== state.leader) return artifacts;
+    return {
+      ...artifacts,
+      put(args) {
+        if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
+        stores.issueArtifacts = original;
+        const lead = actors.get(state.leader);
+        state.interruptedHead = lead.git('rev-parse', 'HEAD');
+        for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
+        throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
+      },
+    };
+  };
+}
