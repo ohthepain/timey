@@ -1,3 +1,4 @@
+import { captureStartingPoint } from './factory-ui/flow-branches.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
@@ -17,6 +18,7 @@ async function rebuild(t) {
   const flows = open();
   const delivery = flows.read(flows.selected(id));
   delivery.blocks.pop();
+  delivery.startingPoint = await captureStartingPoint(service.root, delivery.target);
   assert.deepEqual(
     delivery.blocks.map((b) => b.kind),
     ['request', 'work', 'publish', 'merge']
