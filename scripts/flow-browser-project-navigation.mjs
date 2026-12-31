@@ -152,12 +152,12 @@ async function checkProjectControls(page, header, poll) {
     controls.push({ trigger, result: `Opened and closed ${dialog}` });
   }
   assert.equal(await header.getByRole('searchbox').count(), 0);
-  const search = page.locator('.sidebar').getByRole('searchbox', { name: 'Search notes and issues' });
+  const search = page.locator('.sidebar').getByRole('searchbox', { name: 'Search notes, issues and chats' });
   assert.ok((await search.boundingBox()).y < (await page.locator('#local-notes').boundingBox()).y);
   const folders = page.locator('#open-issues .issue-folder');
   const count = await poll(() => folders.count(), Boolean, 'Issue folders did not load.');
   await search.fill('no-matching-project-header-issue');
-  await page.getByText('No matching notes or issues.').waitFor();
+  await page.getByText('No matching notes, issues or chats.').waitFor();
   await search.clear();
   await poll(
     () => folders.count(),
@@ -636,7 +636,7 @@ async function checkSidebarSearch({ page, project, service, screenshot }, first)
     await page.goto('/');
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
     const screen = page.locator('.sidebar');
-    const search = screen.getByRole('searchbox', { name: 'Search notes and issues' });
+    const search = screen.getByRole('searchbox', { name: 'Search notes, issues and chats' });
     const results = screen.getByRole('navigation', { name: 'Search results' });
     const note = results.getByRole('button', { name: 'Note · ' + text });
     const title = `#${issueNumber} - Fix login`;
@@ -780,7 +780,7 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     const beforeRefresh = await history.send('Page.getNavigationHistory');
     await page.locator('#tab-artifacts').click();
     await page.locator('#issue-search').fill('filter-navigation-proof');
-    await page.getByText('No matching notes or issues.').waitFor();
+    await page.getByText('No matching notes, issues or chats.').waitFor();
     await page.locator('#issue-search').clear();
     const inboxFilters = page.getByRole('button', { name: 'Inbox filters', exact: true });
     await inboxFilters.click();

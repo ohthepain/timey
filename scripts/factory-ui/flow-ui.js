@@ -7917,6 +7917,84 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a class="issue-row" href="${escape(href)}"${target}>${text}</a>`;
   }
 
+  function chatSearchRow({ id, title, closed, excerpt, messageId }) {
+    return `<button type="button" class="issue-row" data-search-chat="${escape(id)}" data-message="${escape(messageId)}">
+      <strong>Chat · ${closed ? 'Closed · ' : ''}${escape(title)}</strong>
+      <span>${escape(excerpt)}</span>
+    </button>`;
+  }
+
+  let chatResults = '';
+  let chatSearchTimer;
+  let chatSearchRequest;
+
+  function searchChats(query) {
+    clearTimeout(chatSearchTimer);
+    chatSearchRequest?.abort();
+    chatResults = '';
+    if (!query) return;
+    chatSearchRequest = new AbortController();
+    const { signal } = chatSearchRequest;
+    chatResults = '<p class="sidebar-empty">Searching chats…</p>';
+    chatSearchTimer = setTimeout(async () => {
+      try {
+        const chats = await json('/api/chat-search?' + new URLSearchParams({ q: query }), { signal });
+        if (signal.aborted) return;
+        chatResults = chats.map(chatSearchRow).join('');
+      } catch {
+        if (signal.aborted) return;
+        chatResults = '<p class="sidebar-empty">Chat search unavailable.</p>';
+      }
+      renderSearchResults();
+    }, 180);
+  }
+
+  function highlightMatch(text, query) {
+    const start = text.toLowerCase().indexOf(query);
+    if (start < 0) return escape(text);
+    const end = start + query.length;
+    return (
+      escape(text.slice(0, start)) + '<mark>' + escape(text.slice(start, end)) + '</mark>' + escape(text.slice(end))
+    );
+  }
+
+  function previewMessage({ id, role, text, attachments }, message, query) {
+    const body = id === message ? highlightMatch(text, query) : escape(text);
+    const files = attachments.map(({ name }) => `<div>Attachment · ${escape(name)}</div>`).join('');
+    return `<article><strong>${escape(words(role))}</strong><p>${body}</p>${files}</article>`;
+  }
+
+  async function previewChat({ searchChat, message }) {
+    const dialog = $('chat-search-preview');
+    const title = $('chat-search-title');
+    const history = $('chat-search-history');
+    const query = $('issue-search').value.trim().toLowerCase();
+    const request = new AbortController();
+    dialog.addEventListener(
+      'close',
+      () => {
+        request.abort();
+        history.replaceChildren();
+        title.textContent = '';
+        $('issue-search').focus();
+      },
+      { once: true }
+    );
+    title.textContent = 'Loading chat…';
+    dialog.showModal();
+    try {
+      const params = new URLSearchParams({ conversation: searchChat });
+      const chat = await json('/api/chat-search?' + params, { signal: request.signal });
+      if (request.signal.aborted) return;
+      title.innerHTML =
+        (chat.closed ? 'Closed · ' : '') + (message ? escape(chat.title) : highlightMatch(chat.title, query));
+      history.innerHTML = chat.messages.map((entry) => previewMessage(entry, message, query)).join('');
+      history.querySelector('mark')?.scrollIntoView({ block: 'center' });
+    } catch {
+      if (!request.signal.aborted) title.textContent = 'This chat is unavailable.';
+    }
+  }
+
   function renderSearchResults() {
     const results = $('sidebar-search-results');
     const query = $('issue-search').value.trim().toLowerCase();
@@ -7928,7 +8006,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (/^\d+$/.test(number)) matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
     view.render(
       results,
-      matches.map(searchRow).join('') || '<p class="sidebar-empty">No matching notes or issues.</p>'
+      matches.map(searchRow).join('') + chatResults ||
+        '<p class="sidebar-empty">No matching notes, issues or chats.</p>'
     );
   }
 
@@ -7936,14 +8015,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('issue-search').addEventListener('input', () => {
     const results = $('sidebar-search-results');
     const opening = results.hidden;
+    searchChats($('issue-search').value.trim());
     renderSearchResults();
     results.scrollTop = 0;
     if (opening && !results.hidden && !state.archivedIssues) void loadArchive();
   });
   $('sidebar-search-results').addEventListener('click', (event) => {
-    const row = event.target.closest('[data-search-issue], [data-search-note]');
+    const row = event.target.closest('[data-search-issue], [data-search-note], [data-search-chat]');
     if (!row || !view.isPlainClick(event)) return;
     event.preventDefault();
+    if (row.dataset.searchChat) return void previewChat(row.dataset);
+    searchChats('');
     $('issue-search').value = '';
     renderSearchResults();
     if (row.dataset.searchNote) window.localNotesUI.edit(row.dataset.searchNote);

@@ -226,6 +226,7 @@
     <link rel="stylesheet" href="/chat-progress.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/project-reports.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/local-notes.css" />
+    <link rel="stylesheet" href="/chat-search.css" />
     <link rel="stylesheet" href="/flow-interactions.css" />
     <link rel="stylesheet" href="/project-workspace.css" />
     <link rel="stylesheet" href="/issue-group.css" />
@@ -770,8 +771,8 @@
           class="sidebar-search"
           id="issue-search"
           type="search"
-          placeholder="Search notes and issues…"
-          aria-label="Search notes and issues"
+          placeholder="Search notes, issues and chats"
+          aria-label="Search notes, issues and chats"
           aria-controls="sidebar-search-results"
         />
         <nav class="search-results" id="sidebar-search-results" aria-label="Search results" hidden></nav>
@@ -2716,6 +2717,16 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal chat-search-preview" id="chat-search-preview" aria-labelledby="chat-search-title">
+      <form method="dialog" class="modal-heading">
+        <div>
+          <span class="eyebrow">Read-only chat preview</span>
+          <h2 id="chat-search-title"></h2>
+        </div>
+        <button>Close</button>
+      </form>
+      <div id="chat-search-history" class="chat-search-history" tabindex="0"></div>
+    </dialog>
     <dialog class="modal" id="group-history-dialog" aria-labelledby="group-history-title">
       <div class="modal-heading"><h2 id="group-history-title">Preserved work</h2></div>
       <p>Historical evidence only. Verify each issue again on the combined candidate.</p>
