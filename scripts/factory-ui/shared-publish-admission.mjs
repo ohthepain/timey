@@ -36,12 +36,15 @@ export async function recoverPublishLead(flows, issueId, signal) {
 }
 
 async function resumePausedLeader(flows, flow, signal) {
-  const { issueId } = flow;
+  const target = await publishTarget(flows, flow);
+  if (target) return retrySelectedLead(flows, flow.issueId, target.value, signal);
+}
+
+export function publishTarget(flows, flow) {
   const { coordination } = flows.service.projectStores;
   const { repository } = flows.deliveryProvider(flow).config;
   const boss = new BossDelivery(coordination, repository, deliveryTarget(flow).branch);
-  const target = await coordination.get(boss.key);
-  if (target) return retrySelectedLead(flows, issueId, target.value, signal);
+  return coordination.get(boss.key);
 }
 
 function retrySelectedLead(flows, issueId, { deliveries = [], deliveryGroups = {} }, signal) {
