@@ -2693,6 +2693,13 @@ In Close, expand a delivery revision, then expand **Evidence by revision** to
 see the local replays and hosted CI recorded for that commit and tree. The
 dialog identifies required browser replays that lack evidence on the delivered
 tree.
+
+If a standalone Close record has no direct browser replay, Retro uses the
+verified results, log and attachments from the Close archive for the delivered
+tree. A missing or corrupt attachment leaves a gap. An earlier replay on a
+different tree cannot fill it. Run `node --test scripts/retro-close-replay.check.mjs`
+to check both outcomes after the original files are removed.
+
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
