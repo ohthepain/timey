@@ -159,6 +159,7 @@ function badgeAttempt(attempt) {
     cancelledByEdit,
     endedAt,
     summary,
+    ...(result?.sharedDelivery?.members?.length > 1 && { sharedMember: true }),
     result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },
   };
 }
@@ -449,14 +450,14 @@ export class FlowStore {
     this.onSaved?.(flow.issueId);
     return saved;
   }
-  stage(flow, expectedRevision) {
+  stage(flow, expectedRevision, owner = this.ownerForIssue?.(flow.issueId)) {
     if (!registeredProjectStores(this.root)) return this.saveLocal(flow, expectedRevision);
     validateGraph(flow.blocks);
     const previous = this.staged.get(flow.issueId);
     const pending = {
       flow: structuredClone(flow),
       generation: (previous?.generation || 0) + 1,
-      owner: this.ownerForIssue?.(flow.issueId),
+      owner,
     };
     if (ownedMergeAttempt(flow, pending.owner)) {
       pending.mergeBasis =
@@ -556,11 +557,17 @@ export function retireRecoveredPending(store, owner, recovery) {
   const publicationPath = store.publicationPath(issueId);
   const publication = existsSync(publicationPath) ? JSON.parse(readFileSync(publicationPath, 'utf8')) : null;
   if (publication && !sameOwner(publication.owner, owner)) return;
-  const evidence = { pending, publication, recovery };
+  archivePending(store, issueId, { pending, publication, recovery });
+}
+
+export function archivePending(store, issueId, evidence) {
+  requireIssueId(issueId);
+  if (store.pendingFlow(issueId) !== evidence.pending || store.flushes.has(issueId)) return;
+  const publicationPath = store.publicationPath(issueId);
   const directory = join(store.root, '.issues/store-runtime/recovered-flows', issueId);
   mkdirSync(directory, { recursive: true });
   writeJson(join(directory, digest(JSON.stringify(evidence)) + '.json'), evidence);
-  if (publication) unlinkSync(publicationPath);
+  if (evidence.publication) unlinkSync(publicationPath);
   unlinkSync(join(store.root, '.issues/store-runtime/pending-flows', issueId + '.json'));
   store.staged.delete(issueId);
 }

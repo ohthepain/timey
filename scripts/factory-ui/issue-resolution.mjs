@@ -44,7 +44,7 @@ function deliveredMerge(flow, merge, contribution) {
 
 function targetScopedMerge(flow, merge) {
   const delivery = flow.bossBatch ? merge.batchDelivery : merge;
-  const branch = merge.branch ?? confirmedDestination(flow.destination, merge);
+  const branch = merge.branch ?? confirmedDestination(flow.destination, merge) ?? sharedBranch(flow, merge);
   return withDeliveryBranch(delivery, branch);
 }
 
@@ -59,4 +59,34 @@ function confirmedDestination(destination = {}, merge) {
 
 function deliveredContribution(batch, contribution = {}) {
   if (contribution.status === 'Delivered' && matchesBossBatch(batch, contribution)) return contribution.delivery;
+}
+
+function sharedBranch({ issueId, destination = {} }, merge) {
+  const { members = [], selected = [], branch } = merge.sharedDelivery ?? {};
+  if (
+    [
+      branch,
+      destination.pr === merge.pr,
+      destination.branch === branch,
+      members.includes(issueId),
+      selected.some((row) => row.issue === issueId),
+      matchesDeliveredMerge(merge),
+    ].every(Boolean)
+  )
+    return branch;
+}
+
+export function matchesDeliveredMerge({ delivered = {}, revision, tree, head, target }) {
+  const { parents = [] } = delivered;
+  return [
+    revision,
+    tree,
+    target,
+    head,
+    delivered.commit === revision,
+    delivered.tree === tree,
+    parents.length === 2,
+    parents[0] === target,
+    parents[1] === head,
+  ].every(Boolean);
 }
