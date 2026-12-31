@@ -1024,6 +1024,19 @@
           }
         }
 
+        function acceptanceSummary(item) {
+          if (item.acceptance) {
+            const { label, reason, action } = item.acceptance;
+            return `<small data-acceptance>${esc(label)} · ${esc(reason)} · ${esc(action)}</small>`;
+          }
+          return '';
+        }
+        function issueSummary(item) {
+          return (
+            (activitySummary(item.activity) || esc(issueSidebarStatus(item))) +
+            (item.status === 'resolved' && item.activity ? ' · Resolved' : '')
+          );
+        }
         function issueRow({ item, subIssue }) {
           const id = esc(item.id);
           const title = esc(item.title || 'Untitled issue');
@@ -1035,7 +1048,7 @@
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>${window.issueGroupUI.sourceIcon('factory')} #${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
-        <small id="issue-sidebar-status-${id}">${activitySummary(item.activity) || esc(issueSidebarStatus(item))}${item.status === 'resolved' && item.activity ? ' · Resolved' : ''}</small>
+        <small id="issue-sidebar-status-${id}">${issueSummary(item)}</small>${acceptanceSummary(item)}
       </a>
       <div class="toolbar">${actionButtons([item])}</div>
     </div>`;

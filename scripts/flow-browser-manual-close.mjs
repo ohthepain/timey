@@ -242,7 +242,9 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   try {
     await close.click();
     await dialog.locator('#closure-reason').waitFor({ timeout: 5000 });
-    assert.equal(await dialog.locator('#confirm-issue-closure').isEnabled(), true);
+    await dialog.getByText(/Verification unavailable/).waitFor();
+    await dialog.locator('option[value=fixed]:disabled').waitFor({ state: 'attached' });
+    assert.equal(await dialog.locator('#confirm-issue-closure').isEnabled(), false);
   } finally {
     await removeUnavailable();
   }
