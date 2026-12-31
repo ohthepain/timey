@@ -416,6 +416,10 @@ function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execut
     return reused;
   }
   ctx.onProgress('Running ' + record.name + '\n', true);
+  return runLocalCompatibilityCheck(ctx, workspace, folder, candidate, record, execute);
+}
+
+function runLocalCompatibilityCheck(ctx, workspace, folder, candidate, record, execute) {
   if (record.command[1] === 'scripts/flow-browser.mjs') {
     return runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute);
   }
