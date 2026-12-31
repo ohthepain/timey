@@ -14,7 +14,7 @@ function originalResult(pending, publication) {
   const { status, summary } = attempt.confirmationFailure;
   delete attempt.confirmationFailure;
   Object.assign(attempt, { status, summary });
-  if (equal(restored, publication.flow)) return attempt;
+  if (equal(restored, publication.flow)) return { ...attempt, recoveredPublication: attempt.result.sharedDelivery.id };
 }
 
 function lostConfirmation({ status, confirmationFailure } = {}) {
@@ -127,6 +127,14 @@ async function pendingRecovery(flows, id, pending) {
   const owner = await originalClaim(stores, id, result.id);
   if ([pending, publication].every((snapshot) => compatibleOwner(snapshot, owner)))
     return { owner, pending, publication, result };
+}
+
+export function needsMemberConfirmation(store, row) {
+  const block = missingMemberMerge(row);
+  if (!block) return false;
+  const attempt = latestCurrentAttempt(block);
+  if (attempt.status === 'completed') return Boolean(attempt.recoveredPublication);
+  return existsSync(store.publicationPath(row.issueId));
 }
 
 export async function recoverMemberPublication(flows, { id }, signal) {

@@ -149,7 +149,7 @@ allows a disconnected lead to replay its checks without a second merge.
 
 When Boss saves a shared receipt, it automatically retries members
 blocked at Merge by that lead's pause. It also checks members whose first
-Merge never started. If Publish lost confirmation, the original runner
+Merge never started because Publish lost confirmation. The original runner
 compares its pending result with the completed publication and the archived
 member attempt. Only an exact match with the original claim permits finishing
 that attempt. Factory archives the local copies after confirming the finish

@@ -159,6 +159,7 @@ function badgeAttempt(attempt) {
     cancelledByEdit,
     endedAt,
     summary,
+    recoveredPublication: attempt.recoveredPublication,
     ...(result?.sharedDelivery?.members?.length > 1 && { sharedMember: true }),
     result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },
   };

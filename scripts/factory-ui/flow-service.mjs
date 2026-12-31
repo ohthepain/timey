@@ -19,7 +19,7 @@ import { routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
-import { recoverMemberPublication } from './shared-member-publication.mjs';
+import { needsMemberConfirmation, recoverMemberPublication } from './shared-member-publication.mjs';
 import {
   memberReceipt,
   memberRecovery,
@@ -2923,7 +2923,7 @@ class IssueFlows {
         const row = this.store.readForIssueList(issue, target);
         if (row?.blocks.some(blockedPublish))
           dispatch('shared-publish-' + issue.id, () => recoverPublishLead(this, issue.id, signal));
-        if (row && (row.blocks.some(pausedSharedMerge) || missingMemberMerge(row)))
+        if (row && (row.blocks.some(pausedSharedMerge) || needsMemberConfirmation(this.store, row)))
           dispatch('shared-member-' + issue.id, () => this.resumeSharedMember(issue.id, signal));
       } catch (error) {
         console.warn('Could not inspect shared delivery for ' + issue.id + ': ' + redactValue(error.message));
