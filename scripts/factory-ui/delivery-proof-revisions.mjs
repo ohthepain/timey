@@ -444,7 +444,8 @@ function isFinalReplay(owner, delivered, replay, status) {
 }
 
 function receiptBrowserScope({ fullSuite }, { results, scope }) {
-  return scope ?? (fullSuite && results ? 'boss-batch' : undefined);
+  if (scope != null || !results) return scope;
+  return fullSuite ? 'boss-batch' : 'issue';
 }
 
 function distinctReplays(read, record, receipt, delivered) {
