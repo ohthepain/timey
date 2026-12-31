@@ -52,6 +52,13 @@ function dependencySummary(reasons, dependencies) {
   return reasons.size ? { reason: [...reasons].join(' '), dependencies } : null;
 }
 
+function reconcileDelivery(reason) {
+  return (
+    reason +
+    ' Verify the destination and any required restart before using Annotations → Clear to remove the dependency.'
+  );
+}
+
 class FlowIssueDependencies {
   constructor(flows, proposed) {
     this.flows = flows;
@@ -133,12 +140,22 @@ class FlowIssueDependencies {
   }
 
   typedBlocker(issue, kind, flow, targetRevision) {
-    const contribution = issueContribution(this.flows, issue);
+    const contribution = issueContribution(this.flows, issue, flow, targetRevision);
     const { root, runtimeIdentity } = this.flows.service;
-    if (!contributionDelivered(root, flow, contribution, targetRevision)) return this.pendingReason(issue);
-    return kind === 'restart'
-      ? this.restartBlocker(runtimeIdentity, contribution.deliveryRevision ?? contribution.revision, issue)
-      : null;
+    if (!contribution) return this.unconfirmedDelivery(issue);
+    if (!contributionDelivered(root, flow, contribution, targetRevision))
+      return reconcileDelivery(
+        'Cannot confirm the destination retains all changes from ' + contribution.revision + '.'
+      );
+    if (kind !== 'restart') return null;
+    const { deliveryRevision = contribution.revision } = contribution;
+    return this.restartBlocker(runtimeIdentity, deliveryRevision, issue);
+  }
+
+  unconfirmedDelivery(issue) {
+    return issue.closed
+      ? reconcileDelivery('No confirmed delivery or matching Work commit on the destination.')
+      : this.pendingReason(issue);
   }
 
   restartBlocker(runtimeIdentity, revision, issue) {
