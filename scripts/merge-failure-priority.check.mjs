@@ -3,7 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { mergeFixture } from './flow-executor.check.mjs';
+import { digest } from './factory-ui/common.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
+import { focusedContext } from './factory-ui/flow-focused-evidence.mjs';
 import { assertChecks } from './factory-ui/strategy-readiness.mjs';
 
 const file = 'scripts/boss-batch.check.mjs';
@@ -127,13 +129,17 @@ test('unrelated Work case', () => {});
       f.git('-C', checkout, 'add', file);
       f.git('-C', checkout, 'commit', '-m', 'Add Boss tests');
       const tree = f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}');
+      const path = join(f.root, '.issues', 'boss-work.json');
+      writeFileSync(path, JSON.stringify({ head: head(), tree, command: work, status: 'passed' }));
+      const proof = { path, sha256: digest(readFileSync(path)) };
       f.flow.blocks.push({
         id: 'work',
         kind: 'work',
         attempts: [
           {
             status: 'completed',
-            result: { head: head(), tree, focusedTests: [work] },
+            result: { head: head(), tree, focusedTests: [work], focusedContext: focusedContext(checkout) },
+            artifacts: { files: { proof } },
           },
         ],
       });
@@ -179,6 +185,7 @@ test('Missing and unsafe replay inputs leave the mandatory verification gate in 
     },
   });
   await f.run('understand');
+  f.advanceTarget();
   const { checkout } = f.flow.workspace;
   const turn = f.connection.turn.bind(f.connection);
   f.connection.turn = async (...args) => {

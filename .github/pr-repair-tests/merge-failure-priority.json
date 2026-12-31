@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Merge prioritizes known failures and requires verification for unsafe inputs",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Merge rediscovers a persistent Boss failure|^Missing and unsafe replay inputs",
+    "scripts/merge-failure-priority.check.mjs"
+  ],
+  "expectedTests": [
+    "Merge rediscovers a persistent Boss failure before broad Work replay and completes verification after repair via job log",
+    "Merge rediscovers a persistent Boss failure before broad Work replay and completes verification after repair via summary",
+    "Merge rediscovers a persistent Boss failure before broad Work replay and completes verification after repair via partial summary",
+    "Merge rediscovers a persistent Boss failure before broad Work replay and completes verification after repair via local",
+    "Missing and unsafe replay inputs leave the mandatory verification gate in place"
+  ],
+  "source": {
+    "attemptId": "0459fc67-6bcb-4f55-85d5-cb26cdf15b95-repair-3",
+    "checkout": "929ac0255cc255b7256e05564cc743ad9171c8d9",
+    "tree": "f1f3c30503290ba95cf080158df033c8ceb5b4ed"
+  }
+}
