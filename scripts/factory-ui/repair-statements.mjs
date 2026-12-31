@@ -54,9 +54,13 @@ function callbackIdentity(parent, node) {
 }
 
 function callChain(node) {
-  if (ts.isCallExpression(node)) return callChain(node.expression) + '()';
-  if (ts.isPropertyAccessExpression(node)) return callChain(node.expression) + '.' + node.name.text;
+  if (ts.isCallExpression(node)) return [callChain(node.expression), node.arguments.map(receiverArgument)];
+  if (ts.isPropertyAccessExpression(node)) return [callChain(node.expression), node.name.text];
   return node.getText();
+}
+
+function receiverArgument(arg) {
+  return ts.isArrowFunction(arg) || ts.isFunctionExpression(arg) ? null : arg.getText();
 }
 
 function frame(parent, child) {
