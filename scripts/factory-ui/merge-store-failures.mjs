@@ -124,11 +124,14 @@ async function matchReceipt(coordination, record) {
 export async function mergeStoreFailures(root, coordination, attemptId, operationId) {
   if (typeof attemptId !== 'string' || !/^[\w-]{1,200}$/.test(attemptId)) throw Error('Choose a Merge attempt ID.');
   const saved = readFailures(failurePath(root, attemptId));
-  const records = saved.failures.filter(
+  const matching = saved.failures.filter((record) => record?.attemptId === attemptId);
+  const excluded = saved.failures.length - matching.length;
+  const records = matching.filter(
     (record) => !operationId || [record.operationId, record.receiptId].includes(operationId)
   );
   return {
     ...saved,
+    ...(excluded && { excluded }),
     failures: await Promise.all(
       records.map(async (record) => ({
         ...record,

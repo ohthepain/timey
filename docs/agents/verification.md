@@ -1137,6 +1137,16 @@ that the linked PR already merged, recovery attaches the receipt and timing to
 the interrupted attempt before saving its result. It reuses matching local
 evidence and leaves unobserved timing intervals unknown.
 
+Retro links each Merge attempt’s timing and PostgreSQL diagnostics in
+`mergeTimings`. Open the file linked by `storeFailures` to compare operation
+names, pool counts, wait times, and coordination receipt matches. A missing
+record does not rule out a database failure. Retro marks unavailable evidence
+and keeps the attempt’s timing link separate.
+
+Run `node --test scripts/retro-store-failures.check.mjs` to check a recovered
+checkpoint followed by a blocking timeout and verify that Retro excludes
+records from other attempts.
+
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. It records contribution queue entry and Boss
 admission separately from the wait to regain Run capacity. A Run wait before
