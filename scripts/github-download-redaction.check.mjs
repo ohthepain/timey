@@ -80,7 +80,9 @@ test('activity redacts signed values split across command output updates', () =>
 test('activity and both repair copies preserve JSON around escaped signed queries', (t) => {
   const root = mkdtempSync(resolve('.issues/download-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","error":"TLS handshake timeout"}`;
+  const leading = String.raw`\u002Bstart`;
+  const middle = String.raw`fixture\u002Bremaining\/suffix`;
+  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","escaped":"https://logs.example.test/job?sig=${leading}\u0026page=5\u0026token=${middle}\u0026page=6","error":"TLS handshake timeout"}`;
   const run = {};
   recordActivity(run, {
     method: 'item/completed',
@@ -97,7 +99,11 @@ test('activity and both repair copies preserve JSON around escaped signed querie
     retained: readFileSync(repair.copies[0].path, 'utf8'),
   })) {
     t.diagnostic(label + ' ' + text);
-    assert.equal(text, diagnostic.replace(/fixture\w+/g, '[redacted]'), label);
+    const expected = diagnostic
+      .replace(leading, '[redacted]')
+      .replace(middle, '[redacted]')
+      .replace(/fixture\w+/g, '[redacted]');
+    assert.equal(text, expected, label);
     assert.equal(JSON.parse(text).error, 'TLS handshake timeout', label);
   }
 });
