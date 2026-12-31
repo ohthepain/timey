@@ -84,8 +84,11 @@ test('One guarded Resume enters Boss Run even when the same Queue control is cli
     1,
     results.map((r) => r.reason?.stack).join('\n')
   );
-  assert.match(results.find((r) => r.status === 'rejected').reason.message, /Shared delivery changed/);
-  const accepted = await queue.find(action.issueId);
+  const rejected = results.find((r) => r.status === 'rejected').reason;
+  assert.equal(rejected.code, 'BOSS_RUN_REQUESTED');
+  const requests = (await queue.read()).entries.filter(({ issueId }) => issueId === action.issueId);
+  assert.equal(requests.length, 1);
+  const [accepted] = requests;
   assert.equal(accepted.state, 'queued');
   assert.equal(accepted.revision, action.revision);
   assert.equal(accepted.resumeGuard.revision, action.sharedResume.targetRevision);
@@ -95,7 +98,7 @@ test('One guarded Resume enters Boss Run even when the same Queue control is cli
       lead: action.issueId,
       request: accepted.id,
       runner: accepted.runnerId,
-      competing: results.find((r) => r.reason).reason.message,
+      competing: rejected.message,
     })
   );
 });
