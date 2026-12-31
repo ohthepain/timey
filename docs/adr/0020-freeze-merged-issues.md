@@ -95,6 +95,10 @@ callback position and other registration arguments must still match. Close also
 compares arguments to intermediate calls, ignoring the bodies of inline callbacks.
 Changing `channel('errors')` to `channel('status')` blocks Fixed even if the
 event and callback stay intact.
+For registrations in `&&`, `||` and `??` expressions, Close checks the operator
+and which operand contains the registration. When the registration is on the
+right, Close also checks the left operand because it controls whether the
+callback gets registered.
 A new guard on a retry must trace back to the default value passed by its caller.
 
 A resumed review checks earlier PRs again before returning a result. Preview
