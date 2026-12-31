@@ -452,3 +452,70 @@ test('shared playback collects related failures before broad checks and binds re
   const calls = await run(fixture.git('rev-parse', 'HEAD'), moved, jobs, []);
   assert.deepEqual(calls.toSorted(), patterns.toSorted());
 });
+
+test('verification plan bounds independent checks, drains failures and preserves order', async () => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const plan = verificationPlan({}, null, 2);
+  const jobs = ['one', 'two', 'three'].map((name) => ({ command: ['node', '--test', name] }));
+  const latch = Promise.withResolvers();
+  const started = [];
+  const run = async ({ command }) => {
+    const name = command.at(-1);
+    started.push(name);
+    if (name === 'one') await latch.promise;
+    return name;
+  };
+  const result = plan.run(jobs, undefined, run, (name) => name === 'two');
+  assert.deepEqual(started, ['one', 'two']);
+  await new Promise((resolve) => setImmediate(resolve));
+  latch.resolve();
+  assert.deepEqual(await result, ['one', 'two']);
+  assert.deepEqual(started, ['one', 'two']);
+  const controller = new AbortController();
+  await assert.rejects(
+    plan.run(jobs, controller.signal, async () => {
+      controller.abort();
+    }),
+    /aborted/
+  );
+});
+
+test('verification plan shares browser evidence only for covered scenarios with intact matching inputs', async (t) => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const { digest } = await import('./factory-ui/common.mjs');
+  const { root } = gitFixture(t, 'browser-plan-');
+  const path = join(root, 'result');
+  const file = { path, sha256: digest('receipt') };
+  const candidate = { head: 'a', tree: 'b', target: 'c' };
+  const policy = {
+    isSelector: (flag) => ['--one', '--two'].includes(flag),
+    isCiPart: () => false,
+    scenarioName: (flag) => flag.slice(2),
+  };
+  const plan = verificationPlan(candidate, policy);
+  const command = ['node', 'scripts/flow-browser.mjs', '--one'];
+  let calls = 0;
+  const run = async () => {
+    calls++;
+    writeFileSync(path, 'receipt');
+    return {
+      candidate,
+      command,
+      exit: 0,
+      results: file,
+      log: file,
+      files: [],
+      scenarios: [
+        { name: 'one', passed: true },
+        { name: 'two', passed: true },
+      ],
+    };
+  };
+  await plan.browser({ command: [...command, '--two'] }, run);
+  assert.deepEqual((await plan.browser({ command }, run)).reusedFrom, file);
+  await plan.browser({ command, environment: { CI: 'true' } }, run);
+  await plan.browser({ command: [...command, '--reverse-fixture-scenarios'] }, run);
+  writeFileSync(path, 'changed');
+  await plan.browser({ command }, run);
+  assert.equal(calls, 4);
+});

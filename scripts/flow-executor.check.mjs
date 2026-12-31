@@ -5177,6 +5177,15 @@ test('Merge selects only the failed scenario and named Node test before a repair
     ),
   ];
   const selected = pushTestReplays(root, checks, policy, root);
+  const whole = { command: checks[1].command };
+  const other = { command: ['node', '--test', 'scripts/other.check.mjs'] };
+  const separate = { ...whole, timeoutMs: 90000 };
+  const merged = pushTestReplays(root, [whole, other, ...checks, separate], policy, root);
+  assert.deepEqual(
+    merged.map((row) => row.command),
+    [...selected.map((row) => row.command), other.command, whole.command]
+  );
+  assert.equal(merged.at(-1).timeoutMs, 90000);
   assert.deepEqual(
     selected.map((row) => row.command),
     [

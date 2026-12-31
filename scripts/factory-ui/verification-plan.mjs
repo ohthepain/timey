@@ -1,0 +1,232 @@
+import { availableParallelism } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { repairIdentity } from '../verify-test-results.mjs';
+import { digest } from './common.mjs';
+
+const browser = 'scripts/flow-browser.mjs';
+
+export function localProofRequired(repair, independent = false, verified = false) {
+  if (independent) return true;
+  return [repair, !repair?.replayedBeforePush, !verified].every(Boolean);
+}
+
+export function focusedGroups(records, key, completed = []) {
+  const seen = new Set(completed.map((replay) => replay.replayKey));
+  const groups = Map.groupBy(records, key);
+  return [...groups].filter(([identity]) => !seen.has(identity)).map(([, group]) => group);
+}
+
+function batchKind({ command, expectedCases }) {
+  if (command[0] !== 'node') return;
+  if (![browser, '--test'].includes(command[1])) return;
+  return expectedCases ? 'named' : 'independent';
+}
+
+function batchEnd(items, start, kind) {
+  if (!kind) return start + 1;
+  let end = start + 1;
+  while (end < items.length && compatibleGroup(kind, batchKind(items[end]))) end++;
+  return end;
+}
+
+function compatibleGroup(kind, next) {
+  return kind === 'independent' ? Boolean(next) : kind === next;
+}
+
+export async function drainVerification(pool) {
+  const outcomes = await Promise.allSettled(pool);
+  const failure = outcomes.find((item) => item.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
+async function runGroup(group, offset, width, signal, run, stop) {
+  const results = [];
+  let next = 0;
+  let stopped = false;
+  async function worker() {
+    while (next < group.length) {
+      signal.throwIfAborted();
+      const index = next++;
+      try {
+        results[index] = await run(group[index], offset + index);
+        if (stop(results[index], group[index + 1])) {
+          stopped = true;
+          next = group.length;
+        }
+      } catch (error) {
+        next = group.length;
+        throw error;
+      }
+    }
+  }
+  signal ??= new AbortController().signal;
+  await drainVerification(Array.from({ length: Math.min(width, group.length) }, worker));
+  return { results, stopped };
+}
+
+function validFile(file) {
+  try {
+    return digest(readFileSync(file.path)) === file.sha256;
+  } catch {
+    return false;
+  }
+}
+
+function browserSuccess(result) {
+  return [
+    result.exit === 0,
+    result.results,
+    result.scenarios?.length,
+    result.scenarios?.every((s) => s.passed === true),
+    [result.results, result.log, ...result.files].every(validFile),
+  ].every(Boolean);
+}
+
+function browserKeys(record, policy) {
+  const { command } = record;
+  const flags = command.slice(2);
+  if (!flags.every((flag) => policy.isSelector(flag) || policy.isCiPart(flag))) return [];
+  return flags.filter(policy.isSelector).map((flag) => ({
+    name: policy.scenarioName(flag),
+    key: repairIdentity({ ...record, command: [...command.slice(0, 2), ...flags.filter(policy.isCiPart), flag] }),
+  }));
+}
+
+function browserHit(passes, keys) {
+  if (!keys.length) return;
+  const result = passes.get(keys[0].key);
+  if (!keys.every(({ key }) => passes.get(key) === result)) return;
+  if (!result) return;
+  return verifiedBrowser(result, keys);
+}
+
+function verifiedBrowser(result, keys) {
+  const inOrder = keys.every(({ name }, index) => result.scenarios[index]?.name === name);
+  if (inOrder && browserSuccess(result)) return result;
+}
+
+function rememberScenarios(passes, keys, result) {
+  if (!browserSuccess(result)) return;
+  const observed = new Set(result.scenarios.map((s) => s.name));
+  for (const { name, key } of keys) if (observed.has(name)) passes.set(key, result);
+}
+
+export function verificationPlan(candidate, policy, width = Math.min(4, availableParallelism())) {
+  const passes = new Map();
+  const focused = new Map();
+  const running = new Map();
+  const { head, tree, target } = candidate;
+  const limit = Math.max(1, Math.min(4, width));
+  return {
+    matches(other) {
+      return head === other.head && tree === other.tree && target === other.target;
+    },
+    remember(replays) {
+      for (const replay of replays) {
+        if (!this.matches({ ...replay.candidate, target: replay.comparisonTarget })) continue;
+        if ([replay.exit === 0, replay.environment.kind === 'local'].every(Boolean))
+          focused.set(replay.replayKey, replay);
+      }
+    },
+    local(record, key, identity) {
+      if (!this.matches(identity)) return;
+      const replay = focused.get(key);
+      if (![replay, record.command[1] === '--test'].every(Boolean)) return;
+      if (validReplay(replay, record)) return replay;
+    },
+    async browser(record, execute) {
+      const key = repairIdentity(record);
+      if (running.has(key)) await running.get(key);
+      const task = this.runBrowser(record, execute);
+      running.set(key, task);
+      try {
+        return await task;
+      } finally {
+        running.delete(key);
+      }
+    },
+    async runBrowser(record, execute) {
+      const keys = browserKeys(record, policy);
+      const hit = browserHit(passes, keys);
+      if (hit) return { ...hit, command: record.command, reusedFrom: hit.results };
+      const result = await execute();
+      rememberScenarios(passes, keys, result);
+      return result;
+    },
+    async run(items, signal, run, stop = () => false) {
+      const ordered = [];
+      while (ordered.length < items.length) {
+        const start = ordered.length;
+        const end = batchEnd(items, start, batchKind(items[start]));
+        const { results, stopped } = await runGroup(items.slice(start, end), start, limit, signal, run, stop);
+        ordered.push(...results);
+        if (stopped || results.some((result) => stop(result, items[end]))) break;
+      }
+      return ordered;
+    },
+  };
+}
+
+function validReplay(replay, { expectedCases = [] }) {
+  const files = [replay.log, replay.record, ...replay.files];
+  return files.every(validFile) && expectedCases.every((name) => replay.selectedCases.includes(name));
+}
+
+function uniquePasses(report, passes) {
+  const byCase = Map.groupBy(report.tests, (test) => JSON.stringify([test.suite, test.name]));
+  return [...byCase.values()]
+    .filter((group) => group.length === 1)
+    .map(([test]) => test)
+    .filter(
+      (test) => test.status === 'passed' && passes.has(repairIdentity({ command: ['node', '--test', test.suite] }))
+    );
+}
+
+export function indexCases(reports, shards, passes) {
+  if (reports.length !== shards.length) return [];
+  if (!reports.every((report, i) => report.configuration === shards[i].name)) return [];
+  const report = { tests: reports.flatMap((item) => item.tests) };
+  const accepted = new Set(uniquePasses(report, passes));
+  return reports.flatMap((item, i) =>
+    item.tests
+      .filter((test) => accepted.has(test))
+      .map(({ suite, name, id }) => ({ suite, name, id, job: shards[i].id }))
+  );
+}
+
+function requestedCases(record) {
+  const [tool, mode, pattern, file, ...other] = record.command;
+  if (
+    ![tool === 'node', mode === '--test', !other.length, file, pattern?.startsWith('--test-name-pattern=')].every(
+      Boolean
+    )
+  )
+    return [];
+  return selectedNames(record, pattern);
+}
+
+function selectedNames(record, pattern) {
+  const { expectedCases = record.expectedTests ?? [] } = record;
+  if (expectedCases.length) return expectedCases;
+  const literal = /^--test-name-pattern=\^([^\\^$.*+?()[\]{}|]+)\$$/.exec(pattern);
+  return literal ? [literal[1]] : [];
+}
+
+function defaultRunner(record) {
+  const [, , env, timeout] = JSON.parse(repairIdentity(record));
+  return timeout === 120000 && Object.keys(env).every((key) => key === 'CI' && env[key] === 'true');
+}
+
+export function casePass(coverage, record) {
+  if (![coverage.cases?.length, defaultRunner(record)].every(Boolean)) return;
+  const names = requestedCases(record);
+  if (!names.length) return;
+  return namedProof(coverage, record, names);
+}
+
+function namedProof(coverage, record, names) {
+  const file = record.command.at(-1);
+  const cases = coverage.cases.filter((test) => test.suite === file && names.includes(test.name));
+  if (!names.every((name) => cases.some((test) => test.name === name))) return;
+  return { ...coverage.source, job: coverage.suites.factory, cases };
+}

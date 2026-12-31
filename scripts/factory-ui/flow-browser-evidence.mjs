@@ -134,7 +134,14 @@ function commandExit(signal, error) {
   return error.exitCode;
 }
 
-export async function runFocusedBrowser(ctx, workspace, folder, candidate, [command, ...args], execute, record = {}) {
+export function runFocusedBrowser(ctx, workspace, folder, candidate, command, execute, record = {}) {
+  const run = () => executeBrowser(ctx, workspace, folder, candidate, command, execute, record);
+  if (record.ordered) return run();
+  if (!workspace.verificationPlan?.matches({ ...candidate, target: workspace.verificationTarget })) return run();
+  return workspace.verificationPlan.browser({ ...record, command }, run);
+}
+
+async function executeBrowser(ctx, workspace, folder, candidate, [command, ...args], execute, record) {
   const log = join(folder, 'focused-browser.log');
   const output = join(workspace.checkout, '.issues/evidence', 'flow-browser-' + randomUUID());
   const environment = replayEnvironment(record.environment);
