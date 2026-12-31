@@ -3097,3 +3097,9 @@ repaired commit before collecting remaining evidence. Matching
 passing jobs count toward that evidence. Local-only checks and approval still
 gate the merge. A changed target or candidate, missing replay instructions,
 an imported project or a protected batch update uses normal verification.
+
+After a restart, Merge checks that the repaired commit and tree, target and
+PR identity (including its published head) still match the interrupted repair.
+It reruns the failures before pushing. Older shared repairs can recover failed
+commands from the same attempt's timing report and matching failure logs.
+These records select tests to run and never count as passing results.

@@ -4909,7 +4909,7 @@ test('Shared Merge retains all failed member checks and reruns only those checks
     if (!repaired && file !== checks[1].at(-1)) throw Object.assign(Error(file), { exitCode: 1 });
     return '';
   };
-  const merge = runMerge(f, world, pr, 'member-repair', [], {
+  const setup = {
     authorizeMembers() {
       throw Error('Reached push authorization');
     },
@@ -4926,9 +4926,50 @@ test('Shared Merge retains all failed member checks and reruns only those checks
       addChange(pr.checkout, 'repair.txt');
       return {};
     },
+  };
+  const merge = runMerge(f, world, pr, 'member-repair', [], setup);
+  const failed = [checks[0].at(-1), checks[2].at(-1)];
+  let evidence;
+  await assert.rejects(merge, (error) => {
+    evidence = error.evidence;
+    return /Reached push authorization/.test(error.message);
   });
-  await assert.rejects(merge, /Reached push authorization/);
-  assert.deepEqual(events, [checks[0].at(-1), checks[2].at(-1)]);
+  assert.deepEqual(events, failed);
+  const retry = (id, previous) =>
+    runMerge(f, world, pr, id, [], {
+      ...setup,
+      repair: undefined,
+      previous,
+      verifyWork() {
+        throw Error('Broad preflight');
+      },
+      verifySuite() {
+        throw Error('Broad preflight');
+      },
+    });
+  assert.ok(evidence.some((file) => file.label === 'Merge repair index'));
+  const stopped = { id: 'member-repair', status: 'stopped', evidence };
+  events.length = 0;
+  await assert.rejects(retry('restart', [stopped]), /Reached push authorization/);
+  assert.deepEqual(events, failed);
+  const index = join(f.root, '.issues/evidence/member-repair/repair-index.json');
+  const history = JSON.parse(readFileSync(index));
+  history.attempts.at(-1).failure.checks = [];
+  writeFileSync(index, JSON.stringify(history));
+  await assert.rejects(retry('changed-index', [stopped]), /Broad preflight/);
+  events.length = 0;
+  const interrupted = { id: 'member-repair', status: 'uncertain', evidence: [] };
+  await assert.rejects(
+    retry('legacy', [interrupted, { id: 'retry', status: 'stopped' }]),
+    /Reached push authorization/
+  );
+  assert.deepEqual(events, failed);
+  await assert.rejects(
+    retry('invalidated', [{ ...interrupted, invalidatedAt: new Date().toISOString() }]),
+    /Broad preflight/
+  );
+  addChange(pr.checkout, 'later.txt');
+  await assert.rejects(retry('changed-head', [interrupted]), /Broad preflight/);
 });
 
 test('Shared Merge retries interrupted member checks without repeating the completed suite', async (t) => {

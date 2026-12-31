@@ -89,6 +89,7 @@ import {
   localDeliveryIdentity,
   pausedMergeRepair,
   previousRepairRevisions,
+  restartRepair,
   priorRepairBrowserProof,
   repairBrowserProof,
   repairInterrupted,
@@ -2523,6 +2524,34 @@ async function refreshCoverage(state) {
   rememberGithubEvidence(state);
 }
 
+function matchesInterruptedRepair(workspace, state, repair) {
+  if (!repair?.before.pullRequest) return false;
+  const {
+    candidate: { head, tree, target },
+    pr,
+  } = state;
+  const saved = repair.before.pullRequest;
+  return [
+    repair.candidate.commit === head,
+    repair.candidate.tree === tree,
+    repair.before.comparisonTarget === target,
+    saved.repository === state.repository,
+    saved.number === pr.number,
+    saved.branch === pr.base.ref,
+    saved.head === pr.head.sha,
+    head !== pr.head.sha,
+    repairAncestor(workspace, head, repair.before.commit),
+  ].every(Boolean);
+}
+
+async function replayInterruptedRepair(root, ctx, workspace, options, state) {
+  if (state.githubRepair || state.repairHistory.hasRepairs) return;
+  const prior = ctx.block.attempts.filter((attempt) => attempt.id !== ctx.attempt.id);
+  const repair = restartRepair(root, state.folder, prior);
+  if (!matchesInterruptedRepair(workspace, state, repair)) return;
+  await replayBeforePush(root, ctx, workspace, options, state, repair);
+}
+
 async function advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state) {
   const { head, target } = state.candidate;
   requireThat(
@@ -2530,6 +2559,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     'The PR branch changed independently. Reconcile it before merging.'
   );
   await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
+  await replayInterruptedRepair(service.root, ctx, workspace, options, state);
   const deferred = state.githubRepair === head + ':' + target;
   const verify = () => verifyPublishedOrLocal(service, ctx, workspace, provider, pr, options, state);
   if (!deferred) await verify();
@@ -4194,7 +4224,7 @@ async function replayBeforePush(root, ctx, workspace, options, state, repair) {
     );
     return true;
   } finally {
-    retainRepairReplays(state, repair, []);
+    if (repair.attemptId === ctx.attempt.id) retainRepairReplays(state, repair, []);
   }
 }
 
