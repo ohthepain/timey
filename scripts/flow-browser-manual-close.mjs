@@ -149,7 +149,7 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(service.flows.selected(first).closed, false);
     await close.click();
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Close all ready', exact: true }).click();
     await dialog.getByText('Closed.', { exact: false }).last().waitFor();
     await dialog.getByRole('button', { name: 'Dismiss' }).click();
     for (const id of [first, second]) await select(id).waitFor({ state: 'detached' });

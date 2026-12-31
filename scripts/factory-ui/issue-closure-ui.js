@@ -58,6 +58,7 @@
           'afterend',
           acceptanceMessage(acceptance) + closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
         );
+        offerChecks(session, () => open(getContext, issue));
       } catch (failure) {
         showError(session, failure);
       } finally {
@@ -65,8 +66,37 @@
       }
     }
 
+    function offerChecks(session, review) {
+      if (!session.acceptance?.missingChecks) return;
+      const { token, issueId, commit, tree, commands } = session.acceptance.missingChecks;
+      const summary = document.createElement('fieldset');
+      const checks = commands.map((command) => '<li><code>' + esc(command.join(' ')) + '</code></li>').join('');
+      summary.innerHTML = `<legend>Missing verification</legend><p>Issue ${esc(issueId)} · commit ${esc(commit)} · tree ${esc(tree)}</p>
+        <ul>${checks}</ul><button type="button" class="small-button" data-recover>Recover existing proof</button>
+        <button type="button" class="small-button" data-approve-checks>Approve and run listed checks</button>`;
+      session.heading.nextElementSibling.after(summary);
+      summary.querySelector('[data-recover]').onclick = review;
+      summary.querySelector('[data-approve-checks]').onclick = async () => {
+        summary.disabled = true;
+        session.running = true;
+        session.updateApproval();
+        try {
+          await request('acceptance-checks', { issueId: session.decision.issueId, token });
+          if (showing(session)) await review();
+        } catch (failure) {
+          showError(session, failure);
+          if (showing(session)) {
+            summary.disabled = false;
+            summary.querySelector('[data-approve-checks]').disabled = true;
+            session.running = false;
+            session.updateApproval();
+          }
+        }
+      };
+    }
+
     function addProofDecision(groupProof, cleanupOnly) {
-      if (!requiresProofConfirmation(groupProof)) return false;
+      if (!groupProof || !requiresProofConfirmation(groupProof)) return false;
       panel.insertAdjacentHTML(
         'beforeend',
         '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
@@ -154,7 +184,9 @@
       const needsException = hostedException(session, reason, details);
       session.updateApproval = () => {
         const unchecked = needsException();
-        approve.disabled = unchecked || !reason.value || missingReason(details) || session.checking;
+        approve.disabled = [unchecked, !reason.value, missingReason(details), session.checking, session.running].some(
+          Boolean
+        );
       };
       reason.addEventListener('change', session.updateApproval);
       details.addEventListener('input', session.updateApproval);
@@ -287,7 +319,7 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
-  function requiresProofConfirmation({ requiresProofConfirmation, children = [] } = {}) {
+  function requiresProofConfirmation({ requiresProofConfirmation, children = [] }) {
     return requiresProofConfirmation ?? children.some(hasOutstandingProof);
   }
 

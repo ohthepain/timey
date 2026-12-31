@@ -1,3 +1,4 @@
+import { reconcileDelivery } from './reconcile-delivery.mjs';
 import {
   acceptanceBasis,
   acceptanceStatus,
@@ -127,7 +128,6 @@ import {
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { FileReadCache, fileGeneration } from './file-read-cache.mjs';
 import {
-  individualBossContribution,
   isKilledBossBatch,
   mergedDelivery,
   mergedIssueMessage,
@@ -1468,11 +1468,25 @@ class IssueFlows {
   }
   async listIssueResolved(issue, flow, settings) {
     if (!flow) return this.issueDelivered(issue, { blocks: [] });
-    if (flow.bossContribution && !mergedDelivery(flow)) {
+    if (!mergedDelivery(flow) && (flow.bossContribution || flow.destination?.pr || flow.routeStarted)) {
       const { catalog, folders, resolveFolder } = settings;
-      return this.issueResolved(issue, this.read(issue, catalog, folders, resolveFolder));
+      const original = this.read(issue, catalog, folders, resolveFolder);
+      return this.issueResolved(issue, await this.localDelivery(issue, original, settings.cache));
     }
     return this.issueResolved(issue, flow);
+  }
+  async localDelivery(issue, flow, cache) {
+    try {
+      return await reconcileDelivery(this, issue, flow, cache);
+    } catch (error) {
+      this.rememberDeliveryFailure(issue, flow, error);
+      return flow;
+    }
+  }
+  rememberDeliveryFailure(issue, flow, error) {
+    const acceptance = reviewFailure(error);
+    this.acceptanceReviews.set(issue.id, { basis: acceptanceBasis(issue, flow), current: () => true, acceptance });
+    return { acceptance, resolved: false, flowRevision: flow.revision };
   }
   issueDelivered(issue, flow, bossBatch) {
     const merge = mergedDelivery(flow);
@@ -1565,7 +1579,7 @@ class IssueFlows {
     }
     const delivered = this.issueDelivered(issue, flow, contribution);
     Object.assign(row, deliveryFacts(flow, delivered));
-    if (delivered && !issue.closed)
+    if (!issue.closed && (delivered || this.acceptanceReviews.has(issue.id)))
       row.acceptance = acceptanceStatus(issue, flow, row.historicalAttempt, this.acceptanceReviews.get(issue.id));
     if (!issue.closed && delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
     if (row.disconnected && !delivered) row.status = 'need-input';
@@ -1643,6 +1657,7 @@ class IssueFlows {
     const listed = new Map(
       result.issues.map((row) => [row.id, this.store.readForIssueList(issueById.get(row.id) ?? row, target)])
     );
+    const cache = new Map();
     await this.activityRows(result.issues, rows, (issue) => listed.get(issue.id));
     return {
       ...result,
@@ -1656,6 +1671,7 @@ class IssueFlows {
             this.service.reviewMode !== 'preview' &&
             issue.state !== 'needs-approval' &&
             (await this.listIssueResolved(issue, flow, {
+              cache,
               catalog,
               folders: assignableFolders,
               resolveFolder: folders.resolve,
@@ -2271,6 +2287,10 @@ class IssueFlows {
     if (environment.checkoutPending) return { flow, ownership };
     const recovered = await recoverDisconnectedMerge(this, flow, ownership, environment).catch(() => null);
     if (recovered) return { flow: recovered, ownership: null };
+    if (!ownership && !mergedDelivery(flow)) {
+      const local = await this.localDelivery(issue, flow);
+      if (mergedDelivery(local)) return { flow: local, ownership };
+    }
     const saved = await this.observedDelivery(issue, flow, environment, catalog, {
       background: Boolean(this.service.projectStores),
     });
@@ -2509,9 +2529,15 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async reviewAcceptance(id, batch) {
+  async reviewAcceptance(id, batch, reviewCache = new Map()) {
     const issue = this.selected(id);
-    const flow = this.read(issue);
+    const original = this.read(issue);
+    let flow;
+    try {
+      flow = await reconcileDelivery(this, issue, original, reviewCache, { remote: true });
+    } catch (error) {
+      return this.rememberDeliveryFailure(issue, original, error);
+    }
     const basis = acceptanceBasis(issue, flow);
     const previous = this.acceptanceReviews.get(id)?.acceptance?.repairReview;
     const entry = { basis };
@@ -2523,12 +2549,13 @@ class IssueFlows {
       issue,
       flow,
       async () => {
-        if (batch) context = await this.reviewBossClosure(id);
-        else {
-          const repair = await this.reviewRequiredRepair(id, paths);
-          const checkout = flowWorkspace(this.service, flow)?.checkout;
-          const { groupProof } = groupClosureSnapshot(this.service.root, issue, flow, checkout);
-          context = { ...repair, groupProof: groupProof ?? undefined };
+        if (batch) {
+          await this.requireResolved(id);
+          context = await this.reviewBossClosure(id);
+        } else {
+          const repair = await this.reviewRequiredRepair(id, paths, reviewCache);
+          const snapshot = await this.reviewDeliveredProof(issue, flow, reviewCache, paths);
+          context = { ...repair, ...snapshot };
         }
         return context;
       },
@@ -2542,19 +2569,54 @@ class IssueFlows {
       throw new Error('The issue changed. Review Close again.');
     entry.current = watchEvidence(paths);
     entry.acceptance = acceptance;
-    return { ...context, acceptance: entry.acceptance, repairReview: entry.acceptance.repairReview };
+    return {
+      ...context,
+      flowRevision: flow.revision,
+      resolved: await this.issueResolved(issue, flow),
+      acceptance: entry.acceptance,
+      repairReview: entry.acceptance.repairReview,
+    };
   }
-  async reviewRequiredRepair(id, paths) {
+  async reviewDeliveredProof(issue, flow, reviewCache, paths) {
+    const checkout = flowWorkspace(this.service, flow)?.checkout;
+    const proofFlow = await this.hydrateClosureProof(issue, flow);
+    let artifact;
+    if (mergedDelivery(flow)?.head) {
+      artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, {
+        ...this.deliveryOptions,
+        reviewCache,
+      });
+      requireBossFocusedProof(flow, artifact);
+      for (const file of artifact?.evidence ?? []) if (file.path) paths.push(file.path);
+    }
+    return groupClosureSnapshot(
+      this.service.root,
+      issue,
+      proofFlow,
+      checkout,
+      artifact?.revision,
+      artifact?.delivered,
+      { ...artifact, bossFocusedProof: artifact?.featureProof }
+    );
+  }
+  async reviewRequiredRepair(id, paths, reviewCache) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const flow = this.read(issue);
     const workspace = flowWorkspace(this.service, flow);
     if (!workspace?.checkout) return {};
     const local =
-      flow.sourceCheckpoint && mergedDelivery(flow)?.head
+      (flow.sourceCheckpoint || !existsSync(workspace.checkout)) && mergedDelivery(flow)?.head
         ? await manualClosureWorkspace(this.service, issue, flow)
         : workspace;
-    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions, paths);
+    const proof = await previewRequiredRepair(
+      this.service,
+      issue,
+      flow,
+      local,
+      { ...this.deliveryOptions, reviewCache },
+      paths
+    );
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {
@@ -2566,9 +2628,10 @@ class IssueFlows {
       },
     };
   }
-  async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
+  async manualClosureArtifact(id, revision, { checkApproval, reviewCache } = {}) {
     await this.requireResolved(id);
     const issue = this.selected(id);
+    await reconcileDelivery(this, issue, this.read(issue), reviewCache, { remote: true });
     const children = groupChildren(issue);
     if (children.length)
       await this.service.projectStores?.refresh({
@@ -2582,18 +2645,20 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof).catch((error) => {
-      const entry = this.acceptanceReviews.get(id);
-      if (entry) entry.acceptance = reviewFailure(error, entry.acceptance?.repairReview);
-      throw error;
-    });
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, checkApproval, reviewCache).catch(
+      (error) => {
+        const entry = this.acceptanceReviews.get(id);
+        if (entry) entry.acceptance = reviewFailure(error, entry.acceptance?.repairReview);
+        throw error;
+      }
+    );
     assertCurrent();
     return artifact;
   }
-  async reviewManualClosureArtifact(issue, flow, replayBossProof) {
-    const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
-    if (!replayBossProof || (!individualBossContribution(flow) && (flow.bossBatch || groupChildren(issue).length)))
-      return review();
+  async reviewManualClosureArtifact(issue, flow, checkApproval, reviewCache) {
+    const review = () =>
+      manualFlowClosureArtifact(this.service, issue, flow, { ...this.deliveryOptions, reviewCache }, checkApproval);
+    if (!checkApproval) return review();
     const service = this.service;
     const task = {
       ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered proof', issue.title),
@@ -2757,7 +2822,7 @@ class IssueFlows {
       const input = { ...close.input, flowRevision: flow.revision };
       const artifact =
         (input.resolution ?? 'fixed') === 'fixed'
-          ? await this.manualClosureArtifact(issue.id, flow.revision, { replayBossProof: true })
+          ? await this.manualClosureArtifact(issue.id, flow.revision)
           : undefined;
       await this.closeWithReason(input, artifact);
     }
@@ -2799,7 +2864,7 @@ class IssueFlows {
       artifact?.delivered,
       {
         proofRevisions: artifact?.proofRevisions,
-        bossFocusedProof: artifact?.bossFocusedProof,
+        bossFocusedProof: artifact?.featureProof,
         batchDelivery: artifact?.batchDelivery,
         bossBatchEvidence: artifact?.bossBatchEvidence,
       }
@@ -3160,9 +3225,7 @@ class IssueFlows {
     this.pause(id, 'Closing after Factory Merge.');
     try {
       this.service.serverControl?.allow('/api/issue-decision', { issueId: id, kind: 'close' });
-      const artifact = await this.manualClosureArtifact(id, flow.revision, {
-        replayBossProof: !individualBossContribution(flow),
-      });
+      const artifact = await this.manualClosureArtifact(id, flow.revision);
       const queue = readQueue(this.service.root, { issueId: id });
       const saved = queue.issues.find((entry) => entry.id === id);
       if (!saved || !this.read(this.selected(id)).autoClose) return;

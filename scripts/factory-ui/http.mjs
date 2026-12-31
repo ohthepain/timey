@@ -1,3 +1,4 @@
+import { approveChecks, previewAcceptance, closeReady } from './bulk-acceptance.mjs';
 import { designCatalog } from './design-skills.mjs';
 import { projectReleases } from './project-releases.mjs';
 import { chatContext } from './chat-context.mjs';
@@ -192,7 +193,7 @@ export async function decideIssueAndCleanup(service, value, reviewProof) {
   let artifact = null;
   if (isFixedAcceptance(value)) {
     try {
-      artifact = await fixedAcceptanceArtifact(service, value);
+      artifact = await fixedAcceptanceArtifact(service, value, reviewProof?.reviewCache);
     } catch (error) {
       if (reviewProof && !reviewProof.current()) return { closureReview: {} };
       retainCloseAdmission(service, value, error, reviewProof);
@@ -232,12 +233,12 @@ async function decideWithoutFlowClosure(service, value, artifact) {
   return decision;
 }
 
-async function fixedAcceptanceArtifact(service, value) {
+async function fixedAcceptanceArtifact(service, value, reviewCache) {
   if (value.flowRevision !== undefined) {
     const workflow = flows(service);
     const issue = workflow.selected(value.issueId);
     if (!(await workflow.issueResolved(issue))) await recoverMergedStrategyDelivery(service, issue);
-    return workflow.manualClosureArtifact(value.issueId, value.flowRevision, { replayBossProof: true });
+    return workflow.manualClosureArtifact(value.issueId, value.flowRevision, { reviewCache });
   }
   const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
   requireThat(issue, 'Choose a saved issue.');
@@ -341,6 +342,8 @@ const cachedIssueActions = new Set([
 ]);
 
 const mergedReadRoutes = new Set([
+  '/api/acceptance-preview',
+  '/api/acceptance-checks',
   ...cachedIssueActions,
   '/api/boss-batch-kill',
   '/api/boss-batch-membership',
@@ -692,7 +695,7 @@ function retainCloseAdmission(service, value, error, reviewProof) {
     flows(service).waitForClose(value.issueId, error, { input: value, reviewRequired: Boolean(reviewProof) });
 }
 
-async function mutation(service, path, value, onStorageProgress, origin) {
+async function mutation(service, path, value, onStorageProgress, origin, signal) {
   requireLiveMutation(service, path);
   await prepareStoreMutation(service, path, value).catch((error) => {
     if (path === '/api/issue-decision') retainCloseAdmission(service, value, error);
@@ -871,6 +874,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       const queue = readQueue(service.root);
       return assignIssueFolder(service.root, queue.issues, value);
     },
+    '/api/acceptance-preview': () => previewAcceptance(flows(service), value.issueIds, signal),
+    '/api/acceptance-close': () =>
+      closeReady(flows(service), value, (input, proof) => closeReviewedIssue(service, input, proof), signal),
+    '/api/acceptance-checks': () => approveChecks(flows(service), value),
     '/api/issue-decision': () => decideIssueAndCleanup(service, value),
     '/api/closure-review': () => closureReviewAction(service, value),
   };
@@ -1096,7 +1103,7 @@ async function respondToAction(service, request, response, path) {
     request.headers.accept === 'application/x-ndjson';
   const content = stream
     ? await streamingIssueStorageAction(service, request, response)
-    : JSON.stringify(await postedAction(service, request));
+    : JSON.stringify(await postedAction(service, request, undefined, response));
   const topic = mutationNotifications.get(path);
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
@@ -2062,19 +2069,21 @@ const standaloneMutations = new Map([
   ],
 ]);
 
-async function postedAction(service, request, onStorageProgress) {
+async function postedAction(service, request, onStorageProgress, response) {
+  const controller = new AbortController();
+  response?.once('close', () => controller.abort());
   if (request.url.startsWith('/api/deployment-')) return deploymentAction(service, request.url);
   requireThat(!service.deploymentDraining, 'The factory UI is restarting. Refresh when it is ready.');
   const value = await body(request);
   const views = request.url === '/api/github-issues' && value.action === 'view-all' ? null : service.selectedViews;
   views?.invalidate();
   try {
-    return await applyPostedAction(service, request, value, onStorageProgress);
+    return await applyPostedAction(service, request, value, onStorageProgress, controller.signal);
   } finally {
     views?.invalidate();
   }
 }
-function applyPostedAction(service, request, value, onStorageProgress) {
+function applyPostedAction(service, request, value, onStorageProgress, signal) {
   if (request.url === '/api/openai-connection') {
     requireLiveMutation(service, request.url);
     return openAiAction(service, value);
@@ -2085,7 +2094,7 @@ function applyPostedAction(service, request, value, onStorageProgress) {
     return standalone(service, value);
   }
   if (typeof value.issueId === 'string') value.issueId = resolveIssueNumber(service, value.issueId);
-  return mutation(service, request.url, value, onStorageProgress, request.headers.origin);
+  return mutation(service, request.url, value, onStorageProgress, request.headers.origin, signal);
 }
 
 function resolveIssueNumber(service, value) {

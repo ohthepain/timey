@@ -3,7 +3,7 @@ import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { requirePR } from './github-failure.mjs';
 import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
-import { recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
+import { claimMissingChecks, replayApproved, recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport } from './import-delivery.mjs';
 import { importedOperations, runImported } from './import-operations.mjs';
@@ -42,7 +42,7 @@ import {
   startingPoint,
   upstreamBlocks,
 } from './flow-block-data.mjs';
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -965,7 +965,7 @@ function closureSource(flow, workspace, merged) {
 }
 
 export async function flowClosureArtifact(service, ctx, workspace, folder, options = {}) {
-  ctx = { ...ctx, evidenceRoot: service.root };
+  ctx = { ...ctx, evidenceRoot: service.root, checkApproval: options.checkApproval, reviewCache: options.reviewCache };
   requireThat(ctx.input?.confirmed === true, 'Accept the recorded result explicitly before closing this issue.');
   const type = ctx.details?.type ?? requestData(ctx.flow).fields?.type ?? ctx.flow.routeType;
   requireThat(issueTypes.includes(type), 'Missing issue type. Set the issue type in Request before closing.');
@@ -979,19 +979,44 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
     const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, source, merged);
     return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
-  const delivered = await inspectClosurePR(service, provider, source, ctx.flow, merged, pr.number);
+  const delivered = await inspectClosurePR(
+    service,
+    provider,
+    { ...source, reviewCache: options.reviewCache },
+    ctx.flow,
+    merged,
+    pr.number
+  );
   return recordClosureDelivery(ctx, workspace, folder, provider, delivered, undefined, options.replayBossProof);
 }
 
+function reviewDelivery(cache, provider, number, delivery, inspect) {
+  if (!cache || !delivery) return inspect();
+  const key = JSON.stringify([
+    'external',
+    provider.config.repository,
+    provider.config.target,
+    number,
+    delivery.head,
+    delivery.revision,
+    delivery.tree,
+  ]);
+  if (!cache.has(key)) cache.set(key, inspect());
+  return cache.get(key);
+}
+
 async function inspectClosurePR(service, provider, source, flow, merged, number) {
-  const delivered = await provider.inspectExternalDelivery(number, {
-    requiredChecksOnly: true,
-    ...(merged?.head && {
-      checkScope: source.preview ? service : (service.projectStores ?? service),
-      verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, source, flow, merged, pr, state),
-    }),
-  });
+  const delivered = await reviewDelivery(source.reviewCache, provider, number, merged, () =>
+    provider.inspectExternalDelivery(number, {
+      requiredChecksOnly: true,
+      ...(merged?.head && {
+        checkScope: source.preview ? service : (service.projectStores ?? service),
+        verifyRepair: (pr, state) => verifySubsequentRepair(service, provider, source, flow, merged, pr, state),
+      }),
+    })
+  );
   assertMatchingDelivery(flow, source.sourceBranch, number, delivered, merged);
+  verifyIncludedMember(flow, source, merged);
   if (merged?.tree)
     requireThat(
       git(source.checkout, 'rev-parse', delivered.head + '^{tree}') === merged.tree,
@@ -1001,11 +1026,22 @@ async function inspectClosurePR(service, provider, source, flow, merged, number)
   return delivered;
 }
 
+function verifyIncludedMember(flow, source, merged) {
+  const group = merged?.sharedDelivery;
+  if (!group) return;
+  const selected = group.selected.filter((row) => row.issue === flow.issueId);
+  requireThat(
+    selected.length === 1 && group.members.includes(flow.issueId),
+    'Confirm this issue belongs to the shared PR.'
+  );
+  requireSelectedCommits({ checkout: source.checkout }, { members: [flow.issueId], selected }, merged.head);
+}
+
 export async function previewRequiredRepair(service, issue, flow, workspace, options, paths) {
   const merged = mergedDelivery(flow);
   if (!merged?.head || merged.batch || !workspace) return;
   const provider = flowDeliveryProvider(service, { issue, flow }, workspace, options);
-  const source = { ...closureSource(flow, workspace, merged), preview: true };
+  const source = { ...closureSource(flow, workspace, merged), preview: true, reviewCache: options?.reviewCache };
   const delivered = await inspectClosurePR(service, provider, source, flow, merged, merged.pr);
   if (delivered.requiredRepair) paths?.push(repairPath(service, provider, merged));
   return delivered.requiredRepair;
@@ -1065,7 +1101,9 @@ async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBr
       (!merged.head || merged.head === contribution.head),
     'The contribution does not match the batch receipt.'
   );
-  const finalPR = await provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true });
+  const finalPR = await reviewDelivery(ctx.reviewCache, provider, batch.delivery.pr, batch.delivery, () =>
+    provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true })
+  );
   requireThat(
     matchesBatchDelivery(batch.delivery, finalPR),
     'The final Boss batch PR no longer matches its delivery receipt.'
@@ -1118,6 +1156,7 @@ async function batchClosureDelivery(service, ctx, provider, { checkout, sourceBr
     delivered,
     boss: {
       checkout,
+      members: Object.keys(batch.included).sort(),
       commands,
       ...finalEvidence,
       history,
@@ -1390,6 +1429,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   return {
     revision: candidate.head,
     deliveryRecord,
+    featureProof,
     proofRevisions,
     delivered: identity,
     ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
@@ -1429,23 +1469,11 @@ function closureBrowserCandidateGap(root, browser, receipt, candidate, delivered
 async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, details, execute, repository) {
   const summarize = () => receiptFeatureProof(ctx.evidenceRoot, receipt, candidate, details);
   const proof = summarize();
-  if (standaloneDelivery(ctx) && (execute || details.workProof.tutorialRecovery)) {
-    return standaloneProof(ctx, receipt, details, proof, summarize, (commands, onReplay) =>
-      execute
-        ? replayDeliveredChecks(ctx, workspace, folder, details.delivered, commands, execute, repository, onReplay)
-        : Promise.reject(Error('Run the delivered proof check before accepting Fixed.'))
-    );
-  }
-  const commands = (proof?.current?.checks ?? []).filter(({ status }) => status !== 'passed');
-  if (![execute, details.boss, details.delivered?.tree, commands.length].every(Boolean)) return proof;
-  const records = await replayDeliveredChecks(ctx, workspace, folder, details.delivered, commands, execute, repository);
-  const saved = details.boss.receipt;
-  details.boss.receipt = {
-    ...saved,
-    orderedBrowserReplays: closeReplays(records, 'browser', ctx.issue.id),
-    bossChecks: [...(saved.bossChecks ?? []), ...closeReplays(records, 'check', ctx.issue.id)],
-  };
-  return { ...summarize(), verificationRerun: records.length > 0 };
+  if (!proof?.current?.checks?.length || ctx.flow.bossBatch) return proof;
+  return deliveredProof(ctx, receipt, details, proof, summarize, (commands, onReplay) => {
+    requireThat(execute, 'The approved check executor is unavailable.');
+    return replayDeliveredChecks(ctx, workspace, folder, details.delivered, commands, execute, repository, onReplay);
+  });
 }
 
 function missingChecks(proof, recovery) {
@@ -1459,12 +1487,25 @@ function needsCapture({ command, replay }, recovery) {
   return recovery && isDeepStrictEqual(command, recovery.command) && !replay?.tutorialSource;
 }
 
-async function standaloneProof(ctx, receipt, details, proof, summarize, replay) {
+function equivalentGroup({ flow, issue }, { boss }) {
+  const merged = mergedDelivery(flow);
+  const group = merged?.sharedDelivery;
+  const members = boss?.members ?? group?.members;
+  if (!members?.includes(issue.id)) return;
+  return { members, key: digest(JSON.stringify([group, merged.batch?.issue, members, flow.target])) };
+}
+
+async function deliveredProof(ctx, receipt, details, proof, summarize, replay) {
   requireThat(
     details.delivered?.tree,
     'Restore the recorded delivered revision and tree before replaying missing checks.'
   );
-  const scope = { issueId: ctx.issue.id, delivered: details.delivered, recovery: details.workProof.tutorialRecovery };
+  const scope = {
+    issueId: ctx.issue.id,
+    delivered: details.delivered,
+    recovery: details.workProof.tutorialRecovery,
+    group: equivalentGroup(ctx, details),
+  };
   const missing = missingChecks(proof, scope.recovery);
   if (!missing.length) return proof;
   const restore = () => {
@@ -1475,7 +1516,9 @@ async function standaloneProof(ctx, receipt, details, proof, summarize, replay) 
   const pending = missingChecks(restored, scope.recovery);
   if (!pending.length) return restored;
   if (scope.recovery) requireRecoveryReplay(ctx, details, scope, pending);
-  await replay(pending, ({ browser, check }) => {
+  ctx.signal.throwIfAborted();
+  claimMissingChecks(ctx, receipt, scope, pending, restored, details.workProof);
+  await replayApproved(ctx.evidenceRoot, scope, pending, replay, ({ browser, check }) => {
     const result = ownedCloseReplay(browser ?? check, scope.issueId);
     if (scope.recovery && result.exit === 0 && isDeepStrictEqual(result.command, scope.recovery.command)) {
       verifyRecoveredCapture(ctx.evidenceRoot, scope.issueId, scope.recovery, result);
@@ -1490,13 +1533,6 @@ async function standaloneProof(ctx, receipt, details, proof, summarize, replay) 
   const result = restore();
   requireThat(result.current.status === 'passed', result.current.reason);
   return { ...result, verificationRerun: true };
-}
-
-function closeReplays(records, kind, issueId) {
-  return records
-    .map((record) => record[kind])
-    .filter(Boolean)
-    .map((replay) => ownedCloseReplay(replay, issueId));
 }
 
 function ownedCloseReplay({ log, results, files, recoveredFrom, ...replay }, issueId) {
@@ -1556,7 +1592,7 @@ async function replayDeliveredChecks(
 ) {
   await requireDeliveredTree(ctx, workspace, folder, { head, tree }, execute, repository);
   const { checkout } = workspace;
-  const detached = mkdtempSync(join(folder, 'delivered-proof-checkout-'));
+  const detached = mkdtempSync(join(realpathSync(folder), 'delivered-proof-checkout-'));
   git(checkout, 'worktree', 'add', '--detach', detached, head);
   const cleanup = temporaryCleanup(checkout, detached, head);
   try {
