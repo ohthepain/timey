@@ -882,10 +882,10 @@ function admitGroup(target, waiting, entry, now) {
   if (waiting[0].ticketId) return false;
   const { maxIssuesPerPr = 5, fillDeadline = Infinity } = target;
   const limit = Math.min(maxIssuesPerPr, claimLimit);
-  const members = readyMembers(waiting, limit, fillDeadline);
+  const { members, capacityReached } = readySelection(waiting, maxIssuesPerPr, fillDeadline);
   if (members.length < limit && Date.parse(now) < fillDeadline) return false;
   waiting[0].state = 'held';
-  selectGroup(target, members, now);
+  selectGroup(target, members, now, capacityReached);
   return members.includes(entry);
 }
 
@@ -911,7 +911,7 @@ function waitingMembers(target) {
   const { maxIssuesPerPr = 5, fillDeadline } = target;
   const waiting = waitingDeliveries(target);
   if (!batchable(waiting[0])) return [];
-  return readyMembers(waiting, Math.min(maxIssuesPerPr, claimLimit), fillDeadline);
+  return readyMembers(waiting, maxIssuesPerPr, fillDeadline);
 }
 
 export function orderDeliveryEntries(entries, tickets) {
@@ -925,18 +925,23 @@ export function orderDeliveryEntries(entries, tickets) {
 }
 
 export function readyMembers(waiting, limit, deadline = Infinity) {
-  const group = [waiting[0]];
+  return readySelection(waiting, limit, deadline).members;
+}
+
+function readySelection(waiting, limit, deadline) {
+  const members = [waiting[0]];
   // A queued member fences the Run queue plus its claim, flow and catalog entry.
   let remaining = claimLimit * 2 - 2 - Number(waiting.some((item) => item.ticketId));
   for (const entry of waiting.slice(1, limit)) {
+    if ([!batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
     remaining -= 2 + 2 * Number(Boolean(entry.ticketId));
-    if ([remaining < 0, !batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
-    group.push(entry);
+    if (remaining < 0) return { members, capacityReached: true };
+    members.push(entry);
   }
-  return group;
+  return { members, capacityReached: false };
 }
 
-function selectGroup(target, waiting, now) {
+function selectGroup(target, waiting, now, capacityReached = false) {
   if (!waiting[0].candidate) return;
   const id = randomUUID();
   const first = waiting[0];
@@ -954,7 +959,7 @@ function selectGroup(target, waiting, now) {
     selected,
     members: selected.map((item) => item.issue),
     admittedAt: now,
-    selection: selectionRecord(target, first, selected, claimLimit),
+    selection: selectionRecord(target, first, selected, capacityReached),
     retries: 0,
     repairs: 0,
   };

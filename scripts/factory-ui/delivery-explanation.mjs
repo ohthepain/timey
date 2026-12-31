@@ -31,7 +31,6 @@ function queueReason(entry, barrier, fillDeadline) {
     [entry.groupId, 'reserved'],
     [!entry.candidate, 'unknown'],
     [entry.solo, entry.soloReason ?? 'solo'],
-    [barrier !== 'queue', barrier],
     [Date.parse(entry.queuedAt) > fillDeadline, 'deadline'],
   ];
   return reasons.find(([matches]) => matches)?.[1] ?? barrier;
@@ -51,9 +50,9 @@ function selectionTrigger(first) {
   if (!first.solo) return 'automatic';
   return first.soloReason ?? 'solo';
 }
-export function selectionRecord(target, first, selected, claimLimit) {
+export function selectionRecord(target, first, selected, capacityReached) {
   const limit = target.maxIssuesPerPr ?? 5;
-  const barrier = selected.length >= limit ? 'limit' : selected.length >= claimLimit ? 'capacity' : 'queue';
+  const barrier = selected.length >= limit ? 'limit' : capacityReached ? 'capacity' : 'queue';
   const exclusions = queueExclusions(target, selected, barrier);
   delete target.staleDeliveries;
   return { limit, fillDeadline: target.fillDeadline, trigger: selectionTrigger(first), exclusions, arrivals: [] };
