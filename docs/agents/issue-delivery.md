@@ -71,6 +71,11 @@ waiters. Factory repeats its checks against the current destination and
 requires matching approval. Repair pushes require the expected remote head
 and a descendant commit.
 
+If Factory loses confirmation of a member’s blocked Publish result, it checks
+the saved result against the original claim, attempt, Flow revision, paused
+group and playback decisions. Confirmation releases the claim and keeps the
+group paused. Resume from the lead issue when ready.
+
 When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.

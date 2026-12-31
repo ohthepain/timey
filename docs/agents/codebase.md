@@ -78,7 +78,8 @@ without issuing a merge receipt.
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
 the archive. `shared-member-publication.mjs` confirms interrupted member
-Publish attempts against that archive and the original claim. `shared-queue.mjs` projects those groups into Queue and
+Publish attempts against that archive and the original claim. For a blocked
+member it checks the paused group and saved result before releasing the claim. `shared-queue.mjs` projects those groups into Queue and
 `shared-delivery-resume.mjs` guards lead actions. `assembly-repair.mjs` isolates each conflict
 and uses the guarded attempts in `flow-update-branch.mjs`. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
 
