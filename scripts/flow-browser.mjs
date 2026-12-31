@@ -280,6 +280,7 @@ const assets = [
   'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
+  'chat-search.css',
   'issue-chat-ui.js',
   'investigation-issue-ui.js',
   'investigation-flow-controls-ui.js',
@@ -1002,7 +1003,7 @@ async function configureSidebarSelection(ids) {
   const order = page.locator('#issue-badge-controls [data-issue-attention-first]');
   await filter.selectOption('not-ready');
   await order.check();
-  const search = page.getByRole('searchbox', { name: 'Search notes and issues' });
+  const search = page.getByRole('searchbox', { name: 'Search notes, issues and chats' });
   await search.fill('Overflowing issue');
   await page.getByRole('navigation', { name: 'Search results' }).getByRole('link').first().waitFor();
   await search.clear();

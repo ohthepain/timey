@@ -122,6 +122,7 @@ import {
   projectDiscussionSkills,
   discussionContext,
   discussChatIndex,
+  searchChats,
   hideChatNotification,
   recordFixerMessage,
 } from './project-discuss.mjs';
@@ -1276,6 +1277,7 @@ async function read(service, request, response, owner) {
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
+    '/api/chat-search': () => searchChats(projectDiscuss(service), url.searchParams),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams),
     '/api/boss-chat': () => bossView(service),
@@ -1414,9 +1416,9 @@ async function read(service, request, response, owner) {
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
-      if (kind === 'repair') return flows(service).reviewRequiredRepair(id);
+      if (kind === 'repair') return flows(service).reviewAcceptance(id, false);
       return kind === 'boss-close'
-        ? flows(service).reviewBossClosure(id)
+        ? flows(service).reviewAcceptance(id, true)
         : issueClosureContext(service, id, kind === 'reopen');
     },
     '/api/queue': () =>
@@ -1680,6 +1682,7 @@ function readResource(service, request, response, owner) {
     '/activity-indicator-ui.js': 'activity-indicator-ui.js',
     '/local-notes-ui.js': 'local-notes-ui.js',
     '/local-notes.css': 'local-notes.css',
+    '/chat-search.css': 'chat-search.css',
     '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/chat-bridge-ui.js': 'chat-bridge-ui.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',

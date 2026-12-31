@@ -105,3 +105,15 @@ A resumed review checks earlier PRs again before returning a result. Preview
 and acceptance have separate cursors. A change of target starts a new review
 even if the preview succeeded. Immutable job logs and checkout objects can be
 reused across these reads.
+
+## Review acceptance after delivery
+
+The banner above Flow and the Close card show the same assessment as the
+sidebar, Issues and Discuss. A blocked Merge attempt remains available in
+Merge history. After confirmed delivery it no longer calls for another Merge.
+
+Open Close to check the current delivery. Factory keeps that assessment in
+memory and reuses it across page refreshes. Ordinary list reads do not ask
+GitHub for checks. Changed evidence or a new target requires another review.
+A server restart clears the assessment. Fixed still checks the delivery and
+proof again on confirmation. Cancelling leaves the issue open.
