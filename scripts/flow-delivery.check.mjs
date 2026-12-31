@@ -51,7 +51,7 @@ export function registerFlowDeliveryChecks(part) {
   for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
 }
 
-function fixture(t, { sourceChange = true } = {}) {
+function fixture(t, { sourceChange = true, existingBranch = false } = {}) {
   const f = deliveryFixture(t, { sourceChange });
   const root = f.queue.root;
   const service = new FactoryUI(root);
@@ -157,7 +157,13 @@ function fixture(t, { sourceChange = true } = {}) {
     provider,
     async execute(input) {
       calls.push('push');
-      assert.deepEqual(input.args, ['push', 'origin', `${f.input.revision}:refs/heads/${workspace.branch}`]);
+      const ref = 'refs/heads/' + workspace.branch;
+      assert.deepEqual(input.args, [
+        'push',
+        'origin',
+        f.input.revision + ':' + ref,
+        '--force-with-lease=' + ref + ':' + (existingBranch ? f.input.base : ''),
+      ]);
       writeFileSync(input.log, 'Fixture publication output.\n');
     },
   };
@@ -2693,7 +2699,7 @@ test('Close uses the merged PR receipt when local verification evidence is unava
   assert.equal(readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0].state, 'closed');
 });
 
-test('publication uses a confirmed exact-head non-force push and the mandatory App publication method', async (t) => {
+test('publication uses a confirmed exact-head create-only push and the mandatory App publication method', async (t) => {
   const f = fixture(t);
   f.ctx.flow.destination = { branch: 'release' };
   const preview = await f.preview();
@@ -2712,14 +2718,14 @@ test('publication uses a confirmed exact-head non-force push and the mandatory A
 
 for (const replacement of ['candidate', 'other-head', 'changed-title', 'stale-head'])
   void test('publication waits only for its own pushed head: ' + replacement, async (t) => {
-    const f = fixture(t);
+    const f = fixture(t, { existingBranch: true });
     const pr = {
       number: 17,
       state: 'open',
       draft: false,
       title: f.ctx.issue.title,
       user: { login: 'factory[bot]' },
-      head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: 'old-head' },
+      head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: f.input.base },
       base: { ref: 'dev', repo: { full_name: 'test/fixture' } },
     };
     let pushed = false;
@@ -2734,7 +2740,9 @@ for (const replacement of ['candidate', 'other-head', 'changed-title', 'stale-he
       };
     };
     f.provider.gh = async (args) =>
-      args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev';
+      args.includes('graphql')
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
+        : 'dev';
     const execute = f.options.execute;
     f.options.execute = async (input) => {
       await execute(input);
@@ -3046,7 +3054,7 @@ test('publication preserves a personally authored PR without pushing its branch'
 });
 
 test('repeat publication retries only the outstanding title, preserves the GitHub description, and can be up to date', async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { existingBranch: true });
   const pr = {
     number: 17,
     html_url: 'https://example.invalid/pr/17',
@@ -3054,7 +3062,7 @@ test('repeat publication retries only the outstanding title, preserves the GitHu
     title: 'Old title',
     body: 'Hand-edited on GitHub',
     user: { login: 'factory[bot]' },
-    head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: 'old-commit' },
+    head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: f.input.base },
     base: { ref: 'dev', repo: { full_name: 'test/fixture' } },
   };
   f.provider.findIssueBranchPR = async () => pr;
@@ -3062,7 +3070,10 @@ test('repeat publication retries only the outstanding title, preserves the GitHu
   let titleFails = true;
   f.provider.gh = async (args) => {
     if (args.includes('--paginate')) return 'dev';
-    if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+    if (args.includes('graphql'))
+      return JSON.stringify({
+        data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+      });
     assert.ok(args.includes('PATCH'));
     assert.deepEqual(args.slice(-2), ['-f', 'title=' + f.ctx.issue.title]);
     if (titleFails) throw Error('GitHub title update failed.');

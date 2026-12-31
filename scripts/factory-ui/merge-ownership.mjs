@@ -109,7 +109,10 @@ export function mergeWarnings(target) {
 }
 
 export function suspendAdmission(target) {
-  return [target.owner, target.incident, conflict(target), Object.keys(target.writes).length].some(Boolean);
+  const reserved = Object.values(target.deliveryGroups ?? {}).some(
+    (group) => group.slotReview || group.mergeIntent || (group.publicationPending && !group.pr)
+  );
+  return [reserved, target.owner, target.incident, conflict(target), Object.keys(target.writes).length].some(Boolean);
 }
 
 export function checkOwner(target, attempt, runner) {

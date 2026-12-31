@@ -153,9 +153,12 @@ function selectionStatus(group, attention) {
 }
 
 async function pausedGuidance(ctx, group, attention, members) {
+  if (group.slotReview)
+    return { affected: group.leader, label: 'Details', status: 'Admission held', reason: group.slotReview };
+
   const blocked = members.some(({ row }) => [row.humanInput, row.paused, row.waitingForApproval].some(Boolean));
 
-  const resume = !ctx.unavailable && !blocked && (await sharedResume(ctx.flows, group));
+  const resume = [ctx.unavailable, blocked].some(Boolean) ? undefined : await sharedResume(ctx.flows, group);
   const detail = attention ?? pausedDetails(group, ctx.headerFlows.get(group.leader));
   return { ...detail, resume };
 }

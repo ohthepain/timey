@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "play-stacked-dependencies",
+  "command": ["node", "--test", "--test-name-pattern=^(Typed Night Run )", "scripts/flow-stacked-master.check.mjs"],
+  "expectedTests": [
+    "Typed Night Run dependencies order Stacked Work and check the current destination before acceptance",
+    "Typed Night Run dependencies wait after stack detachment until independent delivery",
+    "Typed Night Run dependencies identify cycles before affected Work starts"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "51492744122",
+    "jobId": "159132897322",
+    "checkout": "e06e4648d08a19adbad3efb196e01ec0ecebdb0a",
+    "tree": "61bf6d887d188e8e4287e215949a607fcff1f7fa"
+  }
+}

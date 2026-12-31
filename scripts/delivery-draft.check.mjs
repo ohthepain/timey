@@ -22,7 +22,9 @@ function fixture() {
     async gh(args) {
       const query = args[3];
       if (query.includes('mergeQueueEntry'))
-        return JSON.stringify({ data: { repository: { pullRequest: { mergeQueueEntry: state.queue } } } });
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: state.queue } } },
+        });
       assert.equal(args[5], 'id=pr-id');
       if (query.includes('timelineItems'))
         return JSON.stringify({

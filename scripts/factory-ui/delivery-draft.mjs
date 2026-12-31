@@ -34,8 +34,37 @@ async function inspectDraft(provider, workspace, number, login) {
     'The paused delivery PR, author or head changed. Reconcile the PR before continuing.'
   );
   await assertPublicationIdle(provider, pr, workspace.branch);
+  requireThat(typeof pr.draft === 'boolean', 'GitHub did not confirm the PR draft state.');
   if (pr.draft) await requireFactoryDraft(provider, pr);
   return pr;
+}
+
+export async function reviewPausedSlot(boss, id, provider) {
+  const read = await boss.store.get(boss.key);
+  const { value: target } = read;
+  const { deliveryGroups = {} } = target;
+  const group = deliveryGroups[id];
+  if ([!group?.slotReview, target.owner, Object.keys(target.writes).length].some(Boolean)) return;
+  const entry = target.deliveries.find((row) => row.issue === group.leader);
+  if ([group.mergeIntent, entry.state !== 'paused'].some(Boolean)) return;
+  await confirmIdleGroup(group, entry, provider);
+  delete group.slotReview;
+  await boss.save(read.revision, target);
+}
+
+async function confirmIdleGroup(group, entry, provider) {
+  const { slug } = await provider.credentials.session();
+  const workspace = { branch: entry.candidate.branch, deliveryHead: group.pr.head };
+  const pr = await inspectDraft(provider, workspace, group.pr.pr, slug + '[bot]');
+  requireThat(
+    [pr.html_url === group.pr.url, pr.auto_merge === null, pr.base.ref === group.branch].every(Boolean),
+    'Check the original PR and auto-merge setting.'
+  );
+  const { draft = false } = group;
+  const expected = group.draftIntent ?? draft;
+  requireThat(pr.draft === expected, 'The draft update is unconfirmed. Check the original PR.');
+  group.draft = expected;
+  delete group.draftIntent;
 }
 
 export async function setDeliveryDraft(provider, workspace, prNumber, draft, authorize) {

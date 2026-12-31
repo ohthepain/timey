@@ -52,6 +52,21 @@ the result. After publication, every member must allow the shared PR to
 advance. Resume each paused issue separately. Start stopped issues explicitly.
 Factory can record the result of a write it already issued while the group waits.
 
+Boss saves the selected commits, tested tree, PR head and destination revision
+before requesting a shared merge. It requests a direct merge without bypass
+and saves GitHub's request UUID for read-only polling. Queue enrollment still
+requires a verified merge. A timeout, expired request or unchanged open PR
+leaves the destination reserved. Inspect the original PR and the outstanding
+write in Boss. A retry cannot discover a missing UUID.
+
+A paused shared PR keeps its members and their separate playback decisions.
+Boss fences the writer and checks the original PR's author, head, draft state,
+auto-merge and queue enrollment before releasing the destination. Missing or
+conflicting evidence keeps admission on hold. Resume joins behind existing
+waiters. Factory repeats its checks against the current destination and
+requires matching approval. Repair pushes require the expected remote head
+and a descendant commit.
+
 When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.

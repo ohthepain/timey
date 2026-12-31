@@ -831,6 +831,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
       signal: ctx.signal,
       authorize,
       markWrite,
+      saveRequest: combinedDelivery(state) ? (data) => state.boss.saveMergeRequest(attempt, identity, data) : undefined,
       onConfirming: () => ctx.onPhase('confirmation'),
       rejected: async () => {
         if (marked) await state.boss.rejectWrite(attempt, identity);
@@ -879,19 +880,19 @@ async function requestVerifiedMerge(
   workspace,
   pr,
   { head, target },
-  { refreshTarget, signal, authorize, markWrite, rejected, onConfirmationResume, onConfirming }
+  { refreshTarget, signal, authorize, markWrite, saveRequest, rejected, onConfirmationResume, onConfirming }
 ) {
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
       requireFreshTarget: true,
-      authorize,
       onConfirming,
       onConfirmationResume: () => {
         onConfirming();
         onConfirmationResume();
       },
       rejected,
+      saveRequest,
       beforeMerge: async () => {
         if ((await refreshTarget()) !== target)
           throw pending('The target advanced before merge. Preparing the PR again.');
@@ -912,15 +913,7 @@ async function requestVerifiedMerge(
     if (!canReconcileMergeError(error)) throw error;
     onConfirming();
     onConfirmationResume();
-    return reconcileMergeRequest(
-      provider,
-      observePR,
-      workspace.branch,
-      { head, target },
-      refreshTarget,
-      error,
-      rejected
-    );
+    return reconcileMergeRequest(provider, observePR, workspace.branch, { head, target, refreshTarget }, error);
   }
 }
 
@@ -932,20 +925,20 @@ function canReconcileMergeError(error) {
   );
 }
 
-function rejectUnmerged(actual, head, branch, rejected) {
-  if (actual?.state !== 'open') return;
-  if ([actual.head.sha === head, actual.base.ref === branch].every(Boolean)) return rejected();
+async function rejectedOnAdvancedTarget(error, actual, { head, target, refreshTarget }) {
+  const { state, head: observed = {} } = actual ?? {};
+  if (![error.mergeFailed, state === 'open', observed.sha === head].every(Boolean)) return false;
+  return (await refreshTarget()) !== target;
 }
 
-async function reconcileMergeRequest(provider, observePR, branch, { head, target }, refreshTarget, error, rejected) {
+async function reconcileMergeRequest(provider, observePR, branch, candidate, error) {
   const actual = await inspectMergeOutcome(observePR, error);
   if (actual?.merged_at) {
-    const { merge } = await provider.ready(actual, branch, head);
+    const { merge } = await provider.ready(actual, branch, candidate.head);
     return { ...merge, mergeOrigin: 'observed-merged' };
   }
-  await rejectUnmerged(actual, head, provider.config.target, rejected);
-  if ((await refreshTarget()) !== target)
-    throw pending('The target advanced during the merge request. Preparing the PR again.');
+  if (await rejectedOnAdvancedTarget(error, actual, candidate))
+    throw pending('The target advanced during the rejected merge request. Preparing the PR again.');
   throw error;
 }
 
@@ -1132,7 +1125,12 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
   } catch (error) {
     retainUncertainPublication(state.timing, 'publication-acknowledgment', identity, error);
   }
+  notePushedHead(state, head);
+}
+
+function notePushedHead(state, head) {
   state.pushed = head;
+  if (state.shared?.group.pr) state.shared.group.pr.head = head;
 }
 
 function fetchBatchHead(ctx, workspace, invoke, state) {
@@ -4037,7 +4035,7 @@ export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) 
   const write = target?.value.writes[owner.attemptId];
   const pr = await interruptedBatchPR(provider, workspace, flow, batch, write);
   const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, flows.service.root);
-  await boss.recover(owner.attemptId, () => result ?? 'rejected');
+  await boss.recover(owner.attemptId, () => result ?? 'unknown');
   return result;
 }
 
@@ -4062,7 +4060,7 @@ export async function reconcileStoppedBossWrite(boss, provider, flow, entry, wri
   const expected = pr.merged_at ? pr.merge_commit_sha : write.target;
   await requireInterruptedTarget(provider, boss.scope.branch, expected);
   const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, provider.root);
-  await boss.recover(entry.attempt, () => result ?? 'rejected');
+  await boss.recover(entry.attempt, () => result ?? 'unknown');
 }
 
 function requireStoppedBatchWorkspace(batch, flow) {
@@ -4177,7 +4175,7 @@ async function observeUnmergedBossWrite(ctx, pr, provider, branch, write) {
     'The interrupted PR changed. Reconcile it before continuing.'
   );
   if (ctx.flow.bossBatch) await requireInterruptedTarget(provider, branch, write.target);
-  return 'rejected';
+  return 'unknown';
 }
 
 function expectedWriteBranch(ctx, pr, write) {

@@ -1832,7 +1832,9 @@ export function mergeFixture(
           if (outputPath) return writeFileSync(outputPath, output);
           return output;
         }
-        return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       },
       async findIssueBranchPR(branch) {
         const result = await onLookup?.(pullRequest(branch));
@@ -2129,7 +2131,7 @@ function recoveryGitHub(args, head, check) {
   }
   if (args[1] === 'download' || args[1] === 'rerun') throw Error('Unavailable for this original job.');
   if (args[1] === 'view') return 'The original Verify job failed.';
-  return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+  return JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } });
 }
 
 function committedParser(f) {
@@ -4322,7 +4324,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
     onLookup: (pr) => (published ? pr : null),
     github: ([, endpoint]) =>
       endpoint === 'graphql'
-        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
         : target + '\t' + f.git('rev-parse', target),
     respond(prompt, cwd) {
       assert.equal(JSON.parse(prompt).destinationRevision, base);
@@ -5447,7 +5449,9 @@ for (const source of ['current', 'stale', 'pending']) {
       async github(args) {
         switch (args[1]) {
           case 'graphql':
-            return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+            return JSON.stringify({
+              data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+            });
           case 'repos/test/fixture/actions/runs/77':
             return JSON.stringify({ head_sha: source === 'stale' ? 'other' : revision, run_attempt: 1 });
           case 'repos/test/fixture/actions/jobs/89':
@@ -6934,7 +6938,10 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
         ]);
     },
     async github(args) {
-      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (args[1] === 'graphql')
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       if (args[0] === 'api')
         return JSON.stringify({ head_sha: f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD') });
       assert.equal(args[1], 'download');
@@ -7117,7 +7124,10 @@ for (const retainOutput of [true, false]) {
         }
       },
       async github(args) {
-        if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        if (args[1] === 'graphql')
+          return JSON.stringify({
+            data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+          });
         if (args[0] === 'api') {
           const runId = args[1].split('/').at(-1);
           if (runId === '78' && outage) throw Object.assign(Error('TLS handshake timeout'), { transient: true });
@@ -7271,7 +7281,9 @@ for (const retrieval of ['job API', 'run fallback']) {
       async github(args) {
         switch (args[1]) {
           case 'graphql':
-            return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+            return JSON.stringify({
+              data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+            });
           case 'repos/test/fixture/actions/runs/77':
             return JSON.stringify({ head_sha: revision, run_attempt: job.run_attempt });
           case 'repos/test/fixture/actions/jobs/89':
@@ -7530,7 +7542,9 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
           return '';
         }
         if (args[1] === 'view') return 'Fixture CI assertion failed.';
-        return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       },
     });
     await f.run('understand');
@@ -7844,10 +7858,14 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
           assert.equal(resumed.resumedFrom.attemptId, original.attemptId);
         }
       } else {
-        assert.equal(result.result.revision, 'actual-merge');
+        if (failure === 'temporary') {
+          assert.equal(result.status, 'blocked');
+          assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+          assert.match(result.summary, /may still land/);
+        } else assert.equal(result.result.revision, 'actual-merge');
         assert.deepEqual(state.delays, [1000]);
       }
-      assert.equal(state.writes, failure === 'temporary' ? 2 : 1);
+      assert.equal(state.writes, 1);
       assert.ok(state.observations > 0);
       t.diagnostic(
         `${state.writes} write attempts, ${state.observations} remote observations, backoff ${state.delays.join('/')} ms.`
@@ -8209,7 +8227,8 @@ test('Merge bounds unsuccessful merge requests and reports the last GitHub error
   assert.equal(result.status, 'blocked');
   assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
   assert.match(result.summary, /HTTP 502 merge gateway unavailable/);
-  assert.equal(requests, 4);
+  assert.match(result.summary, /may still land/);
+  assert.equal(requests, 1);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
 });
 
@@ -8485,7 +8504,9 @@ test('Preserved master verifies the combined tree before one publication', async
   const f = mergeFixture(t, {
     onLookup: (pr) => (publications ? pr : null),
     github: ([, endpoint]) =>
-      endpoint === 'graphql' ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev\t' + base,
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
+        : 'dev\t' + base,
     respond(prompt, cwd) {
       const { subIssues, workComparisonBase } = JSON.parse(prompt);
       assert.equal(workComparisonBase, base);
@@ -8574,7 +8595,7 @@ test('Publish resolves a conflict in the owning conversation and Merge checks th
     onLookup: (pr) => (publications.length ? pr : null),
     github: ([, endpoint]) =>
       endpoint === 'graphql'
-        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
         : 'dev\t' + f.git('rev-parse', 'dev'),
     respond(prompt, cwd) {
       if (prompt.includes('Resolve only these conflicted paths')) {

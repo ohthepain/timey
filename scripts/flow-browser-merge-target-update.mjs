@@ -111,7 +111,8 @@ function observeTestMerge(remote, pr) {
 }
 
 function githubGraphQL(remote, prs, args) {
-  if (!args.some((arg) => arg.includes('mergeStateStatus'))) return { data: { repository: { pullRequest: {} } } };
+  if (!args.some((arg) => arg.includes('mergeStateStatus')))
+    return { data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } };
   const number = Number(args.find((arg) => arg.startsWith('number=')).slice(7));
   return [readyObservation(remote, prs.get(number))];
 }

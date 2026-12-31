@@ -82,7 +82,10 @@ function transport(t, fixture, events, beforeReady) {
     async gh(args) {
       if (args[1].includes('/branches?'))
         return remote.git('for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/heads');
-      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (args[1] === 'graphql')
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       if (args[1].includes('/git/commits/')) {
         const sha = args[1].split('/').at(-1);
         const [tree, ...parents] = remote.git('show', '-s', '--format=%T %P', sha).split(' ');

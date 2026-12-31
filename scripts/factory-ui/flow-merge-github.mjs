@@ -1,3 +1,4 @@
+import { redactValue } from './activity.mjs';
 import { isGitHubRead } from './github-cli.mjs';
 import { requireThat } from './common.mjs';
 import { resumeDeliveryWrite } from './delivery-connection.mjs';
@@ -27,9 +28,10 @@ export function mergeGitHubProvider(provider, ctx, connection) {
       return provider.ready(current, ...args);
     });
   };
-  observed.merge = (number, head, observePR, settings) =>
-    connection.reconcile('GitHub merge', {
-      resume: resumeDeliveryWrite(ctx, 'GitHub merge'),
+  observed.merge = (number, head, observePR, settings) => {
+    let failure = '';
+    return connection.reconcile('GitHub merge', {
+      resume: !settings.saveRequest && resumeDeliveryWrite(ctx, 'GitHub merge'),
       async observe() {
         settings.onConfirmationResume?.();
         const actual = await observePR(provider);
@@ -40,24 +42,31 @@ export function mergeGitHubProvider(provider, ctx, connection) {
             actual.state === 'open' && actual.head.sha === head,
             'Reconcile the changed PR before retrying Merge.'
           );
-          await settings.rejected();
-          return null;
+          throw Object.assign(
+            Error(failure + 'The merge request may still land. Wait for confirmation of the original PR.'),
+            {
+              deliveryRecovery: {
+                operation: 'GitHub merge',
+                outcome: 'uncertain',
+                message: 'Awaiting GitHub merge confirmation.',
+              },
+            }
+          );
         }
         const { merge } = await provider.ready(actual, actual.head.ref, head);
         return { ...merge, mergeOrigin: 'observed-merged' };
-      },
-      async validate(replaying) {
-        if (replaying) await settings.authorize();
       },
       async write() {
         try {
           return await provider.merge(number, head, settings);
         } catch (error) {
-          if (error.deliveryNotDispatched) await settings.rejected();
+          failure = redactValue(error.message) + ' ';
+          if ([error.deliveryNotDispatched, error.mergeFailed].some(Boolean)) await settings.rejected();
           throw error;
         }
       },
     });
+  };
   return observed;
 }
 
