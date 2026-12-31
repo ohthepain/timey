@@ -10,6 +10,7 @@ const reasons = new Map(
     solo: 'Solo required',
     ownership: 'Ownership uncertain',
     queue: 'Queue order behind an earlier barrier',
+    deadline: 'Arrived after the fill deadline',
     limit: 'Queue order beyond the configured limit',
     capacity: 'Queue order beyond the transaction limit',
     reserved: 'Already selected for another group',
@@ -24,23 +25,25 @@ function reasonLabel(code) {
   return reasons.get(code) ?? reasons.get('unknown');
 }
 
-function queueReason(entry, barrier) {
+function queueReason(entry, barrier, fillDeadline) {
   const reasons = [
     [entry.state === 'paused', 'paused'],
     [entry.groupId, 'reserved'],
     [!entry.candidate, 'unknown'],
     [entry.solo, entry.soloReason ?? 'solo'],
+    [barrier !== 'queue', barrier],
+    [Date.parse(entry.queuedAt) > fillDeadline, 'deadline'],
   ];
   return reasons.find(([matches]) => matches)?.[1] ?? barrier;
 }
 
-function queueExclusions({ staleDeliveries = [], deliveries }, selected, barrier) {
+function queueExclusions({ staleDeliveries = [], deliveries, fillDeadline }, selected, barrier) {
   const included = new Set(selected.map((item) => item.issue));
   const excluded = new Map(
     staleDeliveries.filter((issue) => !included.has(issue)).map((issue) => [issue, 'ownership'])
   );
   for (const entry of deliveries) {
-    if (!included.has(entry.issue)) excluded.set(entry.issue, queueReason(entry, barrier));
+    if (!included.has(entry.issue)) excluded.set(entry.issue, queueReason(entry, barrier, fillDeadline));
   }
   return Array.from(excluded, ([issue, reason]) => ({ issue, reason }));
 }
@@ -53,7 +56,7 @@ export function selectionRecord(target, first, selected, claimLimit) {
   const barrier = selected.length >= limit ? 'limit' : selected.length >= claimLimit ? 'capacity' : 'queue';
   const exclusions = queueExclusions(target, selected, barrier);
   delete target.staleDeliveries;
-  return { limit, trigger: selectionTrigger(first), exclusions, arrivals: [] };
+  return { limit, fillDeadline: target.fillDeadline, trigger: selectionTrigger(first), exclusions, arrivals: [] };
 }
 
 function knownIssues(group) {
@@ -161,6 +164,7 @@ function decisionFields(selection = {}) {
   if (!selection.trigger) return { limit: null, trigger: null };
   return {
     limit: selection.limit ?? null,
+    fillDeadline: selection.fillDeadline,
     trigger: selection.trigger === 'automatic' ? 'Automatic Publish' : reasonLabel(selection.trigger),
   };
 }

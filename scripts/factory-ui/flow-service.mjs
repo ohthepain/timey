@@ -3848,7 +3848,7 @@ class IssueFlows {
       if (this.samePlay(pending, input, options)) return pending.task;
       assertStoreState(false, 'BOSS_RUN_REQUESTED', 'Another Resume is in progress. Refresh the route.');
     }
-    const admission = { input, manual: options.manual };
+    const admission = { input, manual: options.manual, initialPlay: options.initialPlay };
     this.playAdmissions.set(id, admission);
     try {
       admission.task = this.performAction({ ...input, [playAdmission]: admission }, options);
@@ -4366,6 +4366,7 @@ class IssueFlows {
     assertStoreState(!assignment || !busy, 'BOSS_RUN_REQUESTED', 'Playback is already in progress.');
     if (!busy) {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
+      input[playAdmission]?.initialPlay?.(runId, playback, input[playbackBasis]);
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
       const current = this.autoplay.get(issue.id);
       if (signal?.aborted) {
@@ -4471,10 +4472,13 @@ class IssueFlows {
     };
     return this.submitStart(issue, ticket);
   }
+  detachedStart(intent) {
+    return intent.kind === 'route' && !this.playAdmissions.get(intent.issueId)?.initialPlay;
+  }
   async submitStart(issue, intent) {
     const capacity = this.runCapacity;
     if (!issue[manualStart])
-      return capacity.submit(intent, () => this.resumeRunRequest(intent), { detached: intent.kind === 'route' });
+      return capacity.submit(intent, () => this.resumeRunRequest(intent), { detached: this.detachedStart(intent) });
     const metadata = approvalMetadata();
     const reviewedReportDigest = digest(changedMetadata(issue, metadata));
     const queue = capacity.queue();
@@ -6350,8 +6354,10 @@ class IssueFlows {
       'Approve this issue before starting work.'
     );
     const playback = this.autoplay.get(issue.id);
-    if (playback?.mode === 'playing' && !attempt.playbackChecks)
+    if (playback?.mode === 'playing' && !attempt.playbackChecks) {
       attempt.playbackGeneration = playback.playbackGeneration;
+      attempt.playbackRunId = playback.runId;
+    }
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, kind: block.kind, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();

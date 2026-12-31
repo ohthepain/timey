@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Local notes capture and handoff preserve flow",
+  "command": ["node", "scripts/flow-browser.mjs", "--local-notes", "--project-discuss"],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "0ffd6edf-2e20-444d-86cf-c0488bacc1fa",
+    "checkout": "00ed4413aa635a2d0567d2ff8fff926efe05da63",
+    "tree": "d54617c4f8a4effc7be21654484330292119a5ac"
+  }
+}

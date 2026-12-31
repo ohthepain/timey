@@ -22,7 +22,10 @@ The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
 `local-note-routes.mjs` joins notes to project discussion and existing issue
-creation. `ProjectDiscuss.prepareNote` records quiet context and a draft;
+creation. `note-conversion.mjs` saves typed and recommended conversion steps
+in the source discussion. `note-start.mjs` checks planned route admission
+against the saved run or Run capacity ticket.
+`ProjectDiscuss.prepareNote` records quiet context and a draft;
 `project-discuss-provider.mjs` passes that context on a later user turn.
 `scripts/local-note.mjs`, project chat tools and the bundled `local-note` skill
 share the store. See the [local notes design](../plans/local-notes.md).
