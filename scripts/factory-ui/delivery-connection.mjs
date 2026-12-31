@@ -131,8 +131,10 @@ export function deliveryConnection(
       async () => {
         const replaying = uncertain;
         const observed = replaying && (await observe());
+        signal.throwIfAborted();
         if (observed) return observed;
         await validate(replaying);
+        signal.throwIfAborted();
         uncertain = true;
         return write();
       },
@@ -199,6 +201,7 @@ export function recoverDeliveryPush(
       validateRemote();
       const actual = await remoteHead(workspace, { remote, branch }, invoke);
       if (actual === head) return true;
+      requireThat(before !== head, 'The previously confirmed issue branch moved. Review it before continuing.');
       requireThat(
         actual === (before ?? null),
         'The remote issue branch changed. Review the current branch before retrying the push.'

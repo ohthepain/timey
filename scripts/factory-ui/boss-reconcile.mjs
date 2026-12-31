@@ -1,3 +1,4 @@
+import { recoverQueueWrite } from './merge-queue-recovery.mjs';
 import { retireDeletedDeliveries } from './boss-deletion.mjs';
 import { legacyIntent, reconcileSharedMerge } from './shared-merge-observation.mjs';
 import { publishedCandidate } from './flow-observer.mjs';
@@ -227,14 +228,28 @@ async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, l
   await retireDeletedDeliveries(boss, deleted, localAttemptActive, onError);
 }
 
-export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive, recovering) {
+async function reconcileLocalEntry(flows, boss, entry, write, provider, active) {
+  if (write && flows && (await recoverQueueWrite(flows, boss, entry, write, provider))) return true;
+  return reconcileDisconnectedMerge(boss, entry, write, active);
+}
+
+export async function reconcileBossQueue(
+  boss,
+  target,
+  stores,
+  provider,
+  onError,
+  localAttemptActive,
+  recovering,
+  flows
+) {
   await reconcileDeliveries(boss, target, stores, onError, localAttemptActive);
   const pending = await reconcileGroups(boss, target, stores, provider, onError, localAttemptActive, recovering);
   prepareObservations(boss.store);
   for (const entry of target.queue.filter((row) => !pending.has(row.issue))) {
     try {
       const write = target.writes[entry.attempt];
-      if (!(await reconcileDisconnectedMerge(boss, entry, write, localAttemptActive)))
+      if (!(await reconcileLocalEntry(flows, boss, entry, write, provider, localAttemptActive)))
         await reconcileEntry(boss, entry, write, stores, provider);
     } catch (error) {
       onError(error);

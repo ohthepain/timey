@@ -198,7 +198,7 @@ async function downloadTimings(repository, session, runId, { name, filename, sch
     ).catch((error) => {
       signal.throwIfAborted();
       if (error.code === 'GITHUB_QUOTA') throw error;
-      throw safeGitHubFailure(error, /HTTP (\d{3})/.exec(error.stderr ?? '')?.[1], session);
+      throw safeGitHubFailure(error, /HTTP (\d{3})/.exec(error.stderr ?? '')?.[1], session, false);
     });
     const path = join(directory, filename);
     const stat = lstatSync(path);

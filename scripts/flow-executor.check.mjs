@@ -7661,10 +7661,36 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
   }
 }
 
-function mergeNetwork(t, transport, failure) {
+import { incompleteResponse } from './merge-response-fixture.mjs';
+for (const mode of ['CLI', 'empty', 'truncated']) {
+  for (const failure of ['temporary', 'lost reply', 'extended outage']) {
+    test('Merge incomplete response ' + mode + ' ' + failure, async (t) => {
+      const { f, state } = mergeNetwork(t, 'GitHub API', failure, mode);
+      t.after(() => t.diagnostic(JSON.stringify(state)));
+      await f.run('understand');
+      let result = await f.run('merge');
+      if (failure === 'extended outage') {
+        assert.equal(result.status, 'blocked');
+        assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+        assert.deepEqual(state.delays, [1000, 2000, 4000]);
+        assert.equal(state.writes, 1);
+        state.online = true;
+        result = await f.run('merge', {
+          attempts: [{ id: 'attempt-2', status: result.status, result: result.result }],
+        });
+      }
+      assert.equal(result.result.revision, 'actual-merge');
+      assert.equal(result.result.pr, 9);
+      assert.equal(state.effects, 1);
+      assert.equal(state.writes, failure === 'temporary' ? 2 : 1);
+      assert.ok(state.observations > 0);
+    });
+  }
+}
+function mergeNetwork(t, transport, failure, mode) {
   const api = transport === 'GitHub API';
   const extended = failure === 'extended outage';
-  const state = { online: false, writes: 0, observations: 0, delays: [] };
+  const state = { online: false, effects: 0, writes: 0, observations: 0, delays: [] };
   const f = mergeFixture(t, {
     ...(!api && {
       onPush: write,
@@ -7688,8 +7714,11 @@ function mergeNetwork(t, transport, failure) {
   if (transport === 'Git HTTPS') f.git('remote', 'set-url', 'origin', 'https://github.com/test/fixture.git');
   function write(apply) {
     state.writes++;
-    if (state.writes > 1) return apply();
-    if (failure !== 'temporary') apply();
+    if (state.writes > 1 || failure !== 'temporary') {
+      state.effects++;
+      apply();
+    }
+    if (state.writes > 1) return;
     throw offline();
   }
   function observe() {
@@ -7697,6 +7726,7 @@ function mergeNetwork(t, transport, failure) {
     if (extended && !state.online) throw offline();
   }
   function offline() {
+    if (mode) return incompleteResponse(mode);
     if (api) return Object.assign(Error('HTTP 503 GitHub unavailable'), { transient: true });
     const commandOutput =
       transport === 'Git HTTPS' ? 'OpenSSL SSL_read: Connection reset by peer' : 'Connection closed by remote host';

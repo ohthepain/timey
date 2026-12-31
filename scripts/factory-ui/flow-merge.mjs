@@ -12,7 +12,7 @@ import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-re
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { batchFinalBranch, directDelivery } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
-import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
+import { retryFailedHostedJobs, confirmHostedRerun } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
 import {
   bossCompatibilityInputs,
@@ -75,7 +75,7 @@ import {
 } from './flow-focused-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
 import { focusedCheckDiagnostic } from './flow-command-error.mjs';
-import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
+import { mergeGitHubProvider, inspectMergeOutcome, reconcileMergePublication } from './flow-merge-github.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -1000,6 +1000,7 @@ async function requireObservedChecks(ctx, provider, error, pr, state) {
     error,
     timing: state.timing,
     attempted: state.hostedReruns,
+    connection: state.connection,
     authorize: (runId) =>
       state.boss.assertOwner(ctx.attempt.id, {
         operation: 'ci-rerun',
@@ -1097,10 +1098,14 @@ async function confirmMergePush(ctx, workspace, provider, pr, state) {
   throw pending('The PR head changed before push. Checking the adopted merge.');
 }
 
+function confirmedPush(ctx, workspace, pr, head) {
+  const linked = flowPullRequestNumber(ctx.flow, workspace) === pr.number;
+  return pr.head.sha === head && (linked || ctx.block.attempts.some((attempt) => attempt.reconciledAt));
+}
+
 async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
   const { head } = state.candidate;
-  const linkedHead = flowPullRequestNumber(ctx.flow, workspace) === pr.number ? pr.head.sha : undefined;
-  if ([state.pushed, linkedHead].includes(head)) return;
+  if ([state.pushed === head, confirmedPush(ctx, workspace, pr, head)].some(Boolean)) return;
   ctx.onPhase('publication', { pr: pr.number });
   const { remote } = deliveryTarget(ctx.flow);
   const validateRemote = () => assertFlowRemote(workspace, remote, provider.config.repository);
@@ -2611,19 +2616,20 @@ async function publishVerifiedContribution(service, ctx, workspace, provider, in
   );
   requireThat(!before || includesCommit(workspace, head, before), 'The remote issue branch changed independently.');
   const identity = { ...timingOf(state.candidate), branch: workspace.branch };
-  await state.timing.measure('push', identity, () =>
-    recoverDeliveryPush(state.connection, {
-      workspace,
-      remote,
-      before,
-      head,
-      invoke,
-      validateRemote,
-      target: state.candidate.target,
-      revalidate: validate,
-      resume: resumeDeliveryWrite(ctx, 'Git push'),
-    })
-  );
+  if (before !== head)
+    await state.timing.measure('push', identity, () =>
+      recoverDeliveryPush(state.connection, {
+        workspace,
+        remote,
+        before,
+        head,
+        invoke,
+        validateRemote,
+        target: state.candidate.target,
+        revalidate: validate,
+        resume: resumeDeliveryWrite(ctx, 'Git push'),
+      })
+    );
   state.pushed = head;
   return publishVerifiedPR(ctx, workspace, provider, state, validate);
 }
@@ -2631,30 +2637,26 @@ async function publishVerifiedContribution(service, ctx, workspace, provider, in
 async function publishVerifiedPR(ctx, workspace, provider, state, validate) {
   const { head } = state.candidate;
   ctx.onPhase('publication');
-  const operation = 'GitHub PR creation';
+
   const identity = { ...timingOf(state.candidate), branch: provider.config.target };
   try {
     const pr = await state.timing.measure(
       'publication',
       identity,
       () =>
-        state.connection.reconcile(operation, {
-          update: { branch: workspace.branch, head, target: state.candidate.target },
-          resume: resumeDeliveryWrite(ctx, operation),
-          async observe() {
-            const pr = await mergePRLookup(provider, workspace, ctx.flow)();
-            if (!pr) return null;
-            requireMergeTarget(ctx, pr);
-            requireThat(pr.head.sha === head, 'The opened PR has a different verified candidate.');
-            return pr;
-          },
+        reconcileMergePublication(
+          ctx,
+          state.connection,
+          provider,
+          { branch: workspace.branch, head, target: state.candidate.target, destination: provider.config.target },
+          mergePRLookup(provider, workspace, ctx.flow),
           validate,
-          write: () =>
+          () =>
             provider.publish(workspace, head, {
               title: ctx.issue.title,
               body: requestData(ctx.flow).wording || ctx.issue.title,
-            }),
-        }),
+            })
+        ),
       ({ number }) => ({ pr: number })
     );
     observePublishedHead(state.timing, pr);
@@ -3683,7 +3685,7 @@ async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
   const attempts = ctx.block.attempts ?? [];
   const completed = attempts.findLastIndex(({ status }) => status === 'completed');
   const observe = async (write) => {
-    if (write.operation) return observeUpdate(provider, write);
+    if (write.operation) return observeUpdate(provider, write, deliveryConnection(ctx));
     const observed = await observeBossWrite(ctx, provider, workspace, lookup, write);
     if (observed.revision) await confirmRecoveredBatch(boss, ctx, provider, observed, write);
     return observed;
@@ -3694,9 +3696,13 @@ async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
 
 export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) {
   const { workspace, provider, boss, batch } = await interruptedBossBatch(flows, stores, flow, owner.issueId);
-  if (!batch.sealedAt) return boss.recover(owner.attemptId, () => 'unknown');
   const target = await stores.coordination.get(boss.key);
   const write = target?.value.writes[owner.attemptId];
+  if (write?.operation) {
+    await boss.recover(owner.attemptId, (pending) => observeUpdate(provider, pending));
+    return;
+  }
+  if (!batch.sealedAt) return boss.recover(owner.attemptId, () => 'unknown');
   const pr = await interruptedBatchPR(provider, workspace, flow, batch, write);
   const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, flows.service.root);
   await boss.recover(owner.attemptId, () => result ?? 'rejected');
@@ -3800,27 +3806,60 @@ function canRecoverAttempt(previous, current) {
   return previous.id !== current && (previous.reconciledAt || !['running', 'queued'].includes(previous.status));
 }
 
-async function observeUpdate(provider, { operation, branch, head, pr }) {
-  if (['Git push', 'Create Boss batch branch'].includes(operation)) {
-    return updateStatus((await bossBranchRevision(provider, branch)) === head);
-  }
-  const actual = pr ? await provider.inspect(pr) : await provider.findByBranch(branch);
-  return updateStatus(confirmedUpdate(operation, actual, branch, head));
+export function observeUpdate(provider, write, connection = deliveryConnection({})) {
+  return connection.read('Confirm ' + write.operation, async () => {
+    if (write.operation === 'Rerun failed GitHub jobs') {
+      await confirmHostedRerun(provider, write);
+      return 'confirmed';
+    }
+    if (await confirmedUpdate(provider, write)) return 'confirmed';
+    throw Object.assign(
+      Error(
+        'GitHub has not confirmed ' +
+          write.operation +
+          ' on ' +
+          write.branch +
+          ' at ' +
+          write.head +
+          '. Check the original write before continuing.'
+      ),
+      { transient: true }
+    );
+  });
 }
 
-function updateStatus(confirmed) {
-  return confirmed ? 'rejected' : 'unknown';
+async function confirmedUpdate(provider, write) {
+  const { operation, branch, head, pr, destination } = write;
+  if (['Git push', 'Create Boss batch branch'].includes(operation))
+    return (await bossBranchRevision(provider, branch)) === head;
+  const actual = pr ? await provider.inspect(pr) : await provider.findByBranch(branch, destination);
+  if (!matchesUpdate(provider.config.repository, actual, write)) return false;
+  return confirmedRepairMerge(provider, actual, write);
 }
 
-function confirmedUpdate(operation, actual, branch, head) {
-  if (actual?.head.sha !== head) return false;
-  return matchesUpdate(operation, actual, branch);
+async function confirmedRepairMerge(provider, actual, { operation, pr, target: base, tree }) {
+  if (operation !== 'Merge Boss batch repair PR') return true;
+  if (!actual.merged_at || !actual.merge_commit_sha) return false;
+  await requireBatchRepairMerge(provider, actual.merge_commit_sha, actual, { pr, base, tree });
+  return true;
 }
 
-function matchesUpdate(operation, actual, branch) {
-  if (operation === 'Retarget batch contribution PR') return actual.base.ref === branch;
-  if (operation === 'Merge Boss batch repair PR') return Boolean(actual.merged_at);
-  return actual.head.ref === branch;
+function matchesUpdate(repository, actual, { branch, pr, head, source = branch, destination = branch }) {
+  if (!actual) return false;
+  const { number, head: from, base } = actual;
+  return [
+    Number.isSafeInteger(number),
+    number === (pr ?? number),
+    from.sha === head,
+    matchesRepositoryRef(from, source, repository),
+    matchesRepositoryRef(base, destination, repository),
+    !actual.draft,
+    actual.state === 'open' || actual.merged_at,
+  ].every(Boolean);
+}
+
+function matchesRepositoryRef(ref, branch, repository) {
+  return ref.ref === branch && ref.repo?.full_name === repository;
 }
 
 async function observeBossWrite(ctx, provider, workspace, lookup, write) {

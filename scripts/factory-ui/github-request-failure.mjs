@@ -52,7 +52,7 @@ function transientFailure(error, status) {
 function numericStatus(status, error) {
   return Number(status) || error.githubStatus || null;
 }
-export function safeGitHubFailure(error, status, session) {
+export function safeGitHubFailure(error, status, session, json = true) {
   const response = responseDetails(error, session.token);
   const transport = transportReason(error, session.token);
   const reason = [response?.message, ...(response?.errors || []).map((entry) => entry.message), transport]
@@ -68,6 +68,35 @@ export function safeGitHubFailure(error, status, session) {
   safe.githubStatus = numericStatus(status, error);
   safe[githubFailure] = githubFailureDetails(error, safe.githubStatus);
   safe.githubResponse = response;
-  safe.transient = transientFailure(error, status);
+  classifyResponse(safe, error, status, json);
   return safe;
+}
+
+function classifyResponse(safe, error, status, json) {
+  const diagnostic = (error.stderr || error.message || '').trim();
+  if ([json, !safe.githubStatus, /^(?:gh: )?unexpected end of JSON input$/i.test(diagnostic)].every(Boolean)) {
+    safe.incompleteGitHubJson = true;
+    safe.transient = true;
+  } else safe.transient = transientFailure(error, status);
+}
+
+export function parseGitHubJson(text = '') {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const position = /in JSON at position (\d+)/.exec(error.message);
+    if (
+      ![error.message === 'Unexpected end of JSON input', Number(position?.[1]) === String(text).length].some(Boolean)
+    )
+      throw error;
+    throw Object.assign(Error('GitHub returned incomplete JSON. Verify the remote result before retrying.'), {
+      transient: true,
+      incompleteGitHubJson: true,
+    });
+  }
+}
+
+export async function readGitHubJson(provider, args) {
+  if (provider.githubJson) return provider.githubJson(args);
+  return parseGitHubJson(await provider.gh(args));
 }

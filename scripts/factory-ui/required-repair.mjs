@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-request-failure.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDeliveryReceipt } from './flow-repair-evidence.mjs';
@@ -7,7 +8,8 @@ import { digest, git, requireThat, writeJson, readJson } from './common.mjs';
 import { entryPull, repairReview, reviewCursor } from './repair-history.mjs';
 
 const caches = new WeakMap();
-function saveImmutable(cache, resource, body) {
+function saveImmutable(cache, resource, result, log) {
+  const body = log ? result : JSON.stringify(result);
   if (cache.size >= 32) cache.delete(cache.keys().next().value);
   cache.set(resource, { body, sha256: digest(body) });
 }
@@ -25,9 +27,11 @@ function github(service, provider) {
       requireThat(digest(saved.body) === saved.sha256, 'Changed retained GitHub evidence for ' + path);
       return decode(saved.body, log);
     }
-    const body = await provider.gh(['api', resource, ...(log ? ['--allow-escape-sequences'] : [])]);
-    if (/^(actions\/jobs\/|git\/commits\/)/.test(path)) saveImmutable(cache, resource, body);
-    return decode(body, log);
+    const result = log
+      ? await provider.gh(['api', resource, '--allow-escape-sequences'])
+      : await readGitHubJson(provider, ['api', resource]);
+    if (/^(actions\/jobs\/|git\/commits\/)/.test(path)) saveImmutable(cache, resource, result, log);
+    return result;
   };
 }
 
