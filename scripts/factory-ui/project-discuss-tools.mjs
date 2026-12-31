@@ -244,7 +244,7 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issues_list: {
       description:
-        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. The open list includes folder names and githubRepository for GitHub-backed folders. No issue transcripts or ongoing progress are imported.',
+        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. The open list includes folder names and githubRepository for GitHub-backed folders. Use acceptance for Fixed eligibility. Block statuses are raw history. A delivered issue needs no Merge retry. Use activeBlockers for current blockers. No issue transcripts or ongoing progress are imported.',
       schema: z
         .object({ location: z.enum(['open', 'closed', 'archive']).default('open'), issueId: id.optional() })
         .strict(),

@@ -331,7 +331,7 @@ function historyRoot(service, workspace, target) {
   throw Error('The current target commit ' + target + ' is unavailable in local Git history.');
 }
 
-function repairPath(service, provider, merged) {
+export function repairPath(service, provider, merged) {
   const key = digest(
     JSON.stringify([provider.config.repository, provider.config.target, merged.pr, merged.head, merged.revision])
   );
@@ -399,7 +399,11 @@ export async function verifySubsequentRepair(service, provider, workspace, flow,
   verifyReceipt(service, flow, merged, original.record);
   const history = repairReview(service, provider, original.record, state);
   const review = reviewCursor(root, history, revision(merged.revision), workspace.preview);
-  const result = await discover({ root, api, provider, state, original }, pr, review);
+  const result = await discover({ root, api, provider, state, original }, pr, review).catch((error) => {
+    const { pr, run, url } = original.record;
+    error.failedRun = { pr, run, url };
+    throw error;
+  });
   const evidence = {
     repository: provider.config.repository,
     target: pr.base.ref,

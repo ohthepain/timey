@@ -380,17 +380,21 @@ function currentChat({ inputs, ...chat }, flows) {
   return chat;
 }
 
+function chatTitle(session) {
+  return session.noteContext ? noteDiscussionTitle(session.noteContext.text) : session.title;
+}
+
 function recentChat(session) {
   const kind = chatKind(session);
   if (session.closedAt || !['issue', 'note', 'fixer', 'project'].includes(kind)) return null;
-  const { id, title, updatedAt, ownership = {} } = session;
+  const { id, updatedAt, ownership = {} } = session;
   return {
     id,
     updatedAt,
     kind,
     inputs: pendingInputs(session),
     owner: ownership.issueId,
-    title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
+    title: chatTitle(session),
   };
 }
 
@@ -427,10 +431,14 @@ function conversationDirectory(entry) {
   return entry.isDirectory() && idPattern.test(entry.name);
 }
 
-async function collectChatIndex(discuss, index) {
+async function chatDirectories(discuss) {
   const entries = (await readdir(discuss.directory, { withFileTypes: true }).catch(ignoreMissingConversation)) ?? [];
+  return entries.filter(conversationDirectory);
+}
+
+async function collectChatIndex(discuss, index) {
   const summaries = new Map();
-  for (const entry of entries.filter(conversationDirectory)) {
+  for (const entry of await chatDirectories(discuss)) {
     const path = discuss.file(entry.name);
     const summary = await chatSummary(path, index.summaries.get(path));
     if (summary) summaries.set(path, summary);
@@ -579,7 +587,11 @@ function publicEvent(event) {
 function exposeAssistant(message) {
   message.needsInput ??= requestsAnswer(message);
   message.identity ??= assistantIdentity(message.settings);
-  message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
+  message.text = visibleReply(message.text);
+}
+
+function visibleReply(text) {
+  return text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
 
 function exposeChatProgress(message) {
@@ -670,6 +682,78 @@ function migrateNightThread(session) {
     { threadId: session.threadId, at: stamp(), summary: 'Night Run planning tools were added.' },
   ];
   Object.assign(session, { threadId: null, turnId: null, startup: null });
+}
+
+function matchesOwner(saved, current) {
+  return !saved || saved === current;
+}
+
+function searchableChat(session, projectId) {
+  const operatorId = designActor();
+  if (!matchesOwner(session.creator, operatorId)) return false;
+  return [session, ...session.messages].every(({ executionConnection: connection }) => {
+    return matchesOwner(connection?.projectId, projectId) && matchesOwner(connection?.operatorId, operatorId);
+  });
+}
+
+function savedChatMessage({ id, role, text = '', attachments = [] }) {
+  return {
+    id,
+    role,
+    text: role === 'assistant' ? visibleReply(text) : text,
+    attachments: attachments.map(({ name }) => ({ name })),
+  };
+}
+
+function matchingExcerpt(text, index, length) {
+  const start = Math.max(0, index - 48);
+  const end = index + length + 64;
+  return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+
+function searchHit({ id, title, closed, messages }, query) {
+  const { text, id: messageId } = messages.findLast(({ text }) => text.toLowerCase().includes(query)) ?? {
+    text: title,
+  };
+  const index = text.toLowerCase().indexOf(query);
+  if (index < 0) return;
+  return { id, title, closed, excerpt: matchingExcerpt(text, index, query.length), messageId };
+}
+
+async function readSearchChat(discuss, name, projectId) {
+  const body = await readFile(discuss.file(name), 'utf8').catch(ignoreMissingConversation);
+  if (!body) return;
+  const session = JSON.parse(body);
+  if (session.id !== name || !searchableChat(session, projectId)) return;
+  return {
+    id: name,
+    title: chatTitle(session),
+    closed: Boolean(session.closedAt),
+    messages: session.messages.map(savedChatMessage),
+  };
+}
+
+export async function searchChats(discuss, params) {
+  const selected = params.get('conversation');
+  const { projectId } = readStoreConfig(discuss.service.root);
+  const directories = await chatDirectories(discuss);
+  if (selected !== null) {
+    const entry = directories.find(({ name }) => name === selected);
+    const chat = entry && (await readSearchChat(discuss, selected, projectId));
+    requireThat(chat, 'Chat unavailable.');
+    return chat;
+  }
+  return matchingChats(discuss, directories, projectId, params.get('q')?.trim().toLowerCase());
+}
+
+async function matchingChats(discuss, directories, projectId, query) {
+  const results = [];
+  if (!query) return results;
+  for (const { name } of directories) {
+    const chat = await readSearchChat(discuss, name, projectId);
+    if (chat) results.push(searchHit(chat, query));
+  }
+  return results.filter(Boolean);
 }
 
 export function discussChatIndex(discuss) {
@@ -831,7 +915,7 @@ export class ProjectDiscuss {
     };
   }
   presentation(session) {
-    const title = session.noteContext ? noteDiscussionTitle(session.noteContext.text) : session.title;
+    const title = chatTitle(session);
     return {
       title,
       canDeleteAndAdvance: Boolean(deleteAndAdvance(this.service.root, session)),
