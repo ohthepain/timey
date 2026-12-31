@@ -7515,7 +7515,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function reviewClosure(preview, flow) {
     const id = encodeURIComponent(preview.issueId);
 
-    if (!preview.resolved && !flow.bossBatch) return preview;
+    if (![preview.resolved, flow.bossBatch, flow.destination?.pr, flow.bossContribution].some(Boolean)) return preview;
     try {
       const kind = flow.bossBatch ? 'boss-close' : 'repair';
       const result = await json('/api/issue-closure?kind=' + kind + '&issue=' + id);

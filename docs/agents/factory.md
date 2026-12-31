@@ -295,3 +295,21 @@ after the candidate passes required checks. It records GitHub's stale merge
 response, branch refresh, new checks and final merge parents. A stopped or
 interrupted run can leave disposable resources on GitHub. Its attempt evidence
 links to the originating investigation. Each run requires its own approval.
+
+## Review delivery and acceptance
+
+Select open issues and choose **Review acceptance**, or select Resolved issues
+and choose **Close**. Factory checks retained delivery and proof. A paused
+issue can become Resolved without completing its earlier blocks. Integration
+into a Boss branch still needs a final delivery to the target.
+
+Review the reports marked **Stay open**. Select a master to include its
+attached reports. A child selection alone gives no permission to close the
+master. **Close all ready** rechecks the reviewed selection and closes eligible
+issues independently. Changes to membership require a fresh review. Retro
+and Cleanup keep their own requirements.
+
+Close never launches verification. Restore missing evidence first. If proof
+is still missing, open Close on the issue and review the listed commands and
+candidate before approving those checks separately. Review the result again
+before accepting. Required human observations still apply.

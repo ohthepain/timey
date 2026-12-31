@@ -6,6 +6,7 @@ import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { digest, git } from './factory-ui/common.mjs';
 import { recordClosingApproval } from './factory-ui/closure-approval.mjs';
 import { readQueue } from './factory-ui/data.mjs';
+import { saveCloseReplay, recoveredCloseReplays } from './factory-ui/close-replays.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 
 const restart = ['node', '--test', 'scripts/restart-pull-browser.check.mjs'];
@@ -36,6 +37,7 @@ function standalone(t, exit = 0, invalidated = false, live) {
   const delivered = invalidated
     ? mergeCandidate(source)
     : { commit: source.git('commit-tree', tree, '-p', head, '-m', 'Delivery'), tree };
+  source.git('update-ref', 'refs/heads/delivered-target', delivered.commit);
   const candidate = { commit: head, tree };
   const log = retain(root, 'passing.log', 'passed');
   const deliveryReceipt = retain(root, 'receipt.json', {
@@ -84,7 +86,7 @@ function standalone(t, exit = 0, invalidated = false, live) {
     },
   };
   const calls = [];
-  async function close(mode = 'pass', replayLive = live) {
+  async function review(checkApproval, mode = 'pass', replayLive = live) {
     const folder = mkdtempSync(join(root, '.issues', 'close-'));
     const replayBossProof = async ({ command, args, cwd, log, environment }) => {
       if (command === 'pnpm') {
@@ -118,9 +120,20 @@ function standalone(t, exit = 0, invalidated = false, live) {
       }
       return output;
     };
-    return flowClosureArtifact({ root }, ctx, workspace, folder, { provider, replayBossProof });
+    return flowClosureArtifact({ root }, ctx, workspace, folder, { provider, replayBossProof, checkApproval });
   }
-  return { root, close, calls, ctx, pr, delivered };
+  async function close(...args) {
+    const before = calls.length;
+    try {
+      return await review();
+    } catch (error) {
+      if (!error.missingChecks) throw error;
+      assert.equal(calls.length, before);
+      assert.equal(error.missingChecks.commit, delivered.commit);
+      return review(error.missingChecks.token, ...args);
+    }
+  }
+  return { root, close, calls, ctx, pr, delivered, review };
 }
 
 const jpeg =
@@ -404,4 +417,36 @@ test('An existing pass without a capture needs a fresh recording but a failed ch
   ctx.flow.merged.deliveryReceipt = receipt(0);
   assert.deepEqual((await close()).walkthroughs, [{ ...tutorial(), command: restart }]);
   assert.equal(calls.length, 1);
+});
+
+test('Close never launches checks before separate approval and rejects a stale or reused token', async (t) => {
+  const { review, calls, ctx } = standalone(t);
+  const missing = async () => await review().catch((error) => error.missingChecks);
+  const plan = await missing();
+  assert.deepEqual(plan.commands, [restart]);
+  assert.deepEqual(await missing(), plan);
+  ctx.flow.revision = 'changed';
+  await assert.rejects(review(plan.token), /expired/);
+  const current = await missing();
+  assert.deepEqual(calls, []);
+  await assert.rejects(review(current.token, 'interrupted'), /interrupted/);
+  await assert.rejects(review(current.token), /expired/);
+  assert.equal(calls.length, 1);
+});
+
+test('Equivalent shared commands reuse the verified owner log only for the same delivery and group', (t) => {
+  const { root, delivered } = standalone(t);
+  const owner = { issueId: 'owner', delivered, group: { key: 'one', members: ['owner', 'peer'] } };
+  const peer = { ...owner, issueId: 'peer' };
+  const folder = mkdtempSync(join(root, '.issues', 'run-'));
+  const path = join(folder, 'focused.log');
+  writeFileSync(path, 'passed');
+  const log = { path, issueId: owner.issueId, sha256: digest(readFileSync(path)) };
+  saveCloseReplay(root, { sha256: 'owner' }, owner, { candidate: delivered, command: other, exit: 0, log });
+  const restore = (details) => recoveredCloseReplays(root, { sha256: 'peer' }, details, [{ command: other }]);
+  assert.deepEqual(restore(peer)[0].log, log);
+  assert.deepEqual(restore({ ...peer, delivered: { ...delivered, commit: 'moved' } }), []);
+  assert.deepEqual(restore({ ...peer, group: { ...peer.group, key: 'different' } }), []);
+  writeFileSync(path, 'changed');
+  assert.deepEqual(restore(peer), []);
 });

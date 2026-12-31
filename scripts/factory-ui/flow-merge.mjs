@@ -1613,6 +1613,7 @@ function pendingFocusedReplays(state, ctx, candidate, failed, records, localOnly
 function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive, batch }) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const failed = failedTestReplays(root, repair?.failedChecks ?? [], policy, workspace.checkout);
+  reportFailedReplayFallback(ctx, repair, failed);
   const planned = focusedReplayCommands(ctx, workspace, candidate, repair || interactive, batch);
   const commands = new Set(failed.map(({ command }) => JSON.stringify(command)));
   const extra = planned.filter((command) => !commands.has(JSON.stringify(command))).map((command) => ({ command }));
@@ -1620,6 +1621,14 @@ function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive
     failed,
     records: [...failed, ...extra],
   };
+}
+
+function reportFailedReplayFallback(ctx, repair, failed) {
+  if (repair && !repair.replayedBeforePush && !failed.length)
+    ctx.onProgress(
+      'Retained failure evidence does not identify a supported focused command. Continuing with the verification plan.\n',
+      true
+    );
 }
 
 function reportFailedReplayStart(ctx, failed) {

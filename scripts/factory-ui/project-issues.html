@@ -301,110 +301,113 @@
           if (closedProjectIssueSelection())
             return `<div class="toolbar">${count}<button type="button" class="primary" data-archive-project-issues ${projectIssueArchive.saving ? 'disabled' : ''}>${projectIssueArchive.saving ? 'Archiving…' : 'Archive selected'}</button></div>`;
           if (canDeleteSelection())
-            return `<div class="toolbar">${count}${actionButtons(selectedProjectIssues(), true)}<button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
+            return `<div class="toolbar">${count}${actionButtons(selectedProjectIssues(), true)}<button type="button" data-close-resolved="plain">Review acceptance</button><button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
           return '';
         }
-        async function previewResolvedClosure(issue) {
-          try {
-            const view = await request('flow?view=selected&issue=' + encodeURIComponent(issue.id));
-            const preview = view.closurePreview;
-            if (!preview?.resolved) throw Error('This issue is no longer available to close as Fixed.');
-            return { issue, preview, flowRevision: view.flow.revision, master: view.grouping?.master };
-          } catch (error) {
-            return { issue, error: error.message };
-          }
+        function acceptanceLink(issueId, title) {
+          const issue = data.issues.find((item) => item.id === issueId);
+          const number = issue?.issueNumber ? '#' + issue.issueNumber + ' ' : '';
+          return `<a href="/?issue=${encodeURIComponent(issueId)}" target="_top">${esc(number + (title || issue?.title || issueId))}</a>`;
         }
-        function closureChildren({ preview }) {
-          return (preview?.subIssues || []).filter(({ removed }) => !removed);
+        function reportRow({ issueId, title, masterId, acceptance, sources = [] }, closing) {
+          const owner = masterId ? ' · Master ' + acceptanceLink(masterId) : '';
+          const result = closing.has(issueId) ? (masterId ? 'Fixed by master' : 'Close as Fixed') : 'Stay open';
+          const evidence = sources.length ? '<br>' + esc(sources.join(' · ')) : '';
+          return `<li><strong>${result}</strong> · ${acceptanceLink(issueId, title)}${owner}<br>${esc(acceptance.label)} · ${esc(acceptance.reason)}${evidence}
+          ${closing.has(issueId) ? '' : ' · ' + acceptanceLink(masterId || issueId, acceptance.action)}</li>`;
         }
-        function closureIssueLink({ id, title }) {
-          return `<a href="/?issue=${encodeURIComponent(id)}" target="_top">${esc(title || id)}</a>`;
-        }
-        function closureRows(entries) {
-          return `<ul>${entries
-            .map((entry) => {
-              const children = closureChildren(entry);
-              return `<li>${closureIssueLink(entry.issue)}${entry.error ? `: ${esc(entry.error)}` : ''}${
-                children.length
-                  ? `<ul>${children.map((child) => `<li>${closureIssueLink(child)}</li>`).join('')}</ul>`
-                  : ''
-              }</li>`;
-            })
-            .join('')}</ul>`;
-        }
+        let activeReview;
         async function reviewResolvedClosure(runClosureRetro) {
-          const issues = selectedResolvedIssues();
+          const issues = projectIssueMode === 'resolved' ? selectedResolvedIssues() : selectedProjectIssues();
           const dialog = $('close-resolved-issues');
           const status = $('close-resolved-status');
           const details = $('close-resolved-details');
           const dismiss = $('close-resolved-dismiss');
           const confirm = $('close-resolved-confirm');
-          const label = runClosureRetro ? 'Close with retro(s)' : 'Close';
+          const review = (activeReview = new AbortController());
+          dialog.oncancel = (event) => {
+            if (dismiss.disabled) event.preventDefault();
+          };
+          dialog.onclose = () => review.abort();
           dismiss.textContent = 'Cancel';
-          dismiss.disabled = true;
-          confirm.textContent = label;
+          dismiss.disabled = false;
+          confirm.textContent = runClosureRetro ? 'Close with retro(s)' : 'Close all ready';
           confirm.disabled = true;
           confirm.hidden = false;
-          status.textContent = 'Checking the selected issues…';
+          status.textContent = 'Recovering delivery and checking existing proof…';
           details.textContent = '';
           dialog.showModal();
-          const previews = await Promise.all(issues.map(previewResolvedClosure));
-          const covered = new Set(previews.flatMap(closureChildren).map(({ id }) => id));
-          const entries = previews
-            .filter(({ issue }) => !covered.has(issue.id))
-            .map((entry) => (entry.master ? { ...entry, error: 'Close this issue through its master issue.' } : entry));
-          const ready = entries.filter(({ error }) => !error);
-          status.textContent = runClosureRetro
-            ? 'Run Retro for each issue closed as Fixed. Attached issues are listed under their master.'
-            : 'Close as Fixed without Retro. Attached issues are listed under their master.';
-          details.innerHTML = closureRows(entries);
-          dismiss.disabled = false;
-          confirm.disabled = ready.length === 0;
-          confirm.onclick = () => void closeResolvedIssues(entries, runClosureRetro);
-          dismiss.focus();
+          try {
+            const { reports, decisions } = await request(
+              'acceptance-preview',
+              { issueIds: issues.map((issue) => issue.id) },
+              { signal: review.signal }
+            );
+            if (!dialog.open || activeReview !== review) return;
+            const ready = decisions.filter((entry) => entry.ready);
+            const closing = new Set(ready.flatMap(({ issueId, childIds }) => [issueId, ...childIds]));
+            const mode = runClosureRetro
+              ? 'Run Retro for each issue closed as Fixed.'
+              : 'Close as Fixed without Retro.';
+            status.textContent =
+              mode + ' ' + closing.size + ' of ' + reports.length + ' reports will close. No tests will run.';
+            details.innerHTML = '<ul>' + reports.map((report) => reportRow(report, closing)).join('') + '</ul>';
+            confirm.disabled = ready.length === 0;
+            confirm.onclick = () =>
+              void closeResolvedIssues(
+                ready,
+                runClosureRetro,
+                reports.filter((row) => !closing.has(row.issueId))
+              );
+            void refresh();
+          } catch (error) {
+            if (!review.signal.aborted && activeReview === review) status.textContent = error.message;
+          }
         }
-        async function closeResolvedIssue({ issue, preview, flowRevision }, runClosureRetro) {
-          const { issueId, state, basis } = preview;
-          const result = await request('issue-decision', {
-            issueId,
-            state,
-            basis,
-            flowRevision,
-            kind: 'close',
-            resolution: 'fixed',
-            runClosureRetro,
-          });
-          selectedProjectIssueIds.delete(issue.id);
-          for (const { id } of closureChildren({ preview })) selectedProjectIssueIds.delete(id);
-          if (result.publication?.status === 'review') return 'Saved locally. The queue PR is awaiting merge.';
-          if (result.publication?.status === 'failed')
-            return 'Saved locally. Shared report publication needs attention.';
-          return runClosureRetro ? 'Closed with Retro.' : 'Closed.';
-        }
-        async function closeResolvedIssues(entries, runClosureRetro) {
+        async function closeResolvedIssues(decisions, runClosureRetro, remaining) {
           const dismiss = $('close-resolved-dismiss');
           const confirm = $('close-resolved-confirm');
           const status = $('close-resolved-status');
           const details = $('close-resolved-details');
           dismiss.disabled = true;
+          confirm.disabled = true;
           confirm.hidden = true;
-          details.innerHTML = closureRows(entries.filter(({ error }) => error));
-          for (const entry of entries.filter(({ error }) => !error)) {
-            status.textContent = `Closing ${entry.issue.title || entry.issue.id}…`;
-            let result;
-            try {
-              result = await closeResolvedIssue(entry, runClosureRetro);
-            } catch (error) {
-              result = error.message;
-            }
-            details.insertAdjacentHTML('beforeend', `<p>${closureIssueLink(entry.issue)} · ${esc(result)}</p>`);
+          status.textContent = 'Rechecking proof and closing eligible issues…';
+          try {
+            const { results } = await request('acceptance-close', { decisions, runClosureRetro });
+            const closed = runClosureRetro ? 'Closed with Retro.' : 'Closed.';
+            details.innerHTML = results
+              .map(({ issueId, closed: done, childIds = [], reason, publication }) => {
+                if (done) {
+                  selectedProjectIssueIds.delete(issueId);
+                  for (const child of childIds) selectedProjectIssueIds.delete(child);
+                }
+                const pending =
+                  publication?.status === 'review'
+                    ? 'The queue PR is awaiting merge.'
+                    : publication?.status === 'failed'
+                      ? 'Shared report publication needs attention.'
+                      : '';
+                const children = childIds.map((id) => '<li>' + acceptanceLink(id) + ' · Fixed by master</li>').join('');
+                return `<p>${acceptanceLink(issueId)} · ${done ? closed : 'Remains open.'} ${esc(reason)} ${pending}</p>${children ? '<ul>' + children + '</ul>' : ''}`;
+              })
+              .join('');
+            if (remaining.length)
+              details.insertAdjacentHTML(
+                'beforeend',
+                '<ul>' + remaining.map((row) => reportRow(row, new Set())).join('') + '</ul>'
+              );
+            details.scrollTop = 0;
+            status.textContent = 'Closure requests finished.';
+          } catch (error) {
+            status.textContent = 'Review current results before retrying. ' + error.message;
+          } finally {
+            dismiss.textContent = 'Dismiss';
+            dismiss.disabled = false;
+            dismiss.focus();
+            await refresh();
+            render();
           }
-          status.textContent = 'Closure requests finished.';
-          dismiss.textContent = 'Dismiss';
-          dismiss.disabled = false;
-          dismiss.focus();
-          await refresh();
-          render();
         }
         async function reviewSelectedIssueDeletion() {
           const issues = selectedProjectIssues();

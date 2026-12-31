@@ -1,3 +1,4 @@
+import { mergedDelivery } from './merged-issue.mjs';
 import { recordOutput } from './cleanup-output.mjs';
 import { integrateGroupWork } from './group-integration.mjs';
 import { reserveIssueBranch } from './issue-branch.mjs';
@@ -501,10 +502,26 @@ function mergeCheckoutIdentity({ checkout }) {
 }
 
 export function manualClosureWorkspace(service, issue, flow) {
+  const receipt = mergedDelivery(flow);
+  const saved = flow.workspace;
+  if (
+    saved?.branch &&
+    !existsSync(saved.checkout) &&
+    !flow.sourceCheckpoint &&
+    !flow.sourceUnavailable &&
+    receipt?.head &&
+    receipt.revision
+  ) {
+    for (const revision of [receipt.head, receipt.revision]) {
+      requireThat(/^[a-f0-9]{40,64}$/.test(revision), 'Restore the recorded delivery revisions before accepting.');
+      git(service.root, 'rev-parse', '--verify', revision + '^{commit}');
+    }
+    return { ...saved, checkout: service.root };
+  }
   return workspaceFor(service, { issue, flow }, false);
 }
 
-export async function manualFlowClosureArtifact(service, issue, flow, options, replayBossProof = false) {
+export async function manualFlowClosureArtifact(service, issue, flow, options, checkApproval) {
   const ctx = {
     reviewHostedProofAtClose: true,
     issue,
@@ -520,7 +537,8 @@ export async function manualFlowClosureArtifact(service, issue, flow, options, r
   const workspace = await manualClosureWorkspace(service, issue, flow);
   return flowClosureArtifact(service, ctx, workspace, evidenceDirectory(service, ctx), {
     ...options,
-    replayBossProof: replayBossProof && options?.replayBossProof !== false && (options?.execute ?? executeCommand),
+    checkApproval,
+    replayBossProof: checkApproval && options?.replayBossProof !== false && (options?.execute ?? executeCommand),
   });
 }
 
@@ -1944,7 +1962,7 @@ async function runCommand(service, ctx, options) {
       ctx,
       await workspaceFor(service, ctx),
       evidenceDirectory(service, ctx),
-      { ...options, replayBossProof: options.replayBossProof !== false && options.execute }
+      { ...options, checkApproval: undefined, replayBossProof: false }
     );
     requireBossFocusedProof(ctx.flow, artifact);
     const result = await (options.closeIssue || decideIssue)(

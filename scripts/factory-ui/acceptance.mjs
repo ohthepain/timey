@@ -48,6 +48,10 @@ export function acceptanceBasis(issue, flow) {
       issue.content,
       issue.human_checks,
       issue.plan_verification,
+      issue.issue_group,
+      issue.memberships,
+      issue.membership,
+      flow.reopen,
       flow.revision,
       flow.target,
       flow.destination,
@@ -101,14 +105,17 @@ export function reviewFailure(error, previous) {
   const guidance = unavailable
     ? 'Verification unavailable. Review again when evidence is accessible.'
     : 'Resolve this requirement and review again.';
+  if (error.missingChecks)
+    return { ...assessment('review', error.message, previous), missingChecks: error.missingChecks };
   return assessment(
     unavailable ? 'review' : 'blocked',
     error.message + ' ' + guidance,
-    previous ? { ...previous, stale: true } : failedReview(error.failedRun)
+    failedReview(error.failedRun, previous)
   );
 }
 
-function failedReview(original) {
+function failedReview(original, previous) {
+  if (previous) return { ...previous, stale: true };
   if (original) return { original };
 }
 

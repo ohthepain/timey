@@ -647,8 +647,9 @@ test('Close keeps earlier Folder Chat replays outstanding until the delivered tr
     return flowClosureArtifact(f.service, f.ctx, f.workspace, f.folder, f.options);
   };
   const manifest = () => JSON.parse(readFileSync(join(f.folder, 'merged-delivery.json')));
-  await artifact(firstReceipt);
-  const pending = manifest();
+  const refusal = await artifact(firstReceipt).catch((error) => error);
+  assert.deepEqual(refusal.missingChecks.commands, [command]);
+  const pending = refusal.pendingProof;
   assert.deepEqual(pending.delivered, delivered);
   assert.equal(pending.browser, undefined);
   assert.equal(pending.workProof.attempts[0].status, 'different-tree');
@@ -2091,15 +2092,21 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
       return output;
     },
   });
-  const closing = decideIssueAndCleanup(f.service, input);
-  await Promise.race([started.promise, closing]);
+  const plan = await flows.manualClosureArtifact(id, input.flowRevision).catch((error) => error.missingChecks);
+  assert.deepEqual(plan.commands, [bossWorkCommands[1], bossBrowserCommand]);
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /Missing delivered proof/);
+  assert.deepEqual(calls, []);
+  const approve = () => flows.manualClosureArtifact(id, input.flowRevision, { checkApproval: plan.token });
+  const running = approve();
+  await Promise.race([started.promise, running]);
   try {
     assert.ok([...f.service.issueStorageTasks].some(({ issueId }) => issueId === id));
-    await assert.rejects(decideIssueAndCleanup(f.service, input), /Delivered proof is already being checked/);
+    await assert.rejects(approve(), /Delivered proof is already being checked/);
   } finally {
     finish.resolve();
-    await closing;
+    await running;
   }
+  await decideIssueAndCleanup(f.service, input);
   await flows.closureTasks.get(id);
   const [closed] = readQueue(f.root, { location: 'closed', issueId: id }).issues;
   assert.equal(closed.closure.reason, 'fixed');
@@ -2115,7 +2122,7 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   assert.equal(digest(readFileSync(batch.path)), batch.sha256);
   const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
   const record = JSON.parse(readFileSync(evidence.path, 'utf8'));
-  assert.equal(record.verificationRerun, true);
+  assert.equal(record.verificationRerun, false);
   const [, focused, browser] = record.featureProof.current.checks;
   assert.equal(focused.status, 'passed');
   assert.equal(browser.status, 'passed');
@@ -2134,8 +2141,9 @@ test('Boss individual Fixed keeps the issue open when a replay only loads the te
     proof: 'missing',
     replay: bossCloseReplayExecutor(calls, `✔ ${bossWorkCommands[1][2]}\n`),
   });
-  const { f, input } = fixture;
-  await assert.rejects(decideIssueAndCleanup(f.service, input), /flow-delivery\.check\.mjs \(failed\)/);
+  const { flows, id, input } = fixture;
+  const plan = await flows.manualClosureArtifact(id, input.flowRevision).catch((error) => error.missingChecks);
+  await assert.rejects(flows.manualClosureArtifact(id, input.flowRevision, { checkApproval: plan.token }), /failed/i);
   assert.equal(calls.length, 1);
   await assertBossIssueRemainsOpen(fixture);
 });
@@ -3475,13 +3483,26 @@ test('Daily Close and Retro retain a justified exemption with browser checks and
   const { f, id, result } = tutorialDelivery(t);
   result.focusedTests = [['node', '--test', 'scripts/restart-pull-browser.check.mjs']];
   result.tutorialRequirements = [{ id, command: null, reason: 'The startup writer migrates settings automatically.' }];
+  await assert.rejects(f.close(), /restart-pull-browser/);
+  assert.ok(readQueue(f.root).issues.some((issue) => issue.id === id));
+  const candidate = { commit: result.head, tree: result.tree };
+  const log = retainBossCloseFile(f, 'passed.log', 'Observed passing browser check');
+  const deliveryReceipt = retainBossCloseFile(f, 'daily-receipt.json', {
+    candidate,
+    delivered: candidate,
+    focusedReplays: [{ candidate, command: result.focusedTests[0], exit: 0, log }],
+  });
+  f.ctx.flow.blocks.push({
+    kind: 'merge',
+    attempts: [{ status: 'completed', result: { pr: 17, head: result.head, revision: result.head, deliveryReceipt } }],
+  });
   await f.close();
   const issue = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
   assert.equal(issue.state, 'closed');
   const delivery = await tutorialRetro(f, issue);
   assert.deepEqual(delivery.tutorialRequirements, result.tutorialRequirements);
   const record = JSON.parse(readFileSync(delivery.manifest.path));
-  assert.equal(record.featureProof.current.status, 'outstanding');
+  assert.equal(record.featureProof.current.status, 'passed');
   assert.deepEqual(record.featureProof.current.checks[0].command, result.focusedTests[0]);
 });
 
