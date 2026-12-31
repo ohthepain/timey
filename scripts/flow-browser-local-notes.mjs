@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeChatRecommendations } from './factory-ui/chat-recommendations.mjs';
 import { captureTutorial } from './capture-tutorial.mjs';
+import { storedIssueId } from './factory-ui/issue-storage-actions.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
@@ -461,7 +462,7 @@ async function checkCreationChoices(page, notes, service, output) {
       await messages.getByText('Fixture issue created.', { exact: true }).waitFor();
       const href = await messages.getByRole('link', { name: 'the new issue', exact: true }).getAttribute('href');
       const reference = new URL(href, url).searchParams.get('issue');
-      const id = await page.evaluate((value) => window.issueLinks.id(value), reference);
+      const id = storedIssueId(service.root, reference);
       assert.ok(service.flows.selected(id).issueNumber > 0);
       assert.notEqual(id, notes.get(middle.id).issueId);
       assert.deepEqual(
