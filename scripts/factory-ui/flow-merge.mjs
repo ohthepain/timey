@@ -2340,6 +2340,71 @@ async function checkCombinedCandidate(service, ctx, workspace, options, state) {
   await checkBatchCandidate(service, ctx, workspace, options, state);
 }
 
+function samePublishedCandidate(pr, provider, { head, target }) {
+  if (!pr) return false;
+  return [
+    pr.state === 'open',
+    !pr.draft,
+    pr.head.sha === head,
+    pr.base.ref === provider.config.target,
+    pr.base.sha === target,
+  ].every(Boolean);
+}
+
+async function collectConcurrentFailure(ctx, workspace, provider, pr, state, local) {
+  if (![canRepairCandidate(ctx, local), local.code === 'ci-failure', !local.earlyRepair].every(Boolean)) return;
+  if (!samePublishedCandidate(pr, provider, state.candidate)) return;
+  const hosted = await publishedFailure(ctx, workspace, provider, pr, state);
+  if (hosted) await attachHostedFailure(ctx, provider, pr, state, local, hosted);
+}
+
+async function attachHostedFailure(ctx, provider, pr, state, local, hosted) {
+  const identity = { ...timingOf(state.candidate), pr: pr.number };
+  const checks = hosted.observedChecks ?? hosted.githubChecks;
+  await observeOwnerChecks(ctx, state, identity, checks);
+  observeReadiness(state, identity, checks);
+  try {
+    await retainHostedFailure(ctx, provider, pr, state, hosted);
+  } catch (error) {
+    unavailableHostedEvidence(ctx, error);
+    return;
+  }
+  if (hosted.githubRuns.length) combineFailures(local, hosted);
+}
+
+function combineFailures(local, hosted) {
+  local.githubRuns = hosted.githubRuns;
+  local.ciFailure = hosted.ciFailure;
+  local.evidence = [...(local.evidence ?? []), ...hosted.evidence];
+  local.verificationFailure = {
+    ...local.verificationFailure,
+    summaries: [...new Set([...failureSummaries(local), ...failureSummaries(hosted)])],
+  };
+  local.message += '\nGitHub also reported: ' + hosted.message;
+}
+
+function failureSummaries(error) {
+  return error.verificationFailure?.summaries ?? [];
+}
+
+function unavailableHostedEvidence(ctx, error) {
+  ctx.signal.throwIfAborted();
+  if (permissionFailure(error)) throw error;
+  if (error.code !== 'STRATEGY_PENDING')
+    ctx.onProgress('GitHub failure evidence is unavailable. Keeping local failures for repair.\n', true);
+}
+
+async function publishedFailure(ctx, workspace, provider, pr, state) {
+  try {
+    const live = await lookupFlowPR(provider, workspace.branch, pr.number);
+    if (!samePublishedCandidate(live, provider, state.candidate)) return;
+    await provider.ready(live, workspace.branch, state.candidate.head, { waitForChecks: true });
+  } catch (error) {
+    if ([error.code === 'ci-failure', error.githubChecks].every(Boolean)) return error;
+    unavailableHostedEvidence(ctx, error);
+  }
+}
+
 async function advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state) {
   const { head, target } = state.candidate;
   requireThat(
@@ -2347,7 +2412,10 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     'The PR branch changed independently. Reconcile it before merging.'
   );
   await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
-  await checkLocalMergeEvidence(service, ctx, workspace, options, state);
+  await checkLocalMergeEvidence(service, ctx, workspace, options, state).catch(async (error) => {
+    await collectConcurrentFailure(ctx, workspace, provider, pr, state, error);
+    throw error;
+  });
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
   pr = await retargetMergeCandidate(service, ctx, workspace, provider, pr, invoke, state);
   await stageMergeCandidate(ctx, workspace, provider, pr, invoke, state);

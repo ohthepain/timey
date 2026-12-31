@@ -7,6 +7,7 @@ import {
 } from './verify-preflight.mjs';
 import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
+import { shareWorkCheck } from './verify-work-sharing.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
@@ -211,6 +212,7 @@ function recordCheck(name, command, result, runner) {
     cwd: snapshot,
     log,
     ...evidence,
+    shared: result.shared,
     pid: result.pid,
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
@@ -383,19 +385,22 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
   report.phases.push(phase);
   console.log(`START ${name}: ${[command, ...commandArgs].join(' ')}`);
   const runnerArgs = browserFixtureArgs(commandArgs, environment);
-  const result = await runVerificationProcess(
-    command,
-    runnerArgs,
-    {
-      cwd: snapshot,
-      signal: cancellation.signal,
-      streamOutput: name !== 'fallow',
-      timeoutMs,
-      encoding: 'utf8',
-      env: { ...verificationEnvironment(name), ...environment },
-    },
-    join(reportDir, `${stamp}-${name}.log`)
-  );
+  const env = { ...verificationEnvironment(name), ...environment };
+  const execute = () =>
+    runVerificationProcess(
+      command,
+      runnerArgs,
+      {
+        cwd: snapshot,
+        signal: cancellation.signal,
+        streamOutput: name !== 'fallow',
+        timeoutMs,
+        encoding: 'utf8',
+        env,
+      },
+      join(reportDir, `${stamp}-${name}.log`)
+    );
+  const result = await executeCheck(name, runnerArgs, env, execute);
   const { check, output } = recordCheck(name, [command, ...commandArgs], result, {
     environment: replayEnvironment({ ...isolatedEnv, ...environment }),
     runnerCommand: [command, ...runnerArgs],
@@ -413,6 +418,28 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
     );
   throwIfCancelled(result.error);
   return { check, output };
+}
+
+async function executeCheck(name, runnerArgs, env, execute) {
+  if (name !== 'affected-compatibility' || !workChecks || firstFailure) return execute();
+  const environment = { ...env };
+  delete environment.TIMEY_FACTORY_LOCAL_RESULTS;
+  const inputs = {
+    head,
+    base: report.base,
+    tree: report.snapshot_tree,
+    args,
+    runnerArgs,
+    timeoutMs,
+    cpuCount,
+    node: process.version,
+    executable: process.execPath,
+    verifier: import.meta.url,
+    environment: Object.entries(environment).sort(),
+  };
+  return shareWorkCheck(reportDir, inputs, cancellation.signal, execute, () =>
+    console.log('Sharing this affected compatibility run with another Work verifier.')
+  );
 }
 
 function exportSource() {

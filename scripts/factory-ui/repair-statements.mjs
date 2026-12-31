@@ -70,6 +70,13 @@ function frame(parent, child) {
   return controlFrame(parent, child);
 }
 
+function shortCircuitFrame(parent, child) {
+  if (!ts.isBinaryExpression(parent)) return;
+  const operator = parent.operatorToken.getText();
+  if (!['&&', '||', '??'].includes(operator)) return;
+  return parent.right === child ? [operator, 'right', parent.left.getText()] : [operator, 'left'];
+}
+
 function controlFrame(parent, child) {
   if (ts.isIterationStatement(parent, false))
     return parent
@@ -79,6 +86,7 @@ function controlFrame(parent, child) {
   if ([ts.SyntaxKind.CaseClause, ts.SyntaxKind.SwitchStatement].includes(parent.kind))
     return parent.expression.getText();
   if (ts.isTryStatement(parent)) return parent.tryBlock === child;
+  return shortCircuitFrame(parent, child);
 }
 
 const transparent = new Set([

@@ -5312,6 +5312,86 @@ for (const [failed, healthy] of [
   });
 }
 
+for (const source of ['current', 'stale', 'pending']) {
+  test('Merge combines local failures with ' + source + ' GitHub evidence', async (t) => {
+    const url = 'https://github.com/test/fixture/actions/runs/77/job/89';
+    const name = 'Non-browser tests 11';
+    let revision;
+    const f = mergeFixture(t, {
+      async verifyWork() {
+        throw localCheckpointFailure(f.root, 'affected-compatibility', 'Six restart checks failed');
+      },
+      onReady() {
+        if (source === 'pending') throw Object.assign(Error('Still running'), { code: 'STRATEGY_PENDING' });
+        throw Object.assign(Error('Failed checks: ' + name), {
+          code: 'ci-failure',
+          earlyVerificationFailure: true,
+          githubChecks: [{ name, detailsUrl: url }],
+        });
+      },
+      async github(args) {
+        switch (args[1]) {
+          case 'graphql':
+            return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+          case 'repos/test/fixture/actions/runs/77':
+            return JSON.stringify({ head_sha: source === 'stale' ? 'other' : revision, run_attempt: 1 });
+          case 'repos/test/fixture/actions/jobs/89':
+            return JSON.stringify({
+              id: 89,
+              run_id: 77,
+              run_attempt: 1,
+              name,
+              head_sha: revision,
+              status: 'completed',
+              conclusion: 'failure',
+            });
+          case 'download':
+            const folder = args[args.indexOf('--dir') + 1];
+            writeFileSync(join(folder, 'factory.log'), 'Boss lost PR response failed');
+            writeFileSync(
+              join(folder, 'factory-summary.json'),
+              JSON.stringify({
+                checks: [
+                  { name: 'factory', passed: false, log: 'factory.log' },
+                  { name: 'format', passed: true },
+                ],
+              })
+            );
+            return '';
+          case 'repos/test/fixture/actions/jobs/89/logs':
+            return 'TypeError: provider.credentials.session is not a function';
+          default:
+            assert.fail(args.join(' '));
+        }
+      },
+    });
+    await f.run('understand');
+    revision = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
+    const requests = [];
+    f.connection.turn = async (_thread, _checkout, prompt) => {
+      requests.push(JSON.parse(prompt));
+      throw Error('Captured combined request');
+    };
+    await assert.rejects(f.run('merge'), /Captured combined request/);
+    assert.equal(requests.length, 1);
+    const [request] = requests;
+    assert.deepEqual(
+      request.failedChecks.map((check) => check.name),
+      source === 'current' ? ['affected-compatibility', 'factory'] : ['affected-compatibility']
+    );
+    assert.match(request.failure, /Six restart checks failed/);
+    assert.equal(request.ciRuns?.length ?? 0, source === 'current' ? 1 : 0);
+    assert.equal(
+      request.evidence.some((file) => readFileSync(file.path, 'utf8').includes('provider.credentials.session')),
+      source === 'current'
+    );
+    assert.deepEqual(
+      f.observations.map((entry) => entry.operation),
+      ['ready']
+    );
+  });
+}
+
 test('Merge repairs a failed local Fallow audit against the fetched destination before pushing', async (t) => {
   const audited = [];
   const f = mergeFixture(t, {
