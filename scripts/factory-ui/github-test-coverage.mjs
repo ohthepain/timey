@@ -11,14 +11,27 @@ const workflow = '.github/workflows/test.yml';
 const planner = 'scripts/pr-repair-tests.mjs';
 const installed = (path) => new URL('../../' + path, import.meta.url);
 
+// c3d216a6b predates coverage receipts. Its CI command selection and shard placement are unchanged.
+const previousInputs = new Map([
+  [planner, 'e8d448b47bc436ddab3ed21bbd4c6845723fa316819c827cfdd445b8bc52b388'],
+  ['scripts/verify.mjs', 'df94dfbc282155a5733e828402d417878d02b8dfe30f1d3ed862df83727fe15f'],
+  ['scripts/verify-test-results.mjs', '0d73cd4d64075a6bea134f4b1e07d5073cb83a5828a19eae3e8a203297cf494e'],
+]);
 function matchingInputs(checkout, paths) {
-  return paths.every((path) => readFileSync(join(checkout, path)).equals(readFileSync(installed(path))));
+  return paths.every((path) => {
+    const bytes = readFileSync(join(checkout, path));
+    return bytes.equals(readFileSync(installed(path))) || digest(bytes) === previousInputs.get(path);
+  });
 }
 
 function repairPlan(checkout, target) {
   if (
     !matchingInputs(checkout, [
       planner,
+      'scripts/node-test-reporter-options.mjs',
+      'scripts/browser-scenario-policy.mjs',
+      'scripts/pr-repair-case-reporter.mjs',
+      'scripts/retro-replay.mjs',
       'scripts/verify-merge-checks.mjs',
       'scripts/flow-integration-tests.json',
       'scripts/verify-test-results.mjs',
@@ -153,7 +166,7 @@ export async function githubTestCoverage(ctx, provider, number, checkout, folder
     return retainCoverage(
       ctx,
       folder,
-      { repository, number, head, tree, target, run: run.id, attempt: run.run_attempt },
+      { repository, number, head, tree, target, run: run.id, attempt: run.run_attempt, repairPlan: plan.length > 0 },
       suites,
       passes
     );

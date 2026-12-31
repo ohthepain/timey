@@ -3066,9 +3066,10 @@ Run `node --test scripts/browser-case-proof.check.mjs` and
 For an open, published PR, Merge looks up the Verify workflow for the candidate
 commit and target revision. It matches completed jobs from the same run attempt
 to the PR repair plan. A passing shard covers its commands, named cases, replay
-environment and timeout. A changed runner, missing result or skipped test step
+environment and timeout. An unrecognized runner, missing result or skipped test step
 leaves the check local. Merge waits up to two minutes for active repair shards.
-The full Factory suite needs every Factory shard. The application tests, build
+PRs using the preceding runner from `c3d216a6b` use the installed planner
+after Factory checks the recorded source digests. The full Factory suite needs every Factory shard. The application tests, build
 and type check can each use their own passing job.
 
 The Merge evidence includes the GitHub run, attempt, jobs, commit, tree and

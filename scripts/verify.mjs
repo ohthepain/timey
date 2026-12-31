@@ -339,9 +339,11 @@ function readGithubReceipt(reference) {
   if (!reference) return;
   try {
     const { path, sha256 } = JSON.parse(reference);
-    const { head, tree, target, suites, run, attempt, repository, number } = JSON.parse(verifiedFile(path, sha256));
+    const { head, tree, target, suites, run, attempt, repository, number, repairPlan } = JSON.parse(
+      verifiedFile(path, sha256)
+    );
     if ([head === report.revision, tree === report.snapshot_tree, target === report.base].every(Boolean))
-      return { reference, suites, source: { head, tree, target, run, attempt, repository, number } };
+      return { reference, suites, repairPlan, source: { head, tree, target, run, attempt, repository, number } };
   } catch {
     return;
   }
@@ -358,13 +360,14 @@ function recordGithubSuite(name, command, job) {
   console.log('REUSE GitHub ' + job.name + ' for ' + name + ' from run ' + github.source.run);
 }
 
-function githubArgs() {
-  return github ? ['--github-coverage', github.reference] : [];
+function affectedArguments(base) {
+  const args = ['--affected', '--base', base];
+  if (!github?.repairPlan) return ['scripts/pr-repair-tests.mjs', ...args];
+  return [join(import.meta.dirname, 'pr-repair-tests.mjs'), ...args, '--github-coverage', github.reference];
 }
 
 async function runAffected(base) {
-  const args = ['scripts/pr-repair-tests.mjs', '--affected', '--base', base];
-  args.push(...githubArgs());
+  const args = affectedArguments(base);
   const prior = matchingPreflight([process.execPath, ...args]);
   const environment = affectedEnvironment();
   if (prior) environment.TIMEY_MERGE_AFFECTED_FINGERPRINT = prior.fingerprint;
