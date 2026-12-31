@@ -1,5 +1,7 @@
 import { assertStoreState } from './stores/coordination.mjs';
 
+export class DeliveryRestart extends Error {}
+
 function playable(entry, decision) {
   if (!decision) return !entry.playbackGeneration;
   return [
@@ -39,14 +41,20 @@ function withdraw(entry, issueId, group = {}) {
 }
 
 export function holdMember(target, issueId) {
-  const entry = target.deliveries?.find((row) => row.issue === issueId);
-  if (!entry) return;
+  const { deliveries = [], deliveryGroups = {} } = target;
+  const entry = deliveries.find((row) => row.issue === issueId);
+  if (!entry) return clearRestart(target, issueId);
+  const group = deliveryGroups[entry.groupId];
+  clearRestart(target, issueId, group);
   if (!entry.groupId) {
     withdraw(entry, issueId);
     return;
   }
-  const group = target.deliveryGroups[entry.groupId];
   if ([group.pr, group.publicationPending, group.receipt, !group.members.includes(issueId)].some(Boolean)) return;
   target.deliveries = target.deliveries.filter((row) => row.groupId !== group.id || withdraw(row, issueId, group));
   delete target.deliveryGroups[group.id];
+}
+
+function clearRestart({ deliveries = [], queue = [] }, issueId, { leader = issueId } = {}) {
+  for (const row of [...deliveries, ...queue]) if (row.issue === leader) delete row.restart;
 }

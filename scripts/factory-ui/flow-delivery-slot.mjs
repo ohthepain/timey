@@ -1,3 +1,4 @@
+import { DeliveryRestart } from './delivery-playback.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
@@ -259,6 +260,7 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
   await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
+  const release = {};
   let group;
   try {
     await acquire(boss, ctx, request, notify);
@@ -280,16 +282,18 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
       restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
     };
     const outcome = await executeGroup(service, ctx, workspace, execution, execute, boss, request, group);
+    release.blocked = outcome.status === 'blocked';
     retain = keepPublishedSlot(ctx, outcome);
     return outcome;
   } catch (error) {
+    release.restart = error instanceof DeliveryRestart;
     if (!(await retryRegroup(boss, request, workspace, group))) throw error;
     ctx.signal.throwIfAborted();
     retain = true;
     delete request.groupId;
     return runDelivery(service, ctx, workspace, options, execute, boss, request);
   } finally {
-    if (!retain) await boss.releaseDelivery(request.attempt);
+    if (!retain) await boss.releaseDelivery(request.attempt, release);
     notify();
   }
 }

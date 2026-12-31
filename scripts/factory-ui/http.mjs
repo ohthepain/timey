@@ -22,7 +22,7 @@ import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
 import { mergeDiagnostics } from './merge-diagnostics.mjs';
-import { BossDelivery, bossQueueWait, canRemoveBossEntry } from './boss-delivery.mjs';
+import { BossDelivery, bossQueueWait, canRemoveBossEntry, orderedMergeGroups } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
 import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
 import { createFixerRuntime } from './fixer-runtime.mjs';
@@ -1829,7 +1829,7 @@ async function bossView(service) {
     bossMessages(store),
     bossRunQueue(store).read(),
   ]);
-  const views = targets.map((target) => bossTargetView(service.root, target, store.now()));
+  const views = targets.map((target) => bossTargetView(service.root, target, store.now(), run.entries));
   await showLegacyOwners(store, views);
   const projectName = bossProjectName(service.root);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
@@ -1859,7 +1859,7 @@ function closedBossIssue(root, issueId) {
   return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
 }
 
-function bossTargetView(root, target, now) {
+function bossTargetView(root, target, now, runs) {
   const queue = target.queue.map((entry) => ({
     ...entry,
     wait: entry.state === 'waiting' ? bossQueueWait(target, entry, now) : undefined,
@@ -1871,7 +1871,7 @@ function bossTargetView(root, target, now) {
     if (conflicts?.[issue]) return { issue, title, state, activity: conflicts[issue] };
     return { issue, title, state, pr: pr?.pr, activity, failingChecks };
   });
-  return { ...view, deliveries, queue };
+  return { ...view, deliveries, queue, mergeOrder: orderedMergeGroups(target, runs) };
 }
 
 async function bossBranches(service) {

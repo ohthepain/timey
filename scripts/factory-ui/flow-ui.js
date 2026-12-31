@@ -1257,7 +1257,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries, sharedGroups } =
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queueEntries, sharedGroups, mergeOrder } =
         await waitForFlowResponse((signal) => json('/api/flow?view=sidebar', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
@@ -1272,6 +1272,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.projectGitHubRepository = projectGitHubRepository;
       state.index.queueEntries = queueEntries;
       state.index.sharedGroups = sharedGroups;
+      state.index.mergeOrder = mergeOrder;
       render();
     } catch {
       return;
@@ -1822,14 +1823,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a data-activity-blocker href="/?issue=${encodeURIComponent(blocker.id)}">#${escape(blocker.number)} ↗</a>`;
   }
 
-  function queueIssueTile(issue, position, slotLabel) {
+  function mergeAttributes(group) {
+    return group ? ` data-merge-issue="${escape(group.issue)}" data-merge-state="${escape(group.state)}"` : '';
+  }
+
+  function mergeReason(group) {
+    return group ? `<span data-merge-reason>${escape(group.reason)}</span>` : '';
+  }
+
+  function queueIssueTile(issue, position, slotLabel, merge) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
     const status =
-      issue.activity?.label ||
-      slotLabel ||
-      (issue.bossBatchKilled
-        ? 'Killed'
-        : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue)));
+      merge?.state === 'recovering'
+        ? 'Recovering'
+        : issue.activity?.label ||
+          slotLabel ||
+          (issue.bossBatchKilled
+            ? 'Killed'
+            : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue)));
     const label = position === 'M' ? 'Currently merging' : 'Waiting for Merge slot ' + position?.slice(1);
     const indicator = position ? ` title="${label}" role="img" aria-label="${label}"` : '';
     const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
@@ -1850,10 +1861,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const description = 'factory-queue-details-' + escape(issue.id);
     const attributes = details ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
-    return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
+    return `<li data-view-key="${escape(issue.id)}"${mergeAttributes(merge)}><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
       <span data-queue-status${marker}>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>${resource}
       <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
-      </a>${blocker}${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${details ? `<span id="${description}" hidden>${escape(details)}${activity ? activityTime(activity) : ''}</span>` : ''}</li>`;
+      </a>${mergeReason(merge)}${blocker}${issue.runWait?.dependencies ? runWaitMarkup(issue.id, issue.runWait, '') : ''}${details ? `<span id="${description}" hidden>${escape(details)}${activity ? activityTime(activity) : ''}</span>` : ''}</li>`;
   }
 
   function groupNumber(issue) {
@@ -1881,10 +1892,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a href="${escape(url)}">${escape(group.label)} ${escape(groupNumber(rows.get(group.affected)))}</a>${reason}`;
   }
 
-  function sharedTile(group, rows) {
+  function sharedTile(group, rows, merge) {
     const members = group.members.map((id) => rows.get(id)).filter(Boolean);
     if (!members.length) return '';
-    const links = members.map((issue) => sharedMember(group, issue)).join('');
+    const display =
+      merge?.state === 'recovering'
+        ? { ...group, resume: undefined, affected: undefined, status: 'Recovering' }
+        : group;
+    const links = members.map((issue) => sharedMember(display, issue)).join('');
     const pr = group.pr ? `<a href="${escape(group.pr.url)}">PR #${escape(group.pr.pr)}</a>` : '';
     const excluded = (group.excluded ?? [])
       .map(
@@ -1892,7 +1907,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
           `<a href="/?issue=${encodeURIComponent(id)}">Conflict · ${escape(groupNumber(rows.get(id)))} excluded</a>`
       )
       .join('');
-    return `<li data-view-key="shared-${escape(group.id)}" data-shared-group="${escape(group.id)}"><div>${links}${pr}</div><div><span data-queue-status>${escape(group.status)}</span>${groupAction(group, rows)}${excluded}</div></li>`;
+    return `<li data-view-key="shared-${escape(group.id)}" data-shared-group="${escape(group.id)}"${mergeAttributes(merge)}><div>${links}${pr}</div><div><span data-queue-status>${escape(display.status)}</span>${groupAction(display, rows)}${excluded}</div>${mergeReason(merge)}</li>`;
   }
 
   async function resumeShared(event) {
@@ -1902,6 +1917,32 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!group?.resume) return;
     await action('play', group.resume, { global: true });
     await refreshSidebar(true);
+  }
+
+  function orderedQueueTiles(shared, rows, groups) {
+    let waiting = 0;
+    const order = new Map();
+    for (const group of state.index.mergeOrder ?? []) {
+      const position = group.state === 'waiting' ? 'M' + ++waiting : undefined;
+      order.set(group.issue, { ...group, position });
+    }
+    const tiles = new Map();
+    for (const group of shared) tiles.set(group.leader, sharedTile(group, rows, order.get(group.leader)));
+    for (const [status, issues] of Object.entries(groups)) {
+      for (const issue of issues) {
+        const merge = order.get(issue.id);
+        const position = queuePosition(status, merge, () => ++waiting);
+        const label = status === 'holding' ? 'Waiting to merge' : undefined;
+        tiles.set(issue.id, queueIssueTile(issue, position, label, merge));
+      }
+    }
+    const ids = new Set([...order.keys(), ...tiles.keys()]);
+    return Array.from(ids, (id) => tiles.get(id)).filter(Boolean);
+  }
+
+  function queuePosition(status, merge, next) {
+    if (status === 'merging') return 'M';
+    if (status === 'waiting-merge') return merge?.position ?? 'M' + next();
   }
 
   function renderQueueHeader() {
@@ -1916,15 +1957,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const issue = visible.get(id);
       if (issue) groups[group].push(issue);
     }
-    const tiles = [
-      ...shared.map((group) => sharedTile(group, rows)).filter(Boolean),
-      ...groups.merging.map((issue) => queueIssueTile(issue, 'M')),
-      ...groups.holding.map((issue) => queueIssueTile(issue, undefined, 'Waiting to merge')),
-      ...groups['waiting-merge'].map((issue, index) => queueIssueTile(issue, 'M' + (index + 1))),
-      ...groups.running.map((issue) => queueIssueTile(issue)),
-      ...groups.queued.map((issue) => queueIssueTile(issue)),
-      ...groups.paused.map((issue) => queueIssueTile(issue)),
-    ];
+    const tiles = orderedQueueTiles(shared, rows, groups);
     $('factory-queue-row').hidden = !tiles.length;
     $('factory-queue-row').toggleAttribute('data-queue-compact', queueCompact);
     queueToggle.title = queueCompact ? 'Expand queue' : 'Compact queue';
