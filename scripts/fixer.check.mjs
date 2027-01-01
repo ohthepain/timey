@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { appendMessage, conversationState, saveConversationState } from './factory-ui/conversation-store.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
@@ -160,10 +160,12 @@ function divertOutageBatch(factory, flow) {
   );
 }
 
-test('Boss batch #526 Fixer recovers the original Merge route after an artifact outage', async (t) => {
+const outageRecovery = 'Boss batch #526 Fixer recovers the original Merge route after an artifact outage';
+describe(outageRecovery, () => {
   const proof = [];
-  for (const scenario of ['retry', 'diverted', 'approval', 'stop']) {
-    await t.test(scenario, async (t) => {
+  const scenarios = ['retry', 'diverted', 'approval', 'stop'];
+  for (const scenario of scenarios) {
+    test(scenario, async (t) => {
       const fixture = fixtureProject(t, scenario === 'approval' ? [approvalIssue] : []);
       const calls = [];
       const evidence = { path: join(fixture.root, '.issues/batch-merge.log'), label: 'Saved Merge check output' };
@@ -286,7 +288,13 @@ test('Boss batch #526 Fixer recovers the original Merge route after an artifact 
       });
     });
   }
-  saveProof('boss-batch-526-fixer-proof.json', { scenarios: proof });
+  test(outageRecovery, () => {
+    assert.deepEqual(
+      proof.map(({ scenario }) => scenario),
+      scenarios
+    );
+    saveProof('boss-batch-526-fixer-proof.json', { scenarios: proof });
+  });
 });
 
 async function savedRetro(t, issue) {

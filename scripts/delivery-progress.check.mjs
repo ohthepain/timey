@@ -238,3 +238,47 @@ test('Publish and repair use separate thresholds and preserve the selected membe
   await observeDeliveryProgress(boss);
   assert.match((await f.diagnostics()).attention[0], /PR #310 · Repair stalled for 15m/);
 });
+
+for (const restart of [false, true]) {
+  test(`Merge reuses a paused incident after five active minutes ${restart ? 'with' : 'without'} observer restart`, async (t) => {
+    const f = await fixture(t);
+    const boss = f.boss('dev');
+    const state = await start(boss, 613);
+    const id = randomUUID();
+    let peer = await f.runner(id);
+    async function attention() {
+      await observeDeliveryProgress(peer.boss('dev'));
+      return (await f.diagnostics()).attention;
+    }
+
+    await poll(boss, state);
+    f.advance(5);
+    assert.equal((await attention()).length, 1);
+    const { open } = (await state.read()).measurement;
+    await deliveryWait(state.shared, 'review');
+    f.advance(10);
+    assert.deepEqual(await attention(), []);
+
+    await poll(boss, state);
+    if (restart) {
+      peer.service.close();
+      peer = await f.runner(id);
+    }
+    assert.deepEqual(await attention(), []);
+    f.advance(299 / 60);
+    assert.deepEqual(await attention(), []);
+    f.advance(1 / 60);
+    const warnings = await attention();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /PR #613 · Merge stalled/);
+    assert.deepEqual(await attention(), warnings);
+    assert.deepEqual((await state.read()).measurement.open, open);
+
+    state.candidate.target = 'advanced';
+    await poll(boss, state);
+    assert.deepEqual(await attention(), []);
+    assert.deepEqual((await state.read()).measurement.incidents, [
+      { ...open, recoveredAt: f.now(), durationMs: 20 * 60000 },
+    ]);
+  });
+}

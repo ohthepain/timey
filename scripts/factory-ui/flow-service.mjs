@@ -25,7 +25,7 @@ import {
 } from './route-playback.mjs';
 import { guardSharedResume } from './shared-delivery-resume.mjs';
 import { sharedQueue } from './shared-queue.mjs';
-import { routeDecision, retireRoute } from './route-handoff.mjs';
+import { currentRoute, routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
@@ -657,6 +657,11 @@ function investigationSessions(owner, issueId) {
     : savedInvestigationSessions(owner.service.root, issueId);
   return sessions.filter((entry) => entry.issueId === issueId);
 }
+function pendingInvestigationRebuild(flow, handoff) {
+  if (!handoff || flow.routeType === 'investigation') return false;
+  const request = requestBlock(flow);
+  return request?.id === handoff.blockId && request?.data.fields?.type === 'investigation';
+}
 function adoptIdleInvestigation(owner, issue, flow, catalog) {
   if (!isInvestigation(issue, flow) || owner.active.has(issue.id)) return;
   adoptInvestigationFlow(
@@ -1262,6 +1267,7 @@ class IssueFlows {
     flow.folder ||= fallback;
     const settings = this.issueSettings(issue, flow, resolveFolder);
     flow.resolvedBranch = settings.values.branch;
+    if (pendingInvestigationRebuild(flow, this.pendingRoutes.get(issue.id))) return flow;
     if (typeof issue.run_retro === 'boolean') requestBlock(flow).data.runRetro = issue.run_retro;
     setRetroBlock(flow, catalog);
     if (isInvestigation(issue, flow) && !flow.closing && !issue.closed) {
@@ -4313,7 +4319,7 @@ class IssueFlows {
   }
   async holdPlayback(flow, input) {
     const stores = this.service.projectStores;
-    if (!stores || !flow.blocks.some((b) => b.kind === 'publish')) return;
+    if (!stores) return;
     const { issueId } = flow;
     const action = input.pauseAttemptId ? 'pause' : input.action;
     if (input.action === 'stop' && this.active.has(issueId))
@@ -4335,6 +4341,7 @@ class IssueFlows {
     }
   }
   playbackTarget(flow) {
+    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     const config = readProjectGitSettings(this.service.root);
     if (config?.repository)
       return deliveryTargetKey({ repository: config.repository, branch: deliveryTarget(flow).branch });
@@ -4460,10 +4467,18 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async playGeneration(flow, input, runId) {
-    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     const stores = this.service.projectStores;
     if (input[recoveryPlayback]) {
-      const value = (await readPlayback(stores, flow.issueId))?.value;
+      const decision = await readPlayback(stores, flow.issueId);
+      const value = decision?.value;
+      if (value?.action === 'manual') {
+        const { blockId, attemptId } = input[recoveryPlayback].blocker;
+        const merge = flow.blocks.find((block) => block.id === blockId && block.kind === 'merge');
+        const attempt = merge && latestCurrentAttempt(merge);
+        requireThat(attempt && attempt.id === attemptId, 'Playback changed before recovery.');
+        await this.requireCurrentPlay(flow, input, attempt.playbackGeneration);
+        return decidePlayback(stores, flow, 'play', decision, runId);
+      }
       requireThat(!value || (value.action === 'play' && value.runId === runId), 'Playback changed before recovery.');
       return value?.generation;
     }
@@ -4472,7 +4487,6 @@ class IssueFlows {
   async manualGeneration(flow, input) {
     if (input[admittedRunAction]) return input[admittedGeneration];
     if (!runActions.has(input.action)) return;
-    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     return decidePlayback(this.service.projectStores, flow, 'manual', input[playbackBasis]);
   }
   async dispatchRunAction(input) {
@@ -7042,6 +7056,12 @@ class IssueFlows {
       if (!attempt || !(await completionCurrent(stores, flow, attempt))) return false;
     }
     if (handoff.close) return true;
+    if (
+      stores &&
+      pendingInvestigationRebuild(flow, handoff) &&
+      !(await currentRoute(stores.coordination, flow, handoff))
+    )
+      return false;
     if (source?.kind === 'request') await this.bindClarifiedPlayback(flow, handoff);
     const generation = handoff.playbackGeneration;
     if (!(await playbackCurrent(stores, flow, generation))) return false;

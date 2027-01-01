@@ -148,7 +148,10 @@ test('shared coordination admits the original runner once and rejects stale repl
     blockId: flow.blocks[2].id,
     revision: flow.revision,
     handoffAttemptId: route.attemptId,
+    runId: route.runId,
+    playbackGeneration: route.playbackGeneration,
   };
+  await assert.rejects(same.request({ ...intent, playbackGeneration: undefined }), { code: 'BOSS_RUN_CANCELLED' });
   await assert.rejects(other.request(intent), { code: 'BOSS_RUN_CANCELLED' });
   const submissions = await Promise.allSettled([queue.request(intent), same.request(intent)]);
   const ticket = await queue.find(issueId);

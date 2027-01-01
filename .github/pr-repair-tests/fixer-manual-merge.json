@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "name": "Fixer recovers interrupted manual Merge attempts",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss batch #526 Fixer recovers the original Merge route after an artifact outage|Merge recovery #447 reconciles failed slot release after 0 Fixer ticks|Merge recovery #447 reconciles failed slot release after 1 Fixer ticks|Merge recovery #447 reconciles failed slot release after 2 Fixer ticks|Merge recovery #447 after a running receipt respects resume|Merge recovery #447 after a running receipt respects pause|Merge recovery #447 after a running receipt respects stop|Merge recovery #447 after a running receipt respects approval)$",
+    "scripts/fixer.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss batch #526 Fixer recovers the original Merge route after an artifact outage",
+    "Merge recovery #447 reconciles failed slot release after 0 Fixer ticks",
+    "Merge recovery #447 reconciles failed slot release after 1 Fixer ticks",
+    "Merge recovery #447 reconciles failed slot release after 2 Fixer ticks",
+    "Merge recovery #447 after a running receipt respects resume",
+    "Merge recovery #447 after a running receipt respects pause",
+    "Merge recovery #447 after a running receipt respects stop",
+    "Merge recovery #447 after a running receipt respects approval",
+    "retry"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "53064047243",
+    "jobId": "164315671909",
+    "checkout": "1c133abe75240cfad9bf21e722e0a755b8371542",
+    "tree": "cbe82d34b078ea1b8e9375638da5f8b295779514"
+  }
+}

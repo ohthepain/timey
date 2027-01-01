@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -29,9 +31,9 @@ async function fixture(t) {
   });
   const lock = join(root, (await readdir(root))[0], 'write.lock');
   const expected = [{ key, revision }];
-  async function compete() {
+  async function compete(ids = ['delete-a', 'delete-b']) {
     return Promise.all(
-      ['delete-a', 'delete-b'].map(async (operationId) => {
+      ids.map(async (operationId) => {
         const { stdout } = await promisify(execFile)(process.execPath, [
           import.meta.filename,
           'delete',
@@ -45,7 +47,20 @@ async function fixture(t) {
   return { root, lock, backend, expected, compete };
 }
 
-if (workerData) {
+if (process.argv[2] === 'pause') {
+  const store = recordStore(await open(process.argv[3]));
+  const createDirectory = fs.mkdir;
+  fs.mkdir = async (path, options) => {
+    await createDirectory(path, options);
+    if (path.endsWith('/write.lock')) {
+      process.send('paused');
+      await once(process, 'message');
+    }
+  };
+  syncBuiltinESMExports();
+  await store.removeRecords(JSON.parse(process.argv[4]));
+  process.disconnect();
+} else if (workerData) {
   const backend = await open(workerData.root);
   await backend.commit({
     operationId: 'holder',
@@ -61,6 +76,36 @@ if (workerData) {
   const store = recordStore(await open(process.argv[3]));
   console.log(JSON.stringify(await store.removeRecords(JSON.parse(process.argv[4])).catch((error) => error.code)));
 } else {
+  test('a paused writer excludes competitors before marking ownership and a crash permits one replayable delete', async (t) => {
+    const { root, lock, expected, compete, backend } = await fixture(t);
+    const holder = fork(
+      import.meta.filename,
+      ['pause', root, JSON.stringify({ operationId: 'interrupted', expected })],
+      { timeout: 15000 }
+    );
+    const exited = once(holder, 'exit');
+    try {
+      assert.deepEqual(await Promise.race([once(holder, 'message'), exited]), ['paused', undefined]);
+      assert.deepEqual(await readdir(lock), []);
+      assert.deepEqual(await compete(), ['STORE_LOCKED', 'STORE_LOCKED']);
+      assert.deepEqual(await readdir(lock), []);
+      assert.ok(await backend.get(key));
+    } finally {
+      holder.kill('SIGKILL');
+      assert.deepEqual(await exited, [null, 'SIGKILL']);
+    }
+    const results = await compete(['delete', 'delete']);
+    assert.equal(results[0].operationId, 'delete', JSON.stringify(results));
+    assert.deepEqual(results[1], results[0]);
+    const reopened = await open(root);
+    assert.equal(await reopened.get(key), null);
+    assert.deepEqual((await reopened.receipt('delete')).result.value, results[0]);
+    assert.deepEqual(
+      (await reopened.retainedPayloads()).receipts.map((item) => item.id),
+      ['create', 'delete']
+    );
+  });
+
   test('competing writers recover a reused PID and persist one deletion receipt', async (t) => {
     const { root, lock, backend, expected, compete } = await fixture(t);
     const earlier = Math.floor((Date.now() - process.uptime() * 1000) / 1000) * 1000 - 60000;
