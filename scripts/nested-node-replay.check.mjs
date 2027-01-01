@@ -10,38 +10,59 @@ import { gitFixture } from './git-fixture.mjs';
 
 const file = 'scripts/example.check.mjs';
 
-for (const select of [failedTestReplays, pushTestReplays]) {
-  test(`${select.name} runs the parent and requires a passing child`, async (t) => {
-    const { root, git } = gitFixture(t, 'nested-replay-');
-    const folder = join(root, '.issues');
-    mkdirSync(folder);
-    mkdirSync(join(root, 'scripts'));
-    writeFileSync(join(root, '.gitignore'), '.issues/\n');
+function replayFixture(t) {
+  const { root, git } = gitFixture(t, 'nested-replay-');
+  const folder = join(root, '.issues');
+  mkdirSync(folder);
+  mkdirSync(join(root, 'scripts'));
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
 
-    function fixture(body) {
-      writeFileSync(
-        join(root, file),
-        `import test from 'node:test';
-        test('parent (one)', async t => { await t.test('retry', t => { ${body} }); });
+  function fixture(children) {
+    writeFileSync(
+      join(root, file),
+      `import test from 'node:test';
+        test('parent (one)', async t => { ${children} });
         test('unrelated', () => {});
       `
-      );
-      git('add', '.');
-      git('commit', '-qm', 'fixture');
-    }
+    );
+    git('add', '.');
+    git('commit', '-qm', 'fixture');
+  }
 
-    let offset = 0;
-    async function replay(record) {
-      const candidate = { head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
-      const ctx = { signal: t.signal, onProgress() {} };
-      const timing = { measure: (_phase, _identity, run) => run() };
-      const results = replayFocusedCommands(ctx, { checkout: root }, folder, candidate, [[record]], executeCommand, {
+  let offset = 0;
+  async function replay(record) {
+    const candidate = { head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+    const ctx = { signal: t.signal, onProgress() {} };
+    const timing = { measure: (_phase, _identity, run) => run() };
+    const results = replayFocusedCommands(
+      ctx,
+      { checkout: root },
+      folder,
+      candidate,
+      [[record].flat()],
+      executeCommand,
+      {
         timing,
         offset: offset++,
-      });
-      return (await results.next()).value;
-    }
+      }
+    );
+    return (await results.next()).value;
+  }
 
+  return { root, fixture, replay };
+}
+
+function equalDurations(failure) {
+  const { path } = failure.log;
+  const output = readFileSync(path, 'utf8').replace(/\([\d.]+ms\)/g, '(1ms)');
+  writeFileSync(path, output);
+  return { ...failure, log: { path, sha256: digest(output) } };
+}
+
+for (const select of [failedTestReplays, pushTestReplays]) {
+  test(`${select.name} runs the parent and requires a passing child`, async (t) => {
+    const { root, fixture: write, replay } = replayFixture(t);
+    const fixture = (body) => write(`await t.test('retry', t => { ${body} });`);
     fixture("throw Error('failure')");
     const failure = await replay({ command: ['node', '--test', file] });
     assert.equal(failure.commandExit, 1);
@@ -66,6 +87,35 @@ for (const select of [failedTestReplays, pushTestReplays]) {
       assert.equal(result.commandExit, 0);
       assert.equal(result.exit, 1);
       assert.deepEqual(result.caseResults, [{ name: 'retry', passed: false }]);
+    }
+  });
+  test(`${select.name} distinguishes retry under two branches with identical failure durations`, async (t) => {
+    const { root, fixture, replay } = replayFixture(t);
+    const branch = (name, body) => `await t.test('${name}', async t => { ${body} });`;
+    const retry = "await t.test('retry', () => {});";
+    const fail = "await t.test('retry', () => { throw Error('failure') });";
+    fixture(branch('left', fail) + branch('right', fail));
+    const failure = equalDurations(await replay({ command: ['node', '--test', file] }));
+    assert.equal(failure.commandExit, 1);
+    const selected = select(root, [failure], {}, root).filter((row) => row.expectedCase);
+    assert.equal(selected.length, 2);
+    assert.deepEqual(selected[0].command, selected[1].command);
+    for (const [mode, body, expected] of [
+      ['skipped', "await t.test('retry', t => t.skip());", false],
+      ['missing', '', false],
+      ['ambiguous', retry + retry, false],
+      ['passed', retry, true],
+    ]) {
+      fixture(branch('left', retry) + branch('right', body));
+      const result = await replay(selected);
+      t.diagnostic(JSON.stringify({ mode, cases: result.caseResults, exit: result.exit }));
+      assert.equal(result.commandExit, 0);
+      assert.equal(result.exit, expected ? 0 : 1, mode);
+      assert.deepEqual(
+        result.caseResults.map((row) => row.passed),
+        [true, expected]
+      );
+      assert.equal((await replay(selected[1])).exit, result.exit);
     }
   });
 }
