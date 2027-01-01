@@ -814,6 +814,9 @@ to enter text with the injected recognizer and verifies that a failure after an
 interim result restores the draft. It also
 checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
+After an empty "go", the check waits for the save response matching the
+conversation and "Explain go in this code". It verifies the saved text and
+reloads the same conversation to confirm the draft remains unsent.
 `project-discuss-dictation.json` retains the observations and provider submissions.
 `node --test scripts/discuss-dictation-restart.check.mjs` checks the draft and
 caret when a final result arrives during Stop. It restarts immediately and after
@@ -3001,7 +3004,7 @@ Use `factory_test_runtime` from a read-only Investigate turn. For example,
 runs the registered Node manifest through the inspected PR repair runner.
 Use `merge` for direct compatibility reporting. The checked-in manifest must
 match the installed Factory registration. For `project`, choose `flow-save-git`,
-`branch-repair` or `pr-repair-tests`. The tool accepts one request at a time,
+`branch-repair`, `pr-repair-tests` or `factory-postgres-pool`. The tool accepts one request at a time,
 1–10 repetitions and 1–2 workers. Both counts default to one.
 
 Factory verifies the clean snapshot against its commit, tree and Factory history.
@@ -3021,6 +3024,39 @@ a JSON reference, append its ID to `parents` (up to three levels). Pass
 `nextOffset` as `offset` for the next 20 entries or 16,384 characters.
 Missing, expired and corrupt results return no content. Truncated results
 without a next offset exceed the 4 MiB read limit.
+
+### PostgreSQL pool comparison for #648
+
+Run `factory_test_runtime` with `{"runner":"project","id":"factory-postgres-pool"}`
+on a macOS runner with initdb and pg_ctl on PATH. To replay the registration on
+HEAD, run `node --test scripts/investigation-pool.check.mjs`. It runs five repetitions and saves the retained
+evidence under `.issues/evidence/pool-<commit>.json` and checks failure cleanup.
+The runner owns the password-protected cluster. Only this command gets outbound
+access to its temporary loopback port and a non-superuser account.
+
+The baseline models #641 (056c9b8dd) with the inspected revision's monitored
+pg pool, four evidence workers per runner and compact reads that reuse histories.
+This is a synthetic SQL workload. Two logical runners share one Node event loop.
+IDs start at zero. Runner 1 takes IDs congruent to 1 modulo 5. Runner 0 takes
+the rest. Each issue starts once, checks ownership before each of 12 checkpoints,
+finishes once, uploads 64 KiB to PostgreSQL and refreshes the queue and status
+four times. Every fifth 1 MiB history changes once. No production traces or
+object storage transfers are involved.
+
+Each runner gets ten connections. Priority admits up to three waiting critical
+operations before serving another class. Split reserves seven for critical
+operations and three for reads and uploads. One additional maintenance session
+in postgres samples pg_stat_activity and controls the outage in every case.
+After the timed replay it disables connections to usage_fixture, terminates
+sessions during four active queries, then restores access. Recovery ends when
+both runners have read completions and stored another checkpoint.
+
+Each result line reports successful operations per replay second, timeouts,
+and [p95, p99] milliseconds for admission plus acquisition, hold and total time.
+The longest routine wait includes admission. Loop delay is p99 in milliseconds.
+Outage attempts are separate. The measurements array retains redacted samples
+and session counts outside the preview. Compare repeated runs before choosing
+a policy. A failed assertion stops the remaining cases.
 
 ### Read-only auth investigations
 

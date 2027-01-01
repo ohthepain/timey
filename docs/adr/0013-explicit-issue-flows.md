@@ -425,6 +425,14 @@ Pause lets the active block finish. Stop interrupts it and pauses the issue.
 **Rewind** appears beside **Resume** on a paused issue. Before confirmation,
 Factory lists local and remote refs, revisions, checkouts, affected PRs and any
 protected work. It rechecks the plan before closing a PR or removing resources.
+Rewind compares direct skill links with the commit and index by type and link
+text without resolving their targets. It copies unrecorded checkout history
+under `.issues/` and receipt-free installs under `node_modules/` and
+`src/server/auth-runtime/node_modules/` to a private directory under the main
+repository's `.issues/rewind-recovery/`. The confirmation shows the location.
+Recover files there by their original relative paths. Factory checks the copies,
+checkout contents and refs before removal. A failed attempt can leave a partial
+copy alongside the intact checkout.
 Grouping with Preserve keeps the original checkout and branch after verifying
 the recovery copy. For a confirmed destructive Rewind,
 Factory stops active work and checks that it has stopped. It removes the run's

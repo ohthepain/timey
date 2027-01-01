@@ -338,12 +338,15 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     'The spoken prompt did not finish.'
   );
   assert.deepEqual((await recordDictation('Explain this code go', spokenSendBefore)).submitted, ['Explain this code']);
-  for (const [text, expectedDraft] of [
-    ['go', ''],
-    ['Explain go in this code', 'Explain go in this code'],
-    ['Explain this codego', 'Explain this codego'],
-  ]) {
-    const before = await dictate(text);
+  async function assertUnsent(text, expectedDraft = text) {
+    const [saved, before] = await Promise.all([
+      expectedDraft && waitForDraftSave(page, attachedConversation, expectedDraft),
+      dictate(text),
+    ]);
+    if (saved) {
+      assert.equal(saved.id, attachedConversation);
+      assert.equal(saved.draft.text, expectedDraft);
+    }
     await poll(
       () => attachedSession().draft.text,
       (draft) => draft === expectedDraft,
@@ -352,7 +355,18 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     const observation = await recordDictation(text, before);
     assert.deepEqual(observation.submitted, [], 'Only a final command with a nonempty prompt may send.');
     assert.equal(observation.draft, expectedDraft);
+    return before;
   }
+  await assertUnsent('go', '');
+  const phrase = 'Explain go in this code';
+  const beforeReload = await assertUnsent(phrase);
+  await page.reload();
+  await page.locator(`[data-discuss-conversation="${attachedConversation}"][aria-selected="true"]`).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), attachedConversation);
+  assert.equal(await page.locator('#discuss-draft').inputValue(), phrase);
+  assert.equal(attachedSession().draft.text, phrase);
+  assert.equal(calls.length, beforeReload, 'Reload must leave the dictated draft unsent.');
+  await assertUnsent('Explain this codego');
   const interimBefore = await dictate('Explain go in this code', { interim: 'Explain go' });
   await poll(
     () => attachedSession().draft.text,
@@ -771,6 +785,19 @@ async function conversationTabOverflowChecks({ page, service, project, screensho
     await screenshot('project-discuss-tabs-' + width);
   }
   await page.setViewportSize({ width: 1440, height: 960 });
+}
+
+async function waitForDraftSave(page, conversationId, text) {
+  const response = await page.waitForResponse(
+    (response) => {
+      if (!response.url().endsWith('/api/project-discuss-action')) return false;
+      const input = response.request().postDataJSON();
+      return input.action === 'draft' && input.conversationId === conversationId && input.draft.text === text;
+    },
+    { timeout: 30_000 }
+  );
+  assert.equal(response.ok(), true, 'Saving the dictated draft failed with HTTP ' + response.status());
+  return (await response.json()).selected;
 }
 
 async function startSpeech(page, start) {

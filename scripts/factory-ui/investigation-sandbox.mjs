@@ -7,9 +7,10 @@ import { frozenInstall, runtimeCommand } from './investigation-runtime.mjs';
 const developer = '/Library/Developer/CommandLineTools/usr';
 const pnpm = join(process.env.COREPACK_HOME || join(homedir(), '.cache/node/corepack'), 'v1/pnpm/12.15.0');
 
-function environment(home, { CI = 'true', NODE_OPTIONS = '' } = {}) {
+function environment(home, database, { CI = 'true', NODE_OPTIONS = '' } = {}) {
   return {
     CI,
+    ...(database && { BENCH_PORT: String(database.port), BENCH_PASSWORD: database.password }),
     NODE_OPTIONS,
     HOME: home,
     TMPDIR: home,
@@ -18,6 +19,10 @@ function environment(home, { CI = 'true', NODE_OPTIONS = '' } = {}) {
     GIT_CONFIG_NOSYSTEM: '1',
     PATH: [developer + '/bin', pnpm, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
   };
+}
+
+function databasePermissions(database) {
+  return database ? `(allow network-outbound (remote tcp "localhost:${database.port}"))` : '';
 }
 
 export function isolatedCommand(cwd, signal, home, command, args, options = {}) {
@@ -31,6 +36,7 @@ export function isolatedCommand(cwd, signal, home, command, args, options = {}) 
     (allow file-read* (literal "/private/var/select/sh") (subpath "/usr/bin") (subpath "/bin")
       (subpath "${developer}") (literal (param "node")) (subpath (param "pnpm")))
     (allow file-read* file-write* (subpath (param "cwd")) (subpath (param "home")) (literal "/dev/null"))
+    ${databasePermissions(options.database)}
     ${options.installStore ? installPermissions(options.installStore) : ''}`;
   const params = { cwd, home, node: process.execPath, pnpm };
   const flags = Object.entries(params).map(([key, value]) => '-D' + key + '=' + value);
@@ -38,7 +44,7 @@ export function isolatedCommand(cwd, signal, home, command, args, options = {}) 
     timeoutMs: options.timeoutMs,
     onData: options.onData,
     ...(options.onData && { output: 'pipe', stderr: 'pipe' }),
-    env: environment(home, options.environment),
+    env: environment(home, options.database, options.environment),
   });
 }
 
