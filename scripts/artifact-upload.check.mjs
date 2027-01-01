@@ -68,6 +68,30 @@ for (const code of ['EPIPE', 'ETIMEDOUT', 'RequestTimeout', 'AccessDenied']) {
   });
 }
 
+for (const failure of ['SlowDown', 'ServiceUnavailable', 429, 503]) {
+  const httpOnly = typeof failure === 'number';
+  const expected = httpOnly ? 'HTTP_' + failure : failure;
+  test('Publish PR recommends retry for ' + expected, async (t) => {
+    const { attempt } = await publish(t, {
+      ...(!httpOnly && { name: failure }),
+      $metadata: {
+        ...(httpOnly && { httpStatusCode: failure }),
+        attempts: 4,
+        totalRetryDelay: 321,
+        requestId: 'private-credential',
+      },
+    });
+    assert.equal(attempt.status, 'blocked');
+    assert.doesNotMatch(JSON.stringify(attempt), /private-credential/);
+    assert.match(attempt.summary, /artifact upload/i);
+    assert.match(attempt.summary, /\bwait\b|\bretry\b(?! delay)/i);
+    assert.doesNotMatch(attempt.summary, /configur|permission/i);
+    assert.ok(attempt.summary.includes(expected));
+    assert.match(attempt.summary, /attempts: 4/i);
+    assert.match(attempt.summary, /total retry delay: 321 ms/i);
+  });
+}
+
 test('Publish PR omits unsafe retry fields and keeps the available count', async (t) => {
   const { attempt } = await publish(t, {
     code: 'EPIPE',

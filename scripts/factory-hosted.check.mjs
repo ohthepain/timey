@@ -171,10 +171,11 @@ test('Run Capacity and Git settings work before the legacy issue queue is config
     });
 
   const before = await settings();
-  assert.equal(before.status, 200, await before.clone().text());
-  assert.deepEqual(await before.json(), { runCapacity: { limit: null } });
+  const beforeBody = await before.text();
+  assert.equal(before.status, 200, beforeBody);
+  assert.deepEqual(JSON.parse(beforeBody), { runCapacity: { limit: null } });
   const capacity = await save({ action: 'save-run-capacity', limit: 3 });
-  assert.equal(capacity.status, 200, await capacity.clone().text());
+  assert.equal(capacity.status, 200, await capacity.text());
   assert.deepEqual(await (await settings()).json(), { runCapacity: { limit: 3 } });
 
   const current = await (await fetch(origin + '/api/project-settings', { headers: { cookie } })).json();
@@ -184,8 +185,9 @@ test('Run Capacity and Git settings work before the legacy issue queue is config
     provider: 'github',
     repository: 'fixture/timey',
   });
-  assert.equal(saved.status, 200, await saved.clone().text());
-  const { git: connection } = await saved.json();
+  const savedBody = await saved.text();
+  assert.equal(saved.status, 200, savedBody);
+  const { git: connection } = JSON.parse(savedBody);
   assert.equal(connection.provider, 'github');
   assert.equal(connection.repository, 'fixture/timey');
   assert.equal(connection.remote, 'origin');

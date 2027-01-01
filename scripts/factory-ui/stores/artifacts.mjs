@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, link, unlink, readdir, lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { recoverCheckpointUpload } from './checkpoint-upload.mjs';
+import { classifyUploadFailure, recoverCheckpointUpload } from './checkpoint-upload.mjs';
 import { Readable } from 'node:stream';
 import {
   S3Client,
@@ -65,26 +65,34 @@ async function bodyBytes(body) {
   return Buffer.concat(chunks);
 }
 
-function storageGuidance(code) {
+function storageGuidance(code, transient) {
   if (['ETIMEDOUT', 'RequestTimeout', 'TimeoutError'].includes(code))
     return 'The request timed out. Check connectivity to the artifact store and retry once it responds.';
   if (['EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code))
     return 'Check the connection to the artifact store and retry once it is stable.';
   if (['AccessDenied', 'Forbidden', 'EACCES', 'EPERM'].includes(code))
     return 'Check that the runner has permission for this operation on the artifact store.';
+  if (transient) return 'Wait a moment and retry the upload.';
   return 'Check the configured store and permissions.';
+}
+
+function storageDiagnostic(error, action) {
+  const code = [error.code, error.name].find((value) => typeof value === 'string' && /^[\w-]{1,60}$/.test(value));
+  const failure = action === 'upload' ? classifyUploadFailure(code, error.$metadata?.httpStatusCode) : {};
+  const providerCode = failure.transient && (!code || code === 'Error') ? failure.code : code;
+  return { providerCode, guidance: storageGuidance(providerCode, failure.transient) };
 }
 
 function storageFailure(error, action) {
   if (String(error.code || '').startsWith('ARTIFACT_')) return error;
-  const providerCode = [error.code, error.name].find((code) => typeof code === 'string' && /^[\w-]{1,60}$/.test(code));
+  const { providerCode, guidance } = storageDiagnostic(error, action);
   const { attempts, totalRetryDelay } = error.$metadata ?? {};
   const details = providerCode ? [providerCode] : [];
   if (Number.isSafeInteger(attempts) && attempts >= 0) details.push(`attempts: ${attempts}`);
   if (Number.isFinite(totalRetryDelay) && totalRetryDelay >= 0)
     details.push(`total retry delay: ${totalRetryDelay} ms`);
   const reason = details.length ? ' (' + details.join(', ') + ')' : '';
-  return Object.assign(Error(`Artifact ${action} failed${reason}. ${storageGuidance(providerCode)}`), {
+  return Object.assign(Error(`Artifact ${action} failed${reason}. ${guidance}`), {
     code: 'STORE_UNAVAILABLE',
     providerCode,
   });
