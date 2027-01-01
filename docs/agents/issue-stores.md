@@ -64,8 +64,13 @@ need the same database lock before checking out a connection. Reads can use the
 other connections while a write waits for the lock.
 
 For a file record store, the runner queues its writes to the same store directory
-before taking the filesystem lock. The lock still coordinates writers in other
-processes.
+before taking the filesystem lock. A per-store SQLite transaction protects
+creation of `write.lock` and its owner marker. A paused writer keeps the
+transaction. If it exits before writing the marker, the next writer can take
+the transaction and remove the empty directory. Populated locks still require
+evidence that the recorded local process exited or its PID was reused.
+Stop older runners before upgrading a shared directory because they do not
+take the transaction.
 
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It

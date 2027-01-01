@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { mkdir, open, rename, rm, lstat, readdir, rmdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStore, checkExpected, hash, storeError, verifyReceipt, retireReceipt } from './records.mjs';
 
@@ -62,17 +63,18 @@ function writerMarker() {
   return writerPrefix + process.pid + '_' + start + randomUUID();
 }
 
-async function localWriter(path) {
-  if (!(await lstat(path)).isDirectory()) return;
-  const entries = await readdir(path);
-  if (entries.length !== 1) return;
-  return entries[0].match(ownerPattern);
-}
-
 function staleWriter([name, pid, startedAt], checked) {
   if (processGone(Number(pid))) return true;
   if (checked === name || !startedAt) return false;
   return processStartedAt(Number(pid)) > Number(startedAt);
+}
+
+async function localWriter(path) {
+  if (!(await lstat(path)).isDirectory()) return;
+  const entries = await readdir(path);
+  if (entries.length === 0) return rmdir(path);
+  if (entries.length !== 1) return;
+  return entries[0].match(ownerPattern);
 }
 
 async function recoverWriter(path, checked) {
@@ -84,21 +86,50 @@ async function recoverWriter(path, checked) {
   await rmdir(path);
 }
 
-async function lock(path) {
+async function handleContention(error, guard, path, checked) {
+  if (error.errcode === 5) return checked;
+  if (error.code !== 'EEXIST') throw storeError('STORE_UNAVAILABLE', 'The local store could not be locked.');
+  const owner = await recoverWriter(path, checked).catch(() => {});
+  guard.exec('ROLLBACK');
+  return owner;
+}
+
+async function lock(path, guard) {
   const marker = writerMarker();
   let checked;
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
+      guard.exec('BEGIN IMMEDIATE');
       await mkdir(path);
       await mkdir(join(path, marker));
-      return;
+      return marker;
     } catch (error) {
-      if (error.code !== 'EEXIST') throw storeError('STORE_UNAVAILABLE', 'The local store could not be locked.');
-      checked = await recoverWriter(path, checked).catch(() => {});
+      checked = await handleContention(error, guard, path, checked);
       await delay(10);
     }
   }
   throw storeError('STORE_LOCKED', 'The local store is busy. Reconcile a stopped writer before removing its lock.');
+}
+
+async function withWriter(directory, write) {
+  const path = join(directory, 'write.lock');
+  let guard;
+  try {
+    guard = new DatabaseSync(join(directory, 'writer.sqlite'));
+  } catch {
+    throw storeError('STORE_UNAVAILABLE', 'The local store could not be locked.');
+  }
+  try {
+    const marker = await lock(path, guard);
+    try {
+      return await write();
+    } finally {
+      await rmdir(join(path, marker));
+      await rmdir(path);
+    }
+  } finally {
+    guard.close();
+  }
 }
 
 async function prepareDirectory(directory, readOnly) {
@@ -116,28 +147,22 @@ export async function openFilesRecords(config, { root, projectId, readOnly }) {
   function mutate(request, change) {
     const pending = (pendingWrites.get(directory) ?? Promise.resolve())
       .catch(() => {})
-      .then(() => mutateLocked(request, change));
+      .then(() => withWriter(directory, () => mutateLocked(request, change)));
     pendingWrites.set(directory, pending);
     return pending.finally(() => {
       if (pendingWrites.get(directory) === pending) pendingWrites.delete(directory);
     });
   }
   async function mutateLocked(request, change) {
-    const lockPath = join(directory, 'write.lock');
-    await lock(lockPath);
-    try {
-      const state = await readState(path);
-      const prior = state.operations.find((item) => item.id === request.operationId);
-      if (prior) return verifyReceipt(prior.receipt, request.inputDigest);
-      const next = await change(state);
-      await replaceState(directory, path, {
-        ...next,
-        operations: [...next.operations, { id: request.operationId, receipt: request.receipt }],
-      });
-      return request.receipt;
-    } finally {
-      await rm(lockPath, { recursive: true });
-    }
+    const state = await readState(path);
+    const prior = state.operations.find((item) => item.id === request.operationId);
+    if (prior) return verifyReceipt(prior.receipt, request.inputDigest);
+    const next = await change(state);
+    await replaceState(directory, path, {
+      ...next,
+      operations: [...next.operations, { id: request.operationId, receipt: request.receipt }],
+    });
+    return request.receipt;
   }
   return {
     async receipt(operationId) {
