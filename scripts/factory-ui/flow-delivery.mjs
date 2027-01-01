@@ -3,7 +3,13 @@ import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { requirePR } from './github-failure.mjs';
 import { publicationBranch, assembleDelivery, requireSelectedCommits } from './shared-delivery.mjs';
-import { claimMissingChecks, replayApproved, recoveredCloseReplays, saveCloseReplay } from './close-replays.mjs';
+import {
+  restoreChecks,
+  claimMissingChecks,
+  replayApproved,
+  recoveredCloseReplays,
+  saveCloseReplay,
+} from './close-replays.mjs';
 import { checkImportTarget } from './import-review.mjs';
 import { requireImportedReport } from './import-delivery.mjs';
 import { importedOperations, runImported } from './import-operations.mjs';
@@ -1510,10 +1516,10 @@ async function deliveredProof(ctx, receipt, details, proof, summarize, replay) {
   if (!missing.length) return proof;
   const restore = () => {
     details.closeReplays = recoveredCloseReplays(ctx.evidenceRoot, receipt, scope, missing);
-    return summarize();
+    return restoreChecks(details.closeReplays, summarize());
   };
   const restored = restore();
-  const pending = missingChecks(restored, scope.recovery);
+  const pending = restored.failures ?? missingChecks(restored, scope.recovery);
   if (!pending.length) return restored;
   if (scope.recovery) requireRecoveryReplay(ctx, details, scope, pending);
   ctx.signal.throwIfAborted();
@@ -1524,7 +1530,12 @@ async function deliveredProof(ctx, receipt, details, proof, summarize, replay) {
       verifyRecoveredCapture(ctx.evidenceRoot, scope.issueId, scope.recovery, result);
       result.tutorialSource = scope.recovery.source;
     }
-    saveCloseReplay(ctx.evidenceRoot, receipt, scope, result);
+    saveCloseReplay(
+      ctx.evidenceRoot,
+      receipt,
+      { ...scope, history: [...restored.history, ...(restored.failures ?? [])] },
+      result
+    );
     requireThat(
       result.exit === 0,
       'Delivered replay failed: ' + result.command.join(' ') + '. Review ' + result.log?.path
@@ -1634,6 +1645,7 @@ function closureEvidence(
     ...[browser?.log, browser?.results, ...(browser?.files ?? []), ...focusedClosureProof(featureProof)].filter(
       (file) => file && retainedClosureProof(root, file)
     ),
+    ...(featureProof?.history ?? []).flatMap(({ record, log }) => [record, log]),
     ...(repairBrowserProof ? [repairBrowserProof.file] : []),
     ...repairBrowserFixtures.map(({ file }) => file),
   ];

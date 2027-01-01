@@ -68,12 +68,8 @@
 
     function offerChecks(session, review) {
       if (!session.acceptance?.missingChecks) return;
-      const { token, issueId, commit, tree, commands } = session.acceptance.missingChecks;
-      const summary = document.createElement('fieldset');
-      const checks = commands.map((command) => '<li><code>' + esc(command.join(' ')) + '</code></li>').join('');
-      summary.innerHTML = `<legend>Missing verification</legend><p>Issue ${esc(issueId)} · commit ${esc(commit)} · tree ${esc(tree)}</p>
-        <ul>${checks}</ul><button type="button" class="small-button" data-recover>Recover existing proof</button>
-        <button type="button" class="small-button" data-approve-checks>Approve and run listed checks</button>`;
+      const { token } = session.acceptance.missingChecks;
+      const summary = checkSummary(session.acceptance.missingChecks);
       session.heading.nextElementSibling.after(summary);
       summary.querySelector('[data-recover]').onclick = review;
       summary.querySelector('[data-approve-checks]').onclick = async () => {
@@ -592,6 +588,36 @@
     return `<section aria-labelledby="${headingId}"><h3 id="${headingId}">Sub-issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
+  function checkSummary(plan) {
+    const { issueId, commit, tree, commands, failures = [], history } = plan;
+    const summary = document.createElement('fieldset');
+    const retry = failures.length > 0;
+    const [title, review, action] = retry
+      ? ['Failed verification', 'Review again', 'Retry failed checks']
+      : ['Missing verification', 'Recover existing proof', 'Approve and run listed checks'];
+    const checks = retry
+      ? failedRows(failures, issueId)
+      : commands.map((command) => '<li><code>' + esc(command.join(' ')) + '</code></li>').join('');
+    summary.innerHTML = `<legend>${title}</legend><p>Issue ${esc(issueId)} · commit ${esc(commit)} · tree ${esc(tree)}</p>
+        <ul>${checks}</ul>${failureHistory(history, issueId)}
+        <button type="button" class="small-button" data-recover>${review}</button>
+        <button type="button" class="small-button" data-approve-checks>${action}</button>`;
+    return summary;
+  }
+
+  function failedRows(rows, issueId) {
+    return rows
+      .map(
+        ({ command, exit, log }) =>
+          `<li>Failed (exit ${esc(exit)}) · <code>${esc(command.join(' '))}</code>${proofLinks(issueId, [{ ...log, label: 'View log' }])}</li>`
+      )
+      .join('');
+  }
+
+  function failureHistory(history = [], issueId) {
+    return proofSection('Previous Close failures', failedRows(history, issueId));
+  }
+
   function featureCheckSummary(featureProof, issueId) {
     if (!featureProof) return '';
     const { current, retainedWork = [], outstandingHosted = [], outstandingBrowser = [] } = featureProof;
@@ -607,6 +633,7 @@
       proofSection('Retained Work proof', work) +
       featureReplayStatus(current) +
       proofSection('Merge replay', checks) +
+      failureHistory(featureProof.history, issueId) +
       proofSection('Outstanding browser proof', outstandingBrowser.map(hostedProofRow).join('')) +
       proofSection('Outstanding hosted proof', hosted)
     );

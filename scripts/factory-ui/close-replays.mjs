@@ -30,6 +30,9 @@ export function saveCloseReplay(root, receipt, details, replay) {
     delivered,
     receipt: receipt?.sha256,
     replay,
+    history: details.history
+      ?.filter(({ command }) => JSON.stringify(command) === JSON.stringify(replay.command))
+      .map(({ record }) => record),
     group: details.group?.key,
     environment: environment(),
   });
@@ -84,9 +87,22 @@ export function recoveredCloseReplays(root, receipt, details, commands) {
 function ownReplay(root, details, index, read) {
   if (!existsSync(index)) return;
   const record = readJson(index);
-  const { data } = proofJson(read, record);
-  if (!matchesIndex(root, data, index, record.issueId)) return;
-  return verifiedRows(read, data, record, details);
+  const load = (reference) => indexedReplay(root, details, index, read, reference);
+  const current = load(record);
+  const history = current.history.flatMap((prior) => load(prior).rows);
+  return current.rows.map((row) => ({ ...row, history: failures(history) }));
+}
+
+function indexedReplay(root, details, index, read, reference) {
+  const { data } = proofJson(read, reference);
+  if (!matchesIndex(root, data, index, reference.issueId)) return { history: [], rows: [] };
+  return { history: data.history ?? [], rows: verifiedRows(read, data, reference, details) };
+}
+
+function failures(rows) {
+  return rows
+    .filter(({ exit }) => exit !== 0)
+    .map(({ command, exit, log, record }) => ({ command, exit, log, record }));
 }
 
 function verifiedRows(read, data, record, details) {
@@ -108,11 +124,14 @@ function verifiedReplay(read, replay, { issueId, delivered }) {
 }
 
 function verifiedResults(read, replay, issueId) {
-  return replay.results.issueId === issueId && retainedBrowserReplay(read, replay).status === 'passed';
+  return (
+    replay.results.issueId === issueId &&
+    retainedBrowserReplay(read, replay).status === (replay.exit === 0 ? 'passed' : 'failed')
+  );
 }
 
 function matchesDelivery({ commit, head, tree }, delivered, exit) {
-  return exit === 0 && (commit ?? head) === delivered.commit && tree === delivered.tree;
+  return Number.isInteger(exit) && (commit ?? head) === delivered.commit && tree === delivered.tree;
 }
 
 function verifiedFile(read, file, issueId) {
@@ -124,7 +143,19 @@ function verifiedFile(read, file, issueId) {
 
 const reviews = new Map();
 
+export function restoreChecks(replays, proof) {
+  const failed = failures(replays);
+  const history = replays.flatMap((row) => row.history ?? []);
+  if (!failed.length) return { ...proof, history };
+  const checks = proof.current.checks.map((check) => {
+    const replay = failed.find(({ command }) => JSON.stringify(command) === JSON.stringify(check.command));
+    return replay ? { ...check, status: 'failed', replay } : check;
+  });
+  return { ...proof, history, failures: failed, current: { ...proof.current, status: 'outstanding', checks } };
+}
+
 export function claimMissingChecks(ctx, receipt, { issueId, delivered }, pending, proof, workProof) {
+  const { failures = [], history } = proof;
   const { flow, issue, evidenceRoot, checkApproval } = ctx;
   const key = JSON.stringify([evidenceRoot, issueId]);
   const commands = pending.map((row) => row.command);
@@ -139,6 +170,7 @@ export function claimMissingChecks(ctx, receipt, { issueId, delivered }, pending
       delivered,
       environment(),
       proof.commands,
+      failures,
       commands,
     ])
   );
@@ -148,16 +180,18 @@ export function claimMissingChecks(ctx, receipt, { issueId, delivered }, pending
   reviews.set(key, { basis, token });
   const names = commands.map((command) => command.join(' ')).join(', ');
   const error = Error(
-    'Missing delivered proof for ' + names + '. Recover existing proof first or approve only these checks.'
+    failures.length
+      ? 'Delivered replay failed for ' + names + '. Review the log before retrying.'
+      : 'Missing delivered proof for ' + names + '. Recover existing proof first or approve only these checks.'
   );
   error.pendingProof = { delivered, featureProof: proof, workProof };
-  error.missingChecks = { token, issueId, commit: delivered.commit, tree: delivered.tree, commands };
+  error.missingChecks = { token, issueId, commit: delivered.commit, tree: delivered.tree, commands, failures, history };
   throw error;
 }
 
 function consumeApproval(key, review, token, basis) {
   if (review?.token !== token || review.basis !== basis)
-    throw Error('The approval expired or the required checks changed. Review the missing checks again.');
+    throw Error('The approval expired or the required checks changed. Review the checks again.');
   reviews.delete(key);
 }
 
