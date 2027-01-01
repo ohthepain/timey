@@ -1149,7 +1149,10 @@ records from other attempts.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. It records contribution queue entry and Boss
-admission separately from the wait to regain Run capacity. A Run wait before
+admission separately from the wait to regain Run capacity. For a shared PR,
+`shared-receipt-wait` measures the follower's polling until the leader's receipt
+arrives, polling is cancelled, or the group fails or pauses. The subsequent
+`run-resume-wait` measures the wait to regain Run capacity. A Run wait before
 attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
@@ -1581,7 +1584,11 @@ to check both cases.
 
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
-and tutorial files against their digests before reusing them on retry. Failed
+and tutorial files against their digests before reusing them on retry.
+For a shared PR, Close can recover a missing or damaged local replay from
+another member's verified log for the same command, group, delivered commit,
+tree and environment. A verified local failure takes precedence over a shared
+pass. Browser checks and tutorial captures stay with their original issue. Failed
 checks, unavailable revisions and missing required tutorials block acceptance.
 If invalidation left a standalone UI delivery without current Work, Close
 can recover one focused Node test command from the invalidated attempt's
@@ -3182,7 +3189,9 @@ After a repair, only the failed checks run before pushing when the PR and
 target still match and the failure has a supported selector. Focused browser
 failures keep the scenario names and command in repair history. Merge records
 `repair-verification-fallback` with the reason in Merge timing when it needs
-broader verification. A shared plan retains successful browser results across
+broader verification. During fallback, Merge looks up prepared coverage using
+the repaired commit and comparison target, even before it prepares the PR
+candidate. A shared plan retains successful browser results across
 repair, pending CI and final verification. Identical commands can share
 results even when the runner executes scenarios in registry order. Different
 targets, timeouts, settings and explicit order requirements stay separate.

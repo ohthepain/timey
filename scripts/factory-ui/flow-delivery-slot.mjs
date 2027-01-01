@@ -112,27 +112,37 @@ export async function checkReadyDelivery(service, ticket) {
 }
 
 async function acquire(boss, ctx, request, notify) {
-  const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
+  const { signal, waitAtCheckpoint = (_reason, wait) => wait() } = ctx;
   const ready = () => {
     signal.throwIfAborted();
     return boss.pollDelivery(request);
   };
   let poll = await ready();
   if (poll.admitted) return;
+  const { reason, finish } = startDeliveryWait(ctx, notify);
+  const wait = async (checkRestart = () => {}) => {
+    do {
+      checkRestart();
+      await delay(poll.retryMs, undefined, { signal });
+      checkRestart();
+      poll = await ready();
+    } while (!poll.admitted);
+    finish?.({ status: 'granted' });
+  };
+  try {
+    await waitAtCheckpoint(reason, wait);
+  } finally {
+    if (!poll.admitted) finish?.({ status: 'stopped' });
+  }
+}
+
+function startDeliveryWait(ctx, notify) {
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
-  onPhase('merge-capacity');
+  const finish = ctx.mergeTiming?.begin('boss-delivery-slot-wait');
+  ctx.onPhase?.('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
-  const wait = async (checkRestart) => {
-    while (!poll.admitted) {
-      checkRestart?.();
-      await delay(poll.retryMs, undefined, { signal });
-      checkRestart?.();
-      poll = await ready();
-    }
-  };
-  if (waitAtCheckpoint) await waitAtCheckpoint(reason, wait);
-  else await wait();
+  return { reason, finish };
 }
 
 export async function withDeliverySlot(service, ctx, workspace, options, execute) {
@@ -341,15 +351,33 @@ function readyGroup(group, request) {
   return [group.leader === request.issueId, request.merging ? group.receipt : group.pr].some(Boolean);
 }
 
-async function awaitGroup(boss, request, ctx) {
+async function pollGroup(boss, request, signal, group) {
+  do {
+    await delay(500, undefined, { signal });
+    if (!group) await boss.requestDelivery(request);
+    group = await boss.deliveryGroup(request);
+  } while (!readyGroup(group, request));
+  return group;
+}
+
+async function measureReceiptWait(timing, poll) {
+  const finish = timing.begin('shared-receipt-wait');
+  try {
+    const ready = await poll();
+    finish({ status: ready.receipt ? 'receipt-available' : 'became-leader' });
+    return ready;
+  } catch (error) {
+    finish({ status: error.name === 'AbortError' ? 'cancelled' : 'failed' });
+    throw error;
+  }
+}
+
+export async function awaitGroup(boss, request, ctx) {
   let group = await boss.deliveryGroup(request);
   if (readyGroup(group, request)) return group;
   const wait = async () => {
-    do {
-      await delay(500, undefined, { signal: ctx.signal });
-      if (!group) await boss.requestDelivery(request);
-      group = await boss.deliveryGroup(request);
-    } while (!readyGroup(group, request));
+    const poll = () => pollGroup(boss, request, ctx.signal, group);
+    group = request.merging && ctx.mergeTiming ? await measureReceiptWait(ctx.mergeTiming, poll) : await poll();
   };
   if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint('Waiting for the shared pull request.', wait);
   else await wait();

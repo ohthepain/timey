@@ -140,7 +140,12 @@ In **Boss**, open **PR delivery history** to compare the selected issues with
 the final members. Boss saves the limit and queue decision with the group.
 It also checks open issues for completed Work on the same repository and
 destination at selection and before Publish. These reads are separate from
-the queue transaction. An issue first seen before Publish counts as a later
+the queue transaction. Boss saves the selection observations in the same
+write that creates the group, even when the requesting issue cannot join.
+If two runners compete, only the winning write supplies those observations.
+Later polls and Publish leave missing selection evidence unknown.
+
+An issue first seen before Publish counts as a later
 completion only when its recorded Work time establishes that. Registration
 after selection alone says nothing about when Work finished.
 
@@ -219,6 +224,11 @@ destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
+
+When the first delivery request queues, Merge timing records one
+`boss-delivery-slot-wait` interval across all polls. It ends as `granted` before
+Merge resumes Run capacity, or as `stopped` if cancellation or restart interrupts
+the wait. Immediate admission adds no delivery wait.
 
 The Coordination store records the owner by repository, branch, issue, attempt
 and runner. A Run checkpoint frees capacity while the same Merge keeps its

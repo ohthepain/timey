@@ -1,7 +1,7 @@
 import { browserCommand, focusedEnvironment } from './flow-focused-evidence.mjs';
 import { replayEnvironment } from '../verify-test-results.mjs';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest, readJson, writeJson } from './common.mjs';
 import { proofJson, readProofAttachment, retainedBrowserReplay } from './delivery-proof-revisions.mjs';
@@ -12,8 +12,12 @@ function replayIndex(root, receipt, { issueId, delivered }, command) {
   return join(root, '.issues/factory-ui/flow-evidence/close-replays', key + '.json');
 }
 
+function sharedCommand(group, command) {
+  return group && !browserCommand(command);
+}
+
 function groupIndex(root, { group, delivered }, command) {
-  if (!group || browserCommand(command)) return;
+  if (!sharedCommand(group, command)) return;
   return replayIndex(root, { sha256: group.key }, { issueId: 'shared', delivered }, command);
 }
 
@@ -77,7 +81,7 @@ export function recoveredCloseReplays(root, receipt, details, commands) {
     try {
       const index = replayIndex(root, receipt, details, command);
       const own = ownReplay(root, details, index, read);
-      return own ?? sharedReplay(root, details, command, read);
+      return own.length ? own : sharedReplay(root, details, command, read);
     } catch {
       return [];
     }
@@ -85,12 +89,15 @@ export function recoveredCloseReplays(root, receipt, details, commands) {
 }
 
 function ownReplay(root, details, index, read) {
-  if (!existsSync(index)) return;
-  const record = readJson(index);
-  const load = (reference) => indexedReplay(root, details, index, read, reference);
-  const current = load(record);
-  const history = current.history.flatMap((prior) => load(prior).rows);
-  return current.rows.map((row) => ({ ...row, history: failures(history) }));
+  try {
+    const record = readJson(index);
+    const load = (reference) => indexedReplay(root, details, index, read, reference);
+    const current = load(record);
+    const history = current.history.flatMap((prior) => load(prior).rows);
+    return current.rows.map((row) => ({ ...row, history: failures(history) }));
+  } catch {
+    return [];
+  }
 }
 
 function indexedReplay(root, details, index, read, reference) {
@@ -117,8 +124,8 @@ function matchesIndex(root, data, index, owner) {
 }
 
 function verifiedReplay(read, replay, { issueId, delivered }) {
-  const { candidate, exit, files = [], log, results } = replay;
-  if (!matchesDelivery(candidate, delivered, exit)) return false;
+  const { candidate, files = [], log, results } = replay;
+  if (!matchesDelivery(candidate, delivered, replay.exit)) return false;
   if (results && !verifiedResults(read, replay, issueId)) return false;
   return [log, ...files].every((file) => verifiedFile(read, file, issueId));
 }
@@ -181,7 +188,7 @@ export function claimMissingChecks(ctx, receipt, { issueId, delivered }, pending
   const names = commands.map((command) => command.join(' ')).join(', ');
   const error = Error(
     failures.length
-      ? 'Delivered replay failed for ' + names + '. Review the log before retrying.'
+      ? 'Delivered check failed for ' + names + '. Review the log before retrying.'
       : 'Missing delivered proof for ' + names + '. Recover existing proof first or approve only these checks.'
   );
   error.pendingProof = { delivered, featureProof: proof, workProof };
