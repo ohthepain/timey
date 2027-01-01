@@ -176,6 +176,12 @@
       const result = await post('issue-store-action', { action: 'resume-move', issueId, operationId });
       return confirmMove(result, issueId, pending);
     }
-    return { read, fill, move, resumeMove, savedLabel, migrationId, finishMigration };
+    function createProfileReload(state, load) {
+      return () => {
+        state.storeSelection = null;
+        void load(true);
+      };
+    }
+    return { read, fill, move, resumeMove, savedLabel, migrationId, finishMigration, createProfileReload };
   };
 })();
