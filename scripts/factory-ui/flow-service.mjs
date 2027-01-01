@@ -573,7 +573,7 @@ function isCommandLog({ path, label, key }) {
 }
 
 function retainExecutionFailure(current, error) {
-  Object.assign(current, recordedDecision(error));
+  Object.assign(current, recordedDecision(error), conditionalField('postgresReason', error.postgresReason));
   const { humanInput, liveProofRequirements, input } = error;
   if (error.publicationReceipt) current.publicationReceipt = error.publicationReceipt;
   if (error.bossTargetBlocked) current.bossTargetBlocked = true;

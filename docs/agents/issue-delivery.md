@@ -199,7 +199,11 @@ destination, head, parents and tree before intervening. A verified receipt
 allows a disconnected lead to replay its checks without a second merge.
 
 When Boss saves a shared receipt, it automatically retries members
-blocked at Merge by that lead's pause. It also checks members whose first
+blocked at Merge by that lead's pause. It also retries a member whose Merge
+timed out waiting for a database connection. Boss
+checks the saved store failure, the member's attempt and the archived delivery
+before replaying checks. The timeout alone cannot confirm delivery.
+Boss also checks members whose first
 Merge never started because Publish lost confirmation. The original runner
 compares its pending result with the completed publication and the archived
 member attempt. Only an exact match with the original claim permits finishing
