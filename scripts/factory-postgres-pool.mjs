@@ -78,11 +78,12 @@ function runner(policy, id) {
         row.error = error.code ?? error.message;
         throw error;
       } finally {
-        client?.release();
+        client?.release(Boolean(row.error));
         release();
         timing(row, start, acquired);
       }
     },
+    connected: () => pools.some((pool) => pool.totalCount > 0),
     close: () => Promise.all(pools.map((pool) => pool.end())),
   };
 }
@@ -153,7 +154,18 @@ async function measure(observer, count, use) {
   };
 }
 
-async function interrupt(observer, use, count) {
+async function interruptedQuery(client, id, kind) {
+  client.on('error', (error) => {
+    if (error.message !== 'Connection terminated unexpectedly' && error.code !== '57P01') throw error;
+  });
+  const sql =
+    kind === 'critical'
+      ? 'INSERT INTO bench_checkpoints SELECT $1,13 FROM pg_sleep(3)'
+      : 'SELECT id FROM bench_completions, pg_sleep(3) WHERE id=$1';
+  await client.query(sql, [id]);
+}
+
+async function interrupt(observer, use, count, runners) {
   const attempts = [];
   const probe = (id, kind, operation, fn) => {
     const row = { id, kind, operation };
@@ -162,7 +174,7 @@ async function interrupt(observer, use, count) {
   };
   const pair = (fn) => [0, 1].flatMap((id) => ['critical', 'routine'].map((kind) => fn(id, kind)));
   const pending = Promise.allSettled(
-    pair((id, kind) => probe(id, kind, 'in-flight', (c) => c.query('SELECT pg_sleep(3)')))
+    pair((id, kind) => probe(id, kind, 'in-flight', (c) => interruptedQuery(c, id, kind)))
   );
   await assertActive(observer);
   const start = now();
@@ -170,6 +182,7 @@ async function interrupt(observer, use, count) {
   try {
     await observer.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='usage_fixture'");
     await pending;
+    await waitForDisconnect(runners);
     await Promise.allSettled(pair((id, kind) => probe(id, kind, 'offline', (c) => c.query('SELECT 1'))));
   } finally {
     await observer.query('ALTER DATABASE usage_fixture ALLOW_CONNECTIONS true');
@@ -199,6 +212,12 @@ async function interrupt(observer, use, count) {
   };
 }
 
+async function waitForDisconnect(runners) {
+  const connected = () => runners.some((r) => r.connected());
+  for (let i = 0; i < 100 && connected(); i++) await delay(10);
+  assert(!connected(), 'Pool retained a terminated connection');
+}
+
 async function assertActive(observer) {
   for (let i = 0; i < 100; i++) {
     const result = await observer.query(
@@ -219,7 +238,7 @@ async function scenario(observer, policy, count) {
     await setup((c) => seed(c, count));
     const { raw, ...metrics } = await measure(observer, count, use);
     console.log('samples ' + JSON.stringify({ policy, count, ...raw }));
-    const outage = await interrupt(observer, use, count);
+    const outage = await interrupt(observer, use, count, runners);
     let integrity;
     await setup(async (c) => {
       integrity = await verify(c, count);
