@@ -11,7 +11,7 @@ const question = 'What was the earlier code word?';
 const instruction = 'Record one sample.';
 const failure = 'Sample recorded. The provider failed before replying.';
 
-function disposableCodex() {
+function disposableCodex(failSample = true) {
   const thread = { id: 'original', status: { type: 'idle' }, turns: [] };
   const prompts = [];
   const effects = [];
@@ -40,7 +40,7 @@ function disposableCodex() {
       const turn = { id: 'turn-' + prompts.length, status: 'completed', inputs };
       thread.turns.push(turn);
       receipt.accepted({ turnId: turn.id });
-      if (request === instruction) return failAfterTool(this, thread, turn);
+      if (request === instruction) return recordSample(this, thread, turn, failSample);
       thread.status.type = 'idle';
       if (request === question) return 'The code word was ' + thread.turns[0].inputs[0].text.split('\n').at(-1) + '.';
       return 'Saved the code word.';
@@ -49,11 +49,12 @@ function disposableCodex() {
   return { connection, thread, prompts, effects, tools };
 }
 
-async function failAfterTool(connection, thread, turn) {
+async function recordSample(connection, thread, turn, failSample) {
   const threadId = thread.id;
   connection.turns.set(threadId, { started: Promise.resolve({ turn }) });
   await connection.toolHandler({ threadId, turnId: turn.id, callId: 'one', tool: 'record_sample', arguments: {} });
   connection.turns.delete(threadId);
+  if (!failSample) return 'Sample recorded.';
   thread.status.type = 'systemError';
   turn.status = 'failed';
   turn.error = { message: failure };
@@ -74,7 +75,7 @@ async function settled(chat, id, count) {
   assert.fail(chat.read(id).messages.at(-1)?.error || 'Chat did not settle');
 }
 
-async function setup(service, codex) {
+async function startChat(service, codex) {
   const chat = (service.projectDiscuss = new ProjectDiscuss(service, {
     createProvider: () => createProjectDiscussProvider(service, codex),
   }));
@@ -86,6 +87,11 @@ async function setup(service, codex) {
   });
   const initial = await settled(chat, id, 2);
   assert.equal(initial.messages.at(-1).status, 'completed', initial.messages.at(-1).error);
+  return { chat, id, send };
+}
+
+async function setup(service, codex) {
+  const { chat, id, send } = await startChat(service, codex);
   await send({ text: instruction });
   const saved = await settled(chat, id, 4);
   const reply = saved.messages.at(-1);
@@ -155,6 +161,54 @@ test('Retry deduplicates a rejected follow-up after active work ends', async (t)
   assert.deepEqual(codex.prompts.slice(1), [instruction, question]);
   assert.deepEqual(codex.effects, ['record_sample']);
 });
+
+for (const outcome of ['completed', 'failed']) {
+  test(`Retry rejects a fresh client ID after a ${outcome} retry records a sample`, async (t) => {
+    const { service, browser, server } = await flowChromeFixture(t);
+    const codex = disposableCodex(outcome === 'failed');
+    const { chat, id, send } = await startChat(service, codex);
+    codex.thread.status.type = 'active';
+    await send({ text: instruction });
+    const blocked = await settled(chat, id, 4);
+    assert.match(blocked.messages.at(-1).error, /wait for any work/);
+    codex.thread.status.type = 'idle';
+    const retry = { action: 'retry', messageId: blocked.messages.at(-1).id };
+    await send({ ...retry, clientId: 'first-retry' });
+    const result = await settled(chat, id, 6);
+    const reply = result.messages.at(-1);
+    assert.equal(reply.status, outcome);
+    if (outcome === 'failed') assert.equal(reply.error, failure);
+    else assert.equal(reply.text, 'Sample recorded.');
+    await assert.rejects(send({ ...retry, clientId: 'second-retry' }), /send a new message/);
+    if (outcome === 'completed') await checkHistoricalRetry(browser, server, id, blocked.messages[2].id);
+    assert.equal(chat.read(id).messages.length, 6);
+    assert.deepEqual(codex.prompts.slice(1), [instruction]);
+    assert.deepEqual(codex.effects, ['record_sample']);
+    await send({ text: question });
+    const continued = await settled(chat, id, 8);
+    assert.equal(continued.messages.at(-1).text, 'The code word was Saffron.');
+  });
+}
+
+async function checkHistoricalRetry(browser, server, id, messageId) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto('http://127.0.0.1:' + server.address().port + '/?projectTab=discuss&conversation=' + id);
+  const control = page.locator(`[data-discuss-retry="${messageId}"]`);
+  await control.scrollIntoViewIfNeeded();
+  await captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Click Retry on the original rejection after the sample was recorded.',
+      expected: 'Factory explains that Codex already ran the request and asks for a new message.',
+      async act() {
+        await control.click();
+        await page.locator('#discuss-error').filter({ hasText: 'send a new message' }).waitFor();
+      },
+    },
+  ]);
+}
 
 test('Retry of a historical terminal failure remains available to other providers', async (t) => {
   const { service } = await flowChromeFixture(t);
