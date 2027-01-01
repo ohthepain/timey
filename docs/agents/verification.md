@@ -814,6 +814,9 @@ to enter text with the injected recognizer and verifies that a failure after an
 interim result restores the draft. It also
 checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
+After an empty "go", the check waits for the save response matching the
+conversation and "Explain go in this code". It verifies the saved text and
+reloads the same conversation to confirm the draft remains unsent.
 `project-discuss-dictation.json` retains the observations and provider submissions.
 `node --test scripts/discuss-dictation-restart.check.mjs` checks the draft and
 caret when a final result arrives during Stop. It restarts immediately and after
