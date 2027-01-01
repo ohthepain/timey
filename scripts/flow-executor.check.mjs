@@ -1187,6 +1187,8 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
           'factory_s3_diagnostics',
           'factory_investigation_artifacts',
           'factory_test_runtime',
+          'factory_aws_diagnostics',
+          'factory_benchmark_runtime',
           'factory_fallow_runtime',
         ]
       );
@@ -1260,6 +1262,8 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
           'factory_s3_diagnostics',
           'factory_investigation_artifacts',
           'factory_test_runtime',
+          'factory_aws_diagnostics',
+          'factory_benchmark_runtime',
           'factory_fallow_runtime',
         ]
       );

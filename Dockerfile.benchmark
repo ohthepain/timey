@@ -1,0 +1,9 @@
+FROM node:24.11.0-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git tini && rm -rf /var/lib/apt/lists/*
+WORKDIR /benchmark
+COPY scripts/benchmark-worker.mjs scripts/benchmark-fixture.mjs ./
+COPY factory-image/source.bundle ./source.bundle
+ARG FACTORY_SOURCE_REVISION
+RUN printf '%s' "$FACTORY_SOURCE_REVISION" > revision && git bundle list-heads source.bundle HEAD | grep -Fx "$FACTORY_SOURCE_REVISION HEAD"
+USER node
+ENTRYPOINT ["tini","--","timeout","--kill-after=5","595","node","--disable-warning=ExperimentalWarning","benchmark-worker.mjs"]
