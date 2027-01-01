@@ -411,6 +411,10 @@ refresh, or close while the route is running. Start or Resume waits for any curr
 block, then starts the next incomplete block in route order. Dotted blocks on the
 saved route are included. A dependency must be complete before its successor starts.
 
+Start and Resume authorize the current saved route, including routes without
+Publish. After a rebuild, Resume replaces the previous route’s playback decision.
+A worker with the old decision cannot start another block.
+
 Pause lets the active block finish. Stop interrupts it and pauses the issue.
 **Rewind** appears beside **Resume** on a paused issue. Before confirmation,
 Factory lists local and remote refs, revisions, checkouts, affected PRs and any

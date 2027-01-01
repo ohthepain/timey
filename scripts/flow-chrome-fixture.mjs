@@ -38,7 +38,7 @@ export async function savedIssue(service, name, { count, blocked, prerequisite }
   };
 }
 
-export async function flowChromeFixture(t) {
+function createProject() {
   const root = mkdtempSync(join(tmpdir(), 'flow-switch-'));
   git(root, 'init', '-q', '-b', 'dev');
   git(
@@ -53,6 +53,11 @@ export async function flowChromeFixture(t) {
     'Base'
   );
   configureFixtureBranch(root);
+  return root;
+}
+
+export async function flowChromeFixture(t, project) {
+  const root = project ?? createProject();
   const service = new FactoryUI(root);
   const executions = [];
   service.flows = createIssueFlows(service, {
@@ -71,7 +76,7 @@ export async function flowChromeFixture(t) {
     server.closeAllConnections();
     if (server.listening) await new Promise((done) => server.close(done));
     service.close();
-    rmSync(root, { recursive: true, force: true });
+    if (!project) rmSync(root, { recursive: true, force: true });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

@@ -10,6 +10,8 @@ import { ProjectDiscuss, searchChats } from './factory-ui/project-discuss.mjs';
 import { flowChromeFixture, savedIssue } from './flow-chrome-fixture.mjs';
 
 const title = 'Coastal survey';
+const reportTitle = title + ' · İstanbul report';
+const passage = 'Our group is ready to share the latest İstanbul report';
 const phrase = 'amber lighthouse';
 const label = 'Search notes, issues and chats';
 const command = ['node', '--test', 'scripts/chat-search-browser.check.mjs'];
@@ -24,7 +26,7 @@ function savedChats(service) {
     }),
   });
   service.projectDiscuss = discuss;
-  const open = discuss.save(discuss.createSession('open', {}, { title }));
+  const open = discuss.save(discuss.createSession('open', {}, { title: reportTitle }));
   const old = discuss.createSession('old', {}, { title });
   const attachments = discuss.attachments(old.id, [
     { name: 'map.txt', data: Buffer.from('Trail map').toString('base64') },
@@ -36,6 +38,7 @@ function savedChats(service) {
     createdAt: old.createdAt,
     attachments: [],
   }));
+  messages[22].text = 'Earlier: ' + passage;
   Object.assign(messages[21], { text: 'Follow the trail past the ' + phrase + '.', attachments });
   discuss.save({ ...old, closedAt: old.createdAt, messages, draft: { text: 'Unsent directions', attachments } });
   return { discuss, open, old, attachment: attachments[0].path };
@@ -152,6 +155,61 @@ async function checkChats(page, search, old, open) {
   ]);
 }
 
+async function checkUnicode(page, search, open, old) {
+  const screen = page.locator('body');
+  const active = page.locator('[data-search-chat="' + open.id + '"]');
+  const closed = page.locator('[data-search-chat="' + old.id + '"]');
+  const preview = page.locator('#chat-search-preview');
+  const close = preview.getByRole('button', { name: 'Close' });
+  return captureTutorial('Factory', [
+    {
+      screen,
+      control: search,
+      instruction: 'Search for “report” in the sidebar.',
+      expected: 'Both chat excerpts preserve “İstanbul report”.',
+      async act() {
+        await search.click();
+        await search.fill('report');
+        await active.waitFor();
+        assert.equal(await active.locator('span').textContent(), reportTitle);
+        assert.equal(await closed.locator('span').textContent(), '…' + passage);
+      },
+    },
+    {
+      screen,
+      control: active,
+      instruction: 'Select the open chat.',
+      expected: 'Only “report” is highlighted in the title.',
+      async act() {
+        await active.click();
+        assert.equal(await preview.locator('h2 mark').textContent(), 'report');
+        assert.equal(await preview.locator('h2').textContent(), reportTitle);
+      },
+    },
+    {
+      screen,
+      control: close,
+      instruction: 'Close the preview.',
+      expected: 'The search results remain available.',
+      async act() {
+        await close.click();
+        assert.ok(await closed.isVisible());
+      },
+    },
+    {
+      screen,
+      control: closed,
+      instruction: 'Select the closed chat.',
+      expected: 'Only “report” is highlighted in the message.',
+      async act() {
+        await closed.click();
+        assert.equal(await preview.locator('p mark').textContent(), 'report');
+        assert.equal(await preview.locator('p:has(mark)').textContent(), 'Earlier: ' + passage);
+      },
+    },
+  ]);
+}
+
 test('Sidebar search previews saved chats and preserves keyboard navigation and access', async (t) => {
   const { service, browser, server, executions } = await flowChromeFixture(t);
   const issue = await savedIssue(service, 'Harbour');
@@ -173,6 +231,8 @@ test('Sidebar search previews saved chats and preserves keyboard navigation and 
   await checkAccess(chats, service, page);
   const tutorial = await checkChats(page, search, old, open);
   await page.keyboard.press('Escape');
+  const unicode = await checkUnicode(page, search, open, old);
+  await page.keyboard.press('Escape');
   await checkNavigation(page, search, issue);
   assert.deepEqual(snapshot(), before);
   assert.equal(readFileSync(attachment, 'utf8'), 'Trail map');
@@ -185,6 +245,11 @@ test('Sidebar search previews saved chats and preserves keyboard navigation and 
   mkdirSync('.issues/evidence', { recursive: true });
   writeFileSync(
     '.issues/evidence/chat-search.json',
-    JSON.stringify({ walkthroughs: [{ ...tutorial, command }], writes, executions, unchanged: [open.id, old.id] })
+    JSON.stringify({
+      walkthroughs: [tutorial, unicode].map((recording) => ({ ...recording, command })),
+      writes,
+      executions,
+      unchanged: [open.id, old.id],
+    })
   );
 });

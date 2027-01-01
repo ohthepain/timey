@@ -29,7 +29,7 @@ async function scheduler(t, limit) {
     const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'replay' });
     const store = createCoordination(recordStore(records, null), { now });
     const checkReady = async (ticket) => assert.deepEqual(ticket.delivery.candidate, candidate(ticket.issueId));
-    return new BossDelivery(store, scope.repository, scope.branch, undefined, checkReady);
+    return new BossDelivery(store, scope.repository, scope.branch, checkReady);
   }
   const boss = await runner();
   const other = await runner();
