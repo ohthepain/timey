@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Confirming Rewind returns a paused issue with checkout history to Start",
+  "command": ["node", "--test", "scripts/rewind-browser.check.mjs"],
+  "expectedTests": ["Confirming Rewind returns a paused issue with checkout history to Start"],
+  "source": {
+    "attemptId": "bef49d52-6cd6-4b02-b4ce-0c7bc91b60ed",
+    "checkout": "d22d69cd5de887d0e319ac39987eb04fbb109d00",
+    "tree": "d4af276514474b651d05c24d8558fcceba347e72"
+  }
+}

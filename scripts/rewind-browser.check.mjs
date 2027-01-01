@@ -43,7 +43,18 @@ test('Confirming Rewind returns a paused issue with checkout history to Start', 
           prompt = dialog.message();
           await dialog.accept();
         });
-        await control.click();
+        const [rewind] = await Promise.all([
+          page.waitForResponse(
+            (response) => {
+              if (!response.url().endsWith('/api/flow-action')) return false;
+              const input = response.request().postDataJSON();
+              return input.action === 'discard-work' && input.issueId === id && input.confirmed === true;
+            },
+            { timeout: 60000 }
+          ),
+          control.click(),
+        ]);
+        assert.equal(rewind.status(), 200, (await rewind.json()).error);
         await page.locator('#issue-playback[data-playback-mode="start"]:enabled').waitFor();
         assert.ok(prompt.includes(checkout) && prompt.includes(branch));
         assert.match(prompt, /return to Start/);
