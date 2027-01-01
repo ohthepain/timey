@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Merge verifies a retained conflict repair after worker failure",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Resumed Merge repairs a retained conflict after worker failure$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": ["Resumed Merge repairs a retained conflict after worker failure"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "53078778863",
+    "jobId": "164363297544",
+    "checkout": "31c051509b7f17cb70143e74d16279aefbd3821e",
+    "tree": "d762953a72d412382dec939e856a5ec093bef252"
+  }
+}

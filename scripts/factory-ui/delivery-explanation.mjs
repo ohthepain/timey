@@ -83,13 +83,11 @@ async function observations(boss) {
   }
 }
 
-export async function observeSelection(boss, { deliveryGroups = {} }, request, result) {
-  if ([!request, result !== true].some(Boolean)) return;
-  const group = Object.values(deliveryGroups).find((item) => item.selection && item.leader === request.issueId);
-  if (!group) return;
-  if (group.selection.observed !== undefined) return;
-  const rows = await observations(boss);
-  addObservations(group, rows, false);
+export async function observeSelection(boss, { deliveryGroups = {} }, priorGroupIds) {
+  for (const [id, group] of Object.entries(deliveryGroups)) {
+    if (priorGroupIds.has(id)) continue;
+    addObservations(group, await observations(boss), false);
+  }
 }
 function addObservations(group, rows, publication) {
   const decision = group.selection;

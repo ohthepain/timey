@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
-import { deliveryExplanation } from './factory-ui/delivery-explanation.mjs';
+import { raceSelection, assertWinner } from './delivery-race-fixture.mjs';
+import { beforePublish, deliveryExplanation } from './factory-ui/delivery-explanation.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
@@ -93,18 +94,44 @@ test('arrival, leader exit, retry, restart and polls preserve the first deadline
   assert.equal(group.admittedAt, now());
 });
 
+const blocked = { issue: 'X', phase: 'Selection', reason: 'Waiting for a dependency' };
+
+async function verifySelection(boss, restart, leader, expected) {
+  const group = await boss.deliveryGroup(leader);
+  assert.deepEqual(deliveryExplanation(group).omissions, expected);
+  boss.observeCandidates = () => [{ issue: 'X', reason: 'paused' }];
+  assert.ok(await boss.requestDelivery({ ...leader, title: 'poll' }));
+  for (const runner of [boss, await restart()]) {
+    const saved = await runner.deliveryGroup(leader);
+    assert.equal(saved.id, group.id);
+    assert.deepEqual(deliveryExplanation(saved).omissions, expected);
+  }
+}
+
+test('a resumed holder captures completed candidates when its first group forms', async (t) => {
+  const { boss, restart } = await fixture(t);
+  const a = publish('A');
+  assert.ok(await boss.requestDelivery({ ...a, candidate: undefined }));
+  assert.equal(await boss.deliveryGroup(a), undefined);
+  boss.observeCandidates = () => [{ issue: 'X', reason: 'dependency' }];
+  assert.ok(await boss.requestDelivery(a));
+  await verifySelection(boss, restart, a, [blocked]);
+});
+
 for (const arrival of [29999, 30000]) {
   test(`arrival at ${arrival} ms joins the group through the fill deadline`, async (t) => {
-    const { boss, at } = await fixture(t);
+    const { boss, at, restart } = await fixture(t);
     const [a, b] = Array.from('AB', publish);
     await boss.requestDelivery(a);
+    boss.observeCandidates = () => [{ issue: 'X', reason: 'dependency' }];
     at(arrival);
-    await boss.requestDelivery(b);
+    assert.equal(await boss.requestDelivery(b), arrival === 30000);
+    if (arrival === 30000) await verifySelection(boss, restart, a, [blocked]);
     at(30000);
     assert.ok(await boss.requestDelivery(a));
     const record = deliveryExplanation(await boss.deliveryGroup(a));
     assert.deepEqual(record.members, ['A', 'B']);
-    assert.deepEqual(record.omissions, []);
+    assert.deepEqual(record.omissions, [blocked]);
   });
 }
 
@@ -124,7 +151,7 @@ test('a candidate queued at the deadline behind a solo issue still reports the q
 });
 
 test('empty queue cancels the wait and a post-expiry arrival misses the singleton even before a poll', async (t) => {
-  const { boss, at } = await fixture(t);
+  const { boss, at, restart } = await fixture(t);
   const [a, b, c] = Array.from('ABC', publish);
   await boss.requestDelivery(a);
   at(19000);
@@ -133,12 +160,14 @@ test('empty queue cancels the wait and a post-expiry arrival misses the singleto
   await boss.requestDelivery(b);
   at(49999);
   assert.equal(await boss.requestDelivery(b), false);
+  boss.observeCandidates = () => [{ issue: 'X', reason: 'dependency' }];
   at(50001);
   assert.equal(await boss.requestDelivery(c), false);
   const group = await boss.deliveryGroup(b);
   assert.deepEqual(group.members, ['B']);
-  assert.deepEqual(deliveryExplanation(group).omissions, [
+  await verifySelection(boss, restart, b, [
     { issue: 'C', phase: 'Selection', reason: 'Arrived after the fill deadline' },
+    blocked,
   ]);
   assert.equal(group.selection.fillDeadline, Date.parse('2026-12-28T00:00:50Z'));
   assert.equal(await boss.deliveryGroup(c), undefined);
@@ -226,3 +255,55 @@ test('a last-second arrival retains its place while stale claims are discarded',
   assert.ok(await boss.requestDelivery(b));
   assert.deepEqual((await boss.deliveryGroup(b)).members, ['B', 'C']);
 });
+
+for (const scenario of ['unchanged', 'changed', 'leader wins', 'last place', 'late singleton']) {
+  test('selection conflict preserves the winning observation - ' + scenario, async (t) => {
+    const { boss, at, restart } = await fixture(t);
+    const peer = await restart();
+    const [a, b, c] = Array.from('ABC', publish);
+    const last = scenario === 'last place';
+    const late = scenario === 'late singleton';
+    if (last) await boss.setMaxIssuesPerPr(2);
+    assert.equal(await boss.requestDelivery(a), false);
+    if (!last && !late) assert.equal(await peer.requestDelivery(b), false);
+    at(last ? 4000 : late ? 30001 : 30000);
+    const leader = [boss, scenario === 'changed' ? { ...a, title: 'edited' } : a];
+    const pair = scenario === 'leader wins' ? [[peer, b], leader] : [last ? [boss, c] : leader, [peer, b]];
+    const members = late ? ['A'] : ['A', 'B'];
+    const id = await raceSelection(t, ...pair, members, () => at(40000));
+    for (const title of ['poll', 'again']) {
+      assert.ok(await boss.requestDelivery({ ...a, title }));
+      assertWinner(await boss.deliveryGroup(a), id, members);
+    }
+    const group = await boss.deliveryGroup(a);
+    if (late) assert.equal(deliveryExplanation(group).omissions[0].reason, 'Arrived after the fill deadline');
+    await boss.updateDelivery(a, { pr: { pr: 1 }, beforePublish: await beforePublish(boss, group) });
+    assertWinner(await (await restart()).deliveryGroup(a), id, members);
+  });
+}
+
+for (const mode of ['failed', 'historical']) {
+  test(mode + ' selection coverage stays unknown through polling and Publish', async (t) => {
+    const { boss, at, restart } = await fixture(t);
+    const a = publish('A');
+    boss.observeCandidates = () => {
+      throw Error('unavailable');
+    };
+    await boss.requestDelivery(a);
+    at(30000);
+    await boss.requestDelivery(a);
+    if (mode === 'historical')
+      await boss.update((target) => {
+        delete Object.values(target.deliveryGroups)[0].selection.observed;
+      });
+    boss.observeCandidates = () => [{ issue: 'X', reason: 'paused' }];
+    await boss.requestDelivery({ ...a, title: 'poll' });
+    const group = await boss.deliveryGroup(a);
+    await boss.updateDelivery(a, { pr: { pr: 1 }, beforePublish: await beforePublish(boss, group) });
+    const record = deliveryExplanation(await (await restart()).deliveryGroup(a));
+    assert.match(record.summary, /Completed candidate coverage unknown/);
+    assert.deepEqual(record.omissions, [
+      { issue: 'X', phase: 'After selection', reason: 'First visible before Publish, earlier eligibility unknown' },
+    ]);
+  });
+}

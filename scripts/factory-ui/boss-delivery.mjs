@@ -643,7 +643,9 @@ function auditContext(read, scope, capacity, event) {
   const previous = read?.value ?? emptyTarget(scope);
   validateTarget(previous, scope);
   const issue = previous.queue.find((item) => item.attempt === event?.attempt)?.issue;
-  return { previous, before: snapshot(previous), audit: { capacity, issue, ...event } };
+  const { deliveryGroups = {} } = previous;
+  const priorGroupIds = new Set(Object.keys(deliveryGroups));
+  return { previous, priorGroupIds, before: snapshot(previous), audit: { capacity, issue, ...event } };
 }
 
 function checkedResult(result) {
@@ -1106,11 +1108,11 @@ export class BossDelivery {
     const failure = coordinationFailure(this.store);
     assertStoreState(!failure, 'BOSS_COORDINATION', 'Merge coordination ' + failure + '. Delivery suspended.');
     const { read, runs, expected, capacity } = await this.updateBasis(checkRuns);
-    const { previous, before, audit } = auditContext(read, this.scope, capacity, event);
+    const { previous, priorGroupIds, before, audit } = auditContext(read, this.scope, capacity, event);
     const mutation = await this.authorizeClaim(previous, audit, expected, change);
     const { target, result, changed, revision } = changeTarget(read, this.scope, mutation, this.store, runs);
     if (![changed, audit.always].some(Boolean)) return result;
-    await observeSelection(this, target, audit.request, result);
+    await observeSelection(this, target, priorGroupIds);
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if ([event, before.warnings.length].some(Boolean))
       effects.push(
