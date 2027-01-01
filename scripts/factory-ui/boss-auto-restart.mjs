@@ -109,11 +109,13 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     save([...queue, { ...merge, phase: 'pending' }]);
   }
 
+  const installedRevision = () => (service.hosted ? runtime.revision : checkoutHead(identity));
+
   function drainState() {
     return {
       phase: 'draining',
       previousPid: process.pid,
-      replacementRevision: checkoutHead(identity),
+      replacementRevision: installedRevision(),
       reason: null,
       playbacks: service.flows?.restartPlaybacks?.() ?? [],
     };
@@ -283,7 +285,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function revisionForRestart(request) {
-    if (['user', 'update'].includes(request.source)) return checkoutHead(identity);
+    if (['user', 'update'].includes(request.source)) return installedRevision();
     const revision = pulledRevision(identity, request);
     requireThat(revision, 'Pull the confirmed merge into the Factory checkout before retrying.');
     requireThat(
@@ -400,9 +402,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function replacementMatches(request) {
-    const head = ['user', 'update'].includes(request.source)
-      ? checkoutHead(identity)
-      : pulledRevision(identity, request);
+    const head = ['user', 'update'].includes(request.source) ? installedRevision() : pulledRevision(identity, request);
     const { replacementRevision } = request;
     return [
       replacementRevision === identity.revision,
