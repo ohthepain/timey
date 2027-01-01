@@ -84,7 +84,8 @@ test('activity and both repair copies preserve JSON around signed queries with e
   const middle = String.raw`fixture\u002Bremaining\/suffix`;
   const embedded = "fixturePrefix'privateSuffix";
   const initial = "'privateLeading";
-  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","escaped":"https://logs.example.test/job?sig=${leading}\u0026page=5\u0026token=${middle}\u0026page=6","signed":"https://logs.example.test/job?sig=${embedded}&page=4&token=${initial}","message":"Get 'https://logs.example.test/job?sig=fixtureQuoted': TLS handshake timeout","error":"TLS handshake timeout"}`;
+  const multiline = String.raw`Get 'https://logs.example.test/job?sig=fixtureMultiline'\nTLS handshake timeout`;
+  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","escaped":"https://logs.example.test/job?sig=${leading}\u0026page=5\u0026token=${middle}\u0026page=6","signed":"https://logs.example.test/job?sig=${embedded}&page=4&token=${initial}","message":"Get 'https://logs.example.test/job?sig=fixtureQuoted': TLS handshake timeout","multiline":"${multiline}","error":"TLS handshake timeout"}`;
   const run = {};
   recordActivity(run, {
     method: 'item/completed',
