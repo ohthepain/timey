@@ -198,6 +198,7 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       if (name === 'factory_fallow_runtime') compactFallowEvidence(result);
       reads.set(digest(JSON.stringify([name, result])), { name, result });
       ctx.signal.throwIfAborted();
+      if (name === 'factory_test_runtime') return testPreview(result);
       if (name === 'factory_fallow_runtime') {
         const { baseline, comparison, prePush, config, baseConfig, ...summary } = result;
         return summary;
@@ -228,4 +229,11 @@ export function investigationReadTools(local, actions) {
       return owner.invoke(name, input);
     },
   };
+}
+
+function testPreview(result) {
+  const runs = result.runs.map(({ measurements, ...run }) =>
+    measurements ? { ...run, retainedSamples: measurements.length } : run
+  );
+  return { ...result, runs };
 }

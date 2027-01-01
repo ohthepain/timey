@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
@@ -10,7 +10,7 @@ import { withBenchmarkDatabase } from './factory-ui/investigation-tests.mjs';
 
 const root = process.cwd();
 const evidence = join(root, '.issues/evidence');
-const request = { runner: 'project', id: 'factory-postgres-pool' };
+const request = { runner: 'project', id: 'factory-postgres-pool', repetitions: 5 };
 test(
   'Investigate replays the pool comparison and releases the fixture after errors',
   { skip: process.platform !== 'darwin' },
@@ -38,13 +38,13 @@ test(
         }
       );
       const result = await tools.invoke('factory_test_runtime', request);
-      const [run] = result.runs;
+      const [{ path }] = tools.retain(dir);
+      const [saved] = JSON.parse(readFileSync(path, 'utf8'));
+      rmSync(path);
       const file = join(evidence, 'pool-' + result.commit + '.json');
-      writeFileSync(file, JSON.stringify({ request, result }, null, 2));
+      writeFileSync(file, JSON.stringify({ request, result: saved.result }, null, 2));
       console.log(file);
-      assert.equal(result.status, 'passed', run?.output?.slice(-2500) || result.stage);
-      assert.equal(run.measurements.length, 9);
-      assert.equal(run.output.match(/^result /gm)?.length, 9);
+      checkResult(result, saved.result);
       assert.equal(git(snapshot.checkout, 'status', '--porcelain'), '');
       assert(!existsSync(join(snapshot.checkout, 'node_modules')));
     } finally {
@@ -65,4 +65,15 @@ async function checkFailure(dir) {
   );
   await assert.rejects(client.connect(), { code: 'ECONNREFUSED' });
   assert.deepEqual(readdirSync(dir), []);
+}
+
+function checkResult(result, saved) {
+  const failure = result.runs.find((run) => run.status !== 'passed');
+  assert.equal(result.status, 'passed', failure?.output?.slice(-2500) || result.stage);
+  assert.equal(result.runs.length, request.repetitions);
+  for (const run of result.runs) {
+    assert.equal(run.retainedSamples, 9);
+    assert.equal(run.output.match(/^result /gm)?.length, 9);
+  }
+  for (const run of saved.runs) assert.equal(run.measurements.length, 9);
 }

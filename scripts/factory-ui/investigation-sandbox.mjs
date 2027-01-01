@@ -22,7 +22,7 @@ function environment(home, database, { CI = 'true', NODE_OPTIONS = '' } = {}) {
 }
 
 function databasePermissions(database) {
-  return database ? `(allow network-outbound (remote tcp "127.0.0.1:${database.port}"))` : '';
+  return database ? `(allow network-outbound (remote tcp "localhost:${database.port}"))` : '';
 }
 
 export function isolatedCommand(cwd, signal, home, command, args, options = {}) {

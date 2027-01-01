@@ -3026,8 +3026,8 @@ without a next offset exceed the 4 MiB read limit.
 
 Run `factory_test_runtime` with `{"runner":"project","id":"factory-postgres-pool"}`
 on a macOS runner with initdb and pg_ctl on PATH. To replay the registration on
-HEAD, run `node --test scripts/investigation-pool.check.mjs`. It saves the tool
-response under `.issues/evidence/pool-<commit>.json` and checks failure cleanup.
+HEAD, run `node --test scripts/investigation-pool.check.mjs`. It runs five repetitions and saves the retained
+evidence under `.issues/evidence/pool-<commit>.json` and checks failure cleanup.
 The runner owns the password-protected cluster. Only this command gets outbound
 access to its temporary loopback port and a non-superuser account.
 
