@@ -1708,6 +1708,7 @@ function readResource(service, request, response, owner) {
     '/flow-ui.js': 'flow-ui.js',
     '/preservation-ui.js': 'preservation-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
+    '/chat-match.mjs': 'chat-match.mjs',
     '/merge-repair-history-ui.mjs': 'merge-repair-history-ui.mjs',
     '/merge-timing-ui.mjs': 'merge-timing-ui.mjs',
     '/flow-interactions.css': 'flow-interactions.css',
