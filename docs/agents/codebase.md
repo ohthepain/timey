@@ -112,7 +112,13 @@ in the same transaction as Resume. Pause and Stop supersede that generation.
 `flow-run-capacity.mjs` checks the saved route and candidate on the original runner.
 It pauses idle playback when neither a reservation nor a continuation remains.
 `boss-run-queue.mjs` consumes the handoff when it creates the next Run request.
-Reads only display the wait. The Boss checkpoint also checks unfinished closures
+Reads only display the wait.
+
+When Request reclassifies a delivery issue as an investigation, `flow-service.mjs`
+keeps the delivery blocks through handoff validation. It then rebuilds the route
+from the completed Request and binds playback to the investigation.
+
+The Boss checkpoint also checks unfinished closures
 on that runner. `flow-service.mjs` resumes the saved closure and Cleanup generation
 and checks restart dependencies after release.
 
