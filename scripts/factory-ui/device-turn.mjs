@@ -265,7 +265,7 @@ function applyTerminal(service, row, checkout, terminal) {
         row.task.outputSchema
       );
     },
-    { exclusive: true }
+    { exclusive: terminal.status === 'completed' ? 'terminal' : true }
   );
 }
 

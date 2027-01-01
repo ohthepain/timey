@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import ts from 'typescript';
 import { cleanEnvironment, git } from './common.mjs';
 import { diagnosticContext, observeActivity } from './diagnostic-activity.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
@@ -284,9 +285,23 @@ function matchesValues(previous, next, tokens) {
   return assignments(previous).every((binding) => retained.has(binding));
 }
 
+function calledExpressions(text) {
+  const source = ts.createSourceFile('replacement.ts', text, ts.ScriptTarget.Latest);
+  const calls = new Set();
+  function visit(node) {
+    if (ts.isCallExpression(node)) calls.add(node.expression.getText(source));
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return calls;
+}
+
 function matchesStatements(previous, next) {
-  const calls = previous.matchAll(/^\s*(?:await )?([\w$.]+)\(/gm);
-  for (const [, call] of calls) if (!next.includes(call + '(')) return false;
+  const calls = [...previous.matchAll(/^\s*(?:await )?([\w$.]+)\(/gm)];
+  if (calls.length) {
+    const retained = calledExpressions(next);
+    if (!calls.every(([, call]) => retained.has(call))) return false;
+  }
   const bindings = previous.matchAll(/^\s*(?:export )?(?:const|let|var)\s+(\w+)/gm);
   return [...bindings].every(([, name]) => next.includes(name));
 }
