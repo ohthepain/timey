@@ -150,7 +150,6 @@ test('the hosted page rejects anonymous users, a foreign host, and a bad origin'
   assert.equal((await ask('/api/server-restart', { ...action, identity: null })).status, 401);
   const restart = await ask('/api/server-restart', action);
   assert.equal((await restart.json()).restartPhase, 'draining');
-  service.serverControl.cancel();
 });
 
 test('Run Capacity and Git settings work before the legacy issue queue is configured', async (t) => {

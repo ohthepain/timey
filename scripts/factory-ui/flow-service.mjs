@@ -57,6 +57,7 @@ import {
 } from './openai-operator.mjs';
 import { agentModel } from './agent-models.mjs';
 import { finishInputWait } from './project-work-intervals.mjs';
+import { withPostgresAttempt } from './stores/postgres-context.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
@@ -3933,7 +3934,9 @@ class IssueFlows {
     const controller = new AbortController();
     this.active.set(issue.id, { blockId: block.id, attemptId: owner.attemptId, controller, storeOwner: owner });
     try {
-      await this.confirmAttemptState(issue, owner, outcome, block, assignment);
+      await withPostgresAttempt(owner.attemptId, block.kind, 'result-confirmation', () =>
+        this.confirmAttemptState(issue, owner, outcome, block, assignment)
+      );
     } finally {
       this.active.delete(issue.id);
       this.service.flowChanges?.notify('flow', issue.id);
@@ -6531,17 +6534,20 @@ class IssueFlows {
         if (githubClaim) attempt.githubRunId = githubClaim.runId;
         await prepareMissingBatchWorkspace(this.service, flow, block.kind);
       };
-      if (owned.timing)
-        await owned.timing.measure('attempt-preparation', undefined, async () => {
+      await withPostgresAttempt(attempt.id, block.kind, 'attempt-preparation', () => {
+        if (!owned.timing) return prepare();
+        return owned.timing.measure('attempt-preparation', undefined, async () => {
           owned.timing.restorePrevious(await this.retainedMergeTiming(issue.id, previous));
           await prepare();
         });
-      else await prepare();
+      });
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
-      flow = await this.persistAttempt(issue, flow, block, attempt, owned);
-      if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
+      await withPostgresAttempt(attempt.id, block.kind, 'flow-admission', async () => {
+        flow = await this.persistAttempt(issue, flow, block, attempt, owned);
+        if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
+      });
       admit?.({ status: 'completed' });
       this.service.flowChanges?.notify();
       return { flow, owned };
@@ -6652,10 +6658,17 @@ class IssueFlows {
   }
   async execute(issue, flow, blockId, attemptId, controller, input, definition) {
     const block = flow.blocks.find((item) => item.id === blockId);
+    const active = this.active.get(issue.id);
     return withDiagnosticContext(
       this.service.root,
       { issueId: issue.id, step: block.kind, attemptId, blockId, nightRunId: block.attempts.at(-1).nightRunId },
-      () => this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
+      () =>
+        withPostgresAttempt(
+          attemptId,
+          block.kind,
+          () => active?.phase?.code,
+          () => this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
+        )
     );
   }
   async assignBatchBeforeWork(issue, flow, block, attempt, owner, signal) {
@@ -6716,7 +6729,7 @@ class IssueFlows {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
       observe: timing
         ? (run) => observeMergeStore(this.service.root, attemptId, 'coordination-checkpoint', run)
-        : (run) => run(),
+        : (run) => withPostgresAttempt(attemptId, block.kind, 'coordination-checkpoint', run),
       onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
         timing?.storeFailure('coordination-checkpoint', error);
@@ -7011,7 +7024,12 @@ class IssueFlows {
   async finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue }) {
     const { id: attemptId } = attempt;
     const { id: blockId } = block;
-    const confirmation = owner && outcome && (await this.finalizeAttempt(issue, owner, outcome, block));
+    const confirmation =
+      owner &&
+      outcome &&
+      (await withPostgresAttempt(owner.attemptId, block.kind, 'result-confirmation', () =>
+        this.finalizeAttempt(issue, owner, outcome, block)
+      ));
     if (confirmation === 'deferred') return this.releaseActiveBlock(issue.id, attemptId);
     if (claim && outcome && !unresolvedAttempt(outcome)) {
       try {
@@ -7324,7 +7342,7 @@ class IssueFlows {
   saveAttemptEvidence(issue, owner, outcome, block) {
     const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
     const timing = this.active.get(issue.id)?.timing;
-    if (!timing) return save();
+    if (!timing) return withPostgresAttempt(owner.attemptId, block.kind, 'result-evidence-saving', save);
     return timing.measure('result-evidence-saving', undefined, () =>
       observeMergeStore(this.service.root, owner.attemptId, 'result-evidence-saving', save)
     );
