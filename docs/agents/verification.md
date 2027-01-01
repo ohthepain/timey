@@ -3106,8 +3106,10 @@ sentence in `check`, the single-file `node --test` argument array from
 `focusedTests` in `command` and the exact case name in `test`. Repeat the
 link for each request the case covers.
 
-Delivery checks the retained log for the individual pass and verifies the
-candidate and evidence. A successful suite alone cannot satisfy a case link.
+Close checks retained repair rounds as well as the delivery receipt for both
+the focused command and the named case. A replay on the repaired commit
+can count for a merge with the same tree. Close verifies the candidate and
+log digest and looks for the exact passing case name. A successful suite alone cannot satisfy a case link.
 Historical replay uses the receipt’s comparison commit. Keeping Daily review
 recordings creates no execution requirement. Asking to run both retained
 scripts requires proof for each one.

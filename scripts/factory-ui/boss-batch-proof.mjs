@@ -24,6 +24,8 @@ import { mergedDelivery } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import {
   browserReplayBelongs,
+  deliveryRepairs,
+  focusedCommandReplays,
   proofJson,
   readProofAttachment,
   receiptBrowserReplays,
@@ -472,10 +474,10 @@ function recoveredAttachments(origin, files = []) {
   return [origin.timing, ...[origin.headConfirmation].filter(Boolean), ...files];
 }
 
-function proofRecords(root, receipt, issueId) {
+function proofRecords(root, receipt, issueId, repairs = receipt.featureProof?.repairs ?? []) {
   const { repairBrowserProof, bossChecks = [], focusedReplays = [] } = receipt;
-  const browsers = receiptBrowserReplays(receipt);
-  const commands = [...focusedReplays, ...bossChecks].filter((replay) => !browsers.includes(replay));
+  const browsers = receiptBrowserReplays({ ...receipt, featureProof: { repairs } });
+  const commands = focusedCommandReplays(repairs, [...focusedReplays, ...bossChecks]);
   return [
     ...browsers.map((replay) => browserRecord(root, replay)),
     ...[repairBrowserProof].filter(Boolean).map((repair) => repairRecord(root, repair)),
@@ -783,7 +785,7 @@ export function bossClosureProof(
   if (!contributions?.length) return { ...base, children: [], scopeUnavailable: true };
   const scope = batchProofTarget(candidate, base.delivered, suite.fullSuite);
   const target = batchBrowserCandidate(scope, receipt, base.delivered, repairs);
-  const records = proofRecords(root, receipt, issueId);
+  const records = proofRecords(root, receipt, issueId, deliveryRepairs(receipt, repairs));
   return { ...base, children: contributions.map((child) => evaluateContribution(root, child, records, target)) };
 }
 
@@ -830,9 +832,9 @@ function matchingBatchReceipt(root, file, candidate) {
   return matchesCandidate(receipt?.candidate, candidate) ? receipt : {};
 }
 
-export function requestedBrowserVerdicts(root, receipt, candidate, requirements) {
+export function requestedBrowserVerdicts(root, receipt, candidate, requirements, repairs) {
   if (!requirements.length) return [];
-  const records = proofRecords(root, receipt);
+  const records = proofRecords(root, receipt, undefined, repairs);
   const target = batchBrowserCandidate(candidate, receipt, receipt.delivered);
   return requirements.map((requirement) => requirementVerdict(requirement, records, target));
 }
