@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { gitFixture } from './git-fixture.mjs';
@@ -38,8 +38,9 @@ function delivery(t) {
       { kind: 'merge', id: 'merge', attempts: [merge] },
     ],
   };
-  function close() {
+  function close(alterRecord) {
     const record = retain(folder, 'focused-1.json', 'Focused Merge replay result', JSON.stringify(replay));
+    alterRecord?.(record);
     merge.evidence = [log, record];
     return groupClosureProof(root, issue, flow, root).featureProof.current;
   }
@@ -54,7 +55,17 @@ test('Close credits a blocked Merge replay on the delivered tree without a recei
   assert.deepEqual(current.checks[0].replay.log, replay.log);
 });
 
+test('Close rejects altered Merge result bytes', (t) => {
+  const { close } = delivery(t);
+  const current = close((record) => writeFileSync(record.path, ' ' + readFileSync(record.path)));
+  assert.equal(current.status, 'outstanding');
+});
+
 const changes = {
+  'unrelated PR': ({ merge }) => (merge.mergePullRequest = { number: 668 }),
+  'invalidated Merge': ({ merge }) => (merge.invalidatedAt = '2027-01-01'),
+  'partial replay': ({ replay }) => (replay.selectedCases = ['one case']),
+  'failed command': ({ replay }) => (replay.commandExit = 1),
   'different delivered tree': ({ flow, work }) => (flow.merged.revision = work.head),
   'unrelated attempt': ({ merge }) => (merge.id = 'another'),
   'different issue': ({ flow }) => (flow.issueId = 'another'),
