@@ -208,6 +208,12 @@ exclusive flock on `/var/factory/workspace/.factory-runner.lock` (or
 record, it moves the directory to `.issues/factory-ui-server.lock.recovered-<uuid>`
 and logs the path. A reused PID does not affect this check.
 
+For a pending device contribution, retry reconciliation of the original
+attempt on that replacement. Factory checks the reservation against the host
+and PID recovered at startup while it holds both locks. It accepts the saved
+contribution at its clean base or recognizes its already applied head.
+A mismatched owner or unresolved delivery keeps ownership transfer blocked.
+
 If startup refuses ownership, check the task logs and ECS task list. Stop
 competing tasks and any other writers to the clone. Verify that all tasks
 use the same mount and lock paths. Never unlink a runner lock or SQLite file.
