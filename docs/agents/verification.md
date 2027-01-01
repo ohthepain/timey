@@ -432,6 +432,11 @@ to return the requested PR number, the configured source repository and the
 saved issue branch. The restored checkout supplies Git objects and may use a
 different branch. Only proof for the delivered tree counts as current.
 
+Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
+Close report PR #668’s replay. Each failed command links to its retained log.
+Only checks without a matching result on the delivered tree appear as missing.
+The fixture uses the recorded revisions and a disposable log.
+
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
 uses the recorded Git identities and reconstructs the evidence structure with

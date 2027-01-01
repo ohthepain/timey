@@ -702,13 +702,16 @@ function passingBrowserCheck(checks) {
 
 function featureStatus(checks) {
   if (!checks.length) return { status: 'not-required' };
-  const missing = checks.filter(({ status }) => status !== 'passed');
-  if (!missing.length) return { status: 'passed' };
-  const names = missing.map(({ command }) => command.join(' '));
-  return {
-    status: 'outstanding',
-    reason: 'No retained passing replay on the delivered tree for ' + names.join(', ') + '.',
-  };
+  const reasons = [
+    replayReason(checks, 'failed', 'Failed on the delivered tree'),
+    replayReason(checks, 'missing', 'Missing replay on the delivered tree'),
+  ].filter(Boolean);
+  return reasons.length ? { status: 'outstanding', reason: reasons.join(' ') } : { status: 'passed' };
+}
+
+function replayReason(checks, verdict, label) {
+  const names = checks.filter(({ status }) => status === verdict).map(({ command }) => command.join(' '));
+  if (names.length) return label + ' · ' + names.join(', ') + '.';
 }
 
 function focusedCheck(root, candidate, replays, repair, command, work) {

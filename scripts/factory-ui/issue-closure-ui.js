@@ -632,14 +632,27 @@
     return proofSection('Previous Close failures', failedRows(history, issueId));
   }
 
+  window.renderDeliveryLogs = (verification, issueId) =>
+    (verification?.failures ?? [])
+      .map(
+        ({ command, log }) =>
+          '<p>' + proofLinks(issueId, [{ ...log, label: 'View failure log for ' + command.join(' ') }]) + '</p>'
+      )
+      .join('');
+
+  function failedReplayLink(issueId, status, replay) {
+    if (status !== 'failed' || !replay?.log) return '';
+    return proofLinks(issueId, [{ ...replay.log, label: 'View log' }]);
+  }
+
   function featureCheckSummary(featureProof, issueId) {
     if (!featureProof) return '';
     const { current, retainedWork = [], outstandingHosted = [], outstandingBrowser = [] } = featureProof;
     const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
     const checks = (current?.checks ?? [])
       .map(
-        ({ command, status, workAttempt }) =>
-          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code></li>`
+        ({ command, status, workAttempt, replay }) =>
+          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code>${failedReplayLink(issueId, status, replay)}</li>`
       )
       .join('');
     const hosted = outstandingHosted.map(hostedProofRow).join('');
@@ -664,12 +677,14 @@
     return `<li>${label} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
   }
 
-  function featureReplayStatus(current = {}) {
-    if (current.status === 'passed' && !current.checks?.some(({ workAttempt }) => workAttempt)) {
-      return '<p>Feature replay passed</p>';
-    }
-    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
-    return '';
+  function featureReplayStatus({ status, checks = [], reason } = {}) {
+    if (status === 'passed') return checks.some(({ workAttempt }) => workAttempt) ? '' : '<p>Feature replay passed</p>';
+    if (checks.some((check) => check.status === 'failed')) return '<p>Delivery verification failed</p>';
+    return pendingReplay(reason);
+  }
+
+  function pendingReplay(reason) {
+    return reason ? `<p>Delivery verification pending · ${esc(reason)}</p>` : '';
   }
 
   function proofSection(title, rows) {
