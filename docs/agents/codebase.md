@@ -1395,7 +1395,9 @@ against the executing Factory's startup revision.
 its completed Work commit and tree. It checks that the destination contains
 the delivery and reapplies only that member’s changes. On a conflict, it
 compares removed base lines and later edits to the member’s additions in the
-affected files. This is a textual check. Route recovery tests verify behavior.
+affected files. For replaced call statements, it parses the replacement and
+checks for a call to the same callee. Comments and string literals cannot
+supply that evidence. Route recovery tests verify runtime behavior.
 `flow-issue-dependencies.mjs` uses the delivery revision for restart checks
 and evaluates version requirements separately before queue admission.
 

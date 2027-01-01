@@ -6,15 +6,27 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { requireThat } from './common.mjs';
 
+const recoveredOwners = new Map();
+
+export function retiredProjectWriter(root, effect) {
+  const recovery = recoveredOwners.get(root);
+  if (!recovery?.writer.isOpen) return false;
+  if (!recovery.writer.isTransaction) return false;
+  if (![effect.host === recovery.host, effect.pid === recovery.pid].every(Boolean)) return false;
+  recovery.verifyRunnerLock(root);
+  return true;
+}
+
 export function acquireProjectWriter(root, verifyRunnerLock) {
   const directory = join(root, '.issues/factory-ui');
   mkdirSync(directory, { recursive: true });
   const writer = new DatabaseSync(join(directory, 'writer.sqlite'));
   try {
     writer.exec('BEGIN IMMEDIATE');
+    recoveredOwners.delete(root);
     const lock = join(root, '.issues/factory-ui-server.lock');
     const marker = lstatSync(lock, { throwIfNoEntry: false });
-    if (marker) recoverOwner(root, lock, marker, verifyRunnerLock);
+    if (marker) recoverOwner(root, lock, marker, verifyRunnerLock, writer);
     return writer;
   } catch (error) {
     writer.close();
@@ -27,13 +39,14 @@ export function acquireProjectWriter(root, verifyRunnerLock) {
 const uncertainOwner =
   'Check the previous server owner in .issues/factory-ui-server.lock before retrying. Stop all writers and preserve the directory for inspection.';
 
-function recoverOwner(root, lock, marker, verifyRunnerLock) {
+function recoverOwner(root, lock, marker, verifyRunnerLock, writer) {
   const file = join(lock, 'owner.json');
   const { pid, host } = readOwner(lock, marker, file);
   if (verifyRunnerLock) {
     verifyRunnerLock(root);
     const archive = lock + '.recovered-' + randomUUID();
     renameSync(lock, archive);
+    recoveredOwners.set(root, { writer, verifyRunnerLock, host, pid });
     console.warn('Recovered previous Factory owner. Evidence saved at ' + archive);
     return;
   }

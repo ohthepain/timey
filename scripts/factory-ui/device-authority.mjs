@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { processGone } from './project-writer.mjs';
+import { processGone, retiredProjectWriter } from './project-writer.mjs';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { git, requireThat } from './common.mjs';
@@ -95,36 +95,45 @@ async function conditions(stores, row) {
   return checks.concat(tickets.filter((ticket) => !checks.some((check) => check.key === ticket.key)));
 }
 
-function ended(effect, id) {
-  if (effect.id !== id || effect.host !== hostname()) return false;
-  return processGone(effect.pid);
+function canReconcile(root, effect, row, exclusive) {
+  if (exclusive !== 'terminal') return false;
+  if (effect.id !== row.id) return false;
+  return effect.host === hostname() ? processGone(effect.pid) : retiredProjectWriter(root, effect);
 }
 
-async function reserve(store, checks, id, issueId) {
+async function reserve(root, store, checks, row, exclusive) {
+  const { id } = row;
+  const { issueId } = row.binding.flow;
   const key = 'device-effects/' + issueId;
   const previous = await store.get(key);
   requireThat(
-    !previous || ended(previous.value, id),
+    !previous || canReconcile(root, previous.value, row, exclusive),
     'Reconcile the pending device effect on its original Factory before transferring ownership.'
   );
   const token = randomUUID();
   const value = { id, token, host: hostname(), pid: process.pid };
   const saved = await store.commit(token, [...checks, { key, revision: previous?.revision ?? null }], [{ key, value }]);
   const revision = saved.records.find((r) => r.key === key).revision;
-  return () => store.commit(token + '/settled', [{ key, revision }], [{ key, value: null }]);
+  return (completed) => {
+    const pending = completed ? null : (previous?.value ?? null);
+    return store.commit(token + '/settled', [{ key, revision }], [{ key, value: pending }]);
+  };
 }
 
 export async function runDeviceEffect(service, row, checkout, run, { exclusive = false } = {}) {
   const { binding } = row;
 
   eligible(binding);
-  const release = await authorize(service.projectStores, row, exclusive);
+  const release = await authorize(service, row, exclusive);
+  let completed = false;
   try {
     checkLocal(service, row);
     checkWorkspace(service, row, checkout);
-    return await run();
+    const result = await run();
+    completed = true;
+    return result;
   } finally {
-    await release?.();
+    await release?.(completed);
   }
 }
 function checkLocal(service, row) {
@@ -135,10 +144,10 @@ function checkLocal(service, row) {
   }
 }
 
-async function authorize(stores, row, exclusive) {
+async function authorize({ root, projectStores: stores }, row, exclusive) {
   if (!row.binding.flow || !stores) return;
   const checks = await conditions(stores, row);
-  if (exclusive) return reserve(stores.coordination, checks, row.id, row.binding.flow.issueId);
+  if (exclusive) return reserve(root, stores.coordination, checks, row, exclusive);
 }
 
 function checkWorkBinding(flow, block, attempt, binding) {

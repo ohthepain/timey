@@ -443,7 +443,10 @@ different branch. Only proof for the delivered tree counts as current.
 Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
 Close report PR #668’s replay. Each failed command links to its retained log.
 Only checks without a matching result on the delivered tree appear as missing.
-The fixture uses the recorded revisions and a disposable log.
+The fixture uses the recorded revisions and a disposable log. For Boss deliveries,
+the last verified pass or failure for the command on the delivered tree takes
+precedence over passing Work proof. The browser check opens the selected failure
+log in both Merge and Close and checks that a later pass removes both links.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
@@ -1596,6 +1599,15 @@ Before checking required Daily tutorials, Merge reports any failed focused
 command and its diagnostic. It keeps recordings from successful checks with
 the attempt. Once the checks pass, a missing required recording still blocks
 delivery. Run `pnpm run test:factory:merge-tutorials` to verify all three cases.
+
+Boss Close keeps the sealed rows when an archived contribution is permanently
+deleted. The batch takes ownership of the retained attachments its proof
+references. The deletion record keeps the Fixed commit and tree. Both must
+match the delivery for acceptance to count. Older deletion records without
+this information leave outstanding checks open. Run
+`node --test scripts/boss-close-deletion.check.mjs` to check the review after
+restart and `node --test scripts/boss-deletion-retention.check.mjs` for
+dependency holds and interrupted cleanup.
 
 For a Boss contribution, Close compares the contribution merge with its first
 parent after checking that the second parent is the issue head. Daily and Retro
