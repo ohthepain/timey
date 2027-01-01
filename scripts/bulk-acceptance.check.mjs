@@ -124,3 +124,20 @@ for (const mode of ['single', 'sequential', 'stacked']) {
     assert.deepEqual(closed, []);
   });
 }
+
+test('Close without acceptance binds consent to the selected mode and unchanged membership', async () => {
+  const { workflow, master, records, closed, close } = fixture();
+  master('group', 2);
+  workflow.requireResolved = () => {};
+  const { decisions } = await previewAcceptance(workflow, ['group'], undefined, true);
+  const wrong = await closeReady(workflow, { decisions }, close);
+  assert.match(wrong.results[0].reason, /changed/);
+  workflow.reviewAcceptance = () => assert.fail('No acceptance review');
+  records.get('group-0').content = 'edited';
+  const stale = await closeReady(workflow, { decisions, withoutAcceptance: true }, close);
+  assert.match(stale.results[0].reason, /changed/);
+  assert.deepEqual(closed, []);
+  const fresh = await previewAcceptance(workflow, ['group'], undefined, true);
+  await closeReady(workflow, { ...fresh, withoutAcceptance: true }, close);
+  assert.deepEqual(closed, ['group', 'group-0', 'group-1']);
+});

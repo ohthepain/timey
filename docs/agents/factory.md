@@ -298,8 +298,13 @@ links to the originating investigation. Each run requires its own approval.
 
 ## Review delivery and acceptance
 
-Select open issues and choose **Review acceptance**, or select Resolved issues
-and choose **Close**. Factory checks retained delivery and proof. A paused
+Select Resolved issues and choose **Close** or **Close with retro(s)**.
+Confirm the list to close without acceptance. Attached issues close with
+their master. Outstanding checks remain outstanding. The individual Close
+menu also defaults to **Closed without acceptance**.
+
+To record a result as Fixed, choose **Review acceptance** on open or
+Resolved issues. Factory checks retained delivery and proof. A paused
 issue can become Resolved without completing its earlier blocks. Integration
 into a Boss branch still needs a final delivery to the target.
 
@@ -310,7 +315,7 @@ issues independently. Changes to membership require a fresh review. Retro
 and Cleanup keep their own requirements.
 
 Close never launches verification. Restore missing evidence first. If proof
-is still missing, open Close on the issue and review the listed commands and
+is still missing, choose **Review acceptance** on the issue and review the listed commands and
 candidate before approving those checks separately. Review the result again
 before accepting. Required human observations still apply.
 

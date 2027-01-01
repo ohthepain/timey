@@ -14,7 +14,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withProtectedUpload } from './factory-ui/stores/asset-claims.mjs';
+import { uploadKey, withProtectedUpload } from './factory-ui/stores/asset-claims.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
@@ -26,7 +26,12 @@ import { deleteProjectIssues } from './factory-ui/project-issue-deletion.mjs';
 import { retireDeletionCleanupReceipt } from './factory-ui/stores/deletion-receipts.mjs';
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
-import { collectS3Uploads, queueReleasedIssueAssets, stageReportAssets } from './factory-ui/stores/asset-cleanup.mjs';
+import {
+  collectReleasedUploads,
+  collectS3Uploads,
+  queueReleasedIssueAssets,
+  stageReportAssets,
+} from './factory-ui/stores/asset-cleanup.mjs';
 import { collectAssetReferences } from './factory-ui/stores/asset-references.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { backfillSequentialMemberships } from './factory-ui/stores/sequential-membership.mjs';
@@ -2051,3 +2056,26 @@ for (const blocker of ['claim', 'pending'])
       assert.equal(await f.records.get('project/migration'), null);
     }
   );
+
+test('released uploads wait for readable local reports before scanning shared history', async (t) => {
+  const f = await fixture(t, 'files', {
+    config: { bucket: 'disposable-fixture', region: 'us-east-1' },
+    client: mockS3(),
+  });
+  const registry = f.project.assetUploadRegistry();
+  const ref = await f.physical.put({ body: 'released' });
+  const upload = f.physical.describeUpload(ref);
+  await registry.registerArtifactUpload(upload, { released: true });
+  const folder = join(f.root, '.issues/factory-ui/project-discuss/thread');
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, 'conversation.json');
+  writeFileSync(file, '{');
+  const scan = t.mock.method(f.records, 'retainedPayloads');
+  const sweep = () => collectReleasedUploads(f.project, registry, { keys: [uploadKey(upload)], session: 'retry' });
+  await assert.rejects(sweep(), /could not verify retained/);
+  assert.equal(scan.mock.callCount(), 0);
+  assert.equal((await f.physical.get(ref)).toString(), 'released');
+  writeFileSync(file, JSON.stringify({ messages: [] }));
+  assert.equal(await sweep(), 1);
+  assert.ok(scan.mock.callCount() > 0);
+});

@@ -861,3 +861,24 @@ test('Close requires a checked hosted proof exception and a reason only for Fixe
   assert.match(history, /Closed with outstanding hosted proof/);
   assert.ok(history.includes(check) && history.includes(details.value));
 });
+
+test('Close without acceptance leaves Boss child proof outstanding without requiring an exception', async (t) => {
+  const { ui, panel, approve, dom } = await closureDialogFixture(t);
+  await ui.open(() => ({
+    issueId: 'batch',
+    resolved: true,
+    suggestedResolution: 'without-acceptance',
+    closureReasons: [
+      { id: 'fixed', label: 'Fixed' },
+      { id: 'without-acceptance', label: 'Closed without acceptance' },
+    ],
+    groupProof: { kind: 'boss-batch', children: [], requiresProofConfirmation: true },
+  }));
+  assert.equal(approve.disabled, false);
+  assert.equal(ui.decision().closeWithUnresolvedProof, undefined);
+  const reason = panel.querySelector('#closure-reason');
+  reason.value = 'fixed';
+  reason.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(approve.disabled, true);
+  assert.equal(panel.querySelector('#reopen-reason').required, true);
+});

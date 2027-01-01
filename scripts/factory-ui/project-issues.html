@@ -297,11 +297,11 @@
         function projectIssueSelectionAction() {
           const count = `<span>${selectedProjectIssueIds.size} selected</span>`;
           if (projectIssueMode === 'resolved' && selectedResolvedIssues().length)
-            return `<div class="toolbar">${count}<button type="button" data-close-resolved="plain">Close</button><button type="button" data-close-resolved="retro">Close with retro(s)</button></div>`;
+            return `<div class="toolbar">${count}<button type="button" data-close-resolved="plain">Close</button><button type="button" data-close-resolved="retro">Close with retro(s)</button><button type="button" data-close-resolved="review">Review acceptance</button></div>`;
           if (closedProjectIssueSelection())
             return `<div class="toolbar">${count}<button type="button" class="primary" data-archive-project-issues ${projectIssueArchive.saving ? 'disabled' : ''}>${projectIssueArchive.saving ? 'Archiving…' : 'Archive selected'}</button></div>`;
           if (canDeleteSelection())
-            return `<div class="toolbar">${count}${actionButtons(selectedProjectIssues(), true)}<button type="button" data-close-resolved="plain">Review acceptance</button><button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
+            return `<div class="toolbar">${count}${actionButtons(selectedProjectIssues(), true)}<button type="button" data-close-resolved="review">Review acceptance</button><button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
           return '';
         }
         function acceptanceLink(issueId, title) {
@@ -309,15 +309,26 @@
           const number = issue?.issueNumber ? '#' + issue.issueNumber + ' ' : '';
           return `<a href="/?issue=${encodeURIComponent(issueId)}" target="_top">${esc(number + (title || issue?.title || issueId))}</a>`;
         }
-        function reportRow({ issueId, title, masterId, acceptance, sources = [] }, closing) {
+        function reportRow({ issueId, title, masterId, withoutAcceptance, acceptance, sources = [] }, closing) {
           const owner = masterId ? ' · Master ' + acceptanceLink(masterId) : '';
+          if (withoutAcceptance)
+            return (
+              '<li><strong>' +
+              (masterId ? 'Close with master' : 'Close') +
+              '</strong> · ' +
+              acceptanceLink(issueId, title) +
+              owner +
+              '</li>'
+            );
           const result = closing.has(issueId) ? (masterId ? 'Fixed by master' : 'Close as Fixed') : 'Stay open';
           const evidence = sources.length ? '<br>' + esc(sources.join(' · ')) : '';
           return `<li><strong>${result}</strong> · ${acceptanceLink(issueId, title)}${owner}<br>${esc(acceptance.label)} · ${esc(acceptance.reason)}${evidence}
           ${closing.has(issueId) ? '' : ' · ' + acceptanceLink(masterId || issueId, acceptance.action)}</li>`;
         }
         let activeReview;
-        async function reviewResolvedClosure(runClosureRetro) {
+        async function reviewResolvedClosure(choice) {
+          const runClosureRetro = choice === 'retro';
+          const withoutAcceptance = choice !== 'review';
           const issues = projectIssueMode === 'resolved' ? selectedResolvedIssues() : selectedProjectIssues();
           const dialog = $('close-resolved-issues');
           const status = $('close-resolved-status');
@@ -331,24 +342,32 @@
           dialog.onclose = () => review.abort();
           dismiss.textContent = 'Cancel';
           dismiss.disabled = false;
-          confirm.textContent = runClosureRetro ? 'Close with retro(s)' : 'Close all ready';
+          confirm.textContent = runClosureRetro
+            ? 'Close with retro(s)'
+            : withoutAcceptance
+              ? 'Close selected'
+              : 'Close all ready';
           confirm.disabled = true;
           confirm.hidden = false;
-          status.textContent = 'Recovering delivery and checking existing proof…';
+          status.textContent = withoutAcceptance
+            ? 'Preparing selected issues…'
+            : 'Recovering delivery and checking existing proof…';
           details.textContent = '';
           dialog.showModal();
           try {
             const { reports, decisions } = await request(
               'acceptance-preview',
-              { issueIds: issues.map((issue) => issue.id) },
+              { issueIds: issues.map((issue) => issue.id), withoutAcceptance },
               { signal: review.signal }
             );
             if (!dialog.open || activeReview !== review) return;
             const ready = decisions.filter((entry) => entry.ready);
             const closing = new Set(ready.flatMap(({ issueId, childIds }) => [issueId, ...childIds]));
             const mode = runClosureRetro
-              ? 'Run Retro for each issue closed as Fixed.'
-              : 'Close as Fixed without Retro.';
+              ? 'Close without acceptance and run Retro.'
+              : withoutAcceptance
+                ? 'Close without acceptance.'
+                : 'Close as Fixed without Retro.';
             status.textContent =
               mode + ' ' + closing.size + ' of ' + reports.length + ' reports will close. No tests will run.';
             details.innerHTML = '<ul>' + reports.map((report) => reportRow(report, closing)).join('') + '</ul>';
@@ -357,6 +376,7 @@
               void closeResolvedIssues(
                 ready,
                 runClosureRetro,
+                withoutAcceptance,
                 reports.filter((row) => !closing.has(row.issueId))
               );
             void refresh();
@@ -364,7 +384,7 @@
             if (!review.signal.aborted && activeReview === review) status.textContent = error.message;
           }
         }
-        async function closeResolvedIssues(decisions, runClosureRetro, remaining) {
+        async function closeResolvedIssues(decisions, runClosureRetro, withoutAcceptance, remaining) {
           const dismiss = $('close-resolved-dismiss');
           const confirm = $('close-resolved-confirm');
           const status = $('close-resolved-status');
@@ -372,9 +392,11 @@
           dismiss.disabled = true;
           confirm.disabled = true;
           confirm.hidden = true;
-          status.textContent = 'Rechecking proof and closing eligible issues…';
+          status.textContent = withoutAcceptance
+            ? 'Closing selected issues…'
+            : 'Rechecking proof and closing eligible issues…';
           try {
-            const { results } = await request('acceptance-close', { decisions, runClosureRetro });
+            const { results } = await request('acceptance-close', { decisions, runClosureRetro, withoutAcceptance });
             const closed = runClosureRetro ? 'Closed with Retro.' : 'Closed.';
             details.innerHTML = results
               .map(({ issueId, closed: done, childIds = [], reason, publication }) => {
@@ -388,7 +410,17 @@
                     : publication?.status === 'failed'
                       ? 'Shared report publication needs attention.'
                       : '';
-                const children = childIds.map((id) => '<li>' + acceptanceLink(id) + ' · Fixed by master</li>').join('');
+                const children = done
+                  ? childIds
+                      .map(
+                        (id) =>
+                          '<li>' +
+                          acceptanceLink(id) +
+                          (withoutAcceptance ? ' · Closed with master' : ' · Fixed by master') +
+                          '</li>'
+                      )
+                      .join('')
+                  : '';
                 return `<p>${acceptanceLink(issueId)} · ${done ? closed : 'Remains open.'} ${esc(reason)} ${pending}</p>${children ? '<ul>' + children + '</ul>' : ''}`;
               })
               .join('');
@@ -598,7 +630,7 @@
           });
           bindProjectIssueArchive();
           document.querySelectorAll('[data-close-resolved]').forEach((button) => {
-            button.onclick = () => void reviewResolvedClosure(button.dataset.closeResolved === 'retro');
+            button.onclick = () => void reviewResolvedClosure(button.dataset.closeResolved);
           });
           const deleteButton = document.querySelector('[data-delete-project-issues]');
           if (deleteButton) deleteButton.onclick = () => void reviewSelectedIssueDeletion();

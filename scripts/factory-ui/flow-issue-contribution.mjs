@@ -1,4 +1,7 @@
-import { git } from './common.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { cleanEnvironment, git } from './common.mjs';
+import { diagnosticContext, observeActivity } from './diagnostic-activity.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -68,7 +71,7 @@ function masterContribution(flows, issue, master) {
   return contribution && { ...contribution, deliveryRevision: mergedDelivery(flow).revision };
 }
 
-export function issueContribution(flows, issue, flow, knownTarget) {
+export async function issueContribution(flows, issue, flow, knownTarget) {
   const source = flows.read(issue);
   const receipt = mergedDelivery(source);
   if (receipt?.revision) return { revision: receipt.revision };
@@ -83,11 +86,11 @@ function standaloneWork(source, receipt) {
   return committedRange(attempt?.result ?? {});
 }
 
-function directContribution(root, range, flow, knownTarget) {
+async function directContribution(root, range, flow, knownTarget) {
   if (!range) return null;
   const { base, revision } = range;
   try {
-    const target = knownTarget ?? currentDestination(root, flow);
+    const target = knownTarget ?? (await currentDestination(root, flow));
     git(root, 'merge-base', '--is-ancestor', revision, target);
     const deliveryRevision = firstDelivery(root, base, revision, target);
     return { ...range, deliveryRevision, target };
@@ -115,13 +118,22 @@ function currentDestination(root, flow) {
   return remoteDestination(root, remote, ref);
 }
 
-function remoteDestination(root, remote, ref) {
-  const revision = git(root, 'ls-remote', '--refs', '--', remote, ref).split('\t')[0];
+const execute = promisify(execFile);
+
+async function remoteGit(root, operation, ...args) {
+  const { stdout } = await observeActivity('git', operation, diagnosticContext(root), () =>
+    execute('git', ['-C', root, operation, ...args], { env: cleanEnvironment() })
+  );
+  return stdout.trim();
+}
+
+async function remoteDestination(root, remote, ref) {
+  const revision = (await remoteGit(root, 'ls-remote', '--refs', '--', remote, ref)).split('\t')[0];
   if (!revision) return null;
   try {
     git(root, 'cat-file', '-e', revision + '^{commit}');
   } catch {
-    git(root, 'fetch', '--no-tags', '--no-write-fetch-head', '--', remote, revision);
+    await remoteGit(root, 'fetch', '--no-tags', '--no-write-fetch-head', '--', remote, revision);
   }
   return revision;
 }
@@ -204,11 +216,11 @@ function containsLines(lines, additions) {
   return next === additions.length;
 }
 
-export function contributionDelivered(root, flow, contribution, knownTarget) {
+export async function contributionDelivered(root, flow, contribution, knownTarget) {
   if (!contribution) return false;
   const { revision, base, target = knownTarget } = contribution;
   try {
-    return destinationContains(root, target ?? currentDestination(root, flow), revision, base);
+    return destinationContains(root, target ?? (await currentDestination(root, flow)), revision, base);
   } catch {
     return false;
   }

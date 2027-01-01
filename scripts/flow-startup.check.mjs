@@ -81,6 +81,33 @@ test('Flow HTML defines the graph helpers before loading the interactive workspa
   assert.equal(typeof drawConnections, 'function');
 });
 
+test('a numbered issue link preloads only its resolved selection before the workspace starts', async (t) => {
+  const html = readFileSync(new URL('./factory-ui/flow.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(
+    html.replace(
+      '<!-- factory-initial-issue -->',
+      '<script type="application/json" id="factory-initial-issue">{"issue":{"id":"saved-issue"}}</script>'
+    ),
+    {
+      url: 'http://localhost/?issue=693',
+      runScripts: 'outside-only',
+    }
+  );
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const graph = window.document.getElementById('graph');
+  graph.remove();
+  window.eval(window.document.getElementById('factory-flow-startup').textContent);
+  const links = [...window.document.querySelectorAll('link[rel="preload"]')];
+  assert.deepEqual(
+    links.map((link) => [link.href, link.as, link.crossOrigin]),
+    [['http://localhost/api/flow?issue=saved-issue&view=selected', 'fetch', 'anonymous']]
+  );
+  window.document.body.append(graph);
+  await Promise.resolve();
+  assert.equal(graph.dataset.initialIssue, 'saved-issue');
+});
+
 test('Direct links start inert and issue switches allow block selection', (t) => {
   const dom = new JSDOM(readFileSync(new URL('./factory-ui/flow.html', import.meta.url), 'utf8'), {
     runScripts: 'outside-only',

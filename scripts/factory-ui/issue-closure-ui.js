@@ -123,17 +123,18 @@
         ${closureDetailsField(requiresProofReason)}`;
     }
 
+    function detailsLabel(required) {
+      return required ? 'Reason for closing with outstanding proof (required)' : 'Details or related issue (optional)';
+    }
     function closureDetailsField(required) {
-      const label = required
-        ? 'Reason for closing with outstanding proof (required)'
-        : 'Details or related issue (optional)';
+      const label = detailsLabel(required);
       return `<label>${label}<textarea id="reopen-reason" maxlength="4000"${required ? ' required' : ''}></textarea></label>`;
     }
 
     function closureExplanation(cleanupOnly, sharedQueue) {
       if (sharedQueue) return sharedExplanation;
       if (cleanupOnly) return 'Review the resources before running Cleanup.';
-      return 'Fixed requires the existing acceptance checks.';
+      return 'Acceptance is optional. Choose Fixed to verify and accept the result.';
     }
 
     function exceptionDecision(resolution) {
@@ -162,6 +163,18 @@
       };
     }
 
+    function updateChildProof(session, reason, details) {
+      const box = panel.querySelector('#close-with-unresolved-proof');
+      if (!box) return;
+      const skip = reason.value === 'without-acceptance';
+      box.closest('label').hidden = skip;
+      if (skip) box.checked = false;
+      if (session.requiresProofReason) {
+        details.required = !skip;
+        details.closest('label').firstChild.textContent = detailsLabel(!skip);
+      }
+    }
+
     function missingReason(details) {
       return details.required && !details.value.trim();
     }
@@ -180,6 +193,7 @@
       const needsException = hostedException(session, reason, details);
       session.updateApproval = () => {
         const unchecked = needsException();
+        updateChildProof(session, reason, details);
         approve.disabled = [unchecked, !reason.value, missingReason(details), session.checking, session.running].some(
           Boolean
         );
@@ -342,7 +356,7 @@
 
   function closureReviewSummary(subIssues, groupProof, issueId, repairReview) {
     const warning = subIssues?.some(({ removed }) => !removed)
-      ? '<p>Closing as Fixed also closes the attached sub-issues.</p>'
+      ? '<p>Closing as Fixed or without acceptance also closes the attached sub-issues.</p>'
       : '';
     return (
       warning +
