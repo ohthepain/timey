@@ -214,6 +214,79 @@ test('local branch cleanup allows archived references and rechecks active refere
   await assert.rejects(cleanup.apply({ id: preview.id, selected: candidates }), /fresh local branch preview/);
 });
 
+function interceptDeletion(t, root, script) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+  });
+  writeFileSync(
+    join(bin, 'git'),
+    `#!/bin/sh
+PATH="$ORIGINAL_PATH"
+if [ "$3" = update-ref ] && [ "$4" = --stdin ]; then
+  cd "$2" || exit 1
+  touch intercepted
+  ${script}
+fi
+exec git "$@"
+`.replace('$ORIGINAL_PATH', original),
+    { mode: 0o755 }
+  );
+  process.env.PATH = bin + ':' + original;
+}
+
+for (const archive of [false, true]) {
+  test(`local branch cleanup protects a checkout at deletion (archive=${archive})`, async (t) => {
+    const {
+      queue: { root },
+      service,
+    } = fixture(t);
+    const id = '20261025-race';
+    const name = 'codex/issue-' + id;
+    const revision = git(root, 'rev-parse', 'HEAD');
+    git(root, 'branch', name);
+    git(root, 'branch', 'unrelated');
+    git(root, 'update-ref', 'refs/remotes/origin/dev', 'HEAD');
+    git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/dev');
+    const report = join(root, '.issues/archive', id + '.md');
+    const local = new ProjectLocalBranchCleanup(service);
+    if (archive) {
+      mkdirSync(join(root, '.issues/archive'));
+      writeFileSync(report, `---\nid: ${id}\ntitle: race\nstate: verify\n---\nArchived.\n`);
+    }
+    const cleanup = archive ? new ProjectArchiveDeletion(service, local) : local;
+    const preview = await cleanup.preview();
+    interceptDeletion(t, root, `git worktree add competitor ${name} 2>checkout.log`);
+    const { results } = await cleanup.apply({
+      id: preview.id,
+      selected: archive ? [{ id, branches: [name] }] : [name],
+    });
+    assert.ok(existsSync(join(root, 'intercepted')));
+    if (archive) {
+      assert.equal(results[0].status, 'deleted');
+      assert.equal(existsSync(report), false);
+    }
+    const result = archive ? results[0].branches[0] : results[0];
+    const path = join(root, 'competitor');
+    assert.equal(git(root, 'rev-parse', 'unrelated'), revision);
+    if (existsSync(path)) {
+      assert.equal(git(path, 'symbolic-ref', 'HEAD'), 'refs/heads/' + name);
+      assert.equal(git(path, 'rev-parse', '--verify', 'HEAD'), revision);
+      assert.equal(git(path, 'write-tree'), git(root, 'rev-parse', revision + '^{tree}'));
+      assert.equal(git(path, 'status', '--porcelain'), '');
+      assert.equal(result.status, 'kept');
+      assert.match(result.reason, /worktree/);
+    } else {
+      assert.match(readFileSync(join(root, 'checkout.log'), 'utf8'), /already (used|checked out)/);
+      assert.equal(result.status, 'deleted');
+      assert.equal(git(root, 'branch', '--list', name), '');
+      assert.equal(git(root, 'worktree', 'list', '--porcelain').split('worktree ').length, 2);
+    }
+  });
+}
+
 test('project cleanup applies a reviewed batch and preserves worktrees and branches that changed', (t) => {
   const { queue, service, issue } = fixture(t);
   const root = realpathSync(queue.root);
