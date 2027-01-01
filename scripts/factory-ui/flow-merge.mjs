@@ -3522,7 +3522,7 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
 function recordCompletedProof(outcome, receipt) {
   const { batch, revision } = outcome.result;
   if (batch) batch.proof = { ...bossContributionProof(receipt), deliveryReceipt: outcome.result.deliveryReceipt };
-  else if (revision) recordPendingDelivery(outcome, receipt.featureProof);
+  else if (revision) recordDeliveryVerification(outcome, receipt.featureProof);
 }
 
 function reconcileObservedTree(outcome, receipt, shared) {
@@ -3532,9 +3532,28 @@ function reconcileObservedTree(outcome, receipt, shared) {
   }
 }
 
-function recordPendingDelivery(outcome, { current, outstandingBrowser = [] } = {}) {
-  const reason = current?.status === 'outstanding' ? current.reason : pendingBrowserReason(outstandingBrowser);
-  if (!reason) return;
+export function recordDeliveryVerification(outcome, { current = {}, outstandingBrowser = [] } = {}) {
+  const reason = current.status === 'outstanding' ? current.reason : pendingBrowserReason(outstandingBrowser);
+  if (!reason) {
+    if (replayPassed(current)) outcome.summary += ' Feature replay passed on the delivered tree.';
+    return;
+  }
+  recordOutstandingVerification(outcome, reason, current.checks);
+}
+
+function replayPassed({ status, checks }) {
+  return status === 'passed' && !checks.some(({ workAttempt }) => workAttempt);
+}
+
+function recordOutstandingVerification(outcome, reason, checks = []) {
+  const failures = checks
+    .filter(({ status }) => status === 'failed')
+    .map(({ command, replay }) => ({ command, log: replay.log }));
+  if (failures.length) {
+    outcome.result.deliveryVerification = { status: 'failed', reason, failures };
+    outcome.summary += ' ' + reason;
+    return;
+  }
   outcome.result.deliveryVerification = { status: 'pending', reason };
   outcome.summary += ' Delivery verification pending. ' + reason;
 }

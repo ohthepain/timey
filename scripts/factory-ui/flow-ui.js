@@ -4774,7 +4774,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const count = (state.view.artifacts || []).filter(
       (artifact) => artifact.blockId === block.id && artifact.attemptId === attempt?.id
     ).length;
-    return `<section class="detail-section" aria-label="Merge proof"><p>${count} proof ${count === 1 ? 'artifact' : 'artifacts'} from the latest run. <a href="#tab-artifacts" data-open-merge-artifacts>Open Artifacts</a></p></section>`;
+    return `<section class="detail-section" aria-label="Merge proof"><p>${count} proof ${count === 1 ? 'artifact' : 'artifacts'} from the latest run. <a href="#tab-artifacts" data-open-merge-artifacts>Open Artifacts</a></p>${window.renderDeliveryLogs(attempt?.result?.deliveryVerification, state.issueId)}</section>`;
   }
 
   function blockSettings(block, values) {
