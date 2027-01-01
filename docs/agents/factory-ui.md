@@ -1079,6 +1079,11 @@ deleted. You cannot undo deletion or recover discarded work. Completed and
 cancelled jobs stay here until you choose **Clear history**. This keeps the
 store's deletion receipts.
 
+Before scanning shared history for released S3 objects, Permanent Delete checks
+that local reports and discussion attachments are readable. If that check fails,
+cleanup retries later. Factory checks the local files again after the shared scan
+before it deletes any objects.
+
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
 run with managed resources, Delete uses Rewind to close draft PRs and remove
@@ -1474,6 +1479,16 @@ The launchers pass Node's environment and network exclusion flags before
 startup. The health command can also identify fatal heap errors
 in older restart logs. A crash report records what stopped Node. It takes
 separate evidence to identify what held the memory.
+
+## Direct issue links
+
+Opening an issue link starts the selected issue request while the browser loads
+the workspace scripts. The embedded preview stays read-only until the live
+response arrives. Remote Git checks for prerequisites run asynchronously so
+Factory can serve pages while it waits for the destination branch.
+
+When Factory refreshes the shared queue, it leaves unchanged private reports
+and issue numbers in place so open tabs do not reload the same data.
 
 ## Programmatic restart
 

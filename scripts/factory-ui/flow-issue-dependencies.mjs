@@ -139,11 +139,11 @@ class FlowIssueDependencies {
     return this.typedBlocker(issue, kind, flow, targetRevision);
   }
 
-  typedBlocker(issue, kind, flow, targetRevision) {
-    const contribution = issueContribution(this.flows, issue, flow, targetRevision);
+  async typedBlocker(issue, kind, flow, targetRevision) {
+    const contribution = await issueContribution(this.flows, issue, flow, targetRevision);
     const { root, runtimeIdentity } = this.flows.service;
     if (!contribution) return this.unconfirmedDelivery(issue);
-    if (!contributionDelivered(root, flow, contribution, targetRevision))
+    if (!(await contributionDelivered(root, flow, contribution, targetRevision)))
       return reconcileDelivery(
         'Cannot confirm the destination retains all changes from ' + contribution.revision + '.'
       );
@@ -278,7 +278,7 @@ export async function scheduleDeliveryRestart(flows, issue) {
   const graph = flowIssueDependencies(flows);
   graph.schedule = true;
   for (const dependent of await restartDependents(flows, issue)) {
-    graph.typedBlocker(issue, 'restart', flows.read(dependent));
+    await graph.typedBlocker(issue, 'restart', flows.read(dependent));
   }
 }
 

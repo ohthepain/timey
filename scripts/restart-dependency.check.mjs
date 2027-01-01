@@ -5,6 +5,7 @@ import test from 'node:test';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { writeJson, git as runGit } from './factory-ui/common.mjs';
 import { createBossAutoRestart } from './factory-ui/boss-auto-restart.mjs';
+import { contributionDelivered } from './factory-ui/flow-issue-contribution.mjs';
 import { scheduleDeliveryRestart } from './factory-ui/flow-issue-dependencies.mjs';
 import { FlowRunCapacity, pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -192,6 +193,19 @@ function editSource({ root, git }, contents) {
   git('commit', '-qam', 'Update source');
   return git('rev-parse', 'HEAD');
 }
+
+test('remote prerequisite checks let Factory serve other work while resolving the destination', async (t) => {
+  const fixture = await waitingFixture(t);
+  const revision = editSource(fixture, changed);
+  const { root, flow, service } = fixture;
+  flow.target.remote = root;
+  let serviced = false;
+  setImmediate(() => (serviced = true));
+  assert.equal(await contributionDelivered(service.runtimeIdentity.checkout, flow, { revision }), true);
+  assert.equal(serviced, true);
+  editSource(fixture, original);
+  assert.equal(await contributionDelivered(service.runtimeIdentity.checkout, flow, { revision }), false);
+});
 
 async function directMerge(t) {
   const fixture = await waitingFixture(t);
