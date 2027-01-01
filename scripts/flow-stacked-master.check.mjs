@@ -168,7 +168,8 @@ function workExecutor(event, commands, work, events) {
     git(checkout, 'add', '--', name);
     git(checkout, 'commit', '-qm', name);
     const head = git(checkout, 'rev-parse', 'HEAD');
-    return { workspace: flow.workspace, result: { head, focusedTests: [commands(name)] } };
+    const tree = git(checkout, 'rev-parse', head + '^{tree}');
+    return { workspace: flow.workspace, result: { base, head, tree, focusedTests: [commands(name)] } };
   };
 }
 
