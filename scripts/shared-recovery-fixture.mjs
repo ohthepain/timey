@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { destination, runner } from './delivery-fixture.mjs';
@@ -10,6 +10,7 @@ import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { workspacePackages } from './verify-preflight.mjs';
 import { configureFixtureBranch } from './git-fixture.mjs';
 
 export const pause = 'The shared PR paused. Resume the lead issue before continuing.';
@@ -130,7 +131,12 @@ export async function open(t, root, { actors, operations }, failed) {
     const execute = async (options) => {
       if (options.command === 'pnpm') {
         mkdirSync(join(options.cwd, 'node_modules/.pnpm'), { recursive: true });
-        writeFileSync(join(options.cwd, 'node_modules/.pnpm/lock.yaml'), 'fixture');
+        const lock = readFileSync(join(options.cwd, 'pnpm-lock.yaml'), 'utf8')
+          .split(/(?:^|\n)---\s*\n/)
+          .at(-1);
+        writeFileSync(join(options.cwd, 'node_modules/.pnpm/lock.yaml'), lock);
+        for (const workspace of workspacePackages(options.cwd))
+          mkdirSync(join(options.cwd, workspace, 'node_modules'), { recursive: true });
         return;
       }
       assert.equal(options.command, 'node');

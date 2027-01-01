@@ -160,6 +160,8 @@ function badgeAttempt(attempt) {
     endedAt,
     summary,
     recoveredPublication: attempt.recoveredPublication,
+    operationalBlocker: attempt.operationalBlocker,
+    postgresReason: attempt.postgresReason,
     confirmationFailure: attempt.confirmationFailure,
     ...(result?.sharedDelivery?.members?.length > 1 && { sharedMember: true }),
     result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },

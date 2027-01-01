@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { destination, runner } from './delivery-fixture.mjs';
 import { configureFixtureBranch } from './git-fixture.mjs';
 import { open, merge, seed, tick, attempts, pause } from './shared-recovery-fixture.mjs';
+import { pausedSharedMerge, memberReceipt } from './factory-ui/shared-delivery-recovery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { sharedQueue } from './factory-ui/shared-queue.mjs';
@@ -146,14 +147,20 @@ test('PR #677 automatically confirms #703 after the store returns', { timeout: 6
   const [pending] = await queue(factory, lead);
   t.diagnostic(pending?.status);
   assert.equal(pending.status, 'Merged · 4/5 confirmed · Merge blocked');
+  const blocked = flows.read(flows.selected(issueId));
+  await verifyHolds(t, factory, issueId, result.sharedDelivery.id);
   const snapshot = () => Promise.all(actors.map((actor) => attempts(factory, actor)));
   const before = await snapshot();
   await tick(factory);
   const after = await snapshot();
   const count = after.filter((history) => history.at(-1).status === 'completed').length;
   t.diagnostic('PR #677 ' + revision + ' after recovery: ' + count + '/5 confirmed');
-  assert.equal(count, 5);
+  assert.equal(count, 5, after.at(-1).at(-1).summary);
+  await verifyTimeoutEvidence(stores, blocked, result.sharedDelivery.id);
   assert.deepEqual(after.slice(0, 4), before.slice(0, 4));
+  assert.equal(before.at(-1).at(-1).postgresReason, 'pool-timeout');
+  const resumed = await stores.readIssue(issueId);
+  assert.equal(resumed.flow.blockingErrors.at(-1).resolution.status, 'fixed');
   const saved = after.at(-1).at(-1).result;
   const { path, sha256 } = saved.deliveryReceipt;
   const receipt = JSON.parse(readFileSync(evidencePath(shared.root, path, sha256)));
@@ -169,3 +176,68 @@ test('PR #677 automatically confirms #703 after the store returns', { timeout: 6
   assert.ok(!operations.includes('merge write'));
   t.diagnostic(JSON.stringify({ sha256, tree, merges: 1, publications: 1, pending: 0 }));
 });
+
+async function verifyHolds(t, { flows, stores }, issueId, groupId) {
+  const key = 'boss/deliveries/' + groupId;
+  const store = stores.coordination;
+  const archive = await store.get(key);
+  const original = flows.read(flows.selected(issueId));
+  const attempt = original.blocks.at(-1).attempts.at(-1);
+  assert.equal(archive.value.memberAttempts[issueId], attempt.id);
+  const cases = {
+    'timeout text alone': ({ last }) => delete last.operationalBlocker,
+    'unrelated error': ({ last }) =>
+      Object.assign(last, { summary: 'Required check failed.', postgresReason: undefined }),
+    'other database failure': ({ last }) => (last.postgresReason = 'connection-lost'),
+    'stop requested': ({ last }) => (last.stopRequested = true),
+    'manual stop': ({ last }) => (last.status = 'stopped'),
+    'pending approval': ({ last }) => (last.result = { mergeConfirmation: true }),
+    'unrelated blocker': ({ flow }) => flow.blockingErrors.push({ message: 'Different issue error' }),
+    'conflicting claim': (state) => (state.claim = { value: { issueId, attemptId: 'different', runnerId: 'other' } }),
+    'wrong attempt': ({ group }) => (group.memberAttempts[issueId] = 'other'),
+    'missing receipt': ({ group }) => delete group.receipt,
+    'wrong repository': ({ group }) => (group.repository = 'other/repo'),
+    'wrong target': ({ group }) => (group.branch = 'other'),
+    'wrong source': ({ group }) => (group.selected.at(-1).candidate.branch = 'other'),
+    'wrong PR': ({ group }) => (group.receipt.pr = 678),
+    'wrong publication head': ({ flow }) => (flow.blocks[2].attempts[0].result.head = revision),
+    'missing member': ({ group }) => group.members.pop(),
+    'changed candidate': ({ group }) => (group.selected.at(-1).candidate.tree = revision),
+    'wrong merge': ({ group }) => (group.receipt.delivered.commit = group.receipt.head),
+    'wrong parents': ({ group }) => group.receipt.delivered.parents.reverse(),
+  };
+  const get = store.get.bind(store);
+  for (const [name, change] of Object.entries(cases)) {
+    const flow = structuredClone(original);
+    const group = structuredClone(archive.value);
+    const state = { flow, group, last: flow.blocks.at(-1).attempts.at(-1) };
+    change(state);
+    const read = t.mock.method(flows, 'read', () => flow);
+    const access = t.mock.method(store, 'get', async (id) => {
+      if (id === key) return { ...archive, value: group };
+      if (id === 'claims/' + issueId) return state.claim;
+      return get(id);
+    });
+    try {
+      assert.equal(await flows.resumeSharedMember(issueId, new AbortController().signal), undefined, name);
+      assert.equal(flows.active.has(issueId), false, name);
+    } finally {
+      read.mock.restore();
+      access.mock.restore();
+    }
+  }
+  t.diagnostic('Held: ' + Object.keys(cases).join(', '));
+}
+
+async function verifyTimeoutEvidence(stores, original, groupId) {
+  const archive = await stores.coordination.get('boss/deliveries/' + groupId);
+  for (const postgresReason of [undefined, 'connection-timeout']) {
+    const flow = structuredClone(original);
+    const block = flow.blocks.at(-1);
+    const last = block.attempts.at(-1);
+    last.postgresReason = postgresReason;
+    if (postgresReason) last.summary = 'Factory timed out opening a database connection.';
+    assert.equal(pausedSharedMerge(block), true);
+    assert.deepEqual(await memberReceipt(stores, flow, block), archive.value.receipt);
+  }
+}
