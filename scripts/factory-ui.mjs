@@ -13,7 +13,13 @@ import { migrateDeliverySettings } from './migrate-delivery-settings.mjs';
 import { git, writeJson } from './factory-ui/common.mjs';
 import { ensureProjectCoordination } from './factory-ui/stores/runtime.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
-import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplacement } from './factory-workspace.mjs';
+import {
+  applyHostedRunLimit,
+  clearPreviousDrain,
+  noteShutdown,
+  reconcileReplacement,
+  requireRunnerLock,
+} from './factory-workspace.mjs';
 
 // No chat, worker or integration starts until a reviewed browser action is submitted.
 async function main() {
@@ -86,7 +92,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 }
 
 function prepareLiveProject(root) {
-  const writer = acquireProjectWriter(root);
+  const writer = acquireProjectWriter(root, process.env.FACTORY_HOSTED === '1' ? requireRunnerLock : undefined);
   try {
     migrateDeliverySettings(root);
   } catch (error) {

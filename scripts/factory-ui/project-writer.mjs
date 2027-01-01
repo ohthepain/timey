@@ -1,21 +1,20 @@
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, lstatSync, unlinkSync, rmdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, lstatSync, unlinkSync, rmdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { requireThat } from './common.mjs';
 
-export function acquireProjectWriter(root) {
+export function acquireProjectWriter(root, verifyRunnerLock) {
   const directory = join(root, '.issues/factory-ui');
   mkdirSync(directory, { recursive: true });
   const writer = new DatabaseSync(join(directory, 'writer.sqlite'));
   try {
     writer.exec('BEGIN IMMEDIATE');
-    releaseDeadWriter(join(root, '.issues/factory-ui-server.lock'));
-    requireThat(
-      !existsSync(join(root, '.issues/factory-ui-server.lock')),
-      'Check the previous server owner in .issues/factory-ui-server.lock before retrying.'
-    );
+    const lock = join(root, '.issues/factory-ui-server.lock');
+    const marker = lstatSync(lock, { throwIfNoEntry: false });
+    if (marker) recoverOwner(root, lock, marker, verifyRunnerLock);
     return writer;
   } catch (error) {
     writer.close();
@@ -25,18 +24,40 @@ export function acquireProjectWriter(root) {
   }
 }
 
-function releaseDeadWriter(lock) {
+const uncertainOwner =
+  'Check the previous server owner in .issues/factory-ui-server.lock before retrying. Stop all writers and preserve the directory for inspection.';
+
+function recoverOwner(root, lock, marker, verifyRunnerLock) {
   const file = join(lock, 'owner.json');
-  if (!writerMarker(lock, file)) return;
-  const { pid, host } = JSON.parse(readFileSync(file, 'utf8'));
-  if (host !== hostname()) return;
-  if (!processGone(pid)) return;
+  const { pid, host } = readOwner(lock, marker, file);
+  if (verifyRunnerLock) {
+    verifyRunnerLock(root);
+    const archive = lock + '.recovered-' + randomUUID();
+    renameSync(lock, archive);
+    console.warn('Recovered previous Factory owner. Evidence saved at ' + archive);
+    return;
+  }
+  requireThat(host === hostname() && processGone(pid), uncertainOwner);
   unlinkSync(file);
   rmdirSync(lock);
 }
 
-function writerMarker(lock, file) {
-  return existsSync(file) && lstatSync(lock).isDirectory() && lstatSync(file).isFile();
+function readOwner(lock, marker, file) {
+  requireThat(marker.isDirectory(), uncertainOwner);
+  requireThat(readdirSync(lock).length === 1, uncertainOwner);
+  requireThat(lstatSync(file, { throwIfNoEntry: false })?.isFile(), uncertainOwner);
+  let owner;
+  try {
+    owner = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw Error(uncertainOwner, { cause: error });
+  }
+  requireThat(Number.isSafeInteger(owner?.pid), uncertainOwner);
+  requireThat(owner.pid > 0, uncertainOwner);
+  requireThat(typeof owner.host === 'string', uncertainOwner);
+  requireThat(owner.host.trim().length > 0, uncertainOwner);
+  requireThat(Object.keys(owner).length === 2, uncertainOwner);
+  return owner;
 }
 
 export function processStartedAt(pid) {

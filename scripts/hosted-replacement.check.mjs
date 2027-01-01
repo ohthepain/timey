@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { acquireProjectWriter } from './factory-ui/project-writer.mjs';
+import { requireRunnerLock } from './factory-workspace.mjs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,7 +31,7 @@ function workspace(t) {
   return root;
 }
 
-function launch(t, root, host, reuse = false) {
+function launch(t, root, host, reuse = false, mode = 'hosted') {
   const preload = `
  import os from 'node:os';
  import {syncBuiltinESMExports} from 'node:module';
@@ -66,6 +69,11 @@ function launch(t, root, host, reuse = false) {
     '--import',
     'data:text/javascript,' + encodeURIComponent(preload)
   );
+  if (mode !== 'hosted') {
+    specs.factory.command = process.execPath;
+    specs.factory.args = specs.factory.args.slice(specs.factory.args.indexOf('--import'));
+    if (mode === 'local') delete specs.factory.env.FACTORY_HOSTED;
+  }
   let log = '';
   const output = new Writable({
     write(chunk, _, done) {
@@ -123,3 +131,74 @@ for (const reuse of [false, true])
     assert.equal(await clean.stop(), 0);
     assert.equal(readFileSync(join(root, 'project.txt'), 'utf8'), 'retain');
   });
+
+function seedOwner(root) {
+  const dir = join(root, '.issues/factory-ui-server.lock');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'owner.json');
+  writeFileSync(file, JSON.stringify({ pid: 42, host: 'previous-task' }));
+  return file;
+}
+
+test('simultaneous replacements admit one writer and keep its marker intact', { timeout: 20000 }, async (t) => {
+  const root = workspace(t);
+  const file = seedOwner(root);
+  const tasks = ['left', 'right'].map((host) => launch(t, root, host, true));
+  const loser = await Promise.race(tasks.map((task) => task.done.then(() => task)));
+  assert.equal(await loser.done, 2, loser.log());
+  assert.match(loser.log(), /runner lock/);
+  const winner = tasks.find((task) => task !== loser);
+  await healthy(winner);
+  const current = readFileSync(file, 'utf8');
+  assert.throws(() => acquireProjectWriter(root), /Another live Factory/);
+  const rival = launch(t, root, 'rival', true);
+  assert.equal(await rival.done, 2);
+  assert.equal(readFileSync(file, 'utf8'), current);
+  await healthy(winner);
+  await winner.stop();
+});
+
+test('held SQLite transaction and missing runner descriptor each prevent takeover', async (t) => {
+  const root = workspace(t);
+  const writer = acquireProjectWriter(root);
+  const owner = seedOwner(root);
+  const original = readFileSync(owner, 'utf8');
+  try {
+    const blocked = launch(t, root, 'next');
+    assert.equal(await blocked.done, 1);
+    assert.match(blocked.log(), /Another live Factory/);
+  } finally {
+    writer.close();
+  }
+  const direct = launch(t, root, 'next', false, 'unlocked');
+  assert.equal(await direct.done, 1);
+  assert.match(direct.log(), /runner lock.*supervisor/);
+  assert.equal(readFileSync(owner, 'utf8'), original);
+});
+
+test('incomplete and malformed ownership evidence stays untouched', async (t) => {
+  const root = workspace(t);
+  const owner = seedOwner(root);
+  for (const raw of ['{', 'null', '{}', '{"pid":1}', '{"host":"a","pid":0}', '{"host":"a","pid":1,"extra":true}']) {
+    writeFileSync(owner, raw);
+    assert.throws(() => acquireProjectWriter(root, requireRunnerLock), /Stop all writers/);
+    assert.equal(readFileSync(owner, 'utf8'), raw);
+  }
+  rmSync(owner);
+  assert.throws(() => acquireProjectWriter(root, requireRunnerLock), /Stop all writers/);
+  assert.equal(existsSync(owner), false);
+});
+
+test('local startup refuses foreign and live owners and accepts a dead local owner', async (t) => {
+  const root = workspace(t);
+  const owner = seedOwner(root);
+  assert.throws(() => acquireProjectWriter(root), /Check the previous/);
+  writeFileSync(owner, JSON.stringify({ pid: process.pid, host: hostname() }));
+  assert.throws(() => acquireProjectWriter(root), /Check the previous/);
+  writeFileSync(owner, JSON.stringify({ pid: 2147483647, host: hostname() }));
+  const local = launch(t, root, hostname(), false, 'local');
+  await healthy(local);
+  assert.equal(JSON.parse(readFileSync(owner, 'utf8')).pid, local.children[1].pid);
+  assert.equal(await local.stop(), 0);
+  assert.equal(existsSync(owner), false);
+});

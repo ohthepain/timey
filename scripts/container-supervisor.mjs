@@ -95,12 +95,11 @@ export function supervisorProcesses(env = process.env, platform = process.platfo
   const factoryIdentity = drop
     ? { uid: Number(env.FACTORY_FACTORY_UID || 2000), gid: Number(env.FACTORY_FACTORY_GID || 2000) }
     : {};
-  const lock = env.FACTORY_LOCK_PATH || '/var/factory/workspace/.factory-runner.lock';
-  const project = env.FACTORY_WORKSPACE || '/var/factory/workspace/project';
+  const factoryEnv = factoryEnvironment(env);
   const port = env.FACTORY_PORT || '4317';
   const inner = fixtureProcess(env, 'FACTORY') || {
     command: process.execPath,
-    args: ['scripts/factory-ui.mjs', '--project', project, '--port', port],
+    args: ['scripts/factory-ui.mjs', '--project', factoryEnv.FACTORY_WORKSPACE, '--port', port],
   };
   const locked = lockCommand(platform);
   return {
@@ -108,8 +107,8 @@ export function supervisorProcesses(env = process.env, platform = process.platfo
     factory: {
       name: 'factory',
       command: locked.command,
-      args: locked.prefix(lock, inner.command, inner.args),
-      env: factoryEnvironment(env),
+      args: locked.prefix(factoryEnv.FACTORY_LOCK_PATH, inner.command, inner.args),
+      env: factoryEnv,
       ...factoryIdentity,
     },
   };
