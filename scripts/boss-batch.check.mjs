@@ -5436,7 +5436,7 @@ test('Boss recovers named child requirements from a matching contribution receip
   assert.match(close(unrelated).requirements[1].reason, /did not cover/);
 });
 
-test('Boss batch Close shows green CI alongside five sealed contributions with mixed proof', async (t) => {
+export async function mixedProofFixture(t, group) {
   const { root, service } = captureFixture(t);
   const targetRevision = git(root, 'rev-parse', 'HEAD');
   const head = addChange(root, 'final-batch.txt');
@@ -5465,18 +5465,34 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
       log: retainFixture(root, 'child-replay.log', 'Passed on the contribution tree'),
     },
   ];
+  const included = Object.fromEntries(children.map(({ id }) => [id, { pr: 1, revision: head, head }]));
+  const batch = generateBatch('mixed-proof', { included, issueReady: true });
+  for (const nested of group ?? [])
+    await service.projectStores.createIssue({
+      issueId: nested.id,
+      report: ['---', 'id: ' + nested.id, 'title: ' + nested.title, 'state: backlog', '---', 'body'].join('\n'),
+      operationId: 'nested-' + nested.id,
+      ...resolveIssueStorage(root),
+    });
   for (const child of children) {
     const receipt = child === earlierChild && retainFixture(root, 'contribution-receipt.json', { focusedReplays });
     await writeConversationContribution(root, service, flows, {
+      batch: group ? batch : undefined,
+      group: child === children[0] ? group : undefined,
       child: receipt ? { ...child, requirements: [] } : child,
       deliveryReceipt: receipt || undefined,
     });
   }
-  const included = Object.fromEntries(children.map(({ id }) => [id, { pr: 1, revision: head, head }]));
-  const batch = generateBatch('mixed-proof', { included, issueReady: true });
   git(root, 'branch', batch.branch, head);
   await flows.prepareBossBatch({ repository, target, remote: 'origin' }, batch);
   const flow = flows.read(flows.selected(batch.issue));
+  if (group) {
+    const checks = children
+      .slice(0, 3)
+      .concat(children[4])
+      .flatMap((child) => child.requirements);
+    flow.bossContributions[0].children = group.map((child) => ({ ...child, requirements: checks }));
+  }
   const result = mixedProofDelivery(root, { commit: head, tree }, revision, targetRevision, children);
   flow.blocks.find(({ kind }) => kind === 'merge').attempts = [{ id: 'batch-merge', status: 'completed', result }];
   await flows.store.save(flow, flow.revision);
@@ -5485,6 +5501,25 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   for (const { path } of [result.deliveryReceipt, ...receipt.bossChecks.map(({ log }) => log)])
     rmSync(path, { force: true });
 
+  return {
+    root,
+    service,
+    flows,
+    batch,
+    result,
+    children,
+    head,
+    tree,
+    revision,
+    targetRevision,
+    earlierTree,
+    focusedReplays,
+  };
+}
+
+test('Boss batch Close shows green CI alongside five sealed contributions with mixed proof', async (t) => {
+  const { root, service, flows, batch, result, children, head, tree, revision, targetRevision, earlierTree } =
+    await mixedProofFixture(t);
   const { proof, panel, text } = await bossCloseDialog(t, flows, batch.issue);
   assert.deepEqual(proof.candidate, { head, tree });
   assert.deepEqual(
@@ -5557,11 +5592,11 @@ async function checkIndividuallyAcceptedBatch(t, stores, flows, batchId, childre
   assert.equal(flows.selected(batchId).closed, true);
 }
 
-async function writeContributionClosure(stores, id, delivered, reason = 'fixed', location = 'closed') {
+export async function writeContributionClosure(stores, id, delivered, reason = 'fixed', location = 'closed') {
   const { report, revision, storeId } = await stores.readIssueReport(id);
   const body = report.slice(report.indexOf('\n---', 4));
   const header = report.slice(0, -body.length).split('\nclosure:')[0];
-  const state = location === 'closed' ? 'closed' : 'backlog';
+  const state = location === 'open' ? 'backlog' : 'closed';
   const closure = `\nclosure:\n  reason: ${reason}\n  delivered: ${JSON.stringify(delivered)}`;
   await stores.issueStore(storeId).commit({
     issueId: id,

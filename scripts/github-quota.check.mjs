@@ -189,3 +189,85 @@ test('App fetch and CLI use the same project gate across roots without retaining
   assert.equal(records.at(-1).retryAt, records.at(-2).retryAt);
   assert.ok(!JSON.stringify(records).includes('fixture-secret'));
 });
+
+async function recovery(installationId) {
+  const clock = { time: 1700000000000 };
+  const runners = await Promise.all([runner('alpha'), runner('beta')]);
+  const call = (coordination, send) =>
+    githubQuotaRequest({ ...meta, installationId, coordination, now: () => clock.time }, send);
+  const exhaust = (seconds) => new Response('', { status: 429, headers: { 'retry-after': String(seconds) } });
+  return { clock, runners, call, exhaust };
+}
+
+test('a failed probe defers both runners and only fresh status unlocks guarded work', async () => {
+  const { clock, runners, call, exhaust } = await recovery(61);
+  await assert.rejects(
+    call(runners[0], () => exhaust(5)),
+    quota
+  );
+  clock.time += 5000;
+  const timeout = Error('network timeout');
+  await assert.rejects(
+    call(runners[1], () => Promise.reject(timeout)),
+    (error) => error === timeout
+  );
+  const retryAt = clock.time + 60000;
+  const fresh = Promise.withResolvers();
+  let sends = 0;
+  let work = 0;
+  const guarded = async (runner) => {
+    const status = await call(runner, () => {
+      sends++;
+      return fresh.promise;
+    });
+    if ((await status.text()) === 'open') work++;
+  };
+  for (const time of [clock.time, retryAt - 1]) {
+    clock.time = time;
+    for (const runner of runners) await assert.rejects(guarded(runner), { ...quota, retryAt });
+  }
+  assert.equal(sends, 0);
+  clock.time = retryAt;
+  const attempts = runners.map(guarded);
+  await assert.rejects(Promise.race(attempts), quota);
+  assert.equal(sends, 1);
+  assert.equal(work, 0);
+  fresh.resolve(new Response('open'));
+  const results = await Promise.allSettled(attempts);
+  assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(work, 1);
+});
+
+test('a late transport failure preserves a cooldown from another runner', async () => {
+  const {
+    clock,
+    runners: [a, b],
+    call,
+    exhaust,
+  } = await recovery(62);
+  const inflight = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const other = call(b, () => {
+    started.resolve();
+    return inflight.promise;
+  });
+  await started.promise;
+  await assert.rejects(
+    call(a, () => exhaust(5)),
+    quota
+  );
+  clock.time += 5000;
+  const retryAt = clock.time + 300000;
+  await assert.rejects(
+    call(a, async () => {
+      inflight.resolve(exhaust(300));
+      await assert.rejects(other, { ...quota, retryAt });
+      throw Error('network timeout');
+    }),
+    /network timeout/
+  );
+  clock.time = retryAt - 1;
+  await assert.rejects(call(b, assert.fail), { ...quota, retryAt });
+  clock.time++;
+  await call(a, () => new Response('open'));
+});

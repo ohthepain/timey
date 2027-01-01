@@ -1395,7 +1395,9 @@ against the executing Factory's startup revision.
 its completed Work commit and tree. It checks that the destination contains
 the delivery and reapplies only that member’s changes. On a conflict, it
 compares removed base lines and later edits to the member’s additions in the
-affected files. This is a textual check. Route recovery tests verify behavior.
+affected files. For replaced call statements, it parses the replacement and
+checks for a call to the same callee. Comments and string literals cannot
+supply that evidence. Route recovery tests verify runtime behavior.
 `flow-issue-dependencies.mjs` uses the delivery revision for restart checks
 and evaluates version requirements separately before queue admission.
 
@@ -1449,6 +1451,11 @@ the index, and checks commit reachability after planned ref deletions. It
 serializes cleanup through the common Git directory. Each review reports the
 total number of protected files and unpublished commits with up to five examples
 of each. The review digest covers the full inventory.
+`issue-cleanup.mjs` checks both the saved checkout and its Git registration.
+If the directory disappears, Cleanup uses the Admin registration checks and
+matches the saved repository, registration, path, branch, revision and index
+before retrying. It confirms both the path and registration are gone. Removing
+a stale registration leaves the local branch in place.
 
 `cleanup-dependencies.mjs` records files and internal relative links created
 in new dependency directories by a successful Factory frozen install.

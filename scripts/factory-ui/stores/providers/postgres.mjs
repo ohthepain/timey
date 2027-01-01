@@ -146,7 +146,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
        JOIN factory.store_records AS r
          ON r.project_id=$1 AND r.store_id=$2
          AND r.key ~>=~ namespaces.prefix AND r.key ~<~ (left(namespaces.prefix, -1) || '0')
-       ORDER BY r.key USING ~<~`,
+       ORDER BY r.key`,
       [...scope, prefixes]
     );
     return rows.map((row) => ({ prefix: row.prefix, record: record(row) }));

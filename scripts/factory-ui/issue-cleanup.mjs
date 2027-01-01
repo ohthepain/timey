@@ -1,3 +1,4 @@
+import { heads, isMissing, issueBranchResources, refs, worktrees } from './project-branch-resources.mjs';
 import { recordOutput } from './cleanup-output.mjs';
 import {
   inspectCheckout,
@@ -372,7 +373,12 @@ function previewLocalBranch(service, issueId, work) {
   const revision = branchRevision(service.root, work.branch);
   const workspace = revision && work.checkout ? workspaceFacts(service, issueId, work) : null;
   const workspaceResourceForBranch = workspace
-    ? { canonicalPath: workspace.canonical, eligible: workspace.eligible }
+    ? {
+        canonicalPath: workspace.canonical,
+        eligible: workspace.eligible,
+        registrationOnly: workspace.snapshot.missing,
+        registrationDigest: workspace.snapshot.registrationDigest,
+      }
     : null;
   const facts = branchFacts(service, issueId, work.branch, workspaceResourceForBranch, { revision: null }, revision);
   return localBranchResource(issueId, work.branch, revision, facts);
@@ -612,6 +618,8 @@ const cleanupIdentityFields = [
   'state',
   'eligible',
   'safetyDigest',
+  'registrationDigest',
+  'registrationOnly',
   'remote',
   'issueId',
   'retained',
@@ -687,7 +695,10 @@ function priorCleanupResults(previous) {
 export async function retryIssueCleanup(service, issueId, prior = null, resourceIdValue = null, queue) {
   const saved = prior || readCleanup(service, issueId);
   requireThat(saved?.status === 'incomplete', 'There is no incomplete cleanup to retry.');
-  return retrySavedCleanup(service, issueId, saved, resourceIdValue, queue);
+  const retry = Object.create(service);
+  const workspace = cleanupResourceSnapshots(saved).find((item) => item.kind === 'workspace');
+  retry.retryRegistrationDigest = workspace?.registrationDigest;
+  return retrySavedCleanup(retry, issueId, saved, resourceIdValue, queue);
 }
 
 async function retrySavedCleanup(service, issueId, saved, resourceIdValue, queue) {
@@ -716,14 +727,33 @@ function preserveRetry(service, issueId, saved, selectedResources, attemptId) {
 async function checkRetryResource(service, issueId, id, saved, expectedById) {
   try {
     const current = (await previewIssueCleanupResource(service, issueId, id, saved.resolution)).resource;
-    return classifyRetryResource(id, current, stackRetryExpectation(service, expectedById.get(id), current));
+    return classifyRetryResource(id, current, workspaceRetryExpectation(service, expectedById.get(id), current));
   } catch {
     return { id, current: null, result: retryPreservedResult(id) };
   }
 }
 
-function stackRetryExpectation(service, expected, current) {
+function lostCheckoutDirectory(expected, current) {
+  return expected.eligible && expected.registrationDigest && current.registrationOnly && !expected.registrationOnly;
+}
+
+function archivedOnRetry(chat, current) {
+  return chat.state === 'present' && current?.state === 'already-archived' ? { ...chat, state: current.state } : chat;
+}
+
+function workspaceRetryExpectation(service, expected, current) {
   if (!expected || current.kind !== 'workspace') return expected;
+  if (lostCheckoutDirectory(expected, current))
+    return {
+      ...expected,
+      registrationOnly: true,
+      safetyDigest: current.safetyDigest,
+      chats: expected.chats.map((chat, index) => archivedOnRetry(chat, current.chats[index])),
+    };
+  return stackRetryExpectation(service, expected, current);
+}
+
+function stackRetryExpectation(service, expected, current) {
   if (!matchesStackWorkspace(service.stackCleanupWorkspace, current.issueId, current.branch, current.canonicalPath))
     return expected;
   return { ...expected, state: current.state, eligible: current.eligible };
@@ -1083,7 +1113,7 @@ function branchFacts(service, issueId, branch, workspace, remote, localRevision)
   const target = service.lifecycleRuns[issueId]?.work?.config?.target;
   const managed = branch !== target && ownsIssueBranch(service.root, cleanupIssue(service, issueId), branch);
   const attachedPath = branchWorktreePath(service.root, branch);
-  const workspaceWillBeRemoved = workspaceAttachedForRemoval(attachedPath, workspace);
+  const workspaceWillBeRemoved = workspaceAttachedForRemoval(attachedPath, workspace, service.retryRegistrationDigest);
   return {
     shared,
     managed,
@@ -1102,15 +1132,13 @@ function localBranchEligible(managed, revision, attachedPath, workspaceWillBeRem
   return managed && Boolean(revision) && branchCanBeRemoved(attachedPath, workspaceWillBeRemoved) && !shared;
 }
 
-function workspaceAttachedForRemoval(attachedPath, workspace) {
-  if (!attachedPath) return false;
-  if (!workspace) return false;
-  const canonical = existsSync(attachedPath) ? realpathSync(attachedPath) : resolve(attachedPath);
-  return sameEligibleWorkspace(canonical, workspace);
+function workspaceAttachedForRemoval(attachedPath, workspace, retryDigest) {
+  if (!workspace?.eligible) return false;
+  return attachedPath === workspace.canonicalPath && reviewedRegistration(workspace, retryDigest);
 }
 
-function sameEligibleWorkspace(canonical, workspace) {
-  return canonical === workspace.canonicalPath && workspace.eligible;
+function reviewedRegistration(workspace, retryDigest) {
+  return !workspace.registrationOnly || retryDigest === workspace.registrationDigest;
 }
 
 function branchCanBeRemoved(attachedPath, workspaceWillBeRemoved) {
@@ -1211,6 +1239,8 @@ async function workspaceResource(service, issueId, work) {
     branch: facts.branch,
     revision: facts.head,
     safetyDigest: facts.snapshot.digest,
+    registrationDigest: facts.snapshot.registrationDigest,
+    registrationOnly: facts.snapshot.missing,
     retained: inspectRefs(service.root, []).digest,
     protectedFiles: facts.snapshot.protectedFiles,
     protectedFileCount: facts.snapshot.protectedFileCount,
@@ -1219,7 +1249,7 @@ async function workspaceResource(service, issueId, work) {
     state: workspaceState(facts.exists, eligible),
     eligible,
     defaultSelected: false,
-    reason: workspaceProtection(facts, unavailableChat),
+    reason: facts.reason || unavailableChat?.reason,
   };
 }
 
@@ -1229,45 +1259,64 @@ function checkoutProtection({ protectedFiles, protectedFileCount: count, reason 
   return `Workspace preserved. Protected files: ${count}${preview}.`;
 }
 
-function workspaceProtection(facts, unavailableChat) {
-  return checkoutProtection(facts.snapshot) || workspaceReason(facts) || unavailableChat?.reason;
-}
-
 function workspaceFacts(service, issueId, work) {
   const path = resolve(work.checkout);
-  const exists = existsSync(path);
-  const canonical = exists ? realpathSync(path) : path;
-  const identity = workspaceIdentity(service, issueId, work.branch, path, canonical, exists);
-  const snapshot = exists ? inspectCheckout(service.root, path, work.branch) : { head: null };
-  const dirty = Boolean(snapshot.reason);
-  const shared = sharedCheckout(service, issueId, canonical, work.branch);
-  const active = issueHasActiveWork(service, issueId);
-  const eligible = workspaceEligible({ validIdentity: identity.valid, dirty, shared, active });
-  return {
-    path,
-    exists,
-    canonical,
-    branch: identity.branch,
-    head: snapshot.head,
-    snapshot,
-    inside: identity.inside,
-    validIdentity: identity.valid,
-    dirty,
-    shared,
-    active,
-    eligible,
-  };
+  const facts = { path, branch: work.branch, exists: true, eligible: false, snapshot: {} };
+  try {
+    const canonical = managedCheckoutPath(service.root, path);
+    facts.canonical = canonical;
+    const snapshot = workspaceSnapshot(service.root, canonical, work.branch);
+    if (!snapshot) return { ...facts, exists: false, reason: 'Workspace already deleted.' };
+    const reason = checkoutProtection(snapshot) || workspaceBlocker(service, issueId, work, canonical, snapshot.head);
+    return { ...facts, snapshot, head: snapshot.head, eligible: !reason, reason };
+  } catch (error) {
+    return { ...facts, reason: safeError(error) };
+  }
 }
 
-function sharedCheckout(service, id, path, branch) {
-  return sharedWorkspace(service, id, path) || sharedBranch(service, id, branch);
+function managedCheckoutPath(root, path) {
+  const project = resolve(path, '../../..');
+  const canonical = realpathSync(root);
+  requireThat(realpathSync(project) === canonical, 'The saved workspace belongs to another repository.');
+  return resolve(canonical, relative(project, path));
 }
-function workspaceIdentity(service, issueId, expectedBranch, path, canonical, exists) {
-  const inside =
-    ownedWorkspacePath(service.root, issueId, canonical) ||
-    ownedStackWorkspace(service, issueId, expectedBranch, canonical);
-  const branch = exists ? git(path, 'branch', '--show-current') : expectedBranch;
-  return { inside, branch, valid: identityMatches(exists, inside, branch, expectedBranch) };
+
+function workspaceSnapshot(root, path, branch) {
+  if (!isMissing(path)) {
+    requireThat(realpathSync(path) === path, 'Worktree path changed or is a symbolic link.');
+    return inspectCheckout(root, path, branch);
+  }
+  const rows = worktrees(root);
+  if (rows.some((row) => row.path === path)) return inspectRegistration(root, path, branch);
+  requireThat(!rows.some((row) => row.branch === heads + branch), 'The issue branch moved to another worktree.');
+  return null;
+}
+
+function workspaceBlocker(service, id, work, path, head) {
+  const { root } = service;
+  const { branch, config = {} } = work;
+  if (!ownsWorkspace(service, id, branch, path)) return 'Path or branch no longer matches the saved issue workspace.';
+  if (refs(root).get(heads + branch) !== head) return 'The issue branch is protected or its revision changed.';
+  if (branch === config.target) return 'The delivery branch is protected.';
+  return workspaceUse(service, id, path, branch);
+}
+
+function workspaceUse(service, id, path, branch) {
+  if (issueHasActiveWork(service, id)) return 'Issue work or chat is still active.';
+  if (sharedWorkspace(service, id, path) || sharedBranch(service, id, branch))
+    return 'Another issue uses this workspace or branch.';
+  return openIssueProtection(service, id, path, branch);
+}
+
+function openIssueProtection(service, id, path, branch) {
+  const resources = issueBranchResources(service, null, id);
+  const owner = resources.get(path) ?? resources.get(heads + branch);
+  return owner ? 'Used by open issue ' + owner + '.' : null;
+}
+
+function ownsWorkspace(service, id, branch, path) {
+  if (ownedStackWorkspace(service, id, branch, path)) return true;
+  return ownedWorkspacePath(service.root, id, path) && ownsIssueBranch(service.root, cleanupIssue(service, id), branch);
 }
 
 function ownedStackWorkspace(service, issueId, branch, path) {
@@ -1285,10 +1334,6 @@ function ownedWorkspacePath(root, issueId, canonical) {
   return (
     name === issueId || (name.startsWith(issueId + '-') && /^restart-[a-f0-9]{8}$/.test(name.slice(issueId.length + 1)))
   );
-}
-
-function identityMatches(exists, inside, branch, expectedBranch) {
-  return exists && inside && branch === expectedBranch;
 }
 
 function workspaceState(exists, eligible) {
@@ -1440,32 +1485,6 @@ function isSupersededIssueRun(run, currentRunId) {
   return Boolean(currentRunId && run.kind === 'issue-work' && run.id !== currentRunId);
 }
 
-function workspaceEligible({ validIdentity, dirty, shared, active }) {
-  return validIdentity && !dirty && !shared && !active;
-}
-
-function workspaceReason({ exists, inside, validIdentity, dirty, shared, active }) {
-  return (
-    missingWorkspaceReason(exists) ||
-    identityWorkspaceReason(inside, validIdentity) ||
-    unsafeWorkspaceReason(dirty, shared, active)
-  );
-}
-
-function missingWorkspaceReason(exists) {
-  return exists ? null : 'Workspace already deleted.';
-}
-
-function identityWorkspaceReason(inside, validIdentity) {
-  return inside && validIdentity ? null : 'Path or branch no longer matches the saved issue workspace.';
-}
-
-function unsafeWorkspaceReason(dirty, shared, active) {
-  if (dirty) return 'Unsaved workspace changes are preserved.';
-  if (shared) return 'Another issue uses this workspace.';
-  return active ? 'Issue work or chat is still active.' : null;
-}
-
 async function chatResources(service, issueId) {
   const issueTitle = findIssueTitle(service, issueId);
   const runs = issueChatRuns(service, issueId);
@@ -1615,16 +1634,7 @@ function branchInWorktree(root, branch) {
 }
 
 function branchWorktreePath(root, branch) {
-  const groups = git(root, 'worktree', 'list', '--porcelain').trim().split('\n\n');
-  return groups.map(parseWorktree).find((entry) => entry.branch === `refs/heads/${branch}`)?.path || null;
-}
-
-function parseWorktree(group) {
-  const lines = group.split('\n');
-  return {
-    path: lines.find((line) => line.startsWith('worktree '))?.slice('worktree '.length),
-    branch: lines.find((line) => line.startsWith('branch '))?.slice('branch '.length),
-  };
+  return worktrees(root).find((entry) => entry.branch === heads + branch)?.path || null;
 }
 
 function resourceId(kind, value) {
@@ -1723,17 +1733,30 @@ function removeLocalBranch(service, item) {
 }
 
 async function removeWorkspace(service, item) {
-  const path = resolve(item.name);
-  for (const chat of item.chats || []) await archiveChat(service, chat);
+  for (const chat of item.chats) await archiveChat(service, chat);
   assertWorktreeIdle(service, item.issueId);
-  const snapshot = inspectCheckout(service.root, path, item.branch);
+  const inspect = item.registrationOnly ? inspectRegistration : inspectCheckout;
+  const snapshot = inspect(service.root, item.canonicalPath, item.branch);
   requireThat(!snapshot.reason, snapshot.reason);
   requireThat(snapshot.digest === item.safetyDigest, 'Worktree changed.');
   requireThat(inspectRefs(service.root, []).digest === item.retained, 'The retained refs changed.');
-  retainIssueHistory(service, item.issueId, path);
-  removeCheckout(service.root, path, snapshot);
-  requireThat(!existsSync(path), 'Workspace removal was not confirmed.');
-  return { status: 'complete', reason: 'Issue workspace removed.' };
+  if (!item.registrationOnly) retainIssueHistory(service, item.issueId, item.name);
+  removeCheckout(service.root, item.canonicalPath, snapshot, { checkRefs: () => confirmWorkspace(service, item) });
+  return { status: 'complete', reason: 'Issue workspace and Git registration removed.' };
+}
+
+function confirmWorkspace(service, item) {
+  requireThat(managedCheckoutPath(service.root, item.name) === item.canonicalPath, 'Workspace repository changed.');
+  const work = service.lifecycleRuns[item.issueId].work;
+  requireThat(work && resolve(work.checkout) === item.name && work.branch === item.branch, 'Saved workspace changed.');
+  requireThat(
+    item.registrationOnly || realpathSync(item.canonicalPath) === item.canonicalPath,
+    'Worktree path changed.'
+  );
+  assertWorktreeIdle(service, item.issueId);
+  const reason = workspaceBlocker(service, item.issueId, work, item.canonicalPath, item.revision);
+  requireThat(!reason, reason);
+  requireThat(inspectRefs(service.root, []).digest === item.retained, 'The retained refs changed.');
 }
 
 function retainIssueHistory(service, issueId, workspace) {
