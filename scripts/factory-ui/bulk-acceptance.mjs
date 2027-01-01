@@ -5,7 +5,7 @@ import { issueClosurePreview } from './issue-decision.mjs';
 import { groupChildren, groupMaster } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 
-function scope(workflow, issue) {
+function scope(workflow, issue, withoutAcceptance = false) {
   const children = groupChildren(issue);
   const records = children.map(({ id }) => workflow.selected(id));
   for (const child of records) {
@@ -18,6 +18,7 @@ function scope(workflow, issue) {
     children,
     signature: digest(
       JSON.stringify([
+        withoutAcceptance,
         acceptanceBasis(issue, workflow.read(issue)),
         records.map((child) => [child.id, child.content, child.membership]),
       ])
@@ -59,9 +60,27 @@ function evidenceSources(flow, { repairReview = {} }) {
   return sources;
 }
 
-async function review(workflow, id, cache) {
+async function previewClose(workflow, issue) {
+  await workflow.requireResolved(issue.id);
+  const { children, signature } = scope(workflow, issue, true);
+  const reports = [issue, ...children].map(({ id, title }) => ({
+    issueId: id,
+    title,
+    withoutAcceptance: true,
+    masterId: id === issue.id ? undefined : issue.id,
+  }));
+  return {
+    current: issue,
+    flow: workflow.read(issue),
+    reports,
+    decision: { issueId: issue.id, childIds: children.map((child) => child.id), ready: true, basis: signature },
+  };
+}
+
+async function review(workflow, id, { cache, withoutAcceptance }) {
   const issue = workflow.selected(id);
   requireThat(!issue.closed && !flowOwnsIssue(workflow.service, id), 'Issue closed or busy. Refresh before reviewing.');
+  if (withoutAcceptance) return previewClose(workflow, issue);
   const result = await workflow.reviewAcceptance(id, Boolean(workflow.read(issue).bossBatch), cache);
   const current = workflow.selected(id);
   const flow = workflow.read(current);
@@ -83,7 +102,7 @@ function unavailable(issueId, error, masterId) {
   return { issueId, masterId, acceptance: reviewFailure(error) };
 }
 
-export async function previewAcceptance(workflow, ids, signal) {
+export async function previewAcceptance(workflow, ids, signal, withoutAcceptance = false) {
   requireThat(Array.isArray(ids) && ids.length, 'Select issues to review.');
   const issues = workflow.issues();
   const cache = new Map(),
@@ -92,39 +111,57 @@ export async function previewAcceptance(workflow, ids, signal) {
   for (const id of new Set(ids)) {
     signal?.throwIfAborted();
     if (reports.has(id)) continue;
-    await addReport(workflow, id, issues, { reports, decisions, cache });
+    await addReport(workflow, id, issues, { reports, decisions, cache, withoutAcceptance });
   }
   return { reports: [...reports.values()], decisions };
 }
 
-async function confirm(workflow, expected, cache, close, runClosureRetro, signal) {
-  const { issueId } = expected;
-  await workflow.service.projectStores?.refresh({ issueIds: [issueId, ...expected.childIds] });
-  workflow.groups.requireIndependent(issueId);
-  const { decision, reports, current, flow } = await review(workflow, issueId, cache);
-  requireThat(decision.ready, reports[0].acceptance.reason);
+function closureGuard(workflow, decision, { cache, withoutAcceptance }) {
+  const { issueId } = decision;
+  return {
+    current: () => scope(workflow, workflow.selected(issueId), withoutAcceptance).signature === decision.basis,
+    confirmation: (_proof, outstanding) => (!withoutAcceptance && outstanding.length ? { outstanding } : undefined),
+    reviewCache: cache,
+  };
+}
+
+function requireConfirmedSelection(expected, decision, reports) {
+  requireThat(decision.ready, reports[0].acceptance?.reason);
   requireThat(
     expected.basis === decision.basis && JSON.stringify(expected.childIds) === JSON.stringify(decision.childIds),
     'Membership or delivery changed. Review again.'
   );
+}
+
+async function confirm(workflow, expected, options, close, runClosureRetro, signal) {
+  const { issueId } = expected;
+  await workflow.service.projectStores?.refresh({ issueIds: [issueId, ...expected.childIds] });
+  workflow.groups.requireIndependent(issueId);
+  const { decision, reports, current, flow } = await review(workflow, issueId, options);
+  const { withoutAcceptance } = options;
+  requireConfirmedSelection(expected, decision, reports);
   const { state, basis } = issueClosurePreview(workflow.service, current);
-  const proof = {
-    current: () => scope(workflow, workflow.selected(issueId)).signature === decision.basis,
-    confirmation: (_proof, outstanding) => (outstanding.length ? { outstanding } : undefined),
-    reviewCache: cache,
-  };
+  const proof = closureGuard(workflow, decision, options);
   signal?.throwIfAborted();
   const result = await close(
-    { issueId, state, basis, kind: 'close', resolution: 'fixed', flowRevision: flow.revision, runClosureRetro },
+    {
+      issueId,
+      state,
+      basis,
+      kind: 'close',
+      resolution: withoutAcceptance ? 'without-acceptance' : 'fixed',
+      flowRevision: flow.revision,
+      runClosureRetro,
+    },
     proof
   );
   requireThat(!result?.closureReview, 'Proof changed. Review Close again.');
   return { issueId, closed: true, childIds: decision.childIds, publication: result?.publication };
 }
 
-export async function closeReady(workflow, { decisions, runClosureRetro }, close, signal) {
+export async function closeReady(workflow, { decisions, runClosureRetro, withoutAcceptance }, close, signal) {
   requireThat(Array.isArray(decisions), 'Confirm the reviewed issues.');
-  const cache = new Map(),
+  const options = { cache: new Map(), withoutAcceptance: withoutAcceptance === true },
     results = [],
     seen = new Set();
   for (const decision of decisions.filter((row) => row.ready === true)) {
@@ -133,7 +170,7 @@ export async function closeReady(workflow, { decisions, runClosureRetro }, close
     if (seen.has(issueId)) continue;
     seen.add(issueId);
     try {
-      results.push(await confirm(workflow, decision, cache, close, runClosureRetro, signal));
+      results.push(await confirm(workflow, decision, options, close, runClosureRetro, signal));
     } catch (error) {
       results.push({ issueId, closed: false, reason: error.message });
     }
@@ -159,14 +196,14 @@ export async function approveChecks(workflow, { issueId, token }) {
   return workflow.reviewAcceptance(issueId, Boolean(flow.bossBatch));
 }
 
-async function addReport(workflow, id, issues, { reports, decisions, cache }) {
+async function addReport(workflow, id, issues, { reports, decisions, ...options }) {
   try {
     const master = groupMaster(issues, id);
     if (master) {
       reports.set(id, unavailable(id, Error('Select master ' + master.title + ' to review this issue.'), master.id));
       return;
     }
-    const entry = await review(workflow, id, cache);
+    const entry = await review(workflow, id, options);
     decisions.push(entry.decision);
     for (const row of entry.reports) reports.set(row.issueId, row);
   } catch (error) {

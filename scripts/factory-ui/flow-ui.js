@@ -5691,7 +5691,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   $('acceptance-banner').addEventListener('click', (event) => {
-    if (event.target.closest('[data-review-acceptance]')) return openClosure();
+    if (event.target.closest('[data-review-acceptance]')) return openClosure('fixed');
     if (!event.target.closest('[data-merge-history]')) return;
     const { blockId, attemptId } = state.view.issue.historicalAttempt;
     openIssueBlockError(blockId);
@@ -7546,14 +7546,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return;
     }
     void closureDialog.open(async () => {
-      const preview = await reviewClosure(closurePreview, flow);
+      const preview = suggestedResolution === 'fixed' ? await reviewClosure(closurePreview, flow) : closurePreview;
       return {
         flowRevision,
         ...preview,
         kind: 'close',
         reviewWorkspace: Boolean(flow.workspace?.checkout || state.view?.environment?.worktreeExists),
         fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
-        suggestedResolution,
+        suggestedResolution: suggestedResolution ?? 'without-acceptance',
       };
     }, state.view.issue);
   }

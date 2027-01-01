@@ -2911,7 +2911,7 @@ class IssueFlows {
     resolveBlockingErrors(closedFlow, 'close', ['close'], {
       status: 'fixed',
       at: new Date().toISOString(),
-      method: 'Closure accepted',
+      method: resolution === 'without-acceptance' ? 'Closed without acceptance' : 'Closure accepted',
     });
     await this.store.save(closedFlow, closedFlow.revision);
     this.pause(issue.id, 'Issue closed');
@@ -8044,6 +8044,8 @@ function closingProof(groupProof, exception, outstanding, resolution, reason) {
 
 function closureProofReason(input, groupProof, outstanding, confirmation) {
   if (!outstanding.length) return null;
+  if (input.resolution === 'without-acceptance' && !input.automatic)
+    return 'Closed without acceptance. Outstanding proof remains unresolved.';
   requireThat(
     confirmation || (!input.automatic && input.closeWithUnresolvedProof === true),
     'Review the outstanding child proof and explicitly confirm closing with it unresolved.'

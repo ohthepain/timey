@@ -79,7 +79,7 @@ test('Review a mixed selection and close only ready reports without running chec
   await page.getByRole('button', { name: 'Resolved', exact: true }).click();
   const dialog = page.locator('#close-resolved-issues');
   const screen = page.locator('body');
-  const review = page.getByRole('button', { name: 'Close', exact: true });
+  const review = page.getByRole('button', { name: 'Review acceptance', exact: true });
   const select = page.locator('[data-select-resolved]');
   const close = dialog.getByRole('button', { name: 'Close all ready' });
   await select.waitFor();
@@ -93,7 +93,7 @@ test('Review a mixed selection and close only ready reports without running chec
       click(
         screen,
         review,
-        'Select Close to review existing proof.',
+        'Select Review acceptance to check existing proof.',
         'One issue is ready. The other still needs a mobile screenshot.',
         async () => {
           await expectReview(dialog, '1 of 2 reports will close.');
@@ -127,6 +127,18 @@ test('Review a mixed selection and close only ready reports without running chec
     ['cleanup']
   );
   save('reconcile-ui', tutorial);
+  await dialog.getByRole('button', { name: 'Dismiss' }).click();
+  flows.reviewAcceptance = flows.manualClosureArtifact = () => assert.fail('Plain Close must skip acceptance');
+  await page.locator('[data-select-issue="' + pending + '"]').check();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close selected' }).click();
+  await expectReview(dialog, 'Closed.');
+  const issue = flows.selected(pending);
+  assert.equal(issue.closure.reason, 'without-acceptance');
+  assert.ok(!issue.accepted_result);
+  await flows.closureTasks.get(pending);
+  await flows.active.get(pending)?.task;
+  await flows.closureTasks.get(pending);
 });
 
 test('Recover proof before approving only listed checks in Close', async (t) => {

@@ -874,7 +874,8 @@ async function mutation(service, path, value, onStorageProgress, origin, signal)
       const queue = readQueue(service.root);
       return assignIssueFolder(service.root, queue.issues, value);
     },
-    '/api/acceptance-preview': () => previewAcceptance(flows(service), value.issueIds, signal),
+    '/api/acceptance-preview': () =>
+      previewAcceptance(flows(service), value.issueIds, signal, value.withoutAcceptance === true),
     '/api/acceptance-close': () =>
       closeReady(flows(service), value, (input, proof) => closeReviewedIssue(service, input, proof), signal),
     '/api/acceptance-checks': () => approveChecks(flows(service), value),

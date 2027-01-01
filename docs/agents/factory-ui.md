@@ -328,7 +328,7 @@ delivered tree when Merge is automatic. A stop, changed ownership or mismatched
 evidence prevents recovery. Factory never publishes or merges again during
 this recovery. A matching shared receipt confirms the target branch for
 **Resolved**, including older receipts that recorded it only in the shared
-delivery manifest. Each issue still requires its own acceptance.
+delivery manifest. Acceptance is optional for issue closure. Only Fixed records acceptance.
 
 Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a

@@ -10,7 +10,11 @@ export { groupChildScopes };
 export const singleRunMaster = ({ issue_group: group }) => Boolean(group && !group.stacked && !group.sequential);
 
 export function closesAttachedSubIssues(master) {
-  return master.closed && master.closure && (master.closure.reason === 'fixed' || singleRunMaster(master));
+  return (
+    master.closed &&
+    master.closure &&
+    (['fixed', 'without-acceptance'].includes(master.closure.reason) || singleRunMaster(master))
+  );
 }
 
 export function groupWithChildScopes(master, scopes) {
