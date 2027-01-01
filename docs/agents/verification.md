@@ -3140,6 +3140,11 @@ Fixer checks the repair request, provider turn and command statuses before
 recording an interruption as blocked. The ordinary Merge route owns the retry,
 approval and any later verification failure.
 
+Run `node --test scripts/github-quota.check.mjs` to check recovery across
+two runners. If the probe fails before GitHub responds, both runners wait
+one minute before electing a single retry. A newer cooldown from another
+runner takes precedence. Guarded work waits for fresh PR status.
+
 Run `node --test scripts/github-quota-guard.check.mjs` to check a blocked
 Merge or Resume. The fixture simulates GitHub failures before a block starts,
 refreshes the linked PR, rotates the recent calls and reopens the issue.
