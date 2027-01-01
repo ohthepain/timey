@@ -348,3 +348,30 @@ Have the root service launcher create a private `/run/factory-codex-isolation` d
 | `pidNamespace`, `mountNamespace`             | Namespace identifiers inside the dedicated service |
 
 Factory checks this binding before allowing device sign-in or opening a personal Codex session. An operator starts **Sign in with ChatGPT** and completes the one-time challenge at OpenAI. Codex stores the resulting login in the dedicated Unix home. Workspace policy must allow device-code sign-in.
+
+## ECS and Factory incident email
+
+Set `alert_emails = ["operator@example.invalid"]` in the environment's private tfvars with real operator addresses. The default empty set creates no subscriptions. Addresses appear in state and plans. Protect both. After apply, each recipient must open the AWS subscription email and choose **Confirm subscription**. In SNS, check that each subscription on `timey-<environment>-incidents` has an ARN and no longer says **Pending confirmation**.
+
+[Terraform monitoring](../terraform/monitor/main.tf) sends ECS stopped-task and failed deployment events to a Lambda function. EventBridge also invokes it every minute. One reserved execution serializes updates to one DynamoDB record per service. Check the account has spare reserved concurrency before applying.
+
+- An essential exit, failed task start or ECS replacement for failed load balancer checks warns immediately. A second distinct failure escalates. A failed deployment is critical immediately. Task and deployment IDs suppress retries for 24 hours. Messages include only known failure categories, never raw ECS reasons or logs.
+- The monitor checks desired capacity and healthy target counts. The ALB probes web on port 3000 for HTTP 200 and enabled Factory on port 4317 for HTTP 204 at `/api/health` every 30 seconds. Three failures mark a target unhealthy and two successes restore it. This also covers a hung Factory after a soft restart. Allow for ALB detection and polling delay. A failed sample warns and 120 seconds of continuous failure escalates once.
+- Scheduler stops alone stay quiet. A deployment or return from zero allows 180 seconds for startup, including the first 120 seconds of downtime. Explicit failures still alert. A continuing outage can therefore open directly as critical. Intentional zero clears the incident silently. The current staging start workflow is manual. If staging must start on a schedule, set `staging_start_checks = ["cron(0 8 ? * MON-FRI *)"]` to match the actual UTC start time. This example checks weekdays at 08:00 UTC. It does not start tasks. Without an expected start, zero stays parked indefinitely.
+- One healthy poll after rollout ends closes the incident when desired capacity and all enabled target groups pass. A later failure opens a new incident. SNS standard delivery is at least once. A retry after successful publication but before the state write can also duplicate mail.
+
+### Test delivery
+
+Run `node --test scripts/service-alerts.check.mjs` locally for simulated signals and redacted messages. For inbox verification, use an isolated staging deployment with only a confirmed test recipient, one healthy task and no rollout. In the Lambda console for `timey-staging-incidents`, invoke this synthetic event twice.
+
+```json
+{
+  "detail": {
+    "taskArn": "task/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "stopCode": "EssentialContainerExited",
+    "containers": [{ "name": "app", "exitCode": 137 }]
+  }
+}
+```
+
+Expect one warning. Before the next minute poll, repeat with a different hex task ID and `TaskFailedToStart` for one critical message. Verify one recovery after the healthy poll and silence on the next poll. Use fresh IDs for another run. Check timestamps, ECS and log links, and retain redacted messages without recipient or unsubscribe details. This tests Lambda through inbox. Verify EventBridge routing separately with a controlled task failure in the disposable environment.
