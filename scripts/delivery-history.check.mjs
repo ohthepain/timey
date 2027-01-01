@@ -214,6 +214,7 @@ async function transactionHistory(t, compete) {
   );
   const members = [leader.issueId, ...ids.slice(0, 23)];
   if (compete) {
+    advance(1);
     const id = await raceSelection(t, [boss, leader], [peer, request('trigger')], members, () => advance(10000));
     assertWinner(await boss.deliveryGroup(leader), id, members);
   }

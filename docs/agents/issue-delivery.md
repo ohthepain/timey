@@ -140,7 +140,12 @@ In **Boss**, open **PR delivery history** to compare the selected issues with
 the final members. Boss saves the limit and queue decision with the group.
 It also checks open issues for completed Work on the same repository and
 destination at selection and before Publish. These reads are separate from
-the queue transaction. An issue first seen before Publish counts as a later
+the queue transaction. Boss saves the selection observations in the same
+write that creates the group, even when the requesting issue cannot join.
+If two runners compete, only the winning write supplies those observations.
+Later polls and Publish leave missing selection evidence unknown.
+
+An issue first seen before Publish counts as a later
 completion only when its recorded Work time establishes that. Registration
 after selection alone says nothing about when Work finished.
 
