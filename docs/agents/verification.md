@@ -1581,7 +1581,11 @@ to check both cases.
 
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
-and tutorial files against their digests before reusing them on retry. Failed
+and tutorial files against their digests before reusing them on retry.
+For a shared PR, Close can recover a missing or damaged local replay from
+another member's verified log for the same command, group, delivered commit,
+tree and environment. A verified local failure takes precedence over a shared
+pass. Browser checks and tutorial captures stay with their original issue. Failed
 checks, unavailable revisions and missing required tutorials block acceptance.
 If invalidation left a standalone UI delivery without current Work, Close
 can recover one focused Node test command from the invalidated attempt's

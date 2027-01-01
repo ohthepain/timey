@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { unlinkSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  readdirSync,
+  unlinkSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
@@ -465,7 +474,7 @@ function sharedReview(t) {
     return log;
   }
   const restore = (details) => recoveredCloseReplays(root, receipt, details, [{ command: other }]);
-  return { peer, owner, save, restore, review, calls };
+  return { root, peer, owner, save, restore, review, calls };
 }
 
 test('Close review recovers a shared pass after local log damage without launching checks', async (t) => {
@@ -478,6 +487,16 @@ test('Close review recovers a shared pass after local log damage without launchi
   const record = JSON.parse(readFileSync(artifact.deliveryRecord.path));
   assert.deepEqual(record.featureProof.current.checks[0].replay.log, log);
   assert.deepEqual(calls, []);
+});
+
+test('Close review can recover shared proof after an unreadable local index', (t) => {
+  const { root, peer, owner, save, restore } = sharedReview(t);
+  save(peer, 1);
+  const folder = join(root, '.issues/factory-ui/flow-evidence/close-replays');
+  const [index] = readdirSync(folder);
+  writeFileSync(join(folder, index), '{');
+  const log = save(owner);
+  assert.deepEqual(restore(peer)[0].log, log);
 });
 
 test('Close review preserves a verified local failure despite a shared pass', async (t) => {
@@ -497,9 +516,9 @@ test('Shared recovery rejects a different delivery, group, owner, environment or
   assert.deepEqual(restore({ ...peer, group: { ...peer.group, key: 'different' } }), []);
   assert.deepEqual(restore({ ...peer, group: { ...peer.group, members: [peer.issueId] } }), []);
   const env = process.env;
-  const mock = t.mock.property(process, 'env', { ...env, CI: env.CI === 'true' ? 'false' : 'true' });
+  t.mock.property(process, 'env', { ...env, CI: env.CI === 'true' ? 'false' : 'true' });
   assert.deepEqual(restore(peer), []);
-  mock.restore();
+  t.mock.restoreAll();
   assert.deepEqual(restore(peer)[0].log, log);
   writeFileSync(log.path, 'changed');
   assert.deepEqual(restore(peer), []);

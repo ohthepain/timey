@@ -1,7 +1,7 @@
 import { browserCommand, focusedEnvironment } from './flow-focused-evidence.mjs';
 import { replayEnvironment } from '../verify-test-results.mjs';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest, readJson, writeJson } from './common.mjs';
 import { proofJson, readProofAttachment, retainedBrowserReplay } from './delivery-proof-revisions.mjs';
@@ -12,8 +12,12 @@ function replayIndex(root, receipt, { issueId, delivered }, command) {
   return join(root, '.issues/factory-ui/flow-evidence/close-replays', key + '.json');
 }
 
+function sharedCommand(group, command) {
+  return group && !browserCommand(command);
+}
+
 function groupIndex(root, { group, delivered }, command) {
-  if (!group || browserCommand(command)) return;
+  if (!sharedCommand(group, command)) return;
   return replayIndex(root, { sha256: group.key }, { issueId: 'shared', delivered }, command);
 }
 
@@ -74,7 +78,7 @@ export function recoveredCloseReplays(root, receipt, details, commands) {
     try {
       const index = replayIndex(root, receipt, details, command);
       const own = ownReplay(root, details, index, read);
-      return own ?? sharedReplay(root, details, command, read);
+      return own.length ? own : sharedReplay(root, details, command, read);
     } catch {
       return [];
     }
@@ -82,11 +86,15 @@ export function recoveredCloseReplays(root, receipt, details, commands) {
 }
 
 function ownReplay(root, details, index, read) {
-  if (!existsSync(index)) return;
-  const record = readJson(index);
-  const { data } = proofJson(read, record);
-  if (!matchesIndex(root, data, index, record.issueId)) return;
-  return verifiedRows(read, data, record, details);
+  try {
+    const record = readJson(index);
+    const { data } = proofJson(read, record);
+    if (!matchesIndex(root, data, index, record.issueId)) return [];
+    if (!localVerdict(data.replay, details.group)) return [];
+    return verifiedRows(read, data, record, details);
+  } catch {
+    return [];
+  }
 }
 
 function verifiedRows(read, data, record, details) {
@@ -101,8 +109,8 @@ function matchesIndex(root, data, index, owner) {
 }
 
 function verifiedReplay(read, replay, { issueId, delivered }) {
-  const { candidate, exit, files = [], log, results } = replay;
-  if (!matchesDelivery(candidate, delivered, exit)) return false;
+  const { candidate, files = [], log, results } = replay;
+  if (!matchesDelivery(candidate, delivered)) return false;
   if (results && !verifiedResults(read, replay, issueId)) return false;
   return [log, ...files].every((file) => verifiedFile(read, file, issueId));
 }
@@ -111,8 +119,12 @@ function verifiedResults(read, replay, issueId) {
   return replay.results.issueId === issueId && retainedBrowserReplay(read, replay).status === 'passed';
 }
 
-function matchesDelivery({ commit, head, tree }, delivered, exit) {
-  return exit === 0 && (commit ?? head) === delivered.commit && tree === delivered.tree;
+function localVerdict({ exit, command }, group) {
+  return exit === 0 || (Number.isInteger(exit) && sharedCommand(group, command));
+}
+
+function matchesDelivery({ commit, head, tree }, delivered) {
+  return (commit ?? head) === delivered.commit && tree === delivered.tree;
 }
 
 function verifiedFile(read, file, issueId) {
