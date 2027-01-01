@@ -5,6 +5,7 @@ import {
   proofJson,
   readProofAttachment,
   receiptBrowserSources,
+  repairRoundReplays,
   receiptBrowserReplays,
   retainedBrowserReplay,
 } from './delivery-proof-revisions.mjs';
@@ -424,7 +425,7 @@ function recordedFeatureRepairs(data, repairs) {
   return data.featureProof?.repairs ?? repairs;
 }
 
-export function deliveryFeatureProof(root, receipt, repairs = [], boss) {
+export function deliveryFeatureProof(root, receipt, repairs = recordedFeatureRepairs(receipt, []), boss) {
   const { workProof, candidate, delivered = candidate } = receipt;
   if (!workProof) return;
   const commands = workFocusedCommands(workProof.attempts);
@@ -454,7 +455,7 @@ export function deliveryFeatureProof(root, receipt, repairs = [], boss) {
     commands,
     retainedWork,
     outstandingHosted,
-    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser).filter(
+    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser, repairs).filter(
       ({ command }) => !boss || !checkedByBoss(current, command)
     ),
     ...timeline,
@@ -468,7 +469,7 @@ function checkedByBoss({ checks }, command) {
 
 function deliveredBossChecks(root, candidate, { workProof, commands, replays }, boss, repairs) {
   const sources = [
-    ...repairs.flatMap(({ replays = [] }) => replays),
+    ...repairRoundReplays(repairs),
     ...orderedWork(workProof),
     ...replays,
     ...receiptReplays(boss.receipt).filter((record) => batchReplaySource(boss.receipt, candidate, record)),
@@ -602,11 +603,11 @@ function needsFeatureProof({
   );
 }
 
-function featureBrowserGaps(root, receipt, delivered, requirements) {
+function featureBrowserGaps(root, receipt, delivered, requirements, repairs) {
   const { commit: head, tree } = deliveryReplayCandidate(receipt.candidate, delivered);
   const verification = receiptVerificationCandidate(receipt);
   const verificationCommit = tree === verification.tree ? verification.commit : undefined;
-  return requestedBrowserVerdicts(root, receipt, { head, tree, verificationCommit }, requirements).filter(
+  return requestedBrowserVerdicts(root, receipt, { head, tree, verificationCommit }, requirements, repairs).filter(
     ({ status }) => status !== 'satisfied'
   );
 }
@@ -619,7 +620,7 @@ function outstandingHostedChecks(workProof) {
 }
 
 function featureTimeline(root, { candidate, fullSuite, repairBrowserProof }, delivered, repairs, replay) {
-  const replays = [...repairs.flatMap(({ replays = [] }) => replays), ...replay.replays];
+  const replays = [...repairRoundReplays(repairs), ...replay.replays];
   return {
     repairs: repairs.map((repair) => ({
       ...repair,
