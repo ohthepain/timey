@@ -493,13 +493,14 @@
       if (node.innerHTML !== html) node.innerHTML = html;
       if (entries.some((entry) => entry.value === selected)) node.value = selected;
     }
+    function attachmentImage(file, url) {
+      if (file.url) return /^image\//.test(file.mime) ? url : '';
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(file.mime)) return '';
+      return 'data:' + file.mime + ';base64,' + file.data;
+    }
     function attachmentHtml(file, remove = false) {
       const url = safeLink(file.url || '');
-      const imageUrl = file.url
-        ? url
-        : /^image\/(png|jpeg|gif|webp)$/.test(file.mime) && file.data
-          ? 'data:' + file.mime + ';base64,' + file.data
-          : '';
+      const imageUrl = attachmentImage(file, url);
       const image = imageUrl ? `<img src="${escape(imageUrl)}" alt="${escape(file.name)}">` : '';
       return `<span class="discuss-attachment">${image}${file.url ? `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(file.name)}</a>` : escape(file.name)}${remove ? `<button type="button" data-discuss-remove-file="${escape(file.id || file.name)}" aria-label="Remove ${escape(file.name)}">×</button>` : ''}</span>`;
     }
@@ -602,7 +603,10 @@
         : '<div class="discuss-empty"><h2>What would you like to work on?</h2><p>Ask about the codebase, choose a skill with /, or request a project action.</p></div>';
     }
     function renderContext(current) {
-      const { id, contextRevision, contextUsage } = current ?? {};
+      const { contextWarning = '', id, contextRevision, contextUsage } = current ?? {};
+      const warning = byId('discuss-context-warning');
+      view.text(warning, contextWarning);
+      warning.hidden = !contextWarning;
       updateContext(id, contextRevision, contextUsage);
     }
     function render() {
@@ -1230,7 +1234,7 @@
       return Promise.allSettled([draftSave, settingsSave]);
     }
 
-    async function openConversation(id) {
+    async function openConversation(id, messageId) {
       flush();
       selectConversation(id);
       available = false;
@@ -1240,6 +1244,13 @@
       updateUrl();
       dock?.changed(composer);
       await refresh(true);
+      if (messageId !== undefined && session()?.id === id) focusSearchMatch(messageId);
+    }
+    function focusSearchMatch(messageId) {
+      if (!visible) return;
+      byId('discuss-conversation-tabs').querySelector('[aria-selected="true"]')?.focus();
+      const match = log.querySelector(`[data-discuss-message="${CSS.escape(messageId)}"]`);
+      if (match) chatScroll.reveal(match);
     }
 
     function setVisible(value) {
@@ -1389,6 +1400,10 @@
     log.addEventListener('scroll', scrolled, { passive: true });
     log.addEventListener('wheel', wheel, { passive: true });
     return {
+      reveal(message) {
+        following = false;
+        message.scrollIntoView({ block: 'center' });
+      },
       open() {
         following = true;
         followLatest();

@@ -2143,6 +2143,11 @@ and Enter to select one. A chat opens in a read-only preview at the matching
 message. Press Escape to return to search. Previewing leaves tabs, drafts,
 attachments and running work unchanged.
 
+To continue a closed project chat, press Tab from its result to **Reopen** and
+press Enter. Factory checks your access again, focuses the original tab and
+scrolls to the matching message. Your draft stays unsent. If Factory cannot
+recover the agent context, you can still read the saved messages and attachments.
+
 While filtering, you can collapse a status section until the search or badge
 changes. Opening an issue keeps your scroll position and filters in place.
 
