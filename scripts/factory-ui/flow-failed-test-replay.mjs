@@ -8,7 +8,7 @@ import { git, requireThat } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 
 const browserScript = 'scripts/flow-browser.mjs';
-const nodeFailure = /^[ \t]*test at ([\w./-]+):\d+:\d+\r?\n[ \t]*✖ (.+?)(?: \([\d.]+ms\))?\r?$/gm;
+const nodeFailure = /^[ \t]*test at ([\w./-]+):\d+:\d+\r?\n[ \t]*✖ ((.+?)(?: \([\d.]+ms\))?)\r?$/gm;
 const vitestFailure = /^[ \t]*FAIL[ \t]+([\w./-]+) > (.+)\r?$/gm;
 const regexLiteral = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -63,14 +63,26 @@ function browserNames(command, policy) {
   return [...new Set(command.filter(policy.isSelector).map(policy.scenarioName))];
 }
 
+function failedSubtestParents(output) {
+  const parents = new Map();
+  let parent;
+  const lines = /^(?:▶ (.+)|[✔✖] .+|[ \t]+✖ (.+))$/gm;
+  for (const [, title, failure] of output.matchAll(lines)) {
+    if (!failure) parent = title;
+    else if (parent) parents.set(failure, parent);
+  }
+  return parents;
+}
+
 function nodeCases(_command, output, _policy, records) {
-  return Array.from(output.matchAll(nodeFailure), ([, file, name]) => {
+  const parents = failedSubtestParents(output);
+  return Array.from(output.matchAll(nodeFailure), ([, file, result, name]) => {
     const saved = records.find((record) => record.expectedTests?.includes(name) && record.command?.includes(file));
     if (saved) return { ...saved, expectedCases: saved.expectedTests };
     return {
       name,
       expectedCases: [name],
-      command: ['node', '--test', `--test-name-pattern=^${regexLiteral(name)}$`, file],
+      command: ['node', '--test', `--test-name-pattern=^${regexLiteral(parents.get(result) ?? name)}$`, file],
     };
   });
 }
@@ -227,13 +239,6 @@ function failedBrowserSelection(check, output, policy) {
   return [{ name: failed.join(', '), command: ['node', browserScript, ...modifiers, ...flags], expectedCases: failed }];
 }
 
-function failedNodeSelection(output) {
-  return Array.from(output.matchAll(nodeFailure), ([, file, name]) => ({
-    name,
-    command: ['node', '--test', '--test-name-pattern=^' + regexLiteral(name) + '$', file],
-  }));
-}
-
 function fallbackSelection(root, check, policy, checkout) {
   if (check.name === 'focused-browser') return [];
   return failedTestReplays(root, [check], policy, checkout);
@@ -244,7 +249,8 @@ function pushSelection(root, check, policy, checkout) {
   const script = command[1];
   if (![browserScript, '--test', 'run'].includes(script)) return failedTestReplays(root, [check], policy, checkout);
   const output = savedOutput(root, check.log);
-  const cases = script === browserScript ? failedBrowserSelection(check, output, policy) : failedNodeSelection(output);
+  const cases =
+    script === browserScript ? failedBrowserSelection(check, output, policy) : nodeCases(command, output, policy, []);
   if (!cases.length) return fallbackSelection(root, check, policy, checkout);
   return cases.map((selected) => ({
     ...namedReplay({ ...check, originalCommand: check.command }, selected, policy),
@@ -263,10 +269,11 @@ export function pushTestReplays(root, checks, policy, checkout) {
 
 function distinctPushCases(groups, checks) {
   const explicit = groups.filter((_, i) => checks[i].name !== 'github-job').flat();
-  const covered = new Set(explicit.filter(isNamedNode).map((row) => JSON.stringify(row.command)));
+  const caseKey = ({ command, expectedCases }) => JSON.stringify([command, expectedCases]);
+  const covered = new Set(explicit.filter(isNamedNode).map(caseKey));
   const inferred = groups.filter((_, i) => checks[i].name === 'github-job').flat();
   for (const row of inferred) {
-    const key = JSON.stringify(row.command);
+    const key = caseKey(row);
     if (covered.has(key)) continue;
     covered.add(key);
     explicit.push(row);
