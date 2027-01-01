@@ -891,6 +891,7 @@ async function requestVerifiedMerge(
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
+      signal,
       requireFreshTarget: true,
       onConfirming,
       onConfirmationResume: () => {

@@ -24,7 +24,7 @@ export class StrategyProvider {
     this.config = config;
     this.credentials = githubAppCredentials(credentialRoot, config.repository);
   }
-  async gh(args, outputPath) {
+  async gh(args, outputPath, signal) {
     const session = await this.credentials?.session();
     const env = cliEnvironment(session);
     try {
@@ -32,6 +32,7 @@ export class StrategyProvider {
         args,
         {
           cwd: this.root,
+          signal,
           env,
           encoding: 'utf8',
           timeout: args.slice(0, 2).join(' ') === 'run download' ? 120000 : 30000,
@@ -145,7 +146,11 @@ export class StrategyProvider {
   targetFreshnessProtection() {
     return assertTargetFreshnessProtection(this);
   }
-  async merge(number, head, { beforeMerge, saveRequest, onConfirming = () => {}, requireFreshTarget = false } = {}) {
+  async merge(
+    number,
+    head,
+    { beforeMerge, saveRequest, signal, onConfirming = () => {}, requireFreshTarget = false } = {}
+  ) {
     const repository = JSON.parse(await this.gh(['api', 'repos/' + this.config.repository]));
     requireThat(
       repository.allow_merge_commit === true,
@@ -155,7 +160,7 @@ export class StrategyProvider {
     // The REST merge compares the head SHA. Strict checks protect the target
     // even if it advances after this final observation.
     await beforeMerge?.();
-    const merged = await requestDirectMerge(this, number, head, saveRequest);
+    const merged = await requestDirectMerge(this, number, head, saveRequest, signal);
     requireThat(merged.merged === true, 'The merge was not confirmed. Inspect the existing PR before retrying.');
     onConfirming();
     const pr = await this.inspect(number);

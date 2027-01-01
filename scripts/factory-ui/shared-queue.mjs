@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { mergedDelivery } from './merged-issue.mjs';
 import { eligibleTickets, deliveryTargetKey } from './boss-ready-delivery.mjs';
 import { orderDeliveryEntries, readyMembers } from './boss-delivery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
@@ -84,10 +86,27 @@ function offlineAction(service) {
   return service.sharedRecoveryScheduled?.() ? 'Retry scheduled' : 'Check connectivity';
 }
 
+function confirmedGroupDelivery(flow, group) {
+  if (group.state !== 'delivered') return false;
+  const delivery = mergedDelivery(flow);
+  if (!delivery) return false;
+  return [
+    delivery.revision,
+    delivery.mergedAt,
+    delivery.pr === group.pr.pr,
+    delivery.url === group.pr.url,
+    isDeepStrictEqual(delivery.sharedDelivery, group.pr.sharedDelivery),
+  ].every(Boolean);
+}
+
 function memberState(ctx, id, group) {
   const row = ctx.rows.get(id) ?? {};
-  const flow = ctx.headerFlows.get(id);
-  const attempt = latest(flow ?? { blocks: [] }, 'merge');
+  const flow = ctx.headerFlows.get(id) ?? { blocks: [] };
+  if (confirmedGroupDelivery(flow, group)) return { row, id, done: true };
+  return attemptState(ctx, id, group, row, latest(flow, 'merge'));
+}
+
+function attemptState(ctx, id, group, row, attempt) {
   if (!attempt) return { row, id };
   const done = completed(attempt, group.pr);
   const recovering = recoveringMember(ctx.flows.active.get(id), attempt, group);

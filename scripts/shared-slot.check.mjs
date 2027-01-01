@@ -119,6 +119,67 @@ test('lost PUT and unchanged open GET retain admission until verified integratio
 });
 
 const uuid = '630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42';
+
+function pendingResponse(head) {
+  return {
+    status: 'pending',
+    details: {
+      uuid,
+      expected_head_sha: head,
+      merge_method: 'merge',
+      merge_action: 'direct_merge',
+      bypass_rules: false,
+    },
+  };
+}
+
+test('shared Merge polls the saved request through pending to merged without another PUT', async () => {
+  const provider = Object.create(StrategyProvider.prototype);
+  provider.config = { repository: 'example/demo' };
+  const calls = [];
+  provider.gh = async (args) => {
+    if (!args[1].includes('merge-async')) return JSON.stringify({ allow_merge_commit: true });
+    calls.push(args.includes('PUT') ? 'PUT' : args[1]);
+    if (calls.length === 4) return JSON.stringify({ status: 'merged', details: { sha: 'landed' } });
+    return JSON.stringify(pendingResponse('verified'));
+  };
+  provider.inspect = async () => ({
+    head: { sha: 'verified' },
+    merged_at: '2026-12-31T22:20:32Z',
+    merge_commit_sha: 'landed',
+  });
+  const result = await provider.merge(666, 'verified', { saveRequest: (data) => calls.push(data) });
+  const read = 'repos/example/demo/pulls/666/merge-async/' + uuid;
+  assert.deepEqual(calls, ['PUT', { uuid, status: 'pending' }, read, read]);
+  assert.equal(result.revision, 'landed');
+});
+
+test('cancellation during pending shared Merge stops polling and preserves the request', async () => {
+  const provider = Object.create(StrategyProvider.prototype);
+  provider.config = { repository: 'example/demo' };
+  const stop = new AbortController();
+  let reads = 0;
+  provider.gh = async (args) => {
+    if (!args[1].includes('merge-async')) return JSON.stringify({ allow_merge_commit: true });
+    if (!args.includes('PUT')) {
+      reads++;
+      stop.abort();
+    }
+    return JSON.stringify(pendingResponse('verified'));
+  };
+  let saved;
+  await assert.rejects(
+    provider.merge(667, 'verified', {
+      signal: stop.signal,
+      saveRequest: (data) => {
+        saved = data;
+      },
+    }),
+    { name: 'AbortError' }
+  );
+  assert.deepEqual(saved, { uuid, status: 'pending' });
+  assert.equal(reads, 1);
+});
 async function asynchronous(t, mode) {
   const state = await published(t);
   const { a, boss, identity, selection, request, read } = state;
@@ -127,17 +188,13 @@ async function asynchronous(t, mode) {
   await boss.grant(attempt, identity);
   const provider = Object.create(StrategyProvider.prototype);
   provider.config = a.options.provider.config;
-  const pending = {
-    status: 'pending',
-    details: {
-      uuid,
-      expected_head_sha: identity.head,
-      merge_method: 'merge',
-      merge_action: 'direct_merge',
-      bypass_rules: false,
-    },
-  };
+  const pending = pendingResponse(identity.head);
   const control = { puts: 0, gets: 0, response: pending };
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', (ms) => {
+    assert.equal(ms, 30000);
+    return deadline.signal;
+  });
   const group = async () => (await read()).deliveryGroups[selection.sharedDelivery.id];
   provider.gh = async (args) => {
     if (!args[1].includes('/merge-async')) return JSON.stringify({ allow_merge_commit: true });
@@ -157,6 +214,7 @@ async function asynchronous(t, mode) {
     assert.ok(args[1].endsWith('/' + uuid));
     assert.equal((await group()).mergeIntent.uuid, uuid);
     control.gets++;
+    if (control.gets === 2) deadline.abort();
     if (control.response instanceof Error) throw control.response;
     return JSON.stringify(control.response);
   };
@@ -172,6 +230,8 @@ async function asynchronous(t, mode) {
     }),
     /pending|store offline|different request/
   );
+  timeout.mock.restore();
+  if (!mode) assert.equal(control.gets, 2);
   await boss.finish(attempt, { paused: true, uncertain: true });
   await boss.releaseDelivery(attempt);
   return { ...state, group, control };
