@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Boss batch #526 Fixer retry runs independently after an artifact outage",
+  "command": ["node", "--test", "--test-name-pattern=^retry$", "scripts/fixer.check.mjs"],
+  "expectedTests": ["retry"],
+  "source": {
+    "attemptId": "61826f47-d4d5-4dd5-be6c-c0be0dc272ed",
+    "checkout": "81870e95d8bec5494b333a768ee58297d120d9ff",
+    "tree": "07629301bc736085518a05dfc6a32b14df004bf2"
+  }
+}
