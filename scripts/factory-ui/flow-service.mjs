@@ -3097,7 +3097,8 @@ class IssueFlows {
     const flow = this.read(issue, catalog);
     const block = nextRouteBlock(issue, flow);
     const publication = missingMemberMerge(flow);
-    if (publication && block === publication) return recoverMemberPublication(this, issue, signal);
+    if (block?.kind === 'publish' && needsMemberConfirmation(this.store, flow))
+      return recoverMemberPublication(this, issue, signal);
     if (block?.kind !== 'merge' || !(publication || pausedSharedMerge(block)) || mergeApprovalRequired(block, catalog))
       return;
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
@@ -6866,32 +6867,40 @@ class IssueFlows {
       );
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
-      this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
-        if (confirmedRestart(controller.signal, error)) {
-          if (error.partialText) current.output = (current.output + error.partialText).slice(-64000);
-          retainExecutionFailure(current, error);
-          current.status = 'stopped';
-          current.restartWait = true;
-          current.summary = controller.signal.reason?.message ?? error.message;
+      this.changeAttempt(
+        issue,
+        blockId,
+        attemptId,
+        (current, saved) => {
+          if (confirmedRestart(controller.signal, error)) {
+            if (error.partialText) current.output = (current.output + error.partialText).slice(-64000);
+            retainExecutionFailure(current, error);
+            current.status = 'stopped';
+            current.restartWait = true;
+            current.summary = controller.signal.reason?.message ?? error.message;
+            current.endedAt = new Date().toISOString();
+            current.evidence = this.failureEvidence(error.evidence || current.evidence);
+            outcome = current;
+            return;
+          }
+          current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
+          const { commandSummary = error.message } = error;
+          current.summary =
+            current.pauseRequestedAt && current.status === 'stopped'
+              ? blockPauseResult(block, current)
+              : commandSummary;
           current.endedAt = new Date().toISOString();
+          if (error.partialText) current.output += error.partialText;
           current.evidence = this.failureEvidence(error.evidence || current.evidence);
+          if (timing) current.evidence = [...current.evidence, timing.evidence(current)];
+          retainExecutionFailure(current, error);
+          recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
+          const operational = !controller.signal.aborted && operationalFlowFailure(error);
+          if (operational) current.operationalBlocker = operational;
           outcome = current;
-          return;
-        }
-        current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
-        const { commandSummary = error.message } = error;
-        current.summary =
-          current.pauseRequestedAt && current.status === 'stopped' ? blockPauseResult(block, current) : commandSummary;
-        current.endedAt = new Date().toISOString();
-        if (error.partialText) current.output += error.partialText;
-        current.evidence = this.failureEvidence(error.evidence || current.evidence);
-        if (timing) current.evidence = [...current.evidence, timing.evidence(current)];
-        retainExecutionFailure(current, error);
-        recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
-        const operational = !controller.signal.aborted && operationalFlowFailure(error);
-        if (operational) current.operationalBlocker = operational;
-        outcome = current;
-      });
+        },
+        owner
+      );
       reportAttemptBlocker(this, issue, flow, block, outcome, error);
     } finally {
       providerGuard?.close();
@@ -7218,7 +7227,7 @@ class IssueFlows {
         confirmationFailure: { status: outcome.status, summary: outcome.summary, message },
       };
       Object.assign(outcome, failed);
-      this.changeAttempt(issue, block.id, owner.attemptId, (current) => Object.assign(current, failed));
+      this.changeAttempt(issue, block.id, owner.attemptId, (current) => Object.assign(current, failed), owner);
       this.pause(issue.id, failed.summary);
     }
   }

@@ -578,7 +578,17 @@ test('verification plan shares browser evidence only for covered scenarios with 
     failed.map((check) => check.exit),
     [1, 1]
   );
-  await plan.browser({ command: [...command, '--two'] }, run);
+  const standalone = { command: [...command.slice(0, 2), '--two'] };
+  assert.deepEqual(
+    plan.groupsFirst([standalone, grouped, { ...grouped, timeoutMs: undefined }]).map((r) => r.command.length),
+    [4, 4, 3]
+  );
+  assert.deepEqual(plan.groupsFirst([standalone, grouped]), [standalone, grouped]);
+  const [, reused] = await Promise.all([
+    plan.browser({ command: [...command, '--two'] }, run),
+    plan.browser(standalone, run),
+  ]);
+  assert.deepEqual(reused.reusedFrom, file);
   assert.deepEqual((await plan.browser({ command }, run)).reusedFrom, file);
   await plan.browser({ command, environment: { CI: 'true' } }, run);
   await plan.browser({ command: [...command, '--reverse-fixture-scenarios'] }, run);

@@ -891,6 +891,7 @@ async function requestVerifiedMerge(
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
+      signal,
       requireFreshTarget: true,
       onConfirming,
       onConfirmationResume: () => {
@@ -2031,7 +2032,15 @@ async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
   await prepare(ctx, checkout, folder, execute);
 }
 
-async function checkMergeCandidate(ctx, workspace, options, state, head, target) {
+async function checkMergeCandidate(
+  ctx,
+  workspace,
+  options,
+  state,
+  head,
+  target,
+  githubCoverage = state.githubCoverage
+) {
   checkImportTarget(deliveryTarget(ctx.flow).branch);
   const identity = head + ':' + target;
   if (state.checked === identity) return;
@@ -2041,7 +2050,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
   const auditWorkspace = {
     ...workspace,
     base: target,
-    githubCoverage: state.githubCoverage,
+    githubCoverage,
     localCoverage: preparedCoverage(state, head, target),
   };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
@@ -2593,6 +2602,18 @@ async function publishedFailure(ctx, workspace, provider, pr, state, changed) {
   }
 }
 
+function preparedReceipt(state) {
+  const { head, target } = state.candidate;
+  if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation.coverage;
+}
+
+function readHostedCoverage(ctx, workspace, provider, pr, state, polls, prepared) {
+  const candidate = state.candidate;
+  return state.timing.measure('github-coverage', timingOf(candidate), () =>
+    githubTestCoverage(ctx, provider, pr.number, workspace.checkout, state.folder, candidate, polls, prepared)
+  );
+}
+
 async function observePublishedTests(ctx, workspace, provider, pr, state) {
   const { head, target } = state.candidate;
   const key = head + ':' + target;
@@ -2602,10 +2623,10 @@ async function observePublishedTests(ctx, workspace, provider, pr, state) {
   if ([!samePublishedCandidate(pr, provider, state.candidate), process.env.FACTORY_IMPORT_ROOT].some(Boolean)) return;
   state.coverageKey = key;
   requireCleanCandidate(workspace, head);
-  const candidate = state.candidate;
-  const read = (polls) =>
-    githubTestCoverage(ctx, provider, pr.number, workspace.checkout, state.folder, candidate, polls);
+  const prepared = preparedReceipt(state);
+  const read = (polls) => readHostedCoverage(ctx, workspace, provider, pr, state, polls, prepared);
   state.githubCoverage = await read(8);
+  if ([prepared, prepared !== state.githubCoverage].every(Boolean)) state.checked = undefined;
   rememberGithubEvidence(state);
   state.refreshCoverage = refreshNeeded(state.githubCoverage, read);
 }
@@ -2684,14 +2705,34 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   const candidate = state.candidate;
   const refreshTarget = () => fetchTarget(ctx, invoke, state, candidate);
   const ready = () => currentReadiness(ctx, workspace, provider, pr, state, refreshTarget);
-  const readiness = await ready().catch(async (error) => {
-    if (![deferred, error.code === 'STRATEGY_PENDING', error.ciProgress?.head === head].every(Boolean)) throw error;
-    if (!(await prepareDuringCI(service, ctx, workspace, provider, pr, options, state))) throw error;
-    return ready();
-  });
+  const prepare = (error) => prepareDuringCI(service, ctx, workspace, provider, pr, options, state, error);
+  const readiness = await preparedReadiness(ctx, state, options, ready, prepare, deferred);
   if (!readiness) return;
   if (deferred) await verify();
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
+}
+
+function requirePendingHead(error, head, deferred) {
+  if (![deferred, error.code === 'STRATEGY_PENDING', error.ciProgress?.head === head].every(Boolean)) throw error;
+}
+
+async function preparedReadiness(ctx, state, options, ready, prepare, deferred) {
+  const { head } = state.candidate;
+  while (true) {
+    try {
+      return await ready();
+    } catch (error) {
+      requirePendingHead(error, head, deferred);
+      if (await prepare(error)) continue;
+      await waitForFinalTest(ctx, state, options, error, head);
+    }
+  }
+}
+
+async function waitForFinalTest(ctx, state, options, error, head) {
+  if (![preparedReceipt(state), finalTestRunning(error)].every(Boolean)) throw error;
+  await waitForMergeChecks(ctx, state, error, head, options);
+  ctx.signal.throwIfAborted();
 }
 
 async function currentReadiness(ctx, workspace, provider, pr, state, refreshTarget) {
@@ -2716,11 +2757,36 @@ function candidatePlan(state, workspace, candidate) {
   return state.plan;
 }
 
-async function prepareDuringCI(service, ctx, workspace, provider, pr, options, state) {
+function finalTestRunning(error) {
+  return error.observedChecks?.some(
+    (check) => check.name === 'test' && ['QUEUED', 'IN_PROGRESS'].includes(check.status)
+  );
+}
+
+async function prepareAudit(ctx, workspace, provider, pr, options, state, error) {
+  if (![finalTestRunning(error), !state.preparation.probed].every(Boolean)) return false;
+  state.preparation.probed = true;
+  const { head, target } = state.candidate;
+  requireCleanCandidate(workspace, head);
+  const coverage = await readHostedCoverage(ctx, workspace, provider, pr, state, 0);
+  if (!coverage?.source.readyForPreflight) return false;
+  state.preparation.coverage = coverage;
+  state.evidence.push(coverage.file);
+  ctx.onProgress('Running preflight while the final GitHub check is pending.\n', true);
+  await checkMergeCandidate(ctx, workspace, options, state, head, target, coverage);
+  return true;
+}
+
+async function prepareDuringCI(service, ctx, workspace, provider, pr, options, state, error) {
   const { head, target } = state.candidate;
   const key = compatibilityKey(state, head, target);
-  if ([!samePublishedCandidate(pr, provider, state.candidate), state.preparation?.key === key].some(Boolean))
-    return false;
+  if (!samePublishedCandidate(pr, provider, state.candidate)) return false;
+  if (state.preparation?.key === key) return prepareAudit(ctx, workspace, provider, pr, options, state, error);
+  return prepareLocalChecks(service, ctx, workspace, provider, pr, options, state, key);
+}
+
+async function prepareLocalChecks(service, ctx, workspace, provider, pr, options, state, key) {
+  const { head, target } = state.candidate;
   requireCleanCandidate(workspace, head);
   let localOnly;
   try {
@@ -2883,7 +2949,8 @@ function reportCheckWait(ctx, state, error) {
 }
 
 function pollLimit(error, head) {
-  return error.ciProgress?.head === head ? 8000 : Infinity;
+  if (error.ciProgress?.head !== head) return Infinity;
+  return finalTestRunning(error) ? 1500 : 5000;
 }
 
 async function waitForMergeChecks(ctx, state, error, head, options) {

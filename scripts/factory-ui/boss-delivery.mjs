@@ -1043,7 +1043,7 @@ function applyDeliveryUpdate(group, patch) {
     'pendingAssembly',
     'assembly',
     'assemblyRepairs',
-    'pendingAssembly',
+    'assemblyStep',
     'members',
     'conflicts',
     'activity',

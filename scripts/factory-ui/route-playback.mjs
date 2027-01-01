@@ -90,8 +90,9 @@ export function publishedAttempt(flow) {
   return block && latestCurrentAttempt(block);
 }
 
-export async function playbackCurrent(stores, flow, generation) {
+export async function playbackCurrent(stores, flow, generation, checks = []) {
   const decision = await readPlayback(stores, flow.issueId);
+  checks.push(condition(keyFor(flow.issueId), decision));
   const value = decision?.value;
   if (!value) return !generation;
   return [

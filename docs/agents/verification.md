@@ -3151,7 +3151,32 @@ It reruns the failures before pushing. Older shared repairs can recover failed
 commands from the same attempt's timing report and matching failure logs.
 These records select tests to run and never count as passing results.
 
+### Shared merge confirmation
+
+Factory saves the asynchronous merge request ID before checking its status.
+It polls that same request for up to 30 seconds. A pending result at the
+deadline leaves the original request with Boss for recovery. Polling never
+submits a second merge.
+
+The queue counts a recovered delivery for the matching shared PR and exact
+selection even if its lead Merge attempt ended blocked. The final head can
+differ from the published head after repair. Once every member has confirmed
+delivery, the group disappears from the queue. Merge history and each issue’s
+Close review remain independent. The shared queue regressions cover PR #666
+(repaired head) and #667 (unchanged head).
+
 ### Shared verification plan
+
+A structured Node failure takes precedence over the same test inferred from
+a GitHub job log. A standalone browser selector can use a passing scenario
+anywhere in a matching group. Ordered groups still require their sequence.
+
+While the final GitHub `test` job is queued or running, Merge shortens its
+poll delay and prepares local preflight once the suite and repair receipts
+are complete. Merge checks the workflow run, attempt, candidate, target and
+receipt digest again before reuse. GitHub readiness and target freshness
+remain mandatory. The goal is to merge within 30 seconds of required CI
+passing when approval and all other gates are ready.
 
 After a repair, only the failed checks run before pushing when the PR and
 target still match and the failure has a supported selector. Focused browser

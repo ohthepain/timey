@@ -74,11 +74,17 @@ after outstanding writes clear. It preserves a shared selection while any
 member survives. Once all catalog entries confirm deletion, the same transaction
 removes the reservations and saves their history under `boss/retired-deliveries/`
 without issuing a merge receipt.
-`shared-delivery.mjs` assembles selected Work commits and verifies the landed
+`shared-delivery.mjs` records each planned destination and member merge in Boss,
+checks interrupted merges against their parents and tree, and verifies the landed
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
 the archive. `shared-member-publication.mjs` confirms interrupted member
-Publish attempts against that archive and the original claim. `shared-queue.mjs` projects those groups into Queue and
+Publish attempts against that archive and the original claim. For blocked members
+it checks the saved result, paused group, flow revision and playback decisions
+before releasing the claim. For older checkpoints without owners it also verifies
+the original runner, consecutive blocked and uncertain checkpoints and absence
+of dispatch. Confirmation leaves the group paused and never republishes.
+`shared-queue.mjs` projects those groups into Queue and
 `shared-delivery-resume.mjs` guards lead actions. `assembly-repair.mjs` isolates each conflict
 and uses the guarded attempts in `flow-update-branch.mjs`. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
 

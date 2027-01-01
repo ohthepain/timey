@@ -63,6 +63,12 @@ function replay(t) {
   const group = {
     id: 'aa3a74eb-f8c3-43d4-9f1e-2ca09b8af196',
     leader: leader.issue,
+    assemblyStep: {
+      commit: leader.candidate.commit,
+      tree: leader.candidate.tree,
+      target,
+      resultTree: run('rev-parse', updated + '^{tree}'),
+    },
     repository: config.repository,
     branch: leader.candidate.branch,
     selected,

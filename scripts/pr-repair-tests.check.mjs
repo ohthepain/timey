@@ -528,9 +528,9 @@ function githubFixture(t, prepare) {
   return { candidate, tests, root, run, job, jobs, provider, ctx };
 }
 
-async function githubProof({ candidate, root, provider, ctx }) {
+async function githubProof({ candidate, root, provider, ctx }, prepared) {
   const { githubTestCoverage } = await import('./factory-ui/github-test-coverage.mjs');
-  return githubTestCoverage(ctx, provider, 651, root, root, candidate);
+  return githubTestCoverage(ctx, provider, 651, root, root, candidate, 0, prepared);
 }
 
 function affectedOutput({ root, candidate: { head, tree, target } }, file) {
@@ -610,6 +610,17 @@ void test('Merge runs only the repairs outside passing GitHub shards and falls b
   assert.match(affectedOutput(fixture, proof.file), /PASS PR repair: covered/);
 });
 
+void test('Merge rechecks the GitHub attempt and digest before reusing prepared evidence', async (t) => {
+  const fixture = githubFixture(t);
+  const proof = await githubProof(fixture);
+  assert.equal(proof.source.readyForPreflight, false);
+  assert.equal(await githubProof(fixture, proof), proof);
+  writeFileSync(proof.file.path, 'changed');
+  assert.notEqual(await githubProof(fixture, proof), proof);
+  fixture.run.run_attempt++;
+  assert.equal(await githubProof(fixture, proof), undefined);
+});
+
 void test('Merge rejects unrelated runs, stale attempts, skipped steps and unavailable GitHub results', async (t) => {
   const fixture = githubFixture(t);
   for (const change of [{ event: 'push' }, { head_sha: 'old' }, { pull_requests: [] }, { path: 'other.yml' }]) {
@@ -649,6 +660,8 @@ void test('Merge requires all Factory shards but can reuse a separately passing 
   }
   const suites = async () => JSON.parse(readFileSync((await githubProof(fixture)).file.path)).suites;
   assert.equal((await suites()).factory.shards.length, factorySuiteIds.length);
+  fixture.jobs[1].conclusion = 'success';
+  assert.equal((await githubProof(fixture)).source.readyForPreflight, true);
   fixture.jobs[2].conclusion = 'cancelled';
   const partial = await suites();
   assert.equal(partial.factory, undefined);

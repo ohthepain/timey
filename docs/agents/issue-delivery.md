@@ -72,6 +72,11 @@ waiters. Factory repeats its checks against the current destination and
 requires matching approval. Repair pushes require the expected remote head
 and a descendant commit.
 
+If Factory loses confirmation of a member’s blocked Publish result, it checks
+the saved result against the original claim, attempt, Flow revision, paused
+group and playback decisions. Confirmation releases the claim and keeps the
+group paused. Resume from the lead issue when ready.
+
 When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.
@@ -84,6 +89,12 @@ resume that issue after restoring access. Resume retries a timed-out GitHub
 branch lookup even when the lead has no linked PR number. A failed lookup
 blocks publication until Factory can check for an existing PR.
 
+If a follower loses confirmation while the shared PR is paused, the original
+runner compares the uncertain copy with the saved blocked Publish result.
+It can confirm that result only while the original claim and flow revision
+still match. Confirmation leaves the follower blocked and preserves Pause
+and Stop. It does not push a branch or create a PR.
+
 If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose
 confirmed finish released its claim. Boss also checks for interrupted uploads
@@ -92,9 +103,13 @@ another owner blocks the group. Review the named issue before retrying the
 lead. Factory checks an existing PR against the saved assembly before recording
 the result for every member.
 
-Before uploading the assembly checkpoint, Factory records the assembly commit
-and tree. After an interruption, the lead checkout must match that assembly
-or the selected lead Work. If neither matches, preserve unrelated commits
+Before each clean shared Publish merge, Boss records the starting commit and
+tree, the incoming revision and the expected result tree. If storage fails
+after Git advances the branch, Retry and restart can recognize the exact
+ordered parents and tree or a verified fast-forward. Factory also accepts
+the starting point, the selected lead Work or a saved assembly. The assembly
+checkpoint replaces the merge record before upload. If no record matches,
+preserve unrelated commits
 on a separate branch and restore the selected Work before retrying Publish.
 
 Boss records each selected Work commit and tree. Factory assembles the group

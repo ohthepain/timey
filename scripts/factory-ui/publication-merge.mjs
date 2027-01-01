@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { digest, git, requireThat } from './common.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
+import { planDestinationMerge } from './shared-delivery.mjs';
 import { mergePublicationTarget } from './flow-update-branch.mjs';
 
 function publicationMessage(ctx, workspace, head, target) {
@@ -81,6 +82,7 @@ export async function updatePublication(service, ctx, workspace, folder, options
       onProgress: ctx.onProgress,
     });
   };
+  await planDestinationMerge(workspace, options.shared, revision, pending);
   const evidence = await mergePublicationTarget(workspace, {
     message: publicationMessage(ctx, workspace, candidate.head, revision),
     head: candidate.head,

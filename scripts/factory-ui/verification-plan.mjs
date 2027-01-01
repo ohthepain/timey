@@ -82,8 +82,9 @@ function estimatedRuntime(record) {
   return (record.estimatedSeconds ?? 0) * 1000;
 }
 
-export function scheduledChecks(records, history) {
-  return records.toSorted((a, b) => priority(b, history) - priority(a, history));
+export function scheduledChecks(records, history, plan) {
+  const sorted = records.toSorted((a, b) => priority(b, history) - priority(a, history));
+  return plan ? plan.groupsFirst(sorted) : sorted;
 }
 
 export async function drainVerification(pool) {
@@ -159,8 +160,9 @@ function browserHit(passes, keys) {
 }
 
 function verifiedBrowser(result, keys) {
-  const inOrder = keys.every(({ name }, index) => result.scenarios[index]?.name === name);
-  if (inOrder && browserSuccess(result)) return result;
+  if (!browserSuccess(result)) return;
+  if (keys.length === 1) return result;
+  if (keys.every(({ name }, index) => result.scenarios[index]?.name === name)) return result;
 }
 
 function rememberScenarios(passes, exact, key, keys, result) {
@@ -171,14 +173,43 @@ function rememberScenarios(passes, exact, key, keys, result) {
   keys.forEach((item) => passes.set(item.key, result));
 }
 
+function groupsFirst(records, policy) {
+  const keys = records.map((record) => eligibleSelectors(record, policy));
+  const covered = new Set(
+    keys
+      .filter((group) => group.length > 1)
+      .flat()
+      .map((item) => item.key)
+  );
+  const standalone = new Set(records.filter((_, i) => keys[i].length === 1 && covered.has(keys[i][0].key)));
+  return records.toSorted((a, b) => Number(standalone.has(a)) - Number(standalone.has(b)));
+}
+
+function eligibleSelectors(record, policy) {
+  if (record.ordered || record.command[1] !== browser) return [];
+  return browserKeys(record, policy);
+}
+
+function trackGroup(grouped, selectors, task) {
+  if (selectors.length > 1) selectors.forEach(({ key }) => grouped.set(key, task));
+}
+
+function coveringGroup(grouped, selectors) {
+  if (selectors.length === 1) return grouped.get(selectors[0].key);
+}
+
 export function verificationPlan(candidate, policy, width = Math.min(4, availableParallelism())) {
   const passes = new Map();
   const exact = new Map();
   const focused = new Map();
   const running = new Map();
+  const grouped = new Map();
   const { head, tree, target } = candidate;
   const limit = Math.max(1, Math.min(4, width));
   return {
+    groupsFirst(records) {
+      return groupsFirst(records, policy);
+    },
     matches(other) {
       return head === other.head && tree === other.tree && target === other.target;
     },
@@ -197,11 +228,15 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
     },
     async browser(record, execute) {
       const key = repairIdentity(record);
+      const selectors = browserKeys(record, policy);
+      const group = coveringGroup(grouped, selectors);
+      if (group) await group;
       while (running.has(key)) {
         const concurrent = await running.get(key);
         if (concurrent.exit !== 0) return concurrent;
       }
       const task = this.runBrowser(record, execute);
+      trackGroup(grouped, selectors, task);
       running.set(key, task);
       try {
         return await task;

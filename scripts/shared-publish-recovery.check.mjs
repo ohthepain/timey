@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
@@ -20,6 +21,8 @@ import {
   ownership,
   prepareSharedGroup,
   launchGroup,
+  interruptUpload,
+  uploadFailure,
 } from './shared-publish-fixture.mjs';
 function prepareGroup(t, pr) {
   return prepareSharedGroup(t, pr, ids, merge628);
@@ -27,28 +30,6 @@ function prepareGroup(t, pr) {
 
 const ids = [608, 593, 609, 610].map((number) => '608-issue-' + number);
 const [leader, follower] = ids;
-const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
-
-function interruptUpload(state) {
-  const { stores, actors } = state;
-  const original = stores.issueArtifacts.bind(stores);
-  stores.issueArtifacts = async (id) => {
-    const artifacts = await original(id);
-    if (id !== leader) return artifacts;
-    return {
-      ...artifacts,
-      put(args) {
-        if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
-        stores.issueArtifacts = original;
-        const lead = actors.get(leader);
-        state.interruptedHead = lead.git('rev-parse', 'HEAD');
-        for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
-        throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
-      },
-    };
-  };
-}
-
 async function strand(t, loseResult = false) {
   const state = await prepareGroup(t, 608);
   state.loseResult = loseResult;
@@ -134,6 +115,75 @@ async function verified(t, state) {
   t.diagnostic(
     'One PR, four identical results, no leaked claims, unchanged Work ' + JSON.stringify(result.sharedDelivery.selected)
   );
+}
+
+async function interruptAssembly(t) {
+  const state = await prepareSharedGroup(t, 686, ['686-issue-686', '686-issue-683']);
+  const lead = state.actors.get(state.leader);
+  const destination = lead.advance();
+  const update = BossDelivery.prototype.updateDelivery;
+  const mock = t.mock.method(BossDelivery.prototype, 'updateDelivery', function (request, patch) {
+    if (
+      patch.pendingAssembly?.commit === lead.git('rev-parse', 'HEAD') &&
+      lead.git('rev-parse', 'HEAD^2') === state.actors.get(state.ids[1]).head
+    ) {
+      state.interruptedHead = patch.pendingAssembly.commit;
+      throw storeFailure('STORE_UNAVAILABLE', 'Timed out waiting for a free database connection');
+    }
+    return update.call(this, request, patch);
+  });
+  await launchGroup(state);
+  mock.mock.restore();
+  assert.equal(last(state).operationalBlocker, 'STORE_UNAVAILABLE', last(state).summary);
+  assert.equal(lead.git('rev-parse', 'HEAD^1^2'), destination);
+  assert.equal(lead.git('rev-parse', 'HEAD^1^1'), lead.head);
+  assert.equal(lead.git('rev-parse', 'HEAD'), state.interruptedHead);
+  assert.deepEqual(lead.events, []);
+  return state;
+}
+
+for (const mode of ['retry', 'restart', 'unrelated', 'changed tree']) {
+  test('#686 interrupted after merging destination and #683 on ' + mode, { timeout: 60000 }, async (t) => {
+    const state = await interruptAssembly(t);
+    const lead = state.actors.get(state.leader);
+    if (mode === 'unrelated' || mode === 'changed tree') {
+      if (mode === 'changed tree') {
+        writeFileSync(join(lead.root, 'extra'), 'unselected');
+        lead.git('add', 'extra');
+        lead.git('commit', '--amend', '--no-edit');
+      } else lead.git('commit', '--allow-empty', '-m', 'Unselected change');
+      const changed = lead.git('rev-parse', 'HEAD');
+      await start(state, state.leader);
+      await settle(state);
+      assert.equal(last(state).status, 'blocked');
+      assert.match(last(state).summary, /Restore the selected/);
+      assert.equal(lead.git('rev-parse', 'HEAD'), changed);
+      assert.deepEqual(lead.events, []);
+      return;
+    }
+    if (mode === 'restart') {
+      await state.close();
+      await open(t, state);
+      state.flows.issues();
+      await tick(state);
+    } else {
+      await start(state, state.leader);
+      await settle(state);
+    }
+    const saved = last(state);
+    assert.equal(saved.status, 'completed', saved.summary);
+    assert.equal(saved.result.head, state.interruptedHead);
+    assert.deepEqual(saved.result.sharedDelivery.members, state.ids);
+    assert.deepEqual(
+      lead.events.map(([name]) => name),
+      ['push', 'publish']
+    );
+    for (const id of state.ids) {
+      assert.deepEqual(last(state, id).result, saved.result);
+      assert.deepEqual(read(state, id).blocks[1].attempts[0].result, state.actors.get(id).work);
+    }
+    assert.equal((await state.boss.store.list('claims/')).length, 0);
+  });
 }
 
 for (const mode of ['lead-only', 'restart', 'legacy restart', 'interrupt']) {

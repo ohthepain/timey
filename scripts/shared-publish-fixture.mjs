@@ -8,7 +8,7 @@ import { withDeliverySlot } from './factory-ui/flow-delivery-slot.mjs';
 import { publishFlowPR } from './factory-ui/flow-delivery.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
-import { inputDigest } from './factory-ui/stores/coordination.mjs';
+import { inputDigest, storeFailure } from './factory-ui/stores/coordination.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { configureFixtureBranch } from './git-fixture.mjs';
 
@@ -176,3 +176,25 @@ async function launchGroup(state) {
 }
 
 export { open, read, last, start, entries, waitFor, settle, ownership, prepareSharedGroup, launchGroup };
+
+export const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
+
+export function interruptUpload(state) {
+  const { stores, actors } = state;
+  const original = stores.issueArtifacts.bind(stores);
+  stores.issueArtifacts = async (id) => {
+    const artifacts = await original(id);
+    if (id !== state.leader) return artifacts;
+    return {
+      ...artifacts,
+      put(args) {
+        if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
+        stores.issueArtifacts = original;
+        const lead = actors.get(state.leader);
+        state.interruptedHead = lead.git('rev-parse', 'HEAD');
+        for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
+        throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
+      },
+    };
+  };
+}
