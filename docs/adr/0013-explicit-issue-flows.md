@@ -185,7 +185,13 @@ turns. Local Git queries have short timeouts. PR reads run separately and retain
 freshness and failures. An externally merged PR is an observation, not acceptance.
 Factory suggests Update Branch when the cached upstream of Starting point
 contains commits missing from the issue branch. Start and Resume run that
-prerequisite before Work. If a local merge is pending after Work,
+prerequisite before Work in ordinary playback. For Work blocked by a Factory
+defect, the issue list and Flow header distinguish a pending repair, a required
+restart, and a stale issue branch. When they show **Branch update required**,
+Resume and Retry direct the operator to choose **Update Branch**, then **Retry**
+on Work. The original attempt retains its diagnostic and evidence.
+
+If a local merge is pending after Work,
 Resume inserts Update Branch immediately before the pending Publish PR or
 Merge block. The update takes that block’s lane and prerequisites. Only that
 block changes its dependencies to wait for the update. Completed blocks keep

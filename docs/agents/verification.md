@@ -432,6 +432,11 @@ to return the requested PR number, the configured source repository and the
 saved issue branch. The restored checkout supplies Git objects and may use a
 different branch. Only proof for the delivered tree counts as current.
 
+Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
+Close report PR #668’s replay. Each failed command links to its retained log.
+Only checks without a matching result on the delivered tree appear as missing.
+The fixture uses the recorded revisions and a disposable log.
+
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
 uses the recorded Git identities and reconstructs the evidence structure with
@@ -1352,6 +1357,10 @@ checkout. Factory resolves the worker’s relative evidence paths in that checko
 During Merge repair, run named failures on the repaired commit before command-only
 failures and saved Work checks. If GitHub supplies only job output, use Node
 failure locations in tracked check files and match the test name literally.
+For a nested Node failure, both repair selectors run the top-level parent
+shown in the spec report. Each failed child must pass by name. A skipped child
+or a file-only pass fails verification. Run `node --test scripts/nested-node-replay.check.mjs`
+to check both paths.
 A repeated failure stops that revision. A pass still requires the remaining
 Merge checks. Replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
@@ -1568,6 +1577,9 @@ candidate tree and the upstream Work blocks' requested proof. The Close export
 copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
+When an embedded browser result names an output directory, Close resolves
+relative attachments there. Close can use a copy beside the Work proof only
+if its SHA-256 matches the digest in the result.
 
 Before checking required Daily tutorials, Merge reports any failed focused
 command and its diagnostic. It keeps recordings from successful checks with
@@ -3106,8 +3118,10 @@ sentence in `check`, the single-file `node --test` argument array from
 `focusedTests` in `command` and the exact case name in `test`. Repeat the
 link for each request the case covers.
 
-Delivery checks the retained log for the individual pass and verifies the
-candidate and evidence. A successful suite alone cannot satisfy a case link.
+Close checks retained repair rounds as well as the delivery receipt for both
+the focused command and the named case. A replay on the repaired commit
+can count for a merge with the same tree. Close verifies the candidate and
+log digest and looks for the exact passing case name. A successful suite alone cannot satisfy a case link.
 Historical replay uses the receipt’s comparison commit. Keeping Daily review
 recordings creates no execution requirement. Asking to run both retained
 scripts requires proof for each one.

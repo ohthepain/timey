@@ -20,6 +20,8 @@ import {
   deliveryProofRevisions,
   proofJson,
   readProofAttachment,
+  deliveryRepairs,
+  focusedCommandReplays,
   receiptBrowserReplays,
   retainedBrowserReplay,
 } from './delivery-proof-revisions.mjs';
@@ -1207,7 +1209,7 @@ export async function batchCloseEvidence(service, id, delivery, fallback) {
 
 function ownedBatchProof(root, receipt, fullSuite, repairs, issueId) {
   const { browser, orderedBrowserReplays, ...data } = receipt;
-  const priorRepairs = [...repairs, ...(data.featureProof?.repairs ?? [])];
+  const priorRepairs = deliveryRepairs(data, repairs);
   const browserReplays = receiptBrowserReplays({
     ...receipt,
     featureProof: { repairs: priorRepairs },
@@ -1217,7 +1219,9 @@ function ownedBatchProof(root, receipt, fullSuite, repairs, issueId) {
     fullSuite,
     featureProof: { ...data.featureProof, repairs: priorRepairs.map(({ replays, ...repair }) => repair) },
     browserReplays: browserReplays.map((replay) => ownedBatchBrowser(root, replay, issueId)),
-    bossChecks: (data.bossChecks ?? []).map((replay) => ownedCloseReplay(replay, issueId)),
+    bossChecks: [...focusedCommandReplays(priorRepairs), ...(data.bossChecks ?? [])].map((replay) =>
+      ownedCloseReplay(replay, issueId)
+    ),
   };
 }
 
@@ -1378,6 +1382,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     deliveryReceipt,
     candidate,
     {
+      issueId: ctx.issue.id,
+      flow: ctx.flow,
       delivered: identity,
       testedIssueCandidate,
       workProof,
