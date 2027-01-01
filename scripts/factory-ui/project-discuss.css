@@ -735,25 +735,27 @@
 }
 
 @media (max-width: 930px) {
-  .workspace[data-composer-docked] {
+  .workspace[data-composer-docked]:not([data-pane]) {
     grid-template-rows: minmax(0, 1fr) auto auto;
   }
 
-  [data-composer-docked] .flow-main {
-    grid-row: 1;
-  }
+  [data-composer-docked]:not([data-pane]) {
+    & .flow-main {
+      grid-row: 1;
+    }
 
-  [data-composer-docked] .inspector {
-    grid-row: 2;
-    max-height: 28dvh;
-  }
+    & .inspector {
+      grid-row: 2;
+      max-height: 28dvh;
+    }
 
-  [data-composer-docked] .chat-composer-dock {
-    grid-row: 3;
+    & .chat-composer-dock {
+      grid-row: 3;
+    }
   }
 }
 
-@media (max-width: 540px) {
+@media (width < 768px) {
   [data-composer-docked] .sidebar {
     grid-row-end: -2;
   }

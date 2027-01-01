@@ -1256,7 +1256,7 @@ try {
       await notes.toggle.click();
       for (const viewport of [
         { width: 1440, height: 720 },
-        { width: 760, height: 600 },
+        { width: 768, height: 600 },
       ]) {
         await page.setViewportSize(viewport);
         await page.reload();
@@ -2901,6 +2901,7 @@ try {
     constraints: 'Keep the original request and every attempt.',
   };
   await check(flowBrowserScenarioNames['--inspector-resize'], async () => {
+    await ensureBrowserFolderIssue();
     const separator = page.locator('#inspector-resizer');
     const before = await page.locator('.inspector').boundingBox();
     const handle = await separator.boundingBox();
@@ -2926,7 +2927,7 @@ try {
     );
     await separator.press('End');
     await page.locator('#sidebar-resizer').press('End');
-    for (const width of [1440, 1080, 940]) {
+    for (const width of [1440, 1280, 1200]) {
       await page.setViewportSize({ width, height: 960 });
       const layout = await poll(
         () =>
@@ -2936,7 +2937,7 @@ try {
               0
             ),
             graph: document.querySelector('.flow-main').getBoundingClientRect().width,
-            minimum: innerWidth <= 1180 ? 310 : 380,
+            minimum: 380,
           })),
         (value) => value.total <= width + 1,
         'Combined saved pane widths did not settle within the viewport.'
@@ -2945,11 +2946,7 @@ try {
       assert.ok(layout.graph >= layout.minimum - 1, 'Pane resizing squeezed the graph below its minimum.');
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(
-      await separator.isVisible(),
-      false,
-      'A horizontal resize handle remains visible in the stacked layout.'
-    );
+    assert.equal(await separator.isVisible(), false, 'A horizontal resize handle remains visible in the phone layout.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1440, height: 960 });
     assert.equal(await separator.isVisible(), true);
@@ -3478,12 +3475,13 @@ try {
     assert.equal(inScenario(logs.requests).filter((item) => item.path === '/api/flow-skills').length, 0);
   });
   await check('The responsive workspace keeps controls usable', async () => {
+    await block(workId);
     await page.setViewportSize({ width: 390, height: 844 });
     try {
-      await block(workId);
       await page.locator('#block-form').scrollIntoViewIfNeeded();
       assert.equal(await page.locator('#block-form [name="label"]').isVisible(), true);
-      assert.equal(await page.locator('#new-issue').isVisible(), true);
+      await page.locator('#show-issues').click();
+      await page.locator('#new-issue').waitFor();
       assert.ok(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         'The page overflows its viewport.'
@@ -3515,9 +3513,10 @@ try {
       touchPage.on('pageerror', (error) => errors.push(error.message));
       await touchPage.goto('/flow?issue=' + closedId);
       await touchPage.locator('[data-node="__destination"]').waitFor();
-      const initialNavigations = navigations;
       const client = await touchContext.newCDPSession(touchPage);
-      for (const selector of ['.issue-list', '#graph-scroll', '#inspector-body']) {
+      async function checkEdges(selector) {
+        await touchPage.locator(selector).waitFor();
+        const initialNavigations = navigations;
         for (const edge of ['top', 'bottom']) {
           await touchPage.locator(selector).evaluate((node, side) => {
             node.scrollTop = side === 'top' ? 0 : node.scrollHeight;
@@ -3539,6 +3538,11 @@ try {
           );
         }
       }
+      await checkEdges('#graph-scroll');
+      await touchPage.locator('.block-card').first().click();
+      await checkEdges('#inspector-body');
+      await touchPage.locator('#show-issues').click();
+      await checkEdges('.issue-list');
       assert.deepEqual(errors, []);
       await touchPage.screenshot({ path: join(output, 'bounded-touch-columns.png'), fullPage: true });
     } finally {

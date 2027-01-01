@@ -425,7 +425,7 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
     await page.goto('/?folder=' + encodeURIComponent(flow.folder));
   };
   await prepareClarifiedProposal(service, sidebar);
-  await page.setViewportSize({ width: 760, height: 600 });
+  await page.setViewportSize({ width: 768, height: 600 });
   await page.goto('/?issue=' + from);
   await page.locator('#issue-attach-choice').selectOption(sidebar);
   await page.getByRole('button', { name: 'Approve and attach' }).waitFor();

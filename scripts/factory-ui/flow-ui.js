@@ -1001,12 +1001,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const url = new URL(location.href);
     if (tab === 'chat') {
       url.searchParams.set('chat', 'issue');
-      history.replaceState(history.state, '', url);
     } else if (url.searchParams.get('chat') === 'issue') {
       if (fixerConversationFromUrl(url)) url.searchParams.delete('conversation');
       url.searchParams.delete('chat');
-      history.replaceState(history.state, '', url);
     }
+    history.replaceState({ ...history.state, issueTab: tab, issuePane: 'issue' }, '', url);
     issueTab = tab;
     render();
     if (tab === 'chat') revealIssueChat();
@@ -1671,10 +1670,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return state.badgeFilter ? state.collapsedSearchCollections : state.collapsedCollections;
   }
 
-  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
+  function renderIssuePane() {
+    const app = $('app');
+    if (state.issueId && !projectHome.isInvestigating() && !document.documentElement.dataset.projectIssueRequestEmbed) {
+      const selected = state.requestedBlock ? 'block' : 'issue';
+      app.dataset.pane =
+        state.view?.masterRun?.child || state.issueUnavailable ? 'issue' : (history.state?.issuePane ?? selected);
+    } else if (new URL(location.href).searchParams.get('sidebar') === 'issues') app.dataset.pane = 'issues';
+    else delete app.dataset.pane;
+  }
+
+  function activateInspector(event) {
+    if (event?.target === $('inspector-resizer')) return;
+    if ($('app').dataset.pane !== 'issue' || !state.blockId) return;
+    history.replaceState({ ...history.state, issuePane: 'block' }, '', location.href);
+    renderIssuePane();
+  }
+
+  document.querySelector('.inspector').addEventListener('focusin', activateInspector);
+  document.querySelector('.inspector').addEventListener('pointerdown', activateInspector);
+
+  $('show-issues').addEventListener('click', () => navigateWorkspace({ sidebar: 'issues' }));
+  $('back-to-issues').addEventListener('click', () => {
+    if (history.state?.fromPane === 'issues') history.back();
+    else navigateWorkspace({ sidebar: 'issues' }, { replace: true });
+  });
+  $('back-to-issue').addEventListener('click', () => {
+    if (history.state?.fromPane === 'issue' && state.requestedBlock) return history.back();
+    const url = new URL(location.href);
+    url.searchParams.delete('block');
+    history.replaceState({ ...history.state, issuePane: 'issue' }, '', url);
+    restoreWorkspace();
+  });
+
+  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat, sidebar }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       issue: window.issueLinks.reference(issue),
+      sidebar,
       block,
       folder,
       githubIssue: null,
@@ -1689,12 +1722,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (conversation) url.searchParams.set('conversation', conversation);
     else if (chat === 'issue') url.searchParams.delete('conversation');
-    if (url.href === location.href) return;
+    if (url.href === location.href) {
+      if (issue && !block && $('app').dataset.pane === 'block') setIssueTab('flow');
+      return;
+    }
     if (options?.replace) history.replaceState(null, '', url);
     else if (['tests', 'metrics', 'automate', 'reports'].includes(projectTab)) {
       history.replaceState({ ...history.state, homeScroll: $('project-home').scrollTop }, '', location.href);
       history.pushState({ fromWorkspace: true }, '', url);
-    } else history.pushState(null, '', url);
+    } else {
+      const pane = $('app').dataset.pane;
+      const fromPane = pane === 'issues' || (block && issue === state.issueId) ? pane : null;
+      history.pushState({ fromPane }, '', url);
+    }
     restoreWorkspace(options);
   }
 
@@ -1709,6 +1749,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
     if (hasInteractivePreview(issue)) {
       state.requestedBlock = block;
+      renderIssuePane();
       renderInspector();
       return;
     }
@@ -1718,11 +1759,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (history.state?.fromWorkspace || history.state?.homeScroll != null)
       $('project-home').scrollTop = history.state.homeScroll ?? 0;
     if (issue && issue === state.issueId && state.view) {
-      const requestedTab = issueTabFromLocation(issue);
-      if (issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
+      const requestedTab = history.state?.issueTab ?? issueTabFromLocation(issue);
+      if (history.state?.issueTab || issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
       if (block !== state.requestedBlock) {
         state.requestedBlock = block;
-        restoreBlock();
+        state.deleteBlockId = null;
+        if (block || !activeBlock()) restoreBlock();
       }
       if (reveal) state.graphScrollIntent = { nodeId: block, mode: 'reveal' };
       render();
@@ -1743,7 +1785,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-search-form').reset();
     $('folder-issue-view').value = 'open';
     state.issueId = issue;
-    issueTab = issueTabFromLocation(issue);
+    issueTab = history.state?.issueTab ?? issueTabFromLocation(issue);
     state.blockId = null;
     state.requestedBlock = block;
     state.issueUnavailable = false;
@@ -1767,13 +1809,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   });
 
   function selectBlock(id, { armDeletion = false } = {}) {
-    if (state.requestedBlock === id) restoreWorkspace({ reveal: true });
-    else
+    if (state.requestedBlock === id) {
+      activateInspector();
+      restoreWorkspace({ reveal: true });
+    } else
       navigateWorkspace(
         { issue: state.issueId, block: id, projectTab: projectHome.isInvestigating() ? 'investigate' : null },
         { reveal: true }
       );
-    if (armDeletion && state.view) state.deleteBlockId = state.blockId;
+    if (armDeletion && state.view && $('graph').getClientRects().length) state.deleteBlockId = state.blockId;
   }
 
   function issueRowStatus(issue) {
@@ -4206,15 +4250,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('graph')
       .querySelector(`[data-block="${CSS.escape(preview?.blockId || '')}"]`)
       ?.toggleAttribute('data-reorder-source', Boolean(preview?.blocks));
-    requestAnimationFrame(() => {
-      drawConnections();
-      const intent = state.graphScrollIntent;
-      state.graphScrollIntent = null;
-      if (intent) {
-        state.graphScrollAnchor = ['center', 'end'].includes(intent.mode) ? intent : null;
-        scrollToBlock(intent);
-      }
-    });
+    requestAnimationFrame(layoutGraph);
+  }
+
+  function layoutGraph() {
+    if (!$('graph-scroll').clientHeight) return;
+    drawConnections();
+    const intent = state.graphScrollIntent;
+    if (!intent) return;
+    state.graphScrollIntent = null;
+    state.graphScrollAnchor = ['center', 'end'].includes(intent.mode) ? intent : null;
+    scrollToBlock(intent);
   }
 
   function startingPointNode(flow) {
@@ -5049,8 +5095,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       conversation && (inspectorRender?.scope !== scope || view.follows(body, view.captureSelection(body)));
     body.toggleAttribute('data-chat-scroll', conversation);
     const field = body.querySelector('[data-view-key=block-settings] :focus, .system-prompt :focus');
+    const bounds = field?.getBoundingClientRect();
+    const pane = field && body.getBoundingClientRect();
+    const wasVisible = bounds && bounds.bottom > pane.top && bounds.top < pane.bottom;
     view.render(body, html, scope);
-    if (field && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
+    if (wasVisible && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
     if (follow && !view.dragging(body)) body.scrollTop = body.scrollHeight;
     observeInspectorHistory(body, conversation);
   }
@@ -5735,6 +5784,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function render() {
+    renderIssuePane();
     updateIssueActivities();
     renderQueueHeader();
     renderSidebar();
@@ -8334,8 +8384,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   new ResizeObserver(() => {
     const previousHeight = graphViewportHeight;
     graphViewportHeight = graphViewport.clientHeight;
-    drawConnections();
-    if (previousHeight !== graphViewportHeight) preserveGraphAlignment(previousHeight);
+    layoutGraph();
+    if (previousHeight && graphViewportHeight && previousHeight !== graphViewportHeight)
+      preserveGraphAlignment(previousHeight);
   }).observe(graphViewport);
   let changes;
   let changeSelection;

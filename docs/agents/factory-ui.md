@@ -282,8 +282,15 @@ and local branch. Drag the sidebar’s right edge or focus the resize
 handle and use the arrow keys to change its width. The inspector also resizes from
 its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
-both widths and keeps enough room for the graph. In the narrow stacked layout,
-the inspector follows the graph's width and its resize handle is hidden.
+both widths and keeps enough room for the graph.
+
+At 1200 CSS pixels and above, the issue workspace shows the sidebar, issue
+and block inspector together. From 768 to 1199 pixels, selecting a block
+opens the inspector beside the sidebar. Select **Back to issue** to see the
+issue again. Below 768 pixels, select **Sidebar** to browse issues, then
+select an issue to open Flow. A block opens full screen. Use **Back to issue**
+and **Back to Issues** to retrace those steps. Resizing changes which panes
+fit on screen and keeps the current browser history entry.
 
 Use the scroll icon in a list section's title row to scroll that list on its own.
 The icon starts off so the whole sidebar scrolls. A section starts with up to five
