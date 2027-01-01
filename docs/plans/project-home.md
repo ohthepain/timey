@@ -24,7 +24,7 @@ implementation evidence remain below.
   Review and authorize the proposed edits, closures, deletions, and approvals
   before Discuss acts. Factory asks for confirmation before permanent deletion.
   Start approved work separately.
-- The **Investigate** tab in the Factory header opens the investigation workspace
+- **Manage investigations** on Home opens the investigation workspace
   and retains the selected investigation when switching tabs. An investigation always
   applies to the entire project. There is no folder scope selector. A chosen
   investigation focus or prompt can still direct attention to a particular aspect.

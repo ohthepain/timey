@@ -43,8 +43,56 @@
     }
     return `<iframe class="report-document" title="${escape(report.title)}" sandbox="allow-same-origin allow-popups" srcdoc="${escape('<!DOCTYPE html>\n' + doc.documentElement.outerHTML)}"></iframe>`;
   }
+  function reportNotifications(request, post) {
+    const badge = document.getElementById('report-unread-count');
+    const section = document.getElementById('report-attention');
+    const list = document.getElementById('report-attention-list');
+    let revision = 0;
+    let displayed;
+    function show(entries) {
+      const signature = JSON.stringify(entries);
+      if (displayed === signature) return;
+      displayed = signature;
+      badge.hidden = section.hidden = !entries.length;
+      badge.textContent = entries.length || '';
+      list.replaceChildren(
+        ...entries.map(({ id, title, publishedAt }) => {
+          const item = document.createElement('li');
+          const link = document.createElement('a');
+          link.href = '/?projectTab=reports&report=' + encodeURIComponent(id);
+          link.textContent = title;
+          item.append(link, ' · ' + new Date(publishedAt).toLocaleString());
+          return item;
+        })
+      );
+    }
+    async function refresh() {
+      const current = ++revision;
+      const entries = await request('/api/unread-reports').catch(() => null);
+      if (current === revision && entries) show(entries);
+    }
+    document.addEventListener('factory-session-change', () => {
+      show([]);
+      void refresh();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void refresh();
+    });
+    setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 15000);
+    void refresh();
+    return {
+      refresh,
+      async read(id) {
+        await post('investigation-report-read', { action: 'read', id });
+        await refresh();
+      },
+    };
+  }
   window.createProjectReportsUI = ({ request, post }) => {
     const root = document.getElementById('project-reports');
+    const notifications = reportNotifications(request, post);
     let visible = false,
       selected = null,
       chat = null,
@@ -133,6 +181,7 @@
       closeChat();
       const result = await request('/api/investigation-reports?report=' + encodeURIComponent(id));
       if (current !== generation) return;
+      if (!visible) return;
       selected = result.report;
       const report = selected;
       const saved = state(id);
@@ -140,6 +189,7 @@
       selectedPublications.set(runKey(report), id);
       const runs = reportRuns(result.reports);
       renderReport(report, saved, runs, result.createdIssues);
+      if (result.unread) void notifications.read(id).catch(error);
       const reading = root.querySelector('.report-reading');
       reading.scrollTop = saved.scroll;
       reading.addEventListener(
@@ -311,6 +361,7 @@
       button.disabled = true;
       try {
         await post('investigation-report-delete', { ids });
+        void notifications.refresh();
         if (current === generation) await list();
       } finally {
         button.disabled = false;
