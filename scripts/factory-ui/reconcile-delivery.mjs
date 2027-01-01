@@ -268,18 +268,33 @@ function validateSavedMerge({ saved, flow }) {
   if (saved.tree) validateCheckpoint(flow.sourceCheckpoint, { commit: saved.head, tree: saved.tree });
 }
 
+function recoverSharedIdentity(saved, archived) {
+  requireThat(
+    [
+      archived.pr === saved.pr,
+      archived.head === saved.head,
+      archived.revision === saved.revision,
+      isDeepStrictEqual(archived.sharedDelivery, saved.sharedDelivery),
+    ].every(Boolean),
+    'The shared PR membership or merge changed.'
+  );
+  const receipt = {
+    ...saved,
+    tree: saved.tree ?? archived.tree,
+    target: saved.target ?? archived.target,
+    delivered: { ...archived.delivered, ...saved.delivered },
+  };
+  requireThat(
+    receipt.tree === archived.tree && receipt.target === archived.target,
+    'The shared tree or target changed.'
+  );
+  return receipt;
+}
+
 async function checkSharedReceipt(ctx) {
-  validateShared(ctx, ctx.saved);
+  const { saved } = ctx;
   const archived = await fromCoordination(ctx);
-  if (archived)
-    requireThat(
-      [
-        archived.head === ctx.saved.head,
-        archived.revision === ctx.saved.revision,
-        isDeepStrictEqual(archived.sharedDelivery, ctx.saved.sharedDelivery),
-      ].every(Boolean),
-      'The shared PR membership or merge changed.'
-    );
+  validateShared(ctx, archived ? recoverSharedIdentity(saved, archived) : saved);
 }
 
 async function discover(ctx, remote) {
