@@ -772,7 +772,7 @@ test('a changed stacked runner runs locally during CI and the affected audit val
     ...[
       { exit: 1 },
       { environment: { CI: 'false' } },
-      { environment: { CI: 'true' } },
+      { environment: test.environment?.CI === 'true' ? {} : { CI: 'true' } },
       { expectedCases: ['other'] },
       { timeoutMs: 123456 },
     ].map((change) => ({ checks: [{ ...report.checks[0], ...change }] })),
