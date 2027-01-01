@@ -3182,7 +3182,9 @@ After a repair, only the failed checks run before pushing when the PR and
 target still match and the failure has a supported selector. Focused browser
 failures keep the scenario names and command in repair history. Merge records
 `repair-verification-fallback` with the reason in Merge timing when it needs
-broader verification. A shared plan retains successful browser results across
+broader verification. During fallback, Merge looks up prepared coverage using
+the repaired commit and comparison target, even before it prepares the PR
+candidate. A shared plan retains successful browser results across
 repair, pending CI and final verification. Identical commands can share
 results even when the runner executes scenarios in registry order. Different
 targets, timeouts, settings and explicit order requirements stay separate.
