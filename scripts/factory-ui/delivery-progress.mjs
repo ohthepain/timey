@@ -104,10 +104,13 @@ export function refreshProgress(target, now) {
   for (const group of Object.values(target.deliveryGroups ?? {})) updateProgress(target, group, {}, now);
 }
 
+function stallThresholdReached(clock, now) {
+  return !clock.wait && elapsed(clock.activeSince, now) >= minutes[clock.phase] * 60000;
+}
+
 function detect(target, group, now, tickets) {
   const clock = group.measurement;
-  if ([clock.wait, clock.open, !minutes[clock.phase]].some(Boolean)) return;
-  if (elapsed(clock.activeSince, now) < minutes[clock.phase] * 60000) return;
+  if (clock.open || !stallThresholdReached(clock, now)) return;
   clock.open = {
     phase: clock.phase,
     attempt: clock.attempt,
@@ -140,12 +143,9 @@ function impact(waiting) {
   return [waiting.length + ' waiting', ...ages].join(' · ');
 }
 
-function activeStall({ measurement }) {
-  return measurement?.open && !measurement.wait;
-}
-
 export function deliveryAttention(target, now, tickets) {
   const messages = [];
+  const activeStall = ({ measurement }) => measurement?.open && stallThresholdReached(measurement, now);
   for (const group of Object.values(target.deliveryGroups ?? {}).filter(activeStall)) {
     const clock = group.measurement;
     messages.push(
