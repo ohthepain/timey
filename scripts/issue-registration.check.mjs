@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { chmodSync, renameSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  symlinkSync,
+  chmodSync,
+  renameSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
@@ -179,4 +188,52 @@ test('Retry finishes a saved workspace selection after its directory disappears'
   assert.equal(cleanup.status, 'complete', JSON.stringify(cleanup.results));
   assert.ok(!f.git('worktree', 'list', '--porcelain').includes(f.checkout));
   assert.equal(f.git('rev-parse', f.branch), workspace.revision);
+});
+test('Retry after chat archival recovers only the original registration', async (t) => {
+  const f = fixture(t);
+  f.service.store.runs.push({ issueId: f.id, threadId: 'archived-during-cleanup', status: 'completed' });
+  let archived = false;
+  f.service.codex.call = async (method) => {
+    if (method === 'thread/read') return { thread: { archived, status: { type: 'idle' } } };
+    if (method === 'thread/archive') {
+      assert.equal(archived, false);
+      archived = true;
+      rmSync(f.checkout, { recursive: true });
+    }
+    return {};
+  };
+  const saved = await f.cleanup();
+  assert.equal(saved.status, 'incomplete');
+  assert.equal(archived, true);
+  assert.ok(f.git('worktree', 'list', '--porcelain').includes(f.checkout));
+  const { cleanup } = await retryIssueCleanup(f.service, f.id, saved);
+  assert.equal(cleanup.status, 'complete', JSON.stringify(cleanup.results));
+  assert.ok(!f.git('worktree', 'list', '--porcelain').includes(f.checkout));
+});
+
+test('A linked parent cannot authorize an outside checkout', async (t) => {
+  const f = fixture(t);
+  const parent = dirname(f.checkout);
+  const outside = join(f.root, '.issues', 'outside');
+  renameSync(parent, outside);
+  symlinkSync(outside, parent);
+  await preserved(f, /symbolic link|path changed/i);
+  assert.ok(existsSync(join(outside, f.id, 'code.js')));
+});
+test('Only a previously selected branch can accompany recovery of the same registration', async (t) => {
+  const f = fixture(t);
+  const { resources } = await previewIssueCleanup(f.service, f.id, 'obsolete');
+  const branch = resources.find((item) => item.kind === 'local-branch');
+  assert.ok(branch.eligible, branch.reason);
+  f.git('worktree', 'lock', f.checkout);
+  const saved = await f.cleanup(resources);
+  assert.equal(saved.status, 'incomplete');
+  f.git('worktree', 'unlock', f.checkout);
+  rmSync(f.checkout, { recursive: true });
+  const fresh = await previewIssueCleanup(f.service, f.id, 'obsolete');
+  assert.equal(fresh.resources.find((item) => item.id === branch.id).eligible, false);
+  const { cleanup } = await retryIssueCleanup(f.service, f.id, saved);
+  assert.equal(cleanup.status, 'complete', JSON.stringify(cleanup.results));
+  assert.ok(!f.git('worktree', 'list', '--porcelain').includes(f.checkout));
+  assert.equal(f.git('branch', '--list', f.branch), '');
 });

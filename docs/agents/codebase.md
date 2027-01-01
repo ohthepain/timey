@@ -1449,6 +1449,11 @@ the index, and checks commit reachability after planned ref deletions. It
 serializes cleanup through the common Git directory. Each review reports the
 total number of protected files and unpublished commits with up to five examples
 of each. The review digest covers the full inventory.
+`issue-cleanup.mjs` checks both the saved checkout and its Git registration.
+If the directory disappears, Cleanup uses the Admin registration checks and
+matches the saved repository, registration, path, branch, revision and index
+before retrying. It confirms both the path and registration are gone. Removing
+a stale registration leaves the local branch in place.
 
 `cleanup-dependencies.mjs` records files and internal relative links created
 in new dependency directories by a successful Factory frozen install.
