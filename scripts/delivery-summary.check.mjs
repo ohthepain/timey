@@ -108,33 +108,14 @@ function logStep(page, control, where, log) {
 }
 
 test('Merge and Close link the failed PR #668 command to its retained log', async (t) => {
-  const require = createRequire(import.meta.url);
-  const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
-  const browser = await chromium.launch({ channel: 'chrome' });
-  t.after(() => browser.close());
-  const fixture = fixtureProject(t, [issue]);
+  const { fixture, browser } = await browserFixture(t);
   const { root } = fixture;
   const failure = replay(root, 1);
   const featureProof = proof(root, [failure]);
   const outcome = merge(featureProof);
   assert.match(outcome.summary, /failed.*shared-publish-pause/i);
   assert.doesNotMatch(outcome.summary, /pending|missing/i);
-  const { service, url } = await startFactory(fixture);
-  const { flows } = service;
-  const flow = flows.read(flows.selected(issue.id));
-  const block = flow.blocks.find((b) => b.kind === 'merge');
-  block.attempts.push({
-    ...outcome,
-    id: 'merge-example',
-    status: 'completed',
-    startedAt: '2027-01-01T02:40:00Z',
-    endedAt: '2027-01-01T02:44:00Z',
-  });
-  await flows.store.save(flow, flow.revision);
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
-  page.setDefaultTimeout(8000);
-  await page.goto(url + '/?issue=' + issue.id);
-  await page.locator('#graph [data-block="' + block.id + '"]').click();
+  const page = await showMerge(browser, fixture, outcome);
   const link = page.getByRole('link', { name: 'View failure log for ' + command.join(' ') });
   await link.scrollIntoViewIfNeeded();
   const mergeStep = logStep(page, link, 'Merge', failure.log);
@@ -181,4 +162,101 @@ async function checkCloseVariants(page, root, failure) {
   await openClose(page, proof(root, [replay(root, 0)]));
   assert.match(await panel.innerText(), /Feature replay passed/);
   assert.equal(await panel.getByRole('link').count(), 0);
+}
+
+async function browserFixture(t) {
+  const require = createRequire(import.meta.url);
+  const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  return { browser, fixture: fixtureProject(t, [issue]) };
+}
+
+async function showMerge(browser, fixture, outcome) {
+  const { service, url } = await startFactory(fixture);
+  const { flows } = service;
+  const flow = flows.read(flows.selected(issue.id));
+  const block = flow.blocks.find((b) => b.kind === 'merge');
+  block.attempts.push({
+    ...outcome,
+    id: 'merge-example',
+    status: 'completed',
+    startedAt: '2027-01-01T02:40:00Z',
+    endedAt: '2027-01-01T02:44:00Z',
+  });
+  await flows.store.save(flow, flow.revision);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(url + '/?issue=' + issue.id);
+  await page.locator('#graph [data-block="' + block.id + '"]').click();
+  return page;
+}
+
+function bossProof(root, focusedReplays, file) {
+  const attempt = { focusedTests: [command], head: delivered.commit, tree: delivered.tree, file };
+  const workProof = { focusedScopeRecorded: true, attempts: [attempt] };
+  return deliveryFeatureProof(root, { candidate, delivered, workProof }, [], {
+    checkout: root,
+    receipt: { focusedReplays },
+  });
+}
+
+for (const order of ['pass then failure', 'failure then pass', 'Work then failure']) {
+  test('Boss Merge and Close use the last verified replay for ' + order, async (t) => {
+    const { fixture, browser } = await browserFixture(t);
+    const { root } = fixture;
+    const identity = { head: delivered.commit, tree: delivered.tree };
+    const pass = { ...replay(root, 0), candidate: identity };
+    const failure = { ...replay(root, 1), candidate: identity };
+    const other = { ...pass, candidate: { ...identity, tree: 'unrelated' } };
+    const work = order === 'Work then failure';
+    const passed = order === 'failure then pass';
+    const results = passed ? [failure, pass] : [pass, failure];
+    const file = work ? pass.log : undefined;
+    if (work) assert.equal(bossProof(root, [], file).current.status, 'passed');
+    const proof = bossProof(root, [...(work ? [failure] : results), other, { ...other, exit: 1 }], file);
+    const outcome = merge(proof);
+    if (passed) assert.match(outcome.summary, /replay passed/i);
+    else assert.deepEqual(outcome.result.deliveryVerification?.failures, [{ command, log: failure.log }]);
+    const page = await showMerge(browser, fixture, outcome);
+    await checkBossSummary(page, proof, outcome, passed, failure.log, work);
+  });
+}
+
+async function checkBossSummary(page, proof, outcome, passed, log, work) {
+  const link = page.getByRole('link', { name: 'View failure log for ' + command.join(' ') });
+  const panel = page.locator('#issue-closure-fields');
+  const closeLink = panel.getByRole('link', { name: 'View log' });
+  if (passed) {
+    await page
+      .getByText(/Feature replay passed/i)
+      .first()
+      .waitFor();
+    assert.equal(await link.count(), 0);
+    await openClose(page, proof);
+    assert.match(await panel.innerText(), /Feature replay passed/);
+    assert.equal(await closeLink.count(), 0);
+    return;
+  }
+  assert.match(outcome.summary, /failed.*shared-publish-pause/i);
+  await link.scrollIntoViewIfNeeded();
+  const owner = '20270101T063230519-721e347b66dd319f';
+  const mergeStep = logStep(page, link, 'Merge', log);
+  const recordings = [];
+  if (work) await mergeStep.act();
+  else recordings.push(await captureTutorial('Factory', [mergeStep], owner));
+  await openClose(page, proof);
+  assert.match(await panel.innerText(), /Failed · node --test scripts.shared-publish-pause/);
+  const closeStep = logStep(page, closeLink, 'Close', log);
+  if (work) return closeStep.act();
+  recordings.push(await captureTutorial('Factory', [closeStep], owner));
+  const check = ['node', '--test', 'scripts/delivery-summary.check.mjs'];
+  writeFileSync(
+    '.issues/evidence/boss-summary.json',
+    JSON.stringify({
+      summary: outcome.summary,
+      close: await panel.innerText(),
+      walkthroughs: recordings.map((recording) => ({ ...recording, command: check })),
+    })
+  );
 }

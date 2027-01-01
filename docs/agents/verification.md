@@ -443,7 +443,10 @@ different branch. Only proof for the delivered tree counts as current.
 Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
 Close report PR #668’s replay. Each failed command links to its retained log.
 Only checks without a matching result on the delivered tree appear as missing.
-The fixture uses the recorded revisions and a disposable log.
+The fixture uses the recorded revisions and a disposable log. For Boss deliveries,
+the last verified pass or failure for the command on the delivered tree takes
+precedence over passing Work proof. The browser check opens the selected failure
+log in both Merge and Close and checks that a later pass removes both links.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
