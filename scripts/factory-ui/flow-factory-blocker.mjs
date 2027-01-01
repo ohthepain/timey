@@ -1,4 +1,5 @@
 import { redactValue } from './activity.mjs';
+import { factoryVersionStatus } from './runtime.mjs';
 import { digest } from './common.mjs';
 import { requestData } from './flow-block-data.mjs';
 
@@ -89,7 +90,31 @@ export function factoryRestartRequest(issue, flow, block, attempt = {}, runnerId
   const { id: issueId } = issue;
   const { id: blockId, kind } = block;
   const { id: attemptId, endedAt: createdAt, evidence = [] } = attempt;
-  const id = digest(JSON.stringify([issueId, blockId, attemptId]));
+  const id = recoveryId(issueId, blockId, attemptId);
   const repairIssueId = createdAt.replace(/[-:.Z]/g, '') + '-' + id.slice(0, 16);
   return { id, issueId, blockId, kind, attemptId, summary, evidence, repairIssueId, createdAt, runnerId };
+}
+
+function recoveryId(issueId, blockId, attemptId) {
+  return digest(JSON.stringify([issueId, blockId, attemptId]));
+}
+
+export async function workRepair(service, issueId, blockId, attempt) {
+  const key = recoveryId(issueId, blockId, attempt.id);
+  const record = await service.projectStores?.coordination.get('operations/' + key);
+  if (record?.value.kind !== factoryRecoveryKind) return {};
+  const { delivery = {}, error = 'Waiting for the Factory repair to merge.' } = record.value;
+  const { revision } = delivery;
+  if (!revision) return { wait: { code: 'waiting-repair', detail: error } };
+  return runningRepair(service.runtimeIdentity, revision);
+}
+
+function runningRepair(identity, revision) {
+  const { status } = factoryVersionStatus(identity, revision);
+  if (status === 'available') return { revision };
+  if (status === 'restart-or-deploy')
+    return { wait: { code: 'restart', detail: 'Restart Factory on a revision containing ' + revision + '.' } };
+  return {
+    wait: { code: 'unconfirmed', detail: 'Cannot confirm that Factory is running the repair ' + revision + '.' },
+  };
 }
