@@ -151,13 +151,18 @@ test('Retry deduplicates a rejected follow-up after active work ends', async (t)
   const blocked = await settled(chat, id, 6);
   assert.match(blocked.messages.at(-1).error, /wait for any work/);
   assert.equal(blocked.turnId, 'turn-2');
+  const original = { action: 'retry', messageId: blocked.messages.at(-1).id };
+  await send({ ...original, clientId: 'still-blocked' });
+  const rejected = await settled(chat, id, 8);
+  assert.match(rejected.messages.at(-1).error, /wait for any work/);
   codex.thread.status.type = 'systemError';
-  const retry = { action: 'retry', messageId: blocked.messages.at(-1).id, clientId: 'question-retry' };
+  const retry = { action: 'retry', messageId: rejected.messages.at(-1).id, clientId: 'question-retry' };
   await send(retry);
-  const result = await settled(chat, id, 8);
+  const result = await settled(chat, id, 10);
   assert.equal(result.messages.at(-1).text, 'The code word was Saffron.');
   await send(retry);
-  assert.equal(chat.read(id).messages.length, 8);
+  await assert.rejects(send({ ...original, clientId: 'late-retry' }), /send a new message/);
+  assert.equal(chat.read(id).messages.length, 10);
   assert.deepEqual(codex.prompts.slice(1), [instruction, question]);
   assert.deepEqual(codex.effects, ['record_sample']);
 });
@@ -195,7 +200,7 @@ async function checkHistoricalRetry(browser, server, id, messageId) {
   page.setDefaultTimeout(10000);
   await page.goto('http://127.0.0.1:' + server.address().port + '/?projectTab=discuss&conversation=' + id);
   const control = page.locator(`[data-discuss-retry="${messageId}"]`);
-  await control.scrollIntoViewIfNeeded();
+  await page.locator('.discuss-message').filter({ has: control }).hover();
   await captureTutorial('Factory', [
     {
       screen: page.locator('body'),
