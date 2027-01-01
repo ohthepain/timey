@@ -3400,3 +3400,90 @@ li[data-github-issue-row] {
   color: inherit;
   text-decoration: underline;
 }
+
+.pane-menu,
+.pane-back {
+  display: none;
+}
+.pane-back {
+  flex: none;
+  align-self: flex-start;
+  margin: 10px 14px 0;
+  min-height: 32px;
+}
+
+@media (width < 1200px) {
+  .workspace[data-pane][data-home-view] {
+    grid-template-columns: clamp(240px, 30vw, 300px) minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .workspace[data-pane]:not([data-composer-docked]) {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  [data-pane] .sidebar {
+    grid-row: 1;
+  }
+  [data-pane] .sidebar-resizer,
+  [data-pane] .inspector-resizer,
+  [data-pane] .issue-expand,
+  .workspace[data-pane='block'] .flow-main,
+  .workspace[data-pane='issue'] .inspector {
+    display: none;
+  }
+  .workspace[data-pane='block'] .inspector {
+    display: flex;
+    border-top: 0;
+  }
+  .workspace[data-markdown-open] .flow-main {
+    display: flex;
+  }
+  .workspace[data-markdown-open] .inspector {
+    display: none;
+  }
+  .workspace[data-pane='block'] .issue-back {
+    display: inline-flex;
+  }
+  .workspace[data-pane] .flow-main,
+  .workspace[data-pane] .inspector {
+    overflow-y: auto;
+  }
+  .workspace[data-pane] .graph-region,
+  .workspace[data-pane] .inspector-body,
+  .workspace[data-pane] .issue-settings-panel {
+    min-height: 12rem;
+  }
+}
+
+@media (width < 768px) {
+  .factory-header .project-workspace-tabs {
+    gap: 2px;
+    --project-tab-padding: 3px;
+  }
+  .factory-header .pane-menu,
+  .workspace[data-pane='issue'] .list-back {
+    display: inline-flex;
+  }
+  .workspace[data-home-view]:not([data-investigate-view]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-home-view]:not([data-pane='issues']) {
+    & .sidebar {
+      display: none;
+    }
+  }
+  .workspace[data-pane='issues'] .flow-main,
+  .workspace[data-pane='issues'] .inspector {
+    display: none;
+  }
+  .workspace[data-markdown-open] .flow-main {
+    display: flex;
+  }
+  .workspace[data-markdown-open] .sidebar {
+    display: none;
+  }
+  .workspace .flow-main,
+  .workspace .inspector,
+  .workspace[data-composer-docked] .chat-composer-dock {
+    grid-column: 1;
+  }
+}

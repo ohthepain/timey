@@ -479,6 +479,7 @@
         </div>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
+        <button type="button" id="show-issues" class="small-button pane-menu">Sidebar</button>
         <a
           id="project-tab-home"
           href="/"
@@ -1014,6 +1015,9 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <button type="button" id="back-to-issues" class="small-button pane-back list-back">
+          <span aria-hidden="true">← </span>Back to Issues
+        </button>
         <section id="markdown-editor" class="markdown-editor" aria-labelledby="markdown-title" hidden>
           <header class="markdown-editor-heading">
             <div class="markdown-file-heading">
@@ -2624,6 +2628,9 @@
         </footer>
       </main>
       <aside class="inspector" aria-label="Block inspector">
+        <button type="button" id="back-to-issue" class="small-button pane-back issue-back">
+          <span aria-hidden="true">← </span>Back to issue
+        </button>
         <div
           id="inspector-resizer"
           class="inspector-resizer"
