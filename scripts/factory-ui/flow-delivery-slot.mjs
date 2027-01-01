@@ -112,27 +112,37 @@ export async function checkReadyDelivery(service, ticket) {
 }
 
 async function acquire(boss, ctx, request, notify) {
-  const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
+  const { signal, waitAtCheckpoint = (_reason, wait) => wait() } = ctx;
   const ready = () => {
     signal.throwIfAborted();
     return boss.pollDelivery(request);
   };
   let poll = await ready();
   if (poll.admitted) return;
+  const { reason, finish } = startDeliveryWait(ctx, notify);
+  const wait = async (checkRestart = () => {}) => {
+    do {
+      checkRestart();
+      await delay(poll.retryMs, undefined, { signal });
+      checkRestart();
+      poll = await ready();
+    } while (!poll.admitted);
+    finish?.({ status: 'granted' });
+  };
+  try {
+    await waitAtCheckpoint(reason, wait);
+  } finally {
+    if (!poll.admitted) finish?.({ status: 'stopped' });
+  }
+}
+
+function startDeliveryWait(ctx, notify) {
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
-  onPhase('merge-capacity');
+  const finish = ctx.mergeTiming?.begin('boss-delivery-slot-wait');
+  ctx.onPhase?.('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
-  const wait = async (checkRestart) => {
-    while (!poll.admitted) {
-      checkRestart?.();
-      await delay(poll.retryMs, undefined, { signal });
-      checkRestart?.();
-      poll = await ready();
-    }
-  };
-  if (waitAtCheckpoint) await waitAtCheckpoint(reason, wait);
-  else await wait();
+  return { reason, finish };
 }
 
 export async function withDeliverySlot(service, ctx, workspace, options, execute) {
