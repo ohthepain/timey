@@ -194,6 +194,30 @@ to prepare the dedicated database and select a storage destination.
 
 Before replacing a task, the rollout reads its task definition and drains Factory only if the running task has it enabled. This also covers a transition from a web-only task. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 
+### Recover a hosted Factory owner marker
+
+A forced stop can skip Factory's shutdown handler. EFS retains
+`.issues/factory-ui-server.lock/owner.json` after the task loses its locks.
+The supervisor stops web if Factory exits during startup.
+
+Start one replacement through the container supervisor with the same EFS
+mount, `FACTORY_WORKSPACE` and runner lock path. Factory checks the inherited
+exclusive flock on `/var/factory/workspace/.factory-runner.lock` (or
+`FACTORY_LOCK_PATH`) while holding the SQLite writer transaction on
+`.issues/factory-ui/writer.sqlite`. With both locks and a complete owner
+record, it moves the directory to `.issues/factory-ui-server.lock.recovered-<uuid>`
+and logs the path. A reused PID does not affect this check.
+
+If startup refuses ownership, check the task logs and ECS task list. Stop
+competing tasks and any other writers to the clone. Verify that all tasks
+use the same mount and lock paths. Never unlink a runner lock or SQLite file.
+Retry through the supervisor once the locks are free. If the marker is damaged,
+stop automatic replacements and confirm all writers have exited. Back up the
+workspace and move the entire marker directory to a unique evidence path
+before restarting one task. If ownership remains uncertain, leave the marker
+in place and investigate. Check both target groups and Factory's
+`/api/health` response (204) after startup.
+
 ### Restart staging Factory on Fargate
 
 From the repository root, use the AWS CLI profile for staging. The restart
