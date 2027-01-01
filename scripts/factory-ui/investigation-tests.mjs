@@ -8,6 +8,7 @@ import {
   rmSync,
   unlinkSync,
 } from 'node:fs';
+import { postgresFixture } from '../factory-postgres-fixture.mjs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -24,6 +25,8 @@ import { investigationSnapshot } from './investigation-snapshot.mjs';
 const projects = new Map(
   ['flow-save-git', 'branch-repair', 'pr-repair-tests'].map((id) => [id, 'scripts/' + id + '.check.mjs'])
 );
+const benchmark = 'factory-postgres-pool';
+projects.set(benchmark, 'scripts/factory-postgres-pool.mjs');
 const records = '.github/pr-repair-tests';
 const outerTimeoutMs = 15 * 60_000;
 const schema = z.strictObject({
@@ -36,6 +39,7 @@ const schema = z.strictObject({
 function registeredPlan({ checkout, base }, { id, runner }) {
   if (runner === 'project') {
     requireThat(projects.has(id), 'Choose a registered project test.');
+    if (id === benchmark) return { name: id, database: true, command: ['node', projects.get(id)] };
     return { name: id, command: ['node', '--test', projects.get(id)] };
   }
   const path = records + '/' + id + '.json';
@@ -122,7 +126,16 @@ function status(error, signal) {
   return error.code === 'ETIMEDOUT' ? 'timeout' : 'failed';
 }
 
-function capture(run, root) {
+function checkTimeout(run, text) {
+  if (run.status === 'failed' && /spawnSync node ETIMEDOUT/.test(text)) run.status = 'timeout';
+}
+
+function extractSamples(run, text) {
+  run.measurements = text.split('\n').filter((line) => line.startsWith('samples '));
+  return text.replace(/^samples .*\n/gm, '');
+}
+
+function capture(run, root, benchmarkRun) {
   let text = '';
   return {
     append(chunk) {
@@ -131,11 +144,12 @@ function capture(run, root) {
       text += chunk.slice(0, remaining);
     },
     finish() {
-      const sanitized = redactArtifactText(text.replaceAll(root, '<runtime>'));
+      const textPreview = redactArtifactText(text.replaceAll(root, '<runtime>'));
+      const sanitized = benchmarkRun ? extractSamples(run, textPreview) : textPreview;
       const summary = sanitized.replace(/^(?:ℹ |# )[^\n]{1024,}$/gm, '[long diagnostic omitted]');
       run.output = summary.slice(0, 48 * 1024);
       if (run.output !== sanitized) run.truncated = true;
-      if (run.status === 'failed' && /spawnSync node ETIMEDOUT/.test(text)) run.status = 'timeout';
+      checkTimeout(run, text);
     },
   };
 }
@@ -166,16 +180,28 @@ function caseLog(expectedCases, log) {
   };
 }
 
+export async function withBenchmarkDatabase(folder, execute) {
+  const cleanup = [];
+  const directory = mkdtempSync(join(folder, 'postgres-'));
+  try {
+    await execute(await postgresFixture(cleanup, directory, { restricted: true }));
+  } finally {
+    for (const close of cleanup) await close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 async function executePlan({ ctx, plan, runner }, folder, cwd, run, output) {
   const home = privateFolder(folder);
   const { signal } = ctx;
   const start = Date.now();
-  const execute = async ({ command, args, log, timeoutMs }) => {
+  const execute = async ({ command, args, log, timeoutMs, database }) => {
     run.command = [command, ...args];
     const cases = log && plan.expectedCases ? caseLog(plan.expectedCases, log) : undefined;
     await isolatedCommand(cwd, signal, home, command, args, {
       timeoutMs: timeoutMs ?? outerTimeoutMs,
       environment: plan.environment,
+      database,
       onData(chunk, stream) {
         output.append(chunk);
         cases?.append(chunk, stream);
@@ -184,6 +210,11 @@ async function executePlan({ ctx, plan, runner }, folder, cwd, run, output) {
     cases?.finish();
   };
   try {
+    if (plan.database) {
+      const [command, ...args] = plan.command;
+      await withBenchmarkDatabase(folder, (database) => execute({ command, args, database }));
+      return true;
+    }
     if (runner === 'work') {
       await execute({ command: 'node', args: ['scripts/pr-repair-tests.mjs', '--base', emptyTree] });
       return true;
@@ -205,7 +236,7 @@ async function testWorkspace({ single, template, ctx }, folder) {
 export async function runInvestigationTest(job, run) {
   const { root, ctx } = job;
   const folder = mkdtempSync(join(root, 'run-'));
-  const output = capture(run, root);
+  const output = capture(run, root, job.plan.database);
   const start = Date.now();
   try {
     const cwd = await testWorkspace(job, folder);
@@ -214,6 +245,7 @@ export async function runInvestigationTest(job, run) {
   } catch (error) {
     run.status = status(error, ctx.signal);
     run.exit = error.exit;
+    if (job.plan.database) output.append(String(error.message));
   } finally {
     output.finish();
     run.elapsedMs = Date.now() - start;
