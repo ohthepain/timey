@@ -1,4 +1,5 @@
 import { preservationUI } from './preservation-ui.js';
+import { chatMatch } from './chat-match.mjs';
 import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
@@ -248,10 +249,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     markdownEditor,
     visibilityChanged: composerDock.moveTo,
     request: json,
-    changed: () => {
-      state.storeSelection = null;
-      void load(true);
-    },
+    changed: issueStoreUI.createProfileReload(state, load),
   });
 
   const appButton = $('project-app');
@@ -7950,9 +7948,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function highlightMatch(text, query) {
-    const start = text.toLowerCase().indexOf(query);
-    if (start < 0) return escape(text);
-    const end = start + query.length;
+    const match = chatMatch(text, query);
+    if (!match) return escape(text);
+    const { start, end } = match;
     return (
       escape(text.slice(0, start)) + '<mark>' + escape(text.slice(start, end)) + '</mark>' + escape(text.slice(end))
     );

@@ -14,6 +14,7 @@ import {
   requireSavedOperatorConnection,
 } from './openai-operator.mjs';
 import { chatContext, contextUsage } from './chat-context.mjs';
+import { chatMatch } from './chat-match.mjs';
 import { answerBoss, bossMessages, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
@@ -705,9 +706,9 @@ function savedChatMessage({ id, role, text = '', attachments = [] }) {
   };
 }
 
-function matchingExcerpt(text, index, length) {
-  const start = Math.max(0, index - 48);
-  const end = index + length + 64;
+function matchingExcerpt(text, match) {
+  const start = Math.max(0, match.start - 48);
+  const end = match.end + 64;
   return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
 }
 
@@ -715,9 +716,9 @@ function searchHit({ id, title, closed, messages }, query) {
   const { text, id: messageId } = messages.findLast(({ text }) => text.toLowerCase().includes(query)) ?? {
     text: title,
   };
-  const index = text.toLowerCase().indexOf(query);
-  if (index < 0) return;
-  return { id, title, closed, excerpt: matchingExcerpt(text, index, query.length), messageId };
+  const match = chatMatch(text, query);
+  if (!match) return;
+  return { id, title, closed, excerpt: matchingExcerpt(text, match), messageId };
 }
 
 async function readSearchChat(discuss, name, projectId) {
