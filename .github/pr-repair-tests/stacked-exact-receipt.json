@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "a changed stacked runner runs locally during CI and the affected audit validates its exact receipt",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^a changed stacked runner runs locally during CI and the affected audit validates its exact receipt$",
+    "scripts/pr-repair-tests.check.mjs"
+  ],
+  "expectedTests": [
+    "a changed stacked runner runs locally during CI and the affected audit validates its exact receipt"
+  ],
+  "source": {
+    "runId": "53137313810",
+    "jobId": "164547824979",
+    "checkout": "bd109764fdf2a294f4f57129ee6202879c225f78",
+    "tree": "3e0683caac8ce1c35510583fd6029dee855aa9c3"
+  },
+  "environment": {
+    "CI": "true"
+  }
+}

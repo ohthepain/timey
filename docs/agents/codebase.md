@@ -1389,6 +1389,15 @@ labels and comments. Depends on and Retains for review use this index. A
 Requires Factory version annotation attaches to a dependency and updates the
 same target index entry. `runtime.mjs` checks the required tag or commit
 against the executing Factory's startup revision.
+
+`flow-issue-contribution.mjs` matches a shared receipt’s selected member to
+its completed Work commit and tree. It checks that the destination contains
+the delivery and reapplies only that member’s changes. On a conflict, it
+compares removed base lines and later edits to the member’s additions in the
+affected files. This is a textual check. Route recovery tests verify behavior.
+`flow-issue-dependencies.mjs` uses the delivery revision for restart checks
+and evaluates version requirements separately before queue admission.
+
 `issue-annotation-references.mjs` defines the source and target key layout and
 resolves holder names. Issue views batch reads for their displayed IDs.
 `stores/deletion.mjs` checks incoming references under the deletion seal,
