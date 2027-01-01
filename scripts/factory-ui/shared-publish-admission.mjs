@@ -110,7 +110,7 @@ export function confirmedWork(flow, candidate) {
   ].every(Boolean);
 }
 
-function requireWork(flow, candidate, group, leader) {
+function requireWork(flow, candidate, group, leader, block) {
   const checks = flow.blocks
     .filter((item) => item.kind === 'work')
     .flatMap((item) => latestCurrentAttempt(item)?.result?.focusedTests ?? []);
@@ -124,7 +124,7 @@ function requireWork(flow, candidate, group, leader) {
     !git(workspace.checkout, 'status', '--porcelain'),
     'Restore the clean selected branch before retrying Publish.'
   );
-  if (leader) return requirePublishHead(workspace, group);
+  if (leader) return requirePublishHead(workspace, group, { flow, block, issue: { id: flow.issueId } });
   requireThat(selectedCheckout(workspace, candidate), 'Restore the selected Work checkout before retrying Publish.');
 }
 
@@ -179,7 +179,7 @@ export async function publishRetry(flows, issue, flow, block, entry, group) {
     'Restore the original shared PR selection and destination.'
   );
   await requireFinish(flows.service.projectStores, entry, last);
-  requireWork(flow, entry.candidate, group, leader);
+  requireWork(flow, entry.candidate, group, leader, block);
   await requireMemberOwner(flows, issue, entry.candidate.owner);
   const { attempt, runner, claim } = entry;
   return { groupId: group.id, attempt, runner, claim, leader };

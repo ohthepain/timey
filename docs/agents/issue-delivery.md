@@ -107,8 +107,19 @@ tree, the incoming revision and the expected result tree. If storage fails
 after Git advances the branch, Retry and restart can recognize the exact
 ordered parents and tree or a verified fast-forward. Factory also accepts
 the starting point, the selected lead Work or a saved assembly. The assembly
-checkpoint replaces the merge record before upload. If no record matches,
-preserve unrelated commits
+checkpoint replaces the merge record before upload.
+
+A paused member can recover a blocked Publish result before a PR exists.
+The saved and running workspaces and destinations must match exactly. An
+absent PR destination on both sides is valid at this stage. Restoring a
+completed publication still requires a saved destination.
+
+For older interruptions without a saved merge step, Factory can recover a
+clean lead branch after a store outage. The destination must match the
+original Publish message and the blocked attempt’s update log. Every later
+merge must follow the selected members in order. Factory recomputes each
+merge tree from its parents before saving the recovered step. If no record
+matches, preserve unrelated commits
 on a separate branch and restore the selected Work before retrying Publish.
 
 Boss records each selected Work commit and tree. Factory assembles the group

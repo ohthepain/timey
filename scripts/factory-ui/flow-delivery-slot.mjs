@@ -277,7 +277,7 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
         await boss.checkQueuedMembers(selected);
         await checkDeliveryMembers(service, selected);
       },
-      restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
+      restoreAssembly: (shared) => restoreAssembly(service.projectStores, workspace, shared, ctx),
     };
     const outcome = await executeGroup(service, ctx, workspace, execution, execute, boss, request, group);
     retain = keepPublishedSlot(ctx, outcome);
@@ -423,7 +423,7 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
   const retry = publicationRetry(service, ctx, group, shared);
   const dispatch = await deliveryDispatch(ctx, group, request, boss, retry);
   const protectedOptions = protectDeliveryWrites(options, dispatch);
-  await options.restoreAssembly();
+  await options.restoreAssembly(shared);
   const outcome = await runWithDraftGuard(protectedOptions, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)
   );

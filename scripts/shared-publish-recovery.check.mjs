@@ -117,12 +117,13 @@ async function verified(t, state) {
   );
 }
 
-async function interruptAssembly(t) {
+async function interruptAssembly(t, legacy = false) {
   const state = await prepareSharedGroup(t, 686, ['686-issue-686', '686-issue-683']);
   const lead = state.actors.get(state.leader);
   const destination = lead.advance();
   const update = BossDelivery.prototype.updateDelivery;
   const mock = t.mock.method(BossDelivery.prototype, 'updateDelivery', function (request, patch) {
+    if (legacy && patch.assemblyStep) return Promise.resolve();
     if (
       patch.pendingAssembly?.commit === lead.git('rev-parse', 'HEAD') &&
       lead.git('rev-parse', 'HEAD^2') === state.actors.get(state.ids[1]).head
@@ -142,12 +143,21 @@ async function interruptAssembly(t) {
   return state;
 }
 
-for (const mode of ['retry', 'restart', 'unrelated', 'changed tree']) {
+for (const mode of [
+  'retry',
+  'restart',
+  'unrelated',
+  'changed tree',
+  'legacy retry',
+  'legacy restart',
+  'legacy changed tree',
+  'legacy unrelated',
+]) {
   test('#686 interrupted after merging destination and #683 on ' + mode, { timeout: 60000 }, async (t) => {
-    const state = await interruptAssembly(t);
+    const state = await interruptAssembly(t, mode.startsWith('legacy'));
     const lead = state.actors.get(state.leader);
-    if (mode === 'unrelated' || mode === 'changed tree') {
-      if (mode === 'changed tree') {
+    if (mode.endsWith('unrelated') || mode.endsWith('changed tree')) {
+      if (mode.endsWith('changed tree')) {
         writeFileSync(join(lead.root, 'extra'), 'unselected');
         lead.git('add', 'extra');
         lead.git('commit', '--amend', '--no-edit');
@@ -161,7 +171,7 @@ for (const mode of ['retry', 'restart', 'unrelated', 'changed tree']) {
       assert.deepEqual(lead.events, []);
       return;
     }
-    if (mode === 'restart') {
+    if (mode.endsWith('restart')) {
       await state.close();
       await open(t, state);
       state.flows.issues();

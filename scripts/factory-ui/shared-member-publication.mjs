@@ -61,7 +61,13 @@ function lostConfirmation({ status, confirmationFailure } = {}) {
 }
 
 function compatibleOwner(snapshot, owner) {
-  return owner && (!snapshot.owner || sameOwner(snapshot.owner, owner));
+  if (!owner) return false;
+  if (!snapshot.owner) return true;
+  return sameClaim(snapshot.owner, owner);
+}
+
+function sameClaim(claim, owner) {
+  return sameOwner(claim, owner) && claim.issueId === owner.issueId;
 }
 
 async function originalClaim(stores, issueId, attemptId) {
@@ -91,7 +97,7 @@ function unchanged(store, id, pending, publication) {
 async function stillOwned(stores, owner) {
   const { issueId } = owner;
   const claim = (await stores.coordination.get('claims/' + issueId))?.value;
-  if (!sameOwner(claim, owner)) return;
+  if (!sameClaim(claim, owner)) return;
   return !claim.stopRequested && !(await stores.commands(owner)).length;
 }
 
@@ -133,8 +139,6 @@ function currentPublish(flow, id) {
 function matchingSource(flow, saved) {
   const work = (entry) => entry.blocks.filter((block) => block.kind === 'work').map(latestCurrentAttempt);
   return [
-    saved.destination,
-    equal({ ...flow.workspace, pr: saved.workspace.pr }, saved.workspace),
     equal(work(flow), work(saved)),
     equal(flow.sourceCheckpoint, saved.sourceCheckpoint),
     equal(flow.target, saved.target),
@@ -144,9 +148,17 @@ function matchingSource(flow, saved) {
   ].every(Boolean);
 }
 
+function matchingPublication(flow, saved) {
+  return [
+    saved.destination,
+    matchingSource(flow, saved),
+    equal({ ...flow.workspace, pr: saved.workspace.pr }, saved.workspace),
+  ].every(Boolean);
+}
+
 async function restoreDestination(stores, owner, flow, publication) {
   const { workspace, destination, revision } = publication.flow;
-  if (!matchingSource(flow, publication.flow)) return;
+  if (!matchingPublication(flow, publication.flow)) return;
 
   if (
     [
@@ -178,6 +190,8 @@ function sameRunningPublish(flow, checkpoint, result) {
       flow.revision === checkpoint.revision,
       matchingSource(flow, checkpoint),
       equal(flow.destination, checkpoint.destination),
+      workspace.branch,
+      equal(flow.workspace, checkpoint.workspace),
       !destination.pr,
       !workspace.pr,
       !flowHumanInput(flow),
