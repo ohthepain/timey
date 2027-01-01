@@ -235,13 +235,35 @@ function failedCodexTurn({ settings = {}, terminalStatus, chatActivity = [] } = 
   );
 }
 
+function retryRoots(messages) {
+  const roots = new Map();
+  for (const { id, retryOf } of messages) {
+    if (retryOf) roots.set(id, roots.get(retryOf) ?? retryOf);
+  }
+  return roots;
+}
+
+function retriedAfterRejection(messages, messageId) {
+  const roots = retryRoots(messages);
+  const root = roots.get(messageId) ?? messageId;
+  return (
+    messages.some((m) => m.replyTo === root && m.attachRejected) &&
+    messages.some((m) => roots.get(m.replyTo) === root && !m.attachRejected)
+  );
+}
+
+function alreadyRan(messages, messageId) {
+  const reply = messages.find((m) => m.replyTo === messageId);
+  return failedCodexTurn(reply) || retriedAfterRejection(messages, messageId);
+}
+
 function retryMessage(session, messageId) {
   const selected = session.messages.find((m) => m.id === messageId);
   const original = selected?.role === 'assistant' ? session.messages.find((m) => m.id === selected.replyTo) : selected;
   requireThat(original?.role === 'user', 'Choose the message to retry.');
-  const reply = session.messages.find((m) => m.replyTo === original.id);
+
   requireThat(
-    !failedCodexTurn(reply),
+    !alreadyRan(session.messages, original.id),
     'Codex already ran this message. Review any changes and send a new message instead of repeating it.'
   );
   return original;
@@ -1385,23 +1407,23 @@ export class ProjectDiscuss {
       });
     } else if (operation === 'retry') {
       requireThat(!this.active.has(id), 'Stop the active response before retrying.');
+      const clientId = checkedId(input.clientId || randomUUID());
+      if (containsMessage(session, clientId)) return resultView(id);
       const original = retryMessage(session, input.messageId);
       if (agentRecovery(this.service.root, session.threadId))
         recoverAgentSession(this.service.root, session.threadId, input.confirmedAgentRecovery);
-      const clientId = checkedId(input.clientId || randomUUID());
-      if (!containsMessage(session, clientId))
-        this.change(id, (s) => {
-          for (const m of s.messages) if (m.status === 'running') m.status = 'interrupted';
-          s.queue.unshift({
-            ...copy(original),
-            id: clientId,
-            retryOf: original.id,
-            status: 'queued',
-            createdAt: stamp(),
-          });
-          s.activeMessageId = null;
-          s.paused = false;
+      this.change(id, (s) => {
+        for (const m of s.messages) if (m.status === 'running') m.status = 'interrupted';
+        s.queue.unshift({
+          ...copy(original),
+          id: clientId,
+          retryOf: original.id,
+          status: 'queued',
+          createdAt: stamp(),
         });
+        s.activeMessageId = null;
+        s.paused = false;
+      });
       this.dispatch(id);
     } else if (operation === 'stop') {
       this.change(id, (s) => {
