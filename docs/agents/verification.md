@@ -3186,6 +3186,13 @@ delivery, the group disappears from the queue. Merge history and each issue’s
 Close review remain independent. The shared queue regressions cover PR #666
 (repaired head) and #667 (unchanged head).
 
+The shared leader saves the verified merge identity with its Merge result.
+When an older result lacks evidence, Close checks the archived receipt against
+the saved PR, selection, head, target, revision and tree. It checks both parents
+in order and leaves the saved records unchanged. Run
+`node --test scripts/shared-leader-acceptance.check.mjs` to replay review after
+a restart and check that conflicting evidence blocks acceptance.
+
 ### Shared verification plan
 
 A structured Node failure takes precedence over the same test inferred from

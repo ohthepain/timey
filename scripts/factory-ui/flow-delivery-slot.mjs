@@ -435,6 +435,11 @@ function publicationRetry(service, ctx, group, shared) {
   };
 }
 
+function retainMergeIdentity(result, receipt) {
+  result.tree ??= receipt.tree;
+  result.delivered ??= receipt.delivered;
+}
+
 async function leadDelivery(service, ctx, workspace, options, execute, boss, request, group) {
   const update = async (patch) => {
     await boss.updateDelivery(request, patch);
@@ -460,6 +465,7 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
   result.sharedDelivery = deliveryManifest(group);
   if ([request.merging, result.revision].every(Boolean)) {
     const receipt = await sharedReceipt(options.provider, workspace, group, result);
+    retainMergeIdentity(result, receipt);
     await update({ receipt, activity: 'Delivered', failingChecks: [] });
   } else if ([result.pr, !request.merging].every(Boolean))
     await boss.updateDelivery(request, { pr: result, activity: 'Checking PR', beforePublish: visible });
