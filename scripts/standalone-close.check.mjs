@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { unlinkSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -107,7 +108,7 @@ function standalone(t, exit = 0, invalidated = false, live) {
       }
       assert.deepEqual([command, ...args], ['node', '--test', '--test-reporter=spec', restart[2]]);
       calls.push(cwd);
-      const output = '✔ Restart control opens\n';
+      const output = mode === 'fail' ? 'Restart failed' : '✔ Restart control opens\n';
       writeFileSync(log, output);
       if (mode === 'interrupted') throw Error('Executor interrupted');
       if (mode === 'fail') throw Object.assign(Error('failed'), { exitCode: 1 });
@@ -193,6 +194,63 @@ test('standalone Close rejects failed checks and passing checks without the requ
   const { close, calls } = standalone(t);
   await assert.rejects(close('fail'), /failed|passing|missing/i);
   await assert.rejects(close('no capture'), /Missing verified Daily tutorial/);
+  assert.equal(calls.length, 2);
+});
+
+function restartedReview({ root, ctx, pr }) {
+  const input = JSON.stringify({ root, ctx, pr });
+  return JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    import {readFileSync,mkdtempSync} from 'node:fs';
+    import {flowClosureArtifact} from './scripts/factory-ui/flow-delivery.mjs';
+    const {root,ctx,pr}=JSON.parse(readFileSync(0,'utf8'));
+    ctx.signal=new AbortController().signal;
+    ctx.onProgress=()=>{};
+    const provider={config:JSON.parse(readFileSync(root+'/.issues/git-settings.json')),async inspectExternalDelivery(){return pr}};
+    const replayBossProof=()=>{throw Error('Unexpected execution during review')};
+    try {
+      await flowClosureArtifact({root},ctx,ctx.flow.workspace,mkdtempSync(root+'/.issues/review-'),{provider,replayBossProof});
+      throw Error('Unexpected closure');
+    } catch(error) {
+      if(!error.missingChecks) throw error;
+      console.log(JSON.stringify(error.missingChecks));
+    }
+  `,
+      ],
+      { input, encoding: 'utf8' }
+    )
+  );
+}
+
+test('Failed Close replay survives review and restart until an explicit retry', async (t) => {
+  const fixture = standalone(t);
+  const { review, calls, delivered } = fixture;
+  const plan = () => review().catch((error) => error.missingChecks);
+  const missing = await plan();
+  await assert.rejects(review(missing.token, 'fail'), /Delivered replay failed/);
+  const retry = await plan();
+  const [failure] = retry.failures;
+  assert.deepEqual(failure.command, restart);
+  assert.equal(failure.exit, 1);
+  assert.equal(readFileSync(failure.log.path, 'utf8'), 'Restart failed');
+  assert.equal(retry.commit, delivered.commit);
+  const fresh = restartedReview(fixture);
+  assert.deepEqual(fresh.failures, retry.failures);
+  assert.notEqual(fresh.token, retry.token);
+  await assert.rejects(review(missing.token), /expired/);
+  assert.equal(calls.length, 1);
+  const passed = await review(retry.token);
+  assert.equal(calls.length, 2);
+  assert.equal(passed.featureProof.current.status, 'passed');
+  const saved = JSON.parse(readFileSync(passed.deliveryRecord.path));
+  assert.deepEqual(saved.featureProof.history, [failure]);
+  assert.deepEqual((await review()).featureProof.history, [failure]);
+  assert.equal(readFileSync(failure.log.path, 'utf8'), 'Restart failed');
   assert.equal(calls.length, 2);
 });
 
