@@ -26,10 +26,10 @@ function permissionFailure(code, status) {
 }
 
 function classify({ code, name, $metadata = {} }) {
-  return classifyCode(code || name, $metadata.httpStatusCode);
+  return classifyUploadFailure(code || name, $metadata.httpStatusCode);
 }
 
-function classifyCode(code, status) {
+export function classifyUploadFailure(code, status) {
   const permission = permissionFailure(code, status);
   if (permission) return { code: permission, advice: 'Check artifact store permissions.' };
   if (integrity.has(code)) return { code, advice: 'Reconcile the corrupt artifact before resuming.', corrupt: true };
