@@ -1,3 +1,4 @@
+import { raceSelection, assertWinner } from './delivery-race-fixture.mjs';
 import { createCoordination, inputDigest } from './factory-ui/stores/coordination.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
@@ -170,6 +171,14 @@ test('a lost peer claim remains visible even when completed Work is unavailable'
 });
 
 test('queued tickets hit the transaction limit at 24 of 48 members and retain the explanation after cleanup and restart', async (t) => {
+  await transactionHistory(t, false);
+});
+
+test('a rejected competing trigger preserves transaction and candidate evidence after cleanup and restart', async (t) => {
+  await transactionHistory(t, true);
+});
+
+async function transactionHistory(t, compete) {
   const {
     queue: { root },
   } = deliveryFixture(t);
@@ -181,7 +190,14 @@ test('queued tickets hit the transaction limit at 24 of 48 members and retain th
   const boss = new BossDelivery(store, scope.repository, scope.branch, undefined, async (ticket) => {
     assert.equal(ticket.delivery.candidate.commit, ticket.issueId);
   });
-  const advance = sharedClock(boss);
+  const peer = new BossDelivery(
+    createCoordination(store.records),
+    scope.repository,
+    scope.branch,
+    undefined,
+    boss.checkReady
+  );
+  const advance = sharedClock(boss, peer);
   await boss.setMaxIssuesPerPr(48);
   assert.equal(await boss.requestDelivery(leader), false);
   const queue = bossRunQueue(store);
@@ -189,15 +205,21 @@ test('queued tickets hit the transaction limit at 24 of 48 members and retain th
   for (const issueId of [...ids, 'late']) {
     advance(issueId === 'late' ? 30000 : 1);
     const candidate = { ...request(issueId).candidate, workAttempt: 'work-' + issueId };
+    if (compete) candidate.checkpoint = { head: issueId };
     await queue.request({ kind: 'route', blockId: 'publish', issueId, delivery: { ...scope, candidate } });
   }
   assert.deepEqual(
     (await boss.readyDeliveries()).map((item) => item.issue),
     [...ids, 'late']
   );
+  const members = [leader.issueId, ...ids.slice(0, 23)];
+  if (compete) {
+    const id = await raceSelection(t, [boss, leader], [peer, request('trigger')], members, () => advance(10000));
+    assertWinner(await boss.deliveryGroup(leader), id, members);
+  }
   const record = await deliver(boss, leader, 48);
   assert.equal(record.limit, 48);
-  assert.deepEqual(record.members, [leader.issueId, ...ids.slice(0, 23)]);
+  assert.deepEqual(record.members, members);
   await clean(service, leader.issueId);
   service.close();
   const restarted = new FactoryUI(root);
@@ -211,5 +233,11 @@ test('queued tickets hit the transaction limit at 24 of 48 members and retain th
   assert.deepEqual(record.omissions, [
     { issue: 'queued-24', phase: 'Selection', reason: 'Queue order beyond the transaction limit' },
     { issue: 'late', phase: 'Selection', reason: 'Arrived after the fill deadline' },
+    ...(compete
+      ? [
+          { issue: 'trigger', phase: 'Selection', reason: 'Arrived after the fill deadline' },
+          { issue: 'X', phase: 'Selection', reason: 'Approval required' },
+        ]
+      : []),
   ]);
-});
+}
