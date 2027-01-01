@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { captureTutorial } from './capture-tutorial.mjs';
@@ -22,6 +22,8 @@ async function pausedCheckout(service) {
 }
 
 test('Confirming Rewind returns a paused issue with checkout history to Start', async (t) => {
+  process.env.TMPDIR = join(process.cwd(), '.issues/evidence');
+  mkdirSync(process.env.TMPDIR, { recursive: true });
   const { service, browser, server } = await flowChromeFixture(t);
   const { id, checkout, branch } = await pausedCheckout(service);
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
@@ -45,6 +47,12 @@ test('Confirming Rewind returns a paused issue with checkout history to Start', 
         await page.locator('#issue-playback[data-playback-mode="start"]:enabled').waitFor();
         assert.ok(prompt.includes(checkout) && prompt.includes(branch));
         assert.match(prompt, /return to Start/);
+        assert.match(prompt, /rewind-recovery/);
+        const dir = join(service.root, '.issues/rewind-recovery');
+        assert.equal(
+          readFileSync(join(dir, readdirSync(dir)[0], '.issues/history.txt'), 'utf8'),
+          'Disposable conversation'
+        );
         assert.equal(await control.isVisible(), false);
         assert.equal(existsSync(checkout), false);
         assert.equal(git(service.root, 'branch', '--list', branch), '');
