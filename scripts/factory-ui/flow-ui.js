@@ -913,10 +913,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     projectSettingsUI.returnToWorkspace(() => selectComposerConversation(entry));
   }
 
-  function selectComposerConversation({ kind, ownerId, conversationId }) {
+  function selectComposerConversation({ kind, ownerId, conversationId, messageId }) {
     if (kind === 'project') {
       navigateWorkspace({ projectTab: 'discuss', conversation: conversationId });
-      return projectHome.openDiscussion(conversationId);
+      return projectHome.openDiscussion(conversationId, messageId);
     }
     if (kind === 'issue') {
       if (state.issueId !== ownerId) selectIssue(ownerId);
@@ -7968,11 +7968,29 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a class="issue-row" href="${escape(href)}"${target}>${text}</a>`;
   }
 
-  function chatSearchRow({ id, title, closed, excerpt, messageId }) {
-    return `<button type="button" class="issue-row" data-search-chat="${escape(id)}" data-message="${escape(messageId)}">
+  function chatSearchRow({ id, title, closed, excerpt, messageId, reopenable }) {
+    const preview = `<button type="button" class="issue-row" data-search-chat="${escape(id)}" data-message="${escape(messageId)}">
       <strong>Chat · ${closed ? 'Closed · ' : ''}${escape(title)}</strong>
       <span>${escape(excerpt)}</span>
     </button>`;
+    if (!reopenable) return preview;
+    return `<div data-closed-chat-result>${preview}
+      <button type="button" class="small-button" data-reopen-chat="${escape(id)}" data-message="${escape(messageId)}">Reopen</button>
+    </div>`;
+  }
+
+  async function reopenChat(button) {
+    const { reopenChat: conversationId, message: messageId } = button.dataset;
+    button.disabled = true;
+    try {
+      await post('project-discuss-action', { action: 'reopen', conversationId });
+      searchChats($('issue-search').value.trim());
+      renderSearchResults();
+      openComposerConversation({ kind: 'project', conversationId, messageId });
+    } catch (failure) {
+      button.disabled = false;
+      toast(failure.message);
+    }
   }
 
   let chatResults = '';
@@ -8072,6 +8090,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (opening && !results.hidden && !state.archivedIssues) void loadArchive();
   });
   $('sidebar-search-results').addEventListener('click', (event) => {
+    const reopen = event.target.closest('[data-reopen-chat]');
+    if (reopen) return void reopenChat(reopen);
     const row = event.target.closest('[data-search-issue], [data-search-note], [data-search-chat]');
     if (!row || !view.isPlainClick(event)) return;
     event.preventDefault();

@@ -3,7 +3,7 @@ import { hostedRemoteKey } from './codex-profile-home.mjs';
 import { DeviceTurnConnection } from './device-turn.mjs';
 import { fileURLToPath } from 'node:url';
 import { effectiveProjectPrompt } from './project-preferences.mjs';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { CodexConnection, interruptCodexTurn } from './codex.mjs';
 import { approvalOptions } from './approval-options.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
@@ -11,7 +11,7 @@ import { createProjectDiscussTools } from './project-discuss-tools.mjs';
 import { digest, requireThat } from './common.mjs';
 import { modelAgent, sessionAgent, sessionProvider } from './agent-models.mjs';
 import { NativeAgentConnection } from './native-agent.mjs';
-import { agentRecovery } from './agent-recovery.mjs';
+import { agentRecovery, agentSessionPath } from './agent-recovery.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { desktopThreadWriter, isCodexWriterConflict, threadLockedMessage } from './codex-thread-writer.mjs';
 import {
@@ -159,6 +159,29 @@ function steerText(session, message) {
 }
 
 const missingRollout = Symbol('missingRollout');
+const unavailableContext =
+  'The original agent thread is unavailable. Your saved messages and draft are still here. No new thread was started.';
+
+function lostThreadIdentity(session) {
+  return (
+    session.startup ||
+    session.messages.some((message) => message.role === 'assistant' && message.status === 'completed')
+  );
+}
+
+function explainUnavailableThread(session, error) {
+  if (session.reopenedAt && unavailableThread(error, session.threadId)) error.message = unavailableContext;
+}
+
+export function reopenedContextWarning(root, session) {
+  if (!session.reopenedAt) return;
+  const missing = session.threadId ? missingNativeThread(root, session.threadId) : lostThreadIdentity(session);
+  if (missing) return unavailableContext;
+}
+
+function missingNativeThread(root, threadId) {
+  return sessionProvider(threadId) !== 'codex' && !existsSync(agentSessionPath(root, threadId));
+}
 
 const unconfirmedThread =
   'The original project conversation is not confirmed idle. Check the latest turn in Codex, wait for any work to finish and send a new message. Do not repeat failed instructions.';
@@ -604,7 +627,11 @@ class ProjectDiscussProvider {
   }
   needsHandoff(session, target) {
     if (!session.threadId) return false;
-    if (sessionAgent(session.threadId) !== target) return true;
+    if (sessionAgent(session.threadId) !== target) {
+      requireThat(!session.reopenedAt, 'Choose the original agent to continue this reopened conversation.');
+      return true;
+    }
+    if (session.reopenedAt) return false;
     return this.needsFolderTool(session, target);
   }
   needsFolderTool(session, target) {
@@ -678,7 +705,10 @@ class ProjectDiscussProvider {
     const fresh = unsentMessage(this.active.message, session.messages);
     try {
       const response = await this.resumeAndRead(session, params);
-      if (response === missingRollout) return this.retainHandoff(session);
+      if (response === missingRollout) {
+        requireThat(!session.reopenedAt, unavailableContext);
+        return this.retainHandoff(session);
+      }
       const { thread } = response;
       const status = attachedStatus(thread, session.threadId);
       if (status !== 'idle') {
@@ -687,6 +717,7 @@ class ProjectDiscussProvider {
       }
       this.retainContextPath(thread.path);
     } catch (error) {
+      explainUnavailableThread(session, error);
       error.attachRejected = fresh;
       throw error;
     }

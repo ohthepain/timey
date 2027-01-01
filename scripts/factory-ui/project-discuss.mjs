@@ -28,7 +28,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { digest, readJson, requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
-import { createProjectDiscussProvider } from './project-discuss-provider.mjs';
+import { createProjectDiscussProvider, reopenedContextWarning } from './project-discuss-provider.mjs';
 import {
   deleteAndAdvance,
   discussionRecommendations,
@@ -712,13 +712,21 @@ function matchingExcerpt(text, match) {
   return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
 }
 
-function searchHit({ id, title, closed, messages }, query) {
+function canReopen(session) {
+  return Boolean(session.closedAt) && projectTab(session);
+}
+
+function projectTab(session) {
+  return !session.ownership && !session.noteContext && !session.fixerAssignmentId && session.id !== projectDiscussionId;
+}
+
+function searchHit({ id, title, closed, reopenable, messages }, query) {
   const { text, id: messageId } = messages.findLast(({ text }) => text.toLowerCase().includes(query)) ?? {
     text: title,
   };
   const match = chatMatch(text, query);
   if (!match) return;
-  return { id, title, closed, excerpt: matchingExcerpt(text, match), messageId };
+  return { id, title, closed, reopenable, excerpt: matchingExcerpt(text, match), messageId };
 }
 
 async function readSearchChat(discuss, name, projectId) {
@@ -730,6 +738,7 @@ async function readSearchChat(discuss, name, projectId) {
     id: name,
     title: chatTitle(session),
     closed: Boolean(session.closedAt),
+    reopenable: canReopen(session),
     messages: session.messages.map(savedChatMessage),
   };
 }
@@ -939,6 +948,7 @@ export class ProjectDiscuss {
     const result = { ...copy(session), ...this.presentation(session) };
     Object.assign(result, this.designView(result));
     result.designSkills = designSuggestions(this.service.root, session);
+    result.contextWarning = reopenedContextWarning(this.service.root, session);
     delete result.executionConnection;
     delete result.threadId;
     delete result.contextPath;
@@ -1233,6 +1243,12 @@ export class ProjectDiscuss {
   createDesign(id, input) {
     this.designs.create(id, input);
   }
+  requireThreadContext(session, operation) {
+    if (['send', 'resume', 'retry'].includes(operation)) {
+      const warning = reopenedContextWarning(this.service.root, session);
+      requireThat(!warning, warning);
+    }
+  }
   authorizeDesignAction(session, operation) {
     const operator = openAiOperator.getStore();
     const connection = session.executionConnection;
@@ -1294,6 +1310,23 @@ export class ProjectDiscuss {
     else await promisify(execFile)('/usr/bin/open', [path]);
     return resultView(input.conversationId || undefined);
   }
+  closeTab(session, returnTo, resultView) {
+    requireThat(session.id !== projectDiscussionId, 'Project Discussion is pinned.');
+    this.closeConversation(session);
+    return resultView(returnTo ? checkedId(returnTo) : undefined);
+  }
+  reopen(id, ownership) {
+    const session = this.readOwned(id, ownership);
+    const { projectId } = readStoreConfig(this.service.root);
+    requireThat(session.id === id && projectTab(session) && searchableChat(session, projectId), 'Chat unavailable.');
+    this.authorizeDesignAction(session, 'reopen');
+    if (session.closedAt) {
+      delete session.closedAt;
+      session.reopenedAt = stamp();
+      this.save(session);
+    }
+    return this.coordinationView(this.view(id));
+  }
   async action(input, context = {}) {
     const ownership = context.ownership;
     const resultView = (id) => this.coordinationView(this.view(id, ownership));
@@ -1304,16 +1337,15 @@ export class ProjectDiscuss {
     if (operation === 'open-skill-extension') return this.openExtension(input, resultView);
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
+    if (operation === 'reopen') return this.reopen(id, ownership);
     const session = this.readOpenOwned(id, ownership);
     this.authorizeDesignAction(session, operation);
+    this.requireThreadContext(session, operation);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
     if (operation === 'design') return this.designAction(session, input, context);
     if (operation === 'delete-note') this.deleteNote(session, id, input);
-    else if (operation === 'close') {
-      requireThat(id !== projectDiscussionId, 'Project Discussion is pinned.');
-      this.closeConversation(session);
-      return resultView(input.returnTo ? checkedId(input.returnTo) : undefined);
-    } else if (operation === 'settings')
+    else if (operation === 'close') return this.closeTab(session, input.returnTo, resultView);
+    else if (operation === 'settings')
       this.change(id, (s) => {
         s.settings = this.settings(input.settings, s.settings);
       });
