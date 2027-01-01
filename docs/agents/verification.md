@@ -2715,7 +2715,10 @@ same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
 Merge repair archives resolve browser files relative to the original result
 before the checkout disappears. The archive preserves the browser revision
-and tree. A saved repair result alone does not satisfy a final replay requirement.
+and tree. When `files` lists the attachment index alongside individual files,
+Factory checks each indexed file against the browser candidate. Close and Retro
+report a `different-candidate` gap and omit the file if its revision or tree differs.
+A saved repair result alone does not satisfy a final replay requirement.
 Run `node --test scripts/repair-attachments.check.mjs` to check recovery and
 corruption reporting after checkout removal.
 
