@@ -65,6 +65,10 @@ export function focusedContext(checkout) {
   }
 }
 
+export function replayContext(ctx, checkout) {
+  return { ...focusedContext(checkout), issueId: ctx.issue?.id, attemptId: ctx.attempt?.id, claim: ctx.deliveryClaim };
+}
+
 export function focusedReplayKey({ command, environment, timeoutMs }) {
   return JSON.stringify([command, replayEnvironment(environment), timeoutMs]);
 }
@@ -107,7 +111,7 @@ export async function* replayFocusedCommands(
     const runner = replayRunner(checkout, command, record, outputFolder);
     const nodeResults = collectNodeResults(runner, record, log);
     const identity = {
-      environment: focusedContext(checkout),
+      environment: replayContext(ctx, checkout),
       revision: candidate.head,
       tree: candidate.tree,
       target,

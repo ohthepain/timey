@@ -10,6 +10,7 @@ import {
   flowBrowserCommand,
   focusedBrowserPasses,
   focusedContext,
+  replayContext,
   focusedReplayKey,
   focusedTestEvidence,
   focusedTestOutput,
@@ -902,13 +903,18 @@ async function replayBossCheck(
       },
     };
   }
-  const local = verifiedFocusedCheck(workspace, { ...candidate, target }, command, requireTests, repair);
+  const local = verifiedFocusedCheck(ctx, workspace, { ...candidate, target }, command, requireTests, repair);
   if (local) return local;
   return runLocalBossCheck(ctx, workspace, directory, candidate, command, execute, { policy, repair, requireTests });
 }
-function verifiedFocusedCheck(workspace, candidate, command, requireTests, repair) {
+function verifiedFocusedCheck(ctx, workspace, candidate, command, requireTests, repair) {
   if (localProofRequired(repair, requireTests)) return;
-  const saved = workspace.verificationPlan?.local({ command }, focusedReplayKey({ command }), candidate);
+  const saved = workspace.verificationPlan?.local(
+    { command },
+    focusedReplayKey({ command }),
+    candidate,
+    replayContext(ctx, workspace.checkout)
+  );
   if (!saved) return;
   return {
     check: {

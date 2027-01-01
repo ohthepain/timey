@@ -6953,6 +6953,7 @@ class IssueFlows {
       );
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
+      if (error.lateDevice) return;
       this.changeAttempt(
         issue,
         blockId,
@@ -6991,17 +6992,14 @@ class IssueFlows {
     } finally {
       providerGuard?.close();
       const checkpoint = stopCheckpoint();
-      const handoff =
-        runSlot?.batchTarget &&
-        block.kind === 'work' &&
-        outcome?.status === 'completed' &&
-        (runSlot.kind === 'night' || this.autoplay.get(issue.id)?.mode === 'playing');
+      const handoff = retainBatchHandoff(runSlot, block, outcome, this.autoplay.get(issue.id));
       const release = handoff ? this.runCapacity.retainHandoff(runSlot) : this.runCapacity.release(runSlot);
       await release.catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
       try {
         await checkpoint;
         await this.groups.waitForScope(issue.id);
-        await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+        if (outcome) await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+        else this.releaseActiveBlock(issue.id, attemptId);
       } finally {
         if (handoff && runSlot.kind !== 'night')
           await this.runCapacity
@@ -8283,4 +8281,13 @@ async function groupingVisibility(service, id, savedFlow, ownership) {
     preservedWork: Boolean(savedFlow.preservedContributions?.length || savedFlow.restoredContributions?.length),
     groupingInterrupted: Boolean(service.projectStores ? ownership?.groupingId : await groupingClaim(service, id)),
   };
+}
+
+function retainBatchHandoff(slot = {}, block, outcome, playback = {}) {
+  return [
+    slot.batchTarget,
+    block.kind === 'work',
+    outcome?.status === 'completed',
+    slot.kind === 'night' || playback.mode === 'playing',
+  ].every(Boolean);
 }

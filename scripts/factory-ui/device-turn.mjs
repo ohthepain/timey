@@ -1,3 +1,5 @@
+import { bindDevice, runDeviceEffect } from './device-authority.mjs';
+import { openAiOperator } from './openai-operator.mjs';
 import { diagnosticContext } from './diagnostic-activity.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { newChatModelSettings } from './model-settings.mjs';
@@ -5,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { git, requireThat } from './common.mjs';
 import {
   answerDeviceAttempt,
+  answeredDeviceRequest,
   assignDeviceTurn,
   deviceThreadRecord,
   interruptDeviceAttempt,
@@ -14,8 +17,18 @@ import {
 import { acceptDeviceContribution } from './device-contribution.mjs';
 
 export class DeviceTurnConnection {
-  constructor({ root, profile, issueId, onEvent, work = false, skills = [] }) {
-    Object.assign(this, { root, profile, issueId, onEvent, skills, work });
+  constructor({
+    service = openAiOperator.getStore()?.service,
+    flow,
+    waitAtCheckpoint,
+    root,
+    profile,
+    issueId,
+    onEvent,
+    work = false,
+    skills = [],
+  }) {
+    Object.assign(this, { service, flow, waitAtCheckpoint, root, profile, issueId, onEvent, skills, work });
     this.requests = new Map();
     this.device = true;
   }
@@ -57,22 +70,34 @@ export class DeviceTurnConnection {
       sandbox: this.sandbox,
       tools: this.tools?.definitions,
     };
-    const id = assignDeviceTurn(this.root, this.profile, task);
+    const binding = await bindDevice(this.service, this.profile, checkout, this.flow);
+    const id = assignDeviceTurn(this.root, this.profile, task, binding);
     this.active = id;
+    this.assignment = { threadKey, checkout, attemptId: receipt.clientId };
     try {
-      const terminal = await observeDeviceAttempt(this.root, id, (event) => this.event(id, event, receipt));
-      requireCompletedTurn(terminal);
-      return acceptDeviceContribution(
-        checkout,
+      const terminal = await observeDeviceAttempt(
+        this.root,
         id,
-        base,
-        terminal.contribution,
-        terminal.output,
-        this.sandbox === 'workspace-write',
-        task.outputSchema
+        (event, row) =>
+          runDeviceEffect(this.service, row, checkout, () => this.event(id, event, receipt), {
+            exclusive: event.type === 'tool',
+          }),
+        this.waitAtCheckpoint
       );
+      const row = deviceThreadRecord(this.root, threadKey, this.profile, receipt.clientId);
+      this.completedRow = { binding: row.binding, connection: row.connection };
+      return await applyTerminal(this.service, row, checkout, terminal);
+    } catch (error) {
+      throw markLate(error);
     } finally {
       this.active = null;
+    }
+  }
+  async confirmCurrent(checkout) {
+    try {
+      await runDeviceEffect(this.service, this.completedRow, checkout, () => {});
+    } catch (error) {
+      throw markLate(error);
     }
   }
   taskPolicy(settings) {
@@ -100,7 +125,7 @@ export class DeviceTurnConnection {
           params: { threadId: this.threadId, phase: 'replied', method: 'turn/interrupt' },
         }),
     };
-    notify[event.type]();
+    return notify[event.type]();
   }
   requestApproval(request) {
     this.requests.set(String(request.id), { ...request, params: { ...request.params, threadId: this.threadId } });
@@ -135,9 +160,24 @@ export class DeviceTurnConnection {
     }
     if (this.active === id) answerDeviceAttempt(this.root, id, request.id, answer);
   }
-  answer(requestId, _threadId, response) {
-    requireThat(this.active && this.requests.delete(String(requestId)), 'This request is no longer pending.');
-    answerDeviceAttempt(this.root, this.active, requestId, response);
+  async answer(requestId, threadId, response) {
+    requireThat(this.active && threadId === this.threadId, 'This request is no longer pending.');
+    const { threadKey, checkout, attemptId } = this.assignment;
+    const row = deviceThreadRecord(this.root, threadKey, this.profile, attemptId);
+    return runDeviceEffect(
+      this.service,
+      row,
+      checkout,
+      () => {
+        requireThat(
+          this.active === row.id && this.requests.has(String(requestId)),
+          'This request is no longer pending.'
+        );
+        answerDeviceAttempt(this.root, row.id, requestId, response);
+        this.requests.delete(String(requestId));
+      },
+      { exclusive: true }
+    );
   }
   async interrupt() {
     if (this.active) interruptDeviceAttempt(this.root, this.active);
@@ -203,7 +243,34 @@ function assertDevicePolicy(policy, model) {
   if (policy) requireThat(policy.active && policy.enabled.includes(model), 'The project disabled this OpenAI model.');
 }
 
-export function recoverDeviceTurn(root, threadKey, profile, checkout, attemptId) {
+function applyTerminal(service, row, checkout, terminal) {
+  return runDeviceEffect(
+    service,
+    row,
+    checkout,
+    () => {
+      requireCompletedTurn(terminal);
+      requireThat(!row.stop, 'The paired attempt was stopped. Reconcile it before delivery.');
+      requireThat(
+        row.events.every((event) => answeredDeviceRequest(row, event)),
+        'Reconcile the pending hosted tool before delivery.'
+      );
+      return acceptDeviceContribution(
+        checkout,
+        row.id,
+        row.task.base,
+        terminal.contribution,
+        terminal.output,
+        row.task.sandbox === 'workspace-write',
+        row.task.outputSchema
+      );
+    },
+    { exclusive: true }
+  );
+}
+
+export async function recoverDeviceTurn(service, threadKey, profile, checkout, attemptId) {
+  const { root } = service;
   const row = deviceThreadRecord(root, threadKey, profile, attemptId);
   requireThat(row?.terminal, 'Reconnect the original device to recover the pending attempt.');
   const terminal = row.events.at(-1);
@@ -212,16 +279,12 @@ export function recoverDeviceTurn(root, threadKey, profile, checkout, attemptId)
     'Reconcile the uncertain native turn on its original device.'
   );
   const result = { status: terminal.status, turnId: row.events.find((event) => event.type === 'accepted')?.turnId };
-  if (terminal.status === 'completed')
-    result.output = acceptDeviceContribution(
-      checkout,
-      row.id,
-      row.task.base,
-      terminal.contribution,
-      terminal.output,
-      row.task.sandbox === 'workspace-write',
-      row.task.outputSchema
-    );
-  else result.output = terminal.error;
+  if (terminal.status === 'completed') result.output = await applyTerminal(service, row, checkout, terminal);
+  else result.output = await runDeviceEffect(service, row, checkout, () => terminal.error);
   return result;
+}
+
+function markLate(error) {
+  if (['STORE_CONFLICT', 'STORE_NOT_OWNER'].includes(error.code)) error.lateDevice = true;
+  return error;
 }

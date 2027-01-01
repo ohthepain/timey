@@ -18,7 +18,14 @@ import { recordedDecision, confirmedDecisions } from './flow-decisions.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
-import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint, upstreamBlocks } from './flow-block-data.mjs';
+import {
+  blockDefinitionId,
+  definitionIdentity,
+  deliveryTarget,
+  modelManifest,
+  startingPoint,
+  upstreamBlocks,
+} from './flow-block-data.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -1491,7 +1498,21 @@ async function blockModelSkills(connection, root, workspace, name) {
 function flowModelConnection(service, ctx, threadId, settings, tools, notifications, remoteCreate) {
   const profile = ctx.attempt.executionConnection;
   const local = profile?.machine === 'local';
-  const create = local ? (input) => new DeviceTurnConnection(input) : remoteCreate;
+  const create = local
+    ? (input) =>
+        new DeviceTurnConnection({
+          ...input,
+          service,
+          waitAtCheckpoint: ctx.waitAtCheckpoint,
+          flow: {
+            issueId: ctx.issue.id,
+            attemptId: ctx.attempt.id,
+            blockId: ctx.block.id,
+            generation: ctx.attempt.playbackGeneration,
+            claim: ctx.deliveryClaim,
+          },
+        })
+    : remoteCreate;
   return create({
     root: service.root,
     profile,
@@ -1715,72 +1736,35 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
         rounds++;
       }
     }
+    if (connection.device) await connection.confirmCurrent(workspace.checkout);
     const output = outputs.join('\n\n');
     recordModelMessage(service, ctx, options, threadId, 'result', output);
     retain({ status: 'idle' });
-    const response = { path: outputPath, label: 'Block response', sha256: digest(readFileSync(outputPath)) };
-    const retained = modelArtifacts(ctx, outputs.at(-1), workspace, response);
-    retained.evidence.push(...turns.evidence(outputs.at(-1), workspace, retained.artifacts.files.log));
-    outputExecution?.complete(modelManifest(outputs.at(-1)), retained);
-    const head = git(workspace.checkout, 'rev-parse', 'HEAD');
-    const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
-    retainWorkCandidate(ctx.definition, retained, workCheck, head);
-    const focused = workFocusedResult(ctx, outputs.at(-1), workspace.checkout, head);
-    const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
+    return await finishModel({
+      service,
       ctx,
-      outputs.at(-1),
       workspace,
-      head,
-      folder,
-      retained,
-      focused.focusedTests
-    );
-    if (ctx.block.kind === 'work')
-      retainWorkAttachments(service.root, workspace, folder, retained, { head, ...candidate });
-    const replayFailed = orderedBrowserReplay?.exit === 1;
-    const actionsRecovery = modelRecoveryFields(inquiry.actions);
-    return {
-      ...(replayFailed && { status: 'blocked' }),
-      summary: [diagnostic, replayFailed && orderedReplayMessage(orderedBrowserReplay), outputs.at(-1)]
-        .filter(Boolean)
-        .join('\n')
-        .slice(0, 1200),
+      outputPath,
       output,
-      ...retained,
-      ...actionsRecovery.attempt,
-      ...sequentialProofBlocker(ctx.attempt, retained, service.root),
-      ...preservedProofBlocker(ctx, retained, candidate.tree),
-      evidence: [
-        ...retained.evidence,
-        ...(source ? [source.evidence] : []),
-        ...(related ? [related.evidence] : []),
-        ...(await retainInvestigationReads(inquiry, folder)),
-        ...failedChecks,
-        ...(workCheck?.evidence ?? []),
-      ],
-      modelSettings: settings,
-      result: {
-        threadId,
-        turnId: turns.turnId,
-        suggestion,
-        skill: ctx.block.skill || null,
-        iterations: rounds,
-        head,
-        tree: candidate.tree,
-        base: candidate.base,
-        workspaceBase: workspace.base,
-        checkout: workspace.checkout,
-        commit: head,
-        uncommitted: candidate.uncommitted,
-        ...focused,
-        ...(orderedBrowserReplay && { orderedBrowserReplay }),
-        ...liveProof.result(),
-        ...(owned.readOnlyInquiry && proposedLiveVerification(modelManifest(outputs.at(-1)))),
-        ...actionsRecovery.result,
-      },
-      ...(workspace.temporary ? {} : { workspace }),
-    };
+      turns,
+      outputExecution,
+      scope,
+      workCheck,
+      folder,
+      inquiry,
+      source,
+      related,
+      failedChecks,
+      settings,
+      threadId,
+      suggestion,
+      rounds,
+      liveProof,
+      last: outputs.at(-1),
+      readOnlyInquiry: owned.readOnlyInquiry,
+    });
   } catch (error) {
+    if (error.lateDevice) throw error;
     liveProof.failed(error);
     await retainModelFailure(error, ctx, {
       turnDispatched,
@@ -1801,6 +1785,151 @@ async function runModel(service, ctx, owned, options, preparedWorkspace) {
     clearTimeout(interruptTimer);
     ctx.signal.removeEventListener('abort', interrupt);
   }
+}
+
+async function finishModel({
+  service,
+  ctx,
+  workspace,
+  outputPath,
+  output,
+  turns,
+  outputExecution,
+  scope,
+  workCheck,
+  folder,
+  inquiry,
+  source,
+  related,
+  failedChecks,
+  settings,
+  threadId,
+  suggestion,
+  rounds,
+  liveProof,
+  last,
+  readOnlyInquiry,
+}) {
+  const response = { path: outputPath, label: 'Block response', sha256: digest(readFileSync(outputPath)) };
+  const retained = modelArtifacts(ctx, last, workspace, response);
+  retained.evidence.push(...turns.evidence(last, workspace, retained.artifacts.files.log));
+  outputExecution?.complete(modelManifest(last), retained);
+  const head = git(workspace.checkout, 'rev-parse', 'HEAD');
+  const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
+  retainWorkCandidate(ctx.definition, retained, workCheck, head);
+  const focused = workFocusedResult(ctx, last, workspace.checkout, head);
+  const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
+    ctx,
+    last,
+    workspace,
+    head,
+    folder,
+    retained,
+    focused.focusedTests
+  );
+  if (ctx.block.kind === 'work')
+    retainWorkAttachments(service.root, workspace, folder, retained, { head, ...candidate });
+  const replayFailed = orderedBrowserReplay?.exit === 1;
+  const actionsRecovery = modelRecoveryFields(inquiry.actions);
+  return {
+    ...(replayFailed && { status: 'blocked' }),
+    summary: [diagnostic, replayFailed && orderedReplayMessage(orderedBrowserReplay), last]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 1200),
+    output,
+    ...retained,
+    ...actionsRecovery.attempt,
+    ...sequentialProofBlocker(ctx.attempt, retained, service.root),
+    ...preservedProofBlocker(ctx, retained, candidate.tree),
+    evidence: [
+      ...retained.evidence,
+      ...(source ? [source.evidence] : []),
+      ...(related ? [related.evidence] : []),
+      ...(await retainInvestigationReads(inquiry, folder)),
+      ...failedChecks,
+      ...(workCheck?.evidence ?? []),
+    ],
+    modelSettings: settings,
+    result: {
+      threadId,
+      turnId: turns.turnId,
+      suggestion,
+      skill: ctx.block.skill || null,
+      iterations: rounds,
+      head,
+      tree: candidate.tree,
+      base: candidate.base,
+      workspaceBase: workspace.base,
+      checkout: workspace.checkout,
+      commit: head,
+      uncommitted: candidate.uncommitted,
+      ...focused,
+      ...(orderedBrowserReplay && { orderedBrowserReplay }),
+      ...liveProof.result(),
+      ...(readOnlyInquiry && proposedLiveVerification(modelManifest(last))),
+      ...actionsRecovery.result,
+    },
+    ...(workspace.temporary ? {} : { workspace }),
+  };
+}
+
+export async function recoverDeviceWork(service, { issue, flow, block, attempt, output, threadId, turnId }) {
+  const definition = new BlockCatalog(service.root)
+    .read()
+    .entries.find((entry) => entry.id === blockDefinitionId(block));
+  requireThat(
+    definition && definitionIdentity(definition) === attempt.definitionChecksum,
+    'The Work definition changed. Reconcile the original verification inputs.'
+  );
+  const workspace = flow.workspace;
+  validatedWorkspacePath(service.root, workspace);
+  const ctx = withGroupProof({
+    issue,
+    flow,
+    block,
+    attempt,
+    definition,
+    signal: new AbortController().signal,
+    onProgress() {},
+  });
+  const folder = evidenceDirectory(service, ctx);
+  const scope = workScope(ctx, workspace);
+  const last = modelReply(attempt, output).text;
+  const outputPath = join(folder, 'recovered-output.txt');
+  writeFileSync(outputPath, last, { mode: 0o600 });
+  const verifyWork = (context, work, path) => runWorkVerification(context, work, path, executeCommand);
+  const { workCheck, repairPrompt } = await checkWorkResponse(
+    ctx,
+    { verifyWork },
+    { ...workspace, base: scope.workBase },
+    folder,
+    1,
+    last,
+    ''
+  );
+  requireThat(!repairPrompt, 'Reconcile the original Work verification failure before continuing.');
+  const liveProof = modelLiveProof(ctx, {});
+  liveProof.record(last);
+  const result = await finishModel({
+    service,
+    ctx,
+    workspace,
+    outputPath,
+    output: last,
+    last,
+    turns: { turnId, evidence: () => [] },
+    scope,
+    workCheck,
+    folder,
+    inquiry: {},
+    failedChecks: [],
+    settings: attempt.modelSettings,
+    threadId,
+    rounds: 1,
+    liveProof,
+  });
+  return { ...attempt, status: 'completed', endedAt: new Date().toISOString(), ...result };
 }
 
 async function retainModelFailure(error, ctx, activity) {

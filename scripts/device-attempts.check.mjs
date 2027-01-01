@@ -1,7 +1,7 @@
 import { modelManifest } from './factory-ui/flow-block-data.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -25,6 +25,13 @@ function fixture(t) {
   return root;
 }
 const device = { projectId: 'project', runnerId: 'runner', operatorId: 'operator' };
+function pairedService(root) {
+  git(root, 'remote', 'add', 'origin', 'https://example.test/project.git');
+  return {
+    root,
+    codexDevices: { byRunner: () => ({ ...device, repository: 'example.test/project', checkout: root }) },
+  };
+}
 const task = { issueId: 'issue', attemptId: 'one', base: 'base' };
 test('only the assigned device can resume the same attempt, replay missed events and acknowledge an interruption', async (t) => {
   const root = fixture(t);
@@ -139,6 +146,7 @@ test('both methods run in the paired repository and survive a lost terminal ackn
   const { DeviceTurnConnection } = await import('./factory-ui/device-turn.mjs');
   const host = fixture(t),
     parent = fixture(t),
+    state = join(parent, 'runner-state'),
     laptop = join(parent, 'laptop');
   git(host, 'init', '-q');
   git(host, 'config', 'user.name', 'Fixture');
@@ -149,6 +157,7 @@ test('both methods run in the paired repository and survive a lost terminal ackn
   git(parent, 'clone', '-q', host, laptop);
   git(laptop, 'config', 'user.name', 'Fixture');
   git(laptop, 'config', 'user.email', 'fixture@example.test');
+  const service = pairedService(host);
   for (const method of ['apiKey', 'chatgpt']) {
     const controller = new AbortController();
     let starts = 0,
@@ -160,7 +169,7 @@ test('both methods run in the paired repository and survive a lost terminal ackn
       async start(cwd, _sandbox, retain) {
         assert.equal(root, laptop);
         assert.equal(selected.method, method);
-        assert.ok(cwd.startsWith(laptop + '/'));
+        assert.ok(cwd.startsWith(state + '/'));
         starts++;
         retain({ status: 'ready', threadId: 'mock-native' });
         return 'mock-native';
@@ -179,6 +188,7 @@ test('both methods run in the paired repository and survive a lost terminal ackn
     });
     const runner = runDeviceAttempts({
       root: laptop,
+      state,
       device,
       create,
       signal: controller.signal,
@@ -194,6 +204,7 @@ test('both methods run in the paired repository and survive a lost terminal ackn
     });
     const events = [];
     const conn = new DeviceTurnConnection({
+      service,
       root: host,
       profile,
       issueId: 'fixture',
@@ -210,6 +221,18 @@ test('both methods run in the paired repository and survive a lost terminal ackn
       { clientId: method, accepted() {} }
     );
     await runner;
+    assert.equal(existsSync(join(laptop, '.issues')), false);
+    const journal = join(
+      state,
+      'assignments',
+      digest(device.runnerId),
+      digest(JSON.stringify([device.projectId, method])),
+      'journal.json'
+    );
+    const saved = JSON.parse(readFileSync(journal, 'utf8'));
+    assert.equal(saved.acknowledged, saved.events.length);
+    assert.equal(saved.events.at(-1).status, 'completed');
+    assert.ok(readdirSync(join(state, 'threads')).length);
     assert.equal(text, 'Verified');
     assert.equal(starts, 1);
     assert.equal(events.filter((x) => x.params.delta === 'working').length, 1);
@@ -287,11 +310,51 @@ test('an interrupted native device turn retains its confirmed status and partial
       return reply;
     },
   });
-  const conn = new DeviceTurnConnection({ root, profile, issueId: 'interrupted', onEvent() {} });
+  const conn = new DeviceTurnConnection({
+    service: pairedService(root),
+    root,
+    profile,
+    issueId: 'interrupted',
+    onEvent() {},
+  });
   const thread = await conn.attach(root, {}, () => {}, 'read-only');
   await assert.rejects(conn.turn(thread, root, 'check', null, [], { model: 'fixture' }), {
     terminalStatus: 'interrupted',
     partialText: 'saved partial',
   });
   await runner;
+});
+
+test('offline checkpoint retains the assignment and resumes the original cursor once', async (t) => {
+  const root = fixture(t);
+  const id = assignDeviceTurn(root, device, task);
+  const { lease } = exchangeDeviceAttempt(root, device, {}, 0);
+  const resumed = [];
+  const terminal = { sequence: 2, type: 'terminal', status: 'interrupted' };
+  const delivered = [];
+  const receive = (event) => delivered.push(event);
+  const reply = await observeDeviceAttempt(root, id, receive, async (reason, wait) => {
+    assert.match(reason, /original/);
+    assert.throws(() => assignDeviceTurn(root, device, { ...task, attemptId: 'replacement' }), /original/);
+    const renewed = exchangeDeviceAttempt(root, device, {
+      id,
+      lease,
+      reconcile: true,
+      renewalId: '577d1126-2403-40fa-be49-292aa2605c7e',
+    });
+    exchangeDeviceAttempt(root, device, {
+      id,
+      lease: renewed.lease,
+      events: [{ type: 'delta', text: 'missed', sequence: 1 }, terminal],
+    });
+    await wait();
+    resumed.push(id);
+  });
+  assert.deepEqual(resumed, [id]);
+  assert.deepEqual(reply, terminal);
+  await observeDeviceAttempt(root, id, receive);
+  assert.deepEqual(
+    delivered.filter((event) => event.type === 'delta').map((event) => event.text),
+    ['missed']
+  );
 });

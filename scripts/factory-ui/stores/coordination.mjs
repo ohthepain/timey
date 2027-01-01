@@ -279,7 +279,12 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
           const conditions = new Map(expected.map((entry) => [entry.key, entry]));
           if (!conditions.has('project/migration'))
             conditions.set('project/migration', { key: 'project/migration', revision: gate?.revision ?? null });
-          return this.records.commit({ operationId, expected: [...conditions.values()], writes: cloneRecord(writes) });
+          return this.records.commit({
+            operationId,
+            expected: [...conditions.values()],
+            writes: cloneRecord(writes),
+            absent: deviceFences(writes),
+          });
         };
         return mergeStoreContext({ operationId }, () => (sealToken ? commit() : this.withWritableGate(commit)));
       },
@@ -556,4 +561,16 @@ async function guardTombstone(operationId, expected) {
   const guards = [...expected, guard];
   if (context.archiveFlow) guards.push(context.archiveFlow);
   return guards;
+}
+
+function deviceFences(writes) {
+  const fences = new Set();
+  for (const { key } of writes) {
+    const match = /^(?:claims|flows|route-playback)\/([^/]+)$/.exec(key);
+    if (match) {
+      const fence = 'device-effects/' + match[1];
+      fences.add(fence);
+    }
+  }
+  return [...fences];
 }

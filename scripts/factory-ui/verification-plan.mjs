@@ -1,3 +1,4 @@
+import { currentReplay } from './focused-node-reuse.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { availableParallelism } from 'node:os';
 import { readFileSync } from 'node:fs';
@@ -220,11 +221,11 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
           focused.set(replay.replayKey, replay);
       }
     },
-    local(record, key, identity) {
+    local(record, key, identity, context) {
       if (!this.matches(identity)) return;
       const replay = focused.get(key);
       if (![replay, record.command[1] === '--test'].every(Boolean)) return;
-      if (validReplay(replay, record)) return replay;
+      if ([currentReplay(replay, context, identity), coversCases(replay, record)].every(Boolean)) return replay;
     },
     async browser(record, execute) {
       const key = repairIdentity(record);
@@ -274,9 +275,8 @@ export function verificationPlan(candidate, policy, width = Math.min(4, availabl
   };
 }
 
-function validReplay(replay, { expectedCases = [] }) {
-  const files = [replay.log, replay.record, ...replay.files];
-  return files.every(validFile) && expectedCases.every((name) => replay.selectedCases.includes(name));
+function coversCases(replay, { expectedCases = [] }) {
+  return expectedCases.every((name) => replay.selectedCases.includes(name));
 }
 
 function uniquePasses(report, passes) {

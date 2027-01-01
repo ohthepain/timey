@@ -1,3 +1,4 @@
+import { requireDeliveryAuthority } from './delivery-authority.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
@@ -146,6 +147,7 @@ function startDeliveryWait(ctx, notify) {
 }
 
 export async function withDeliverySlot(service, ctx, workspace, options, execute) {
+  requireDeliveryAuthority(service, ctx, workspace);
   if (!ordinaryDelivery(ctx)) return execute(options);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   let publication;
@@ -455,7 +457,12 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
   };
   const retry = publicationRetry(service, ctx, group, shared);
   const dispatch = await deliveryDispatch(ctx, group, request, boss, retry);
-  const protectedOptions = protectDeliveryWrites(options, dispatch);
+  const protectedOptions = protectDeliveryWrites(options, (write, operation) =>
+    dispatch(() => {
+      requireDeliveryAuthority(service, ctx, workspace);
+      return write();
+    }, operation)
+  );
   await options.restoreAssembly(shared);
   const outcome = await runWithDraftGuard(protectedOptions, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)

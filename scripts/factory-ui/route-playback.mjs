@@ -231,6 +231,7 @@ function requireGroup(target, group, request) {
   requireCurrent(current && owner);
   requireCurrent(
     [
+      !current.receipt,
       current.leader === request.issueId,
       owner.attempt === request.attempt,
       owner.groupId === group.id,
