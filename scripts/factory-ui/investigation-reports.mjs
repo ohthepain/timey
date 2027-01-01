@@ -138,11 +138,38 @@ export class InvestigationReports {
   file(id) {
     return join(this.directory, checkedIdentity(id), 'report.json');
   }
-  list() {
+  ids() {
     if (!existsSync(this.directory)) return [];
     return readdirSync(this.directory, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && identity.test(entry.name) && existsSync(this.file(entry.name)))
-      .map((entry) => this.read(entry.name))
+      .map((entry) => entry.name);
+  }
+  unread(user) {
+    if (!user) return [];
+    return this.ids()
+      .flatMap((id) => {
+        const file = this.notification(id, user);
+        if (!existsSync(file) || realpathSync(file) !== file) return [];
+        return JSON.parse(readFileSync(file, 'utf8'));
+      })
+      .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+  }
+  notification(id, user) {
+    return join(dirname(this.file(id)), 'unread-' + user + '.json');
+  }
+  isUnread(id, user) {
+    return Boolean(user && existsSync(this.notification(id, user)));
+  }
+  markRead(id, user) {
+    if (user) {
+      const file = this.notification(id, user);
+      if (existsSync(file) && realpathSync(file) === file) rmSync(file, { force: true });
+    }
+    return { read: true };
+  }
+  list() {
+    return this.ids()
+      .map((id) => this.read(id))
       .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt) || a.id.localeCompare(b.id));
   }
   read(id) {
@@ -167,7 +194,7 @@ export class InvestigationReports {
     for (const path of paths) rmSync(path, { recursive: true });
     return { deleted: paths.length };
   }
-  publish(input) {
+  publish(input, creator) {
     const source = checkedInvestigationSource(input.source);
     const publicationId = checkedIdentity(input.publicationId);
     const id = digest(JSON.stringify([source.issueId, publicationId]));
@@ -193,8 +220,12 @@ export class InvestigationReports {
       additionalFindings: parsed.additionalFindings,
       inspectedRevisions: [...new Set(parsed.inspectedRevisions ?? [source.revision])],
     };
+    this.notify(saved, creator);
     writeJson(this.file(id), saved);
     return this.read(id);
+  }
+  notify({ id, title, publishedAt }, creator) {
+    if (/^[a-f0-9]{64}$/.test(creator)) writeJson(this.notification(id, creator), { id, title, publishedAt });
   }
   publicationContext(id, workspace = this.root) {
     const folder = join(this.directory, id);

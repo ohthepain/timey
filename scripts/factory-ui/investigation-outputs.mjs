@@ -282,6 +282,10 @@ export class InvestigationOutputs {
     requireThat(outcome.issueId || outcome.deleted, 'The saved issue did not return its identity.');
     return outcome;
   }
+  publish(input) {
+    const issue = projectIssueRecords(this.flows.service.root).find(({ id }) => id === input.source.issueId);
+    return this.reports.publish(input, issue?.creator_key);
+  }
   tools(context) {
     const registry = {
       investigation_outputs: {
@@ -307,7 +311,7 @@ export class InvestigationOutputs {
           'Retain a skill-saved report and evidence in Timey Reports, attached to this exact inquiry and output attempt. Retry recovers this publication. Save the report file first.',
         schema: reportPublicationSchema,
         run: (input) =>
-          this.reports.publish({
+          this.publish({
             ...input,
             source: context.source,
             publicationId: context.publicationId,

@@ -278,7 +278,7 @@ The Verify workflow runs the test suites alongside the Terraform job. That job c
 
 A push to `dev` deploys staging after those checks pass. A push to `main` deploys production. Both jobs check out the full history, assume `AWS_ROLE_ARN_DEPLOY` with GitHub OIDC, read the existing state, build an ARM64 image, push the environment tag and the commit SHA tag, force a new ECS deployment, wait until that deployment completes, and request `GET /api/health`. They do not run Terraform apply and they do not provision a database. The service must already exist with a desired count of at least 1. The Factory source bundle is still completed from origin when the checkout is shallow.
 
-`staging-up.yml` and `staging-down.yml` scale `timey-staging-cluster` / `timey-staging-service`. Staging down also runs at 19:00 and 22:00 UTC. They do not stop shared RDS. Scaling to zero does not change `ecs_desired_count` in tfvars; the next Terraform apply restores the count from the variables.
+In GitHub Actions, select **Staging down** or **Staging up**, then choose **Run workflow** on `main`. Both workflows run only on manual request. **Staging down** scales `timey-staging-service` in `timey-staging-cluster` to zero tasks. **Staging up** restores one task by default. Both leave shared RDS running. Scaling to zero leaves `ecs_desired_count` unchanged in tfvars. The next Terraform apply restores the configured count.
 
 Configure these GitHub environment secrets for `staging` and `production`:
 

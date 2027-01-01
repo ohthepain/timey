@@ -525,14 +525,14 @@
             <img src="/assets/chat-icons/icon_chat_star.png" alt="" width="24" height="24" />
           </a>
           <a
-            id="project-tab-investigate"
-            href="/?projectTab=investigate"
+            id="project-tab-reports"
+            href="/?projectTab=reports"
             role="tab"
             aria-selected="false"
-            aria-controls="app"
-            data-project-tab="investigate"
+            aria-controls="project-reports"
+            data-project-tab="reports"
           >
-            Investigate
+            Reports <span id="report-unread-count" hidden></span>
           </a>
         </div>
         <a
@@ -1166,7 +1166,14 @@
             <div id="markdown-chat" class="project-discuss"></div>
           </section>
         </section>
-        <div id="project-investigate" class="project-investigate" hidden>
+        <div
+          id="project-investigate"
+          class="project-investigate"
+          role="group"
+          data-project-page="investigate"
+          aria-label="Investigate"
+          hidden
+        >
           <label
             >Investigation
             <select id="project-investigation-picker"></select
@@ -1841,6 +1848,10 @@
               <p id="home-freshness" role="status"></p>
               <p>Understand the codebase. Improve how work gets done.</p>
             </div>
+            <section id="report-attention" aria-labelledby="report-attention-heading" hidden>
+              <h2 id="report-attention-heading">Needs attention</h2>
+              <ul id="report-attention-list"></ul>
+            </section>
             <div class="home-operations home-menu">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
@@ -1848,6 +1859,9 @@
                 <p>Explore your project, ask questions, and turn evidence into actionable issues.</p>
                 <div class="home-controls">
                   <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                  <a class="small-button" data-open-page="investigate" href="/?projectTab=investigate"
+                    >Manage investigations</a
+                  >
                 </div>
               </article>
               <article class="home-operation">
@@ -2042,8 +2056,7 @@
             id="project-reports"
             class="project-reports"
             role="tabpanel"
-            aria-label="Reports"
-            data-project-page="reports"
+            aria-labelledby="project-tab-reports"
             hidden
           ></section>
           <section

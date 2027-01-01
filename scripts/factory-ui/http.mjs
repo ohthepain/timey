@@ -74,7 +74,7 @@ import { editProjectIssues } from './project-issues-bulk.mjs';
 import { projectIssueReportMatches, projectIssuesList } from './project-issues-list.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
-import { developerSessions } from './developer-session.mjs';
+import { developerSessions, factoryUser } from './developer-session.mjs';
 import { createServer } from 'node:http';
 import { codexDeviceRoutes } from './device-routes.mjs';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
@@ -308,6 +308,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 
 const pauseSafeActions = {
   '/api/chat-notification': ['dismiss', 'postpone'],
+  '/api/investigation-report-read': ['read'],
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
@@ -599,6 +600,7 @@ function mutationIssueIds(service, path, value) {
 
 const independentActions = new Set([
   '/api/chat-notification',
+  '/api/investigation-report-read',
   '/api/ai-provider-enabled',
   '/api/ai-providers',
   '/api/ai-provider-action',
@@ -726,6 +728,8 @@ async function mutation(service, path, value, onStorageProgress, origin, signal)
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value, origin),
     '/api/folder-discuss-action': () => folderDiscussAction(service, value),
+    '/api/investigation-report-read': () =>
+      new InvestigationReports(service.root).markRead(value.id, factoryUser.getStore()),
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
       await stageReportDeletionAssets(service, value.ids);
@@ -958,8 +962,20 @@ export function createFactoryServer(service, options = {}) {
       }
       response.setHeader('X-Factory-Instance', server.instanceId);
       const operator = gate.audience === 'public' ? { ...browserOperator(request), service } : null;
-      await openAiOperator.run(operator, () =>
-        respond(service, request, response, token, server.address().port, accountFrameOrigin, gate.actionOrigin, hosted)
+      const user = service.developerSession.user(request, operator?.operatorId);
+      await factoryUser.run(user, () =>
+        openAiOperator.run(operator, () =>
+          respond(
+            service,
+            request,
+            response,
+            token,
+            server.address().port,
+            accountFrameOrigin,
+            gate.actionOrigin,
+            hosted
+          )
+        )
       );
     } catch (error) {
       response.statusCode = 400;
@@ -1073,7 +1089,7 @@ async function respond(service, request, response, token, port, accountOrigin, a
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
   response.setHeader('Content-Type', 'application/json');
   if (url.pathname === '/api/developer-session')
-    return service.developerSession(request, response, body, actionOrigin.startsWith('https:'));
+    return service.developerSession.handle(request, response, body, actionOrigin.startsWith('https:'));
   if (request.method === 'POST' && url.pathname === '/api/codex-device') {
     requireThat(hosted && request.headers.host === hosted.host, 'Open the hosted Factory page to pair a device.');
     const browserId = /(?:^|;\s*)factory_codex_browser=([\w-]+)(?:;|$)/.exec(request.headers.cookie || '')?.[1];
@@ -1277,6 +1293,7 @@ async function read(service, request, response, owner) {
       }),
     '/api/project-preferences': () => readProjectPreferences(service.root),
     '/api/project-home': () => projectHome(service).view(),
+    '/api/unread-reports': () => new InvestigationReports(service.root).unread(factoryUser.getStore()),
     '/api/investigation-reports': () => {
       const reports = new InvestigationReports(service.root);
       const id = url.searchParams.get('report');
@@ -1284,6 +1301,7 @@ async function read(service, request, response, owner) {
       const report = reports.read(id);
       return {
         report,
+        unread: reports.isUnread(id, factoryUser.getStore()),
         createdIssues: investigationCreatedIssues(projectIssueRecords(service.root), report.source),
         reports: reports.list().filter((entry) => entry.source.issueId === report.source.issueId),
       };

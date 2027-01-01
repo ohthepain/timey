@@ -17,6 +17,11 @@
     return result;
   }
 
+  async function change(input) {
+    await session(input);
+    document.dispatchEvent(new Event('factory-session-change'));
+  }
+
   function showError(reason) {
     if (!login.open) login.showModal();
     error.textContent = reason.message;
@@ -42,7 +47,7 @@
   form.onsubmit = async (event) => {
     event.preventDefault();
     try {
-      await session({ action: 'login', ...Object.fromEntries(new FormData(form)) });
+      await change({ action: 'login', ...Object.fromEntries(new FormData(form)) });
       login.close();
     } catch (reason) {
       showError(reason);
@@ -51,7 +56,7 @@
   menu.querySelector('button').onclick = async () => {
     menu.hidePopover();
     try {
-      await session({ action: 'logout' });
+      await change({ action: 'logout' });
       icon.focus();
     } catch (reason) {
       showError(reason);
