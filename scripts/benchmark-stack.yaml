@@ -1,0 +1,126 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disposable Factory benchmark for a single approved comparison
+Parameters:
+  Image:
+    Type: String
+    AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}'
+  Vpc:
+    Type: AWS::EC2::VPC::Id
+  Subnet:
+    Type: AWS::EC2::Subnet::Id
+  EndpointGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  S3PrefixList:
+    Type: String
+    AllowedPattern: 'pl-[a-f0-9]+'
+  ExecutionRole:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+'
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: '/factory/benchmark/${AWS::StackName}'
+      RetentionInDays: 1
+  StorageGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: { Ref: Vpc }
+      GroupDescription: Only respond to worker NFS requests
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+  Group:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: { Ref: Vpc }
+      GroupDescription: No inbound traffic, only private image pulls, logs and benchmark NFS
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: { Ref: EndpointGroup }
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: { Ref: S3PrefixList }
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          DestinationSecurityGroupId: { Ref: StorageGroup }
+  StorageIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: { Ref: StorageGroup }
+      SourceSecurityGroupId: { Ref: Group }
+      IpProtocol: tcp
+      FromPort: 2049
+      ToPort: 2049
+  Disk:
+    Type: AWS::EFS::FileSystem
+    Properties:
+      Encrypted: true
+      BackupPolicy: { Status: DISABLED }
+      ThroughputMode: bursting
+  Mount:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: { Ref: Disk }
+      SubnetId: { Ref: Subnet }
+      SecurityGroups:
+        - Ref: StorageGroup
+  Scratch:
+    Type: AWS::EFS::AccessPoint
+    Properties:
+      FileSystemId: { Ref: Disk }
+      PosixUser: { Uid: '1000', Gid: '1000' }
+      RootDirectory:
+        Path: /scratch
+        CreationInfo: { OwnerUid: '1000', OwnerGid: '1000', Permissions: '0700' }
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    DependsOn: [Mount, StorageIngress]
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '2048'
+      Memory: '4096'
+      RuntimePlatform: { CpuArchitecture: ARM64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: { Ref: ExecutionRole }
+      ContainerDefinitions:
+        - Name: worker
+          Essential: true
+          Image: { Ref: Image }
+          LinuxParameters:
+            Capabilities:
+              Drop: [ALL]
+          MountPoints:
+            - SourceVolume: disposable
+              ContainerPath: /efs
+              ReadOnly: false
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: { Ref: Logs }
+              awslogs-region: { Ref: 'AWS::Region' }
+              awslogs-stream-prefix: bench
+      Volumes:
+        - Name: disposable
+          EFSVolumeConfiguration:
+            FilesystemId: { Ref: Disk }
+            TransitEncryption: ENABLED
+            AuthorizationConfig:
+              AccessPointId: { Ref: Scratch }
+              IAM: DISABLED
+Outputs:
+  Cluster:
+    Value: { 'Fn::GetAtt': [Cluster, Arn] }
+  Logs:
+    Value: { Ref: Logs }
+  TaskDefinition:
+    Value: { Ref: TaskDefinition }
+  Group:
+    Value: { 'Fn::GetAtt': [Group, GroupId] }

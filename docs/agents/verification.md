@@ -3304,3 +3304,12 @@ Merge starts retaining evidence in S3 as checks finish. Only the final save
 publishes the manifest. It rechecks the files and retries missing uploads.
 The attempt records the staged digest count, failed batches and remaining
 wait in milliseconds under `evidenceStaging`.
+
+### AWS investigation evidence
+
+Use the [bounded diagnostics registry](../aws-diagnostics.md) and
+[isolated benchmark procedure](../benchmark-stack.md) from a read-only snapshot.
+The offline checks are `node --test scripts/aws-diagnostics.check.mjs`,
+`node --test scripts/benchmark-controller.check.mjs` and
+`node --test scripts/benchmark-worker.check.mjs`. They use simulated AWS
+responses and two local directories. Live work requires separate approval.

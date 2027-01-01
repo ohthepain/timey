@@ -34,7 +34,7 @@ export function redactArtifactText(text) {
   );
 }
 
-function linked(root, issue, issueId) {
+export function linked(root, issue, issueId) {
   if (issue.source_issue === issueId) return true;
   const links = issue.content?.matchAll(/(?:^|[\s(`])\/\?issue=([\w-]{1,100})(?=$|[\s)`&#])/g) ?? [];
   return Array.from(links).some(([, value]) => storedIssueId(root, value) === issueId);

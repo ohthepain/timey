@@ -1,3 +1,5 @@
+import { investigationBenchmark } from './investigation-benchmark.mjs';
+import { awsDiagnostics } from './aws-diagnostics.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
@@ -141,7 +143,11 @@ function sourceReport({ issue, sourceIssueEvidence }) {
   return source.safeParse(JSON.parse(verified.content)).data?.report;
 }
 
-export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS3Activity } = {}) {
+export function investigationLocalEvidence(
+  service,
+  ctx,
+  { readS3 = readProjectS3Activity, exchange, diagnostics } = {}
+) {
   const root = realpathSync(service.root);
   const ids = linkedReportIds(investigationText(ctx));
   const reads = new Map();
@@ -165,6 +171,8 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       (input) => readInvestigationArtifact(service, ctx, input)
     );
     registry.factory_test_runtime = registeredTests(ctx);
+    registry.factory_aws_diagnostics = awsDiagnostics(diagnostics);
+    registry.factory_benchmark_runtime = investigationBenchmark(root, ctx, exchange);
     registry.factory_fallow_runtime = tool(
       'Replay a historical strict Fallow audit from the saved issue or a linked report. Supply the recorded candidate and base commit IDs (8-40 hex), and recorded tree IDs and file count when known. Choose operation isolated (default), paired (also run the pre-push hook without pushing), or unused-selector (paired on a disposable commit adding one selector to changed flow.css). Each call retains fresh raw audits. No commands or paths.',
       fallowInput,
