@@ -1,3 +1,4 @@
+import { deviceBindingPath } from './delivery-authority.mjs';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -20,6 +21,13 @@ function identityPath(origin, root) {
     'devices',
     digest(JSON.stringify([origin, root])) + '.json'
   );
+}
+
+function bindCheckout(origin, { checkout, repository, projectId, runnerId }) {
+  const path = deviceBindingPath(checkout);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeJson(path, { origin, checkout, repository, projectId, runnerId });
+  return join(dirname(identityPath(origin, checkout)), digest(runnerId));
 }
 
 function deviceRequest(identity) {
@@ -81,6 +89,7 @@ export async function pairDevice(origin, root, ui) {
   const path = identityPath(origin, checkout);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeJson(path, { identity, device: { ...binding, checkout } });
+  bindCheckout(origin, { ...binding, checkout });
   return binding.fingerprint;
 }
 
@@ -188,11 +197,12 @@ export async function serveDevice(origin, root) {
     'Pair the current checkout before running it.'
   );
   const request = deviceRequest(identity);
+  const state = bindCheckout(origin, device);
   const controller = new AbortController();
   try {
     await Promise.all([
       keepDeviceOnline(checkout, device, request, controller.signal),
-      runDeviceAttempts({ request, root: checkout, device, signal: controller.signal }),
+      runDeviceAttempts({ request, state, root: checkout, device, signal: controller.signal }),
     ]);
   } finally {
     controller.abort();

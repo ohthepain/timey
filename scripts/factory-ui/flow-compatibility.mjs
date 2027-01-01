@@ -12,7 +12,7 @@ import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError, focusedCheckDiagnostic } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
-import { focusedReplayKey, focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
+import { replayContext, focusedReplayKey, focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { reuseStandalone, standaloneNodeFile } from './focused-node-reuse.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
@@ -410,7 +410,10 @@ function compatibilityFailureReasons(record, original, output, error) {
 }
 
 function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute, comparison, plan) {
-  const reused = !plan && reuseStandalone(workspace.checkout, candidate, comparison, record);
+  const reused =
+    !plan &&
+    hasFocused(comparison) &&
+    reuseStandalone(replayContext(ctx, workspace.checkout), candidate, comparison, record);
   if (reused) {
     ctx.onProgress('Reusing focused result for ' + record.name + '\n', true);
     return reused;
@@ -608,4 +611,8 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
 
 function finishCompatibility(folder, report, evidence) {
   return report.checks.length ? compatibilityReport(folder, report, evidence) : [];
+}
+
+function hasFocused(comparison) {
+  return comparison.focused?.length;
 }

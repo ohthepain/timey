@@ -1,3 +1,4 @@
+import { inspectPairedWork, confirmPairedWork } from './paired-work-recovery.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
@@ -276,7 +277,7 @@ function recoveryStore(service, issueId) {
 }
 
 async function issueClaim(stores, issueId) {
-  if (stores) return (await stores.coordination.get('claims/' + issueId))?.value;
+  if (stores) return stores.coordination.get('claims/' + issueId);
 }
 
 async function recoveryFlow(flows, stores, issue) {
@@ -284,9 +285,10 @@ async function recoveryFlow(flows, stores, issue) {
   return (await stores.readIssue(issue.id)).flow ?? flows.read(issue);
 }
 
-function confirmationBasis(flow, attemptId, receipt = {}) {
+function confirmationBasis(flow, attemptId, receipt = {}, record) {
   return {
     revision: flow.revision,
+    ...(record && { claimRevision: record.revision, ownerDigest: ownerTokenDigest(record.value) }),
     attemptId,
     ...(receipt.status === 'confirmed' && { confirmation: receipt.id }),
   };
@@ -294,12 +296,14 @@ function confirmationBasis(flow, attemptId, receipt = {}) {
 
 async function recoveryContext(flows, { issueId, blocker }) {
   const stores = await recoveryStore(flows.service, issueId);
-  const claim = await issueClaim(stores, issueId);
-  const attemptId = claim?.attemptId ?? blocker.attemptId;
+  const record = await issueClaim(stores, issueId);
+  const { value: claim } = record ?? {};
+  const { attemptId = blocker.attemptId } = claim ?? {};
   const receipt = claim ? await readAttemptFinish(stores, claim) : await finishReceipt(stores, issueId, attemptId);
   const issue = flows.selected(issueId);
   const flow = await recoveryFlow(flows, stores, issue);
-  return { issue, flow, stores, claim, receipt, basis: confirmationBasis(flow, attemptId, receipt) };
+  const basis = confirmationBasis(flow, attemptId, receipt, record);
+  return { issue, flow, stores, claim, receipt, basis };
 }
 
 function runGuard(flows, assignment) {
@@ -557,8 +561,9 @@ function localClaimedFlow(store, claim) {
 function exactTerminalAttempt(store, { flow, claim, receipt }) {
   const localFlow = localClaimedFlow(store, claim);
   const { block, attempt } = flowAttempt(localFlow ?? flow, claim.attemptId);
+  if (staleWork(block, attempt)) return;
   const result = terminalOutcome(attempt, receipt);
-  if ([block, result].every(Boolean)) return { block, result, localFlow };
+  if (result) return { block, result, localFlow };
 }
 
 function terminalOutcome(attempt, receipt) {
@@ -577,6 +582,7 @@ function runningAttempt(flow, blocker) {
       attempt.id === blocker.attemptId,
       attempt.status === 'running',
       !attempt.stopRequested,
+      !attempt.pauseRequestedAt,
       !attempt.inputRequestedAt,
       !attempt.endedAt,
       !attempt.reconciledAt,
@@ -611,12 +617,23 @@ function pendingAttempt(localFlow, blocker, { claim, flow, issue }) {
   return current(localFlow, blocker);
 }
 
+function detachedWorkFlow(store, { claim, flow }, blocker) {
+  if (store.pendingFlow(claim.issueId)) return localClaimedFlow(store, claim);
+  const saved = runningAttempt(flow, blocker);
+  if (saved && pairedWork(saved.block, saved.attempt)) return flow;
+}
+
 async function interruptedAttempt(flows, blocker, observed) {
-  const { claim, stores, issue } = observed;
-  const localFlow = localClaimedFlow(flows.store, claim);
+  const localFlow = detachedWorkFlow(flows.store, observed, blocker);
   const saved = pendingAttempt(localFlow, blocker, observed);
   if (!saved) return;
   const { block, attempt } = saved;
+  if (pairedWork(block, attempt)) return inspectPairedWork(flows.service, saved, localFlow);
+  return interruptedProvider(flows, observed, saved, localFlow);
+}
+async function interruptedProvider(flows, observed, saved, localFlow) {
+  const { attempt, block } = saved;
+  const { claim, stores, issue } = observed;
   const turn = await interruptedTurn(
     flows.service,
     attempt,
@@ -661,13 +678,30 @@ function ownsCheckout(flow, claim) {
 async function observeClaimedAttempt(flows, blocker, observed) {
   const { stores, claim, basis } = observed;
   if (!matchesClaim(observed, blocker)) {
-    const status = [observed.issue.closed, isBossMergeOutage(observed.issue, observed.flow, blocker)].some(Boolean)
-      ? 'waiting'
-      : 'owned';
-    return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
+    return foreignClaim(observed, blocker, basis);
   }
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
-  return observeDetachedResult(flows, blocker, observed);
+  return guardedResult(flows, blocker, observed);
+}
+function guardedResult(flows, blocker, observed) {
+  const guard = blocker.blockKind === 'work' ? claimedWorkGuard(observed, blocker) : undefined;
+  return guard ?? observeDetachedResult(flows, blocker, observed);
+}
+
+function claimedWorkGuard({ claim, basis, flow, issue }, blocker) {
+  const current = currentRecoveryAttempt(flow, blocker.blockId);
+  if (current?.id !== claim.attemptId)
+    return { state: state('owned', 'The claimed Work attempt is no longer current.', basis) };
+  if (
+    [
+      claim.stopRequested,
+      current.pauseRequestedAt,
+      current.stopRequested,
+      current.inputRequestedAt,
+      issue.state === 'needs-approval',
+    ].some(Boolean)
+  )
+    return operatorPaused(basis);
 }
 
 function runningMerge(flow, blocker) {
@@ -767,17 +801,23 @@ async function reconcileAdmission(blocker, observed) {
 async function observeDetachedResult(flows, blocker, observed) {
   const terminal = await detachedResult(flows, blocker, observed);
   const { claim, basis, receipt } = observed;
-  if (!terminal) {
-    if (blocker.admission) return reconcileAdmission(blocker, observed);
-    return {
-      state: state(
-        'owned',
-        'The original attempt has no confirmed terminal result. Reconcile its provider or command before retrying.',
-        basis
-      ),
-    };
-  }
+
+  if (!terminal) return missingTerminal(blocker, observed, basis);
+  if (terminal.waiting) return { state: state('waiting', terminal.waiting, basis) };
   if ([!receipt, terminal.result.status === 'stopped'].every(Boolean)) return operatorPaused(basis);
+  return readyResult(terminal, observed, claim, basis);
+}
+function missingTerminal(blocker, observed, basis) {
+  if (blocker.admission) return reconcileAdmission(blocker, observed);
+  return {
+    state: state(
+      'owned',
+      'The original attempt has no confirmed terminal result. Reconcile its provider or command before retrying.',
+      basis
+    ),
+  };
+}
+function readyResult(terminal, observed, claim, basis) {
   return {
     ...observed,
     ...terminal,
@@ -785,6 +825,7 @@ async function observeDetachedResult(flows, blocker, observed) {
       ...basis,
       operation: finishId(claim.attemptId),
       interruption: terminal.interruption,
+      paired: terminal.paired,
     }),
   };
 }
@@ -866,6 +907,27 @@ export async function resumeFlowRecovery(flows, assignment, previous) {
   const observed = await observeRecovery(flows, assignment);
   const current = observed.state;
   if (!canResume(flows, assignment, previous, current)) return { status: current.status, reason: current.reason };
+  if (observed.paired) return resumePaired(flows, assignment, observed);
   if (observed.claim) return confirmDetachedAttempt(flows, assignment, observed);
   return resumeApprovedRoute(flows, assignment, observed);
+}
+async function resumePaired(flows, assignment, observed) {
+  observed.result = await confirmPairedWork(flows.service, observed);
+  if (held(flows, assignment)) return operatorPaused().state;
+  return confirmDetachedAttempt(flows, assignment, observed);
+}
+
+function pairedWork(block, attempt) {
+  return block.kind === 'work' && attempt.executionConnection?.machine === 'local';
+}
+
+function staleWork(block, attempt) {
+  return !block || (block.kind === 'work' && latestCurrentAttempt(block) !== attempt);
+}
+
+function foreignClaim(observed, blocker, basis) {
+  const status = [observed.issue.closed, isBossMergeOutage(observed.issue, observed.flow, blocker)].some(Boolean)
+    ? 'waiting'
+    : 'owned';
+  return { state: state(status, 'A different attempt or runner owns this issue.', basis) };
 }

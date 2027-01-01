@@ -52,13 +52,13 @@ export async function observeDisconnectedFlow(service, flow, create = createIssu
     if (attempts.every((attempt) => rejectedOversizedAttempt(service, flow, block, attempt, binding))) return [];
     const threadId = binding?.threadId;
     requireThat(threadId, 'Recover the disconnected block’s original conversation before updating the branch.');
-    return [{ threadId, profile: binding.executionConnection }];
+    return disconnectedThreads(binding, threadId, attempts);
   });
   if (!threads.length) return blocks;
   const connections = new Set();
   try {
-    for (const { threadId, profile } of threads) {
-      await inspectThread(service, flow, threadId, profile, create, connections);
+    for (const thread of threads) {
+      await inspectThread(service, flow, thread, create, connections);
     }
   } finally {
     for (const connection of connections) connection.close();
@@ -66,14 +66,30 @@ export async function observeDisconnectedFlow(service, flow, create = createIssu
   return blocks;
 }
 
-async function inspectThread(service, flow, threadId, profile, create, connections) {
+async function inspectThread(service, flow, { threadId, profile, clientId }, create, connections) {
   requireConnectionOwner(profile);
   if (threadId.startsWith('device-')) {
-    recoverDeviceTurn(service.root, threadId, profile, flow.workspace.checkout);
+    await recoverDeviceTurn(service, threadId, profile, flow.workspace.checkout, clientId);
     return;
   }
   const connection = create({ root: service.root, threadId, profile, onEvent() {} });
   connections.add(connection);
   await connection.ready();
   await attachIssueChat(connection, flow.workspace.checkout, { threadId }, () => {}, 'read-only');
+}
+
+function disconnectedThreads(binding, threadId, attempts) {
+  const profile = binding.executionConnection;
+  if (!threadId.startsWith('device-')) return [{ threadId, profile }];
+  const { flowReceipt = {} } = binding;
+  requireThat(
+    [
+      attempts.length === 1,
+      flowReceipt.attemptId === attempts[0].id,
+      flowReceipt.threadId === threadId,
+      flowReceipt.clientId,
+    ].every(Boolean),
+    'Recover the original device turn receipt before updating the branch.'
+  );
+  return [{ threadId, profile, clientId: flowReceipt.clientId }];
 }

@@ -1,3 +1,4 @@
+import { currentReplay } from './focused-node-reuse.mjs';
 import {
   prepareIndependentChecks,
   monitorVerification,
@@ -81,6 +82,7 @@ import {
   replayFocusedCommands,
   focusedReplayKey,
   focusedContext,
+  replayContext,
   workFocusedCommands,
 } from './flow-focused-evidence.mjs';
 import { compatibilityChecks, runMergeCompatibility } from './flow-compatibility.mjs';
@@ -108,7 +110,7 @@ import {
 } from './flow-repair-evidence.mjs';
 import { githubCheckRuns, mergeCICheckpoint } from './flow-ci-evidence.mjs';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -1567,7 +1569,7 @@ async function prepareCommandEvidence(
     interactive,
     batch: state.batch || state.batchFinal,
   });
-  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records, workspace.localOnly);
+  const { replays, pending } = pendingFocusedReplays(state, ctx, candidate, failed, records, workspace);
   if (!pending.length) return;
   pending.forEach(([record]) => workspace.pendingFocused?.add(focusedReplayKey(record)));
   reportFailedReplayStart(ctx, failed);
@@ -1607,6 +1609,8 @@ async function runFocusedPlans(
   repair,
   { failed, replays, pending }
 ) {
+  const next = 'focused-' + (replays.length + 1) + '.json';
+  if (existsSync(join(directory, next))) directory = mkdtempSync(join(directory, 'recheck-'));
   state.focused.set(candidate.head, replays);
   for await (const replay of replayFocusedCommands(ctx, workspace, directory, candidate, pending, execute, {
     offset: replays.length,
@@ -1628,9 +1632,14 @@ async function runFocusedPlans(
   }
 }
 
-function pendingFocusedReplays(state, ctx, candidate, failed, records, localOnly) {
+function pendingFocusedReplays(state, ctx, candidate, failed, records, { checkout, localOnly }) {
   if (localOnly) records = records.filter(localOnly);
-  const replays = state.focused.get(candidate.head) ?? [];
+  const context = replayContext(ctx, checkout);
+  const identity = { ...candidate, target: state.comparisonTarget };
+  const replays = (state.focused.get(candidate.head) ?? []).filter((replay) =>
+    currentReplay(replay, context, identity)
+  );
+  state.focused.set(candidate.head, replays);
   for (const replay of replays) requireFailedReplayPass(ctx, candidate, failed, replay);
   return { replays, pending: focusedGroups(records, focusedReplayKey, replays) };
 }
@@ -2122,8 +2131,13 @@ function mergeCandidateAuditFailure(error, head) {
   });
 }
 
-function localRepairPass(plan, record, candidate) {
-  const replay = plan.local(record, focusedReplayKey(record), candidate);
+function localRepairPass(ctx, workspace, record, candidate) {
+  const replay = workspace.verificationPlan.local(
+    record,
+    focusedReplayKey(record),
+    candidate,
+    replayContext(ctx, workspace.checkout)
+  );
   if (!replay?.repairAttemptId) return;
   return {
     ...record,
@@ -2176,7 +2190,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
           githubCoverage: state.githubCoverage,
           checkHistory: state.checkHistory,
           preparedChecks: preparedPlan(state)?.checks,
-          repairPass: (record) => localRepairPass(workspace.verificationPlan, record, state.candidate),
+          repairPass: (record) => localRepairPass(ctx, workspace, record, state.candidate),
         },
         directory,
         state.originalHead,

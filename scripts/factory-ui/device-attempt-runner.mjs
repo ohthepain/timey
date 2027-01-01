@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { createDiscussionRuntime, createTextDiscussionRuntime } from './discussion-codex.mjs';
@@ -12,8 +12,13 @@ import { collectDeviceContribution, deviceWorktree } from './device-contribution
 import { createIssueChatConnection, attachIssueChat } from './issue-chat-runtime.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 
-function journal(path, assignment) {
+function journal(path, assignment, device) {
   const saved = existsSync(path) ? readJson(path) : { assignment, events: [], acknowledged: 0, ownerPid: process.pid };
+  requireThat(saved.assignment.id === (assignment.id ?? assignment.resume), 'Recover the original assignment.');
+  requireThat(
+    ['operatorId', 'projectId', 'runnerId'].every((key) => saved.assignment.connection[key] === device[key]),
+    'Recover the matching original device journal.'
+  );
   if (saved.ownerPid !== process.pid)
     requireThat(!activePid(saved.ownerPid), 'The original device process still owns this attempt.');
   saved.ownerPid = process.pid;
@@ -48,8 +53,8 @@ function toolBridge(task, emit) {
   };
 }
 
-function nativeBinding(root, profile, threadKey) {
-  const bindingDir = join(root, '.issues', 'factory-device', 'threads');
+function nativeBinding(root, state, profile, threadKey) {
+  const bindingDir = join(state, 'threads');
   mkdirSync(bindingDir, { recursive: true, mode: 0o700 });
   const bindingFile = join(
     bindingDir,
@@ -64,7 +69,10 @@ function nativeBinding(root, profile, threadKey) {
       ])
     ) + '.json'
   );
-  const binding = existsSync(bindingFile) ? readJson(bindingFile) : {};
+  const original = existsSync(bindingFile)
+    ? bindingFile
+    : join(root, '.issues', 'factory-device', 'threads', basename(bindingFile));
+  const binding = existsSync(original) ? readJson(original) : {};
   return {
     binding,
     retain(changes) {
@@ -102,7 +110,8 @@ function checkAssignment(task, profile) {
 async function runNativeTurn(root, checkout, entry, controls, create) {
   const { task, connection: profile, id } = entry.saved.assignment;
   const writable = task.sandbox === 'workspace-write';
-  const { binding, retain } = nativeBinding(root, profile, task.threadKey);
+  const { binding, retain } = nativeBinding(root, entry.state, profile, task.threadKey);
+  const pendingCommands = new Set();
   const conn = create({
     root,
     profile,
@@ -110,6 +119,7 @@ async function runNativeTurn(root, checkout, entry, controls, create) {
     codexPolicy: task.codexPolicy,
     experimentalApi: true,
     onEvent(message) {
+      trackDeviceCommand(pendingCommands, message);
       if (message.method === 'item/agentMessage/delta')
         entry.emit({ type: 'delta', text: redactValue(String(message.params.delta)) });
       if (message.method === 'ui/approval') {
@@ -147,6 +157,10 @@ async function runNativeTurn(root, checkout, entry, controls, create) {
           entry.emit({ type: 'accepted', threadId: thread, turnId: receipt.turnId });
         },
       }
+    );
+    requireThat(
+      !pendingCommands.size,
+      'Reconcile pending commands on the original paired runner before accepting Work.'
     );
     const contribution = collectDeviceContribution(checkout, id, task.base, output, writable, task.outputSchema);
     entry.emit({ type: 'terminal', status: 'completed', output: redactValue(output), contribution });
@@ -197,7 +211,8 @@ function startOrRecover(options, directory, entry, controls, resumed) {
 async function serveAssignment(options, directory, assignment) {
   const path = join(directory, 'journal.json');
   const resumed = existsSync(path);
-  const entry = journal(path, assignment);
+  const entry = journal(path, assignment, options.device);
+  entry.state = options.state;
   const controls = toolBridge(entry.saved.assignment.task, entry.emit);
   startOrRecover(options, directory, entry, controls, resumed);
   try {
@@ -232,15 +247,17 @@ async function exchangeJournal(options, entry, controls) {
   return reply.terminal;
 }
 export async function runDeviceAttempts(options) {
-  const { root, device, request, signal } = options;
-  const parent = join(root, '.issues', 'factory-device', 'assignments', digest(device.runnerId));
+  const { root, device, request, signal = {} } = options;
+  const legacy = join(root, '.issues', 'factory-device');
+  const { state = legacy } = options;
+  const parent = join(state, 'assignments', digest(device.runnerId));
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const pollId = randomUUID();
-  while (!signal?.aborted) {
+  while (!signal.aborted) {
     const assignment = await nextAssignment(request, pollId);
     if (Object.keys(assignment).length) {
-      const directory = assignmentDirectory(parent, assignment, device);
-      await serveAssignment(options, directory, assignment);
+      const directory = assignmentDirectory(parent, assignment, device, legacy);
+      await serveAssignment({ ...options, state }, directory, assignment);
     } else await delay(1000);
   }
 }
@@ -289,21 +306,17 @@ async function nextAssignment(request, pollId) {
     return {};
   }
 }
-function assignmentDirectory(parent, assignment, device) {
+function assignmentDirectory(parent, assignment, device, legacy) {
   const id = assignment.id ?? assignment.resume;
   requireThat(/^[a-f0-9]{64}$/.test(id), 'Invalid device assignment.');
   const directory = join(parent, id);
+  if (assignment.resume) {
+    const previous = join(legacy, 'assignments', digest(device.runnerId), id);
+    const original = [directory, previous].find((path) => existsSync(join(path, 'journal.json')));
+    requireThat(original, 'Recover the original runner journal before admitting another turn.');
+    return original;
+  }
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (assignment.resume)
-    requireThat(
-      existsSync(join(directory, 'journal.json')),
-      'Recover the original runner journal before admitting another turn.'
-    );
-  else
-    requireThat(
-      ['operatorId', 'projectId', 'runnerId'].every((key) => assignment.connection[key] === device[key]),
-      'Assignment belongs to a different device.'
-    );
   return directory;
 }
 
@@ -394,4 +407,15 @@ async function recordDeviceFailure(entry, controls, error) {
     partialText: redactValue(error.partialText),
     error: redactValue(error.message),
   });
+}
+
+function trackDeviceCommand(pending, { method, params = {} }) {
+  const { item = {} } = params;
+  if (item.type !== 'commandExecution') return;
+  if (method === 'item/started') pending.add(item.id);
+  if (method === 'item/completed') settleCommand(pending, item);
+}
+function settleCommand(pending, item) {
+  if (['completed', 'failed', 'declined'].includes(item.status)) pending.delete(item.id);
+  else pending.add(item.id);
 }

@@ -80,8 +80,22 @@ function verifiedRecord(replay) {
   return Object.keys(saved).every((key) => JSON.stringify(saved[key]) === JSON.stringify(replay[key]));
 }
 
-function matchingReplay(replay, checkout, candidate, target) {
-  if (!replay?.nodeResults) return false;
+export function currentReplay(replay, context, candidate) {
+  try {
+    return [
+      context.fingerprint,
+      replay.context.fingerprint === context.fingerprint,
+      replay.context.claim === context.claim,
+      replay.context.issueId === context.issueId,
+      replay.context.attemptId === context.attemptId,
+      matchingInputs(replay, context.checkout, candidate, candidate.target),
+    ].every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
+function matchingInputs(replay, checkout, candidate, target) {
   const matches = [
     cleanCandidate(checkout, candidate),
     verifiedRecord(replay),
@@ -90,7 +104,6 @@ function matchingReplay(replay, checkout, candidate, target) {
     replay.candidate.head === candidate.head,
     replay.candidate.tree === candidate.tree,
     replay.runner.cwd === checkout,
-    replay.nodeResults.environment === environmentId(),
   ];
   if (!matches.every(Boolean)) return false;
   return [replay.log, ...replay.files].every(intact);
@@ -102,10 +115,10 @@ function fileReplay(focused, path) {
   if (matches.length === 1) return matches[0];
 }
 
-export function reuseStandalone(checkout, candidate, { focused = [], target }, record) {
+export function reuseStandalone(context, candidate, { focused = [], target }, record) {
   try {
     const replay = fileReplay(focused, record.name);
-    if (!matchingReplay(replay, checkout, candidate, target)) return;
+    if (![currentEnvironment(replay), currentReplay(replay, context, { ...candidate, target })].every(Boolean)) return;
     const file = replay.nodeResults.files.find((file) => file.path === record.name);
     if (file) return reusedResult(record, replay, file);
   } catch {
@@ -123,4 +136,8 @@ function reusedResult(record, replay, file) {
     exit: file.failed ? 1 : 0,
     reasons: file.failures.map((name) => 'Failed Node test: ' + name),
   };
+}
+
+function currentEnvironment(replay) {
+  return replay?.nodeResults?.environment === environmentId();
 }

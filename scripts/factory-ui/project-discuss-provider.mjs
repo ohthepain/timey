@@ -494,6 +494,7 @@ class ProjectDiscussProvider {
     const skills = names.filter((name) => !design.some((skill) => skill.name === name));
     this.active.skills = skills;
     this.connection = new DeviceTurnConnection({
+      service: this.service,
       root: this.service.root,
       profile,
       issueId: session.id,

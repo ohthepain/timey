@@ -101,9 +101,9 @@ export async function readWorkerResult(service, run, text) {
   }
 }
 
-function recoveredDeviceResult(service, run) {
-  const terminal = recoverDeviceTurn(
-    service.root,
+async function recoveredDeviceResult(service, run) {
+  const terminal = await recoverDeviceTurn(
+    service,
     run.threadId,
     run.executionConnection,
     run.checkout,

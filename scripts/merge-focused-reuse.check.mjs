@@ -45,6 +45,7 @@ function fixture(t, fail, manifest) {
   const workspace = { checkout: root };
   const timing = { measure: (_phase, _identity, run) => run() };
   return {
+    ctx,
     folder,
     target,
     count: () => readFileSync(join(folder, 'count'), 'utf8').trim().split('\n').sort(),
@@ -176,4 +177,38 @@ test('shared verification uses matching repair and Work results and keeps member
   appendFileSync(local.log.path, 'changed');
   await run({});
   assert.equal(f.count().length, 3);
+});
+
+test('shared verification rechecks the same tree after ownership or environment changes', async (t) => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const { replayBossContributions } = await import('./factory-ui/boss-batch-proof.mjs');
+  const f = fixture(t, false);
+  const command = ['node', '--test', first];
+  const ctx = Object.assign(f.ctx, { issue: { id: 'listly' }, attempt: { id: 'original' }, deliveryClaim: 'first' });
+  const local = await f.replay(command);
+  const candidate = { ...local.candidate, target: f.target };
+  const plan = verificationPlan(candidate);
+  plan.remember([local]);
+  const workspace = { checkout: local.runner.cwd, verificationPlan: plan };
+  const run = async (overrides = {}) => {
+    await replayBossContributions(
+      { ...ctx, ...overrides },
+      workspace,
+      f.folder,
+      candidate,
+      [{ requirements: [{ command }] }],
+      executeCommand,
+      { measure: (_phase, _identity, execute) => execute() },
+      { target: f.target }
+    );
+    return f.count().length;
+  };
+  assert.equal(await run(), 1);
+  assert.equal(await run({ deliveryClaim: 'replacement' }), 2);
+  assert.equal(await run({ issue: { id: 'timey' } }), 3);
+  assert.equal(await run({ attempt: { id: 'replacement' } }), 4);
+  const key = 'TIMEY_TEST_REPLAY_' + process.pid;
+  t.after(() => delete process.env[key]);
+  process.env[key] = 'changed';
+  assert.equal(await run(), 5);
 });

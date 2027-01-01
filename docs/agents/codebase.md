@@ -1423,6 +1423,19 @@ discussions retain their separate evidence-reading capability. Failed Request
 attempts retain bounded stage, transport, and item-count diagnostics without
 prompts or provider text. `flow-executor.mjs` runs model blocks in their own
 Codex conversations and uses the protected operation adapters for delivery.
+For paired work, `device-attempts.mjs` stores the signed event stream separately
+from the active flow. Lease renewal restores contact. `device-authority.mjs`
+checks the pairing, checkout, saved attempt, claim revision and playback before
+`device-turn.mjs` dispatches tools or applies a contribution. The per-issue
+`device-effects/` record prevents claim, flow and playback changes during
+application. A replacement may resume that effect only for the same assignment
+after the original process has exited. `paired-work-recovery.mjs` matches the
+original turn receipt before Work verification. Late bundles remain in the
+assignment journal. The paired client keeps new journals and Git worktrees in
+the Factory state directory outside the import. `delivery-authority.mjs` checks
+the Git common directory so linked checkouts also defer to the hosted service.
+Independent installations retain their own delivery authority.
+
 Each Work attempt reuses the checkout prepared for dependency setup when it
 starts the model, including the first attempt after discarding work or reopening.
 Command file artifacts select the latest evidence entry with the declared key.

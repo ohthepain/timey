@@ -50,6 +50,16 @@ function validKey(key) {
   return typeof key === 'string' && key.length > 0 && Buffer.byteLength(key) <= 900 && !key.includes('\0');
 }
 
+function checkAbsence(request, { absent = [] }) {
+  const keys = new Set(request.expected.map((item) => item.key));
+  for (const key of absent) {
+    assertStore(validKey(key) && !keys.has(key), 'A write barrier must be a distinct record.');
+    request.expected.push({ key, revision: null });
+    keys.add(key);
+  }
+  assertStore(keys.size <= 99, 'Check at most 99 keys per commit, including write barriers.');
+}
+
 function normalizeRequest(input) {
   assertStore(
     input &&
@@ -739,6 +749,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
             records: await Promise.all(result.records.map(decode)),
           };
         }
+        checkAbsence(request, input);
         const writes = await Promise.all(
           request.writes.map(async ({ key, value }) => ({
             key,

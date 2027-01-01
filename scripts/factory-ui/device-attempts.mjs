@@ -43,15 +43,25 @@ function outstanding(root, predicate) {
 }
 export function deviceThreadRecord(root, threadKey, profile, attemptId) {
   requireThat(profile?.machine === 'local', 'The original device binding is required for reconciliation.');
-  const rows = records(root).filter((row) => belongsTo(row.connection, profile) && row.task.threadKey === threadKey);
-  const matching = attemptId ? rows.filter((row) => row.task.attemptId === attemptId) : rows;
-  return matching.sort((a, b) => a.createdAt - b.createdAt).at(-1);
+  requireThat(attemptId, 'Identify the exact device attempt before recovery.');
+  const path = recordPath(root, assignmentId(profile, attemptId));
+  if (!existsSync(path)) return;
+  const row = readJson(path);
+  if (
+    [belongsTo(row.connection, profile), row.task.threadKey === threadKey, row.task.attemptId === attemptId].every(
+      Boolean
+    )
+  )
+    return row;
 }
 
-export function assignDeviceTurn(root, connection, task) {
-  const id = digest(JSON.stringify([connection.projectId, task.attemptId]));
+function assignmentId(connection, attemptId) {
+  return digest(JSON.stringify([connection.projectId, attemptId]));
+}
+export function assignDeviceTurn(root, connection, task, binding) {
+  const id = assignmentId(connection, task.attemptId);
   const path = recordPath(root, id);
-  const checksum = digest(JSON.stringify({ connection, task }));
+  const checksum = digest(JSON.stringify({ connection, task, binding }));
   if (existsSync(path)) {
     requireThat(readJson(path).checksum === checksum, 'This attempt is attached to a different device turn.');
     return id;
@@ -63,7 +73,7 @@ export function assignDeviceTurn(root, connection, task) {
     ),
     'Reconcile the original device attempt before starting another.'
   );
-  writeJson(path, { id, connection, task, checksum, events: [], answers: {}, createdAt: Date.now() });
+  writeJson(path, { id, connection, task, binding, checksum, events: [], answers: {}, createdAt: Date.now() });
   return id;
 }
 
@@ -171,29 +181,26 @@ export function answerDeviceAttempt(root, id, requestId, response) {
   });
 }
 
-export async function observeDeviceAttempt(root, id, onEvent) {
-  let cursor = 0;
+export async function observeDeviceAttempt(root, id, onEvent, waitAtCheckpoint) {
+  let { observed: cursor = 0 } = readJson(recordPath(root, id));
   let reachable = true;
   for (;;) {
     const row = readJson(recordPath(root, id));
     for (const event of row.events.slice(cursor)) {
       if (event.type === 'terminal') return event;
-      onEvent(event);
+      await onEvent(event, row);
       cursor++;
+      update(root, id, (record) => {
+        record.observed = cursor;
+      });
     }
-    const online = leaseOnline(row);
-    notifyReachability(reachable, online, onEvent);
-    reachable = online;
+    reachable = await reachability(root, row, reachable, onEvent, waitAtCheckpoint);
     await delay(350);
   }
 }
 
 function leaseOnline(row) {
   return Date.now() < (row.expiresAt ?? row.createdAt + deviceLeaseMs);
-}
-
-function notifyReachability(previous, online, onEvent) {
-  if (previous !== online) onEvent({ type: 'health', online });
 }
 
 function repeatedPoll(row, pollId) {
@@ -221,4 +228,28 @@ function reconcileToolOwner(row, id) {
 
 function toolOwners(row) {
   return row.toolOwners ?? {};
+}
+
+async function waitForRunner(root, id, waitAtCheckpoint) {
+  if (waitAtCheckpoint)
+    await waitAtCheckpoint('Reconnect the original paired runner to continue.', async () => {
+      for (;;) {
+        const current = readJson(recordPath(root, id));
+        if ([current.stop, current.terminal, leaseOnline(current)].some(Boolean)) return;
+        await delay(350);
+      }
+    });
+}
+
+async function reachability(root, row, reachable, onEvent, waitAtCheckpoint) {
+  const online = leaseOnline(row);
+  if (reachable !== online) await onEvent({ type: 'health', online }, row);
+  if (!online) await waitForRunner(root, row.id, waitAtCheckpoint);
+  return online;
+}
+
+export function answeredDeviceRequest(row, event) {
+  if (!['tool', 'approval'].includes(event.type)) return true;
+  const answer = row.answers[event.request.id];
+  return answer && !answer.error;
 }
