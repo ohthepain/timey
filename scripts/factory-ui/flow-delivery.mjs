@@ -1382,6 +1382,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     deliveryReceipt,
     candidate,
     {
+      issueId: ctx.issue.id,
+      flow: ctx.flow,
       delivered: identity,
       testedIssueCandidate,
       workProof,

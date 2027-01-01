@@ -314,6 +314,11 @@ master. **Close all ready** rechecks the reviewed selection and closes eligible
 issues independently. Changes to membership require a fresh review. Retro
 and Cleanup keep their own requirements.
 
+If Merge did not save a delivery receipt, Close checks the issue’s retained
+Merge results for the exact focused command and candidate. A passing result
+counts only when the delivered tree matches and Factory verifies the result
+and log against their saved digests.
+
 Close never launches verification. Restore missing evidence first. If proof
 is still missing, choose **Review acceptance** on the issue and review the listed commands and
 candidate before approving those checks separately. Review the result again

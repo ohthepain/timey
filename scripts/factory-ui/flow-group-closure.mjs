@@ -377,6 +377,8 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
   if (!delivered) return;
   const block = flow.blocks.find(({ kind }) => kind === 'close') ?? {};
   return receiptFeatureProof(root, receipt, candidate, {
+    issueId: issue.id,
+    flow,
     delivered,
     includeChildRequirements: !singleRunMaster(issue),
     workProof: deliveryWorkProof(

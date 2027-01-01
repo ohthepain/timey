@@ -432,6 +432,11 @@ to return the requested PR number, the configured source repository and the
 saved issue branch. The restored checkout supplies Git objects and may use a
 different branch. Only proof for the delivered tree counts as current.
 
+Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
+Close report PR #668’s replay. Each failed command links to its retained log.
+Only checks without a matching result on the delivered tree appear as missing.
+The fixture uses the recorded revisions and a disposable log.
+
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
 uses the recorded Git identities and reconstructs the evidence structure with
@@ -1572,6 +1577,9 @@ candidate tree and the upstream Work blocks' requested proof. The Close export
 copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
+When an embedded browser result names an output directory, Close resolves
+relative attachments there. Close can use a copy beside the Work proof only
+if its SHA-256 matches the digest in the result.
 
 Before checking required Daily tutorials, Merge reports any failed focused
 command and its diagnostic. It keeps recordings from successful checks with

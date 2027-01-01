@@ -40,6 +40,8 @@ import {
 import { startGroupCapture } from './group-recovery.mjs';
 import {
   issueActivity,
+  currentBlock,
+  dependencyPhase,
   executionStatus,
   activityContext,
   trackChildren,
@@ -75,7 +77,7 @@ import {
   prepareMissingBatchWorkspace,
   publishBatchIssue,
 } from './boss-batch-flow.mjs';
-import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
+import { factoryRestartRequest, recordFactoryBlocker, workRepair } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
@@ -137,6 +139,7 @@ import {
 } from './merged-issue.mjs';
 import { startBackgroundAction } from './server-action-inventory.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
+import { includesCommit } from './flow-merge-identity.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { confirmedMergeOutcome, mergeTiming, withMergeOutcome } from './flow-merge-timing.mjs';
 import { mergeTimingReport } from './merge-timing-ui.mjs';
@@ -874,11 +877,27 @@ function coversTargetUpdate(block, id) {
   );
 }
 
-function requireBranchUpdate(flow, block) {
-  const pending = flow.blocks.find(
+const branchUpdateGuidance = 'Use Update Branch, then Retry Work.';
+
+function retryAfterUpdate(flow, attempt, observed, repair, workspace) {
+  const manual = flow.retiredBlocks?.findLast((entry) => entry.operation === 'manual-update');
+  const update = manual && latestCurrentAttempt(manual);
+  if (update?.endedAt > attempt.endedAt && update.status !== 'completed')
+    return { code: 'blocked', detail: update.summary };
+  if (observed.startingBranchBehind !== 0)
+    return { code: 'unconfirmed', detail: observed.error || 'Cannot confirm the issue branch is up to date.' };
+  if (repair.revision && !includesCommit(workspace, observed.head, repair.revision))
+    return { code: 'blocked', detail: 'The issue branch still lacks the Factory repair ' + repair.revision + '.' };
+  if (repair.revision || update?.endedAt > attempt.endedAt) return { code: 'retry-work' };
+}
+
+function pendingBranchUpdate(flow, block) {
+  return flow.blocks.find(
     (parent) => parent.kind === 'update-branch' && block.after.includes(parent.id) && !completedBlock(parent)
   );
-  requireThat(!pending, 'Complete Update Branch successfully before running this block.');
+}
+function requireBranchUpdate(flow, block) {
+  requireThat(!pendingBranchUpdate(flow, block), 'Complete Update Branch successfully before running this block.');
 }
 
 function listRepoFiles(root) {
@@ -1576,7 +1595,41 @@ class IssueFlows {
     if (this.service.reviewMode !== 'preview')
       return bossBatchMembershipView(target, batch, flow, issues, { ...queues, bossBatches: this.bossBatches });
   }
-  projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
+  async workRecoveryActivity(issue, flow, block, environment, queues) {
+    if (!block || !isWorkBlock(block)) return;
+    const attempt = latestCurrentAttempt(block);
+    if (!attempt?.factoryBlocker) return;
+    const dependency = await issueDependencyWait(this, issue, flow);
+    if (dependency) return dependencyPhase(dependency, queues);
+    const repair = await workRepair(this.service, issue.id, block.id, attempt);
+    if (repair.wait) return repair.wait;
+    const workspace = flowWorkspace(this.service, flow);
+    if (flow.bossContribution || !workspace) return;
+    const pending = pendingBranchUpdate(flow, block);
+    const observed = environment ?? (!pending && (await this.observer.observe(flow)));
+    if (pending || shouldSuggestTargetUpdate(flow, observed))
+      return { code: 'branch-update', detail: branchUpdateGuidance };
+    return retryAfterUpdate(flow, attempt, observed, repair, workspace);
+  }
+  async projectedRecovery(issue, flow, row, environment, queues) {
+    const current = currentBlock(flow, row);
+    const candidate =
+      current?.kind === 'update-branch' && completedBlock(current) ? updateConsumer(issue, flow) : current;
+    if (!candidate || !latestCurrentAttempt(candidate)?.factoryBlocker) return;
+    const saved = environment ? flow : this.read(issue);
+    const block = saved.blocks.find(({ id }) => id === candidate.id);
+    if (!block || latestCurrentAttempt(block)?.id !== latestCurrentAttempt(candidate).id) return;
+    const phase = await this.workRecoveryActivity(issue, saved, block, environment, queues);
+    if (phase) return { block, phase };
+  }
+  async projectExecution(
+    row,
+    issue,
+    flow,
+    queues,
+    contribution = this.viewBossContribution(flow, queues),
+    environment
+  ) {
     const remote = queues.remote?.get(issue.id);
     if (remote && remote.revision >= (flow.revision ?? 0)) {
       flow = remote;
@@ -1593,7 +1646,11 @@ class IssueFlows {
     if (run?.state === 'queued') row.runWait = { reason: run.reason, dependencies: run.dependencies };
     const integrated = contribution?.status === 'Integrated' || Boolean(mergedDelivery(flow)?.batch);
     const implemented = integrated || completedWork(issue, flow);
+    const recovery = await this.projectedRecovery(issue, flow, row, environment, queues).catch((error) => ({
+      phase: { code: 'unconfirmed', detail: redactValue(error.message) },
+    }));
     row.activity = issueActivity({
+      recovery,
       issue,
       row,
       flow,
@@ -1642,7 +1699,7 @@ class IssueFlows {
       if (!issue) continue;
       const flow = readFlow(issue) ?? { issueId: issue.id, target: {}, blocks: [] };
       const display = { ...row, ...this.activityFields(issue, flow, queues.claims.get(issue.id)) };
-      this.projectExecution(display, issue, flow, queues);
+      await this.projectExecution(display, issue, flow, queues);
       row.activity = display.activity;
       const { delivered, historicalAttempt, activeBlockers, acceptance } = display;
       Object.assign(row, { delivered, historicalAttempt, activeBlockers, acceptance });
@@ -1741,28 +1798,30 @@ class IssueFlows {
     return issueAnnotations(this.service).view(ids);
   }
 
-  indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
+  async indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     const target = queues.mergeTargets.get(bossBatchTarget);
     const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
     const progress = readProgress(this.service.root);
     queues.headerFlows = new Map();
-    return visibleIssues.map((issue) => {
-      const flow = issue.id === id ? observedFlow : readFlow(issue);
-      queues.headerFlows.set(issue.id, flow);
-      const row = this.indexIssue(issue, flow, {
-        issues,
-        resolveFolder,
-        badgeIndex,
-        claim: claims.get(issue.id),
-        progress,
-      });
-      const batch = queues.headerBatches.get(issue.id);
-      if (batch) row.queueBatch = batch;
-      row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
-      this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
-      if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
-      return row;
-    });
+    return Promise.all(
+      visibleIssues.map(async (issue) => {
+        const flow = issue.id === id ? observedFlow : readFlow(issue);
+        queues.headerFlows.set(issue.id, flow);
+        const row = this.indexIssue(issue, flow, {
+          issues,
+          resolveFolder,
+          badgeIndex,
+          claim: claims.get(issue.id),
+          progress,
+        });
+        const batch = queues.headerBatches.get(issue.id);
+        if (batch) row.queueBatch = batch;
+        row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
+        this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
+        if (issue.id !== id) await this.projectExecution(row, issue, flow, queues);
+        return row;
+      })
+    );
   }
 
   batchMembershipRow(issue, flow, row, target, queues) {
@@ -1944,7 +2003,7 @@ class IssueFlows {
       issues
     );
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
-    const index = this.indexRows(visibleIssues, {
+    const index = await this.indexRows(visibleIssues, {
       id,
       observedFlow,
       readFlow: readIndexFlow,
@@ -2017,8 +2076,8 @@ class IssueFlows {
       resolved,
       ownership,
     });
-    this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
-    const masterRun = this.observeIssueProgress({
+    await this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch, environment);
+    const masterRun = await this.observeIssueProgress({
       issue,
       flow,
       issues,
@@ -2206,7 +2265,7 @@ class IssueFlows {
     }
     return grouping;
   }
-  observeIssueProgress({
+  async observeIssueProgress({
     issue,
     flow,
     issues,
@@ -2217,7 +2276,9 @@ class IssueFlows {
     observedFlow,
     displayInputs,
   }) {
-    const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    const masterRun = requestOnly
+      ? undefined
+      : await this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
     if (displayInputs) return masterRun;
     this.service.flowChanges?.checkout(
       issue.id,
@@ -2226,7 +2287,7 @@ class IssueFlows {
     );
     return masterRun;
   }
-  masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
+  async masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
     if (singleRunMaster(issue)) {
       return {
         status: selectedRow.executionStatus ?? selectedRow.status,
@@ -2245,7 +2306,7 @@ class IssueFlows {
       ...flowIndexState(masterFlow, master, active),
       ...this.activityFields(master, masterFlow, queues.claims.get(masterId)),
     };
-    this.projectExecution(row, master, masterFlow, queues);
+    await this.projectExecution(row, master, masterFlow, queues);
     if (sequentialMaster(master)) {
       if (row.activeBlock?.sequentialChildId !== issue.id) return;
       return { masterId, activity: row.activity, status: row.executionStatus ?? row.status };
@@ -4093,9 +4154,13 @@ class IssueFlows {
       if (
         !this.superseded(input, error) &&
         !error.dependencyWait &&
-        !['SHARED_RESUME_CHANGED', 'BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(
-          error.code
-        )
+        ![
+          'WORK_RECOVERY_WAIT',
+          'SHARED_RESUME_CHANGED',
+          'BOSS_RUN_REQUESTED',
+          'STORE_FLOW_CLAIM_HELD',
+          'FACTORY_ADMISSION_PAUSED',
+        ].includes(error.code)
       )
         await this.rememberBlockingFailure(input, error);
       throw error;
@@ -4420,6 +4485,11 @@ class IssueFlows {
       'Playback changed. Review the current route and choose Resume.'
     );
   }
+  async checkWorkRecovery(issue, flow, block) {
+    const recovery = await this.workRecoveryActivity(issue, flow, block);
+    if (recovery && ['waiting-repair', 'restart', 'branch-update'].includes(recovery.code))
+      throw Object.assign(Error(recovery.detail), { code: 'WORK_RECOVERY_WAIT' });
+  }
   async playRoute(issue, flow, input) {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
@@ -4436,6 +4506,7 @@ class IssueFlows {
     const busy = await this.busyPlayback(issue.id, playback);
     assertStoreState(!assignment || !busy, 'BOSS_RUN_REQUESTED', 'Playback is already in progress.');
     if (!busy) {
+      await this.checkWorkRecovery(issue, flow, nextRouteBlock(issue, flow));
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       input[playAdmission]?.initialPlay?.(runId, playback, input[playbackBasis]);
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
@@ -5143,10 +5214,10 @@ class IssueFlows {
           );
         }
       }
-      requireThat(
-        !(await this.checkSuggestedWorkUpdate(flow, block, catalog)),
-        'Complete the suggested Update Branch before running Work.'
-      );
+      if (await this.checkSuggestedWorkUpdate(flow, block, catalog)) {
+        await this.checkWorkRecovery(issue, flow, block);
+        throw Error('Complete the suggested Update Branch before running Work.');
+      }
       return this.startManualBlock(issue, flow, input, catalog);
     }
     if (input.action === 'delete-artifact') return this.deleteArtifact(flow, issue, input);
