@@ -318,3 +318,8 @@ Close never launches verification. Restore missing evidence first. If proof
 is still missing, choose **Review acceptance** on the issue and review the listed commands and
 candidate before approving those checks separately. Review the result again
 before accepting. Required human observations still apply.
+
+If an approved Close check fails, open **View log** to inspect the failure.
+**Review again** reads the saved result without running the check.
+**Retry failed checks** runs only the listed failures on the displayed delivery.
+After a retry, **Previous Close failures** links to the earlier logs.
