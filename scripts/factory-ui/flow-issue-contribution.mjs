@@ -71,41 +71,30 @@ function masterContribution(flows, issue, master) {
   return contribution && { ...contribution, deliveryRevision: mergedDelivery(flow).revision };
 }
 
-function mergedContribution(root, source, id, receipt) {
+function mergedContribution(source, id, receipt) {
   if (!receipt.sharedDelivery) return { revision: receipt.revision };
-  return selectedContribution(root, source, id, receipt);
+  return selectedContribution(source, id, receipt);
 }
 
-function selectedContribution(root, source, id, { sharedDelivery: { selected = [] }, revision }) {
+function selectedContribution(source, id, { sharedDelivery: { selected = [] }, revision }) {
   const member = selected.find((member) => member.issue === id);
   if (!member?.candidate?.tree) return null;
-  return sharedContribution(root, source, member.candidate, revision);
+  return sharedContribution(source, member.candidate, revision);
 }
 
-function sharedContribution(root, source, candidate, deliveryRevision) {
+function sharedContribution(source, candidate, deliveryRevision) {
   const attempt = completedWork(source).findLast(
     ({ reopenId, result }) => reopenId === source.reopen?.id && result?.head === candidate.commit
   );
   if (attempt?.result.tree !== candidate.tree) return null;
   const range = committedRange(attempt.result);
-  if (!range) return null;
-  return verifiedRange(root, range, deliveryRevision, candidate.tree);
-}
-
-function verifiedRange(root, range, deliveryRevision, tree) {
-  try {
-    git(root, 'merge-base', '--is-ancestor', range.revision, deliveryRevision);
-    if (git(root, 'rev-parse', range.revision + '^{tree}') !== tree) return null;
-    return { ...range, deliveryRevision };
-  } catch {
-    return null;
-  }
+  return range && { ...range, deliveryRevision, sharedTree: candidate.tree };
 }
 
 export async function issueContribution(flows, issue, flow, knownTarget) {
   const source = flows.read(issue);
   const receipt = mergedDelivery(source);
-  if (receipt?.revision) return mergedContribution(flows.service.root, source, issue.id, receipt);
+  if (receipt?.revision) return mergedContribution(source, issue.id, receipt);
   const master = activeMaster(flows, issue);
   if (master) return masterContribution(flows, issue, master);
   return directContribution(flows.service.root, standaloneWork(source, receipt), flow, knownTarget);
@@ -334,12 +323,19 @@ function retentionProblem(root, target, { revision, base = revision + '^1' }) {
   return 'Cannot confirm the destination retains all changes from ' + revision + ' in ' + paths.join(', ') + '.';
 }
 
+function verifySharedWork(root, { revision, deliveryRevision, sharedTree }) {
+  if (!sharedTree) return;
+  git(root, 'merge-base', '--is-ancestor', revision, deliveryRevision);
+  if (git(root, 'rev-parse', revision + '^{tree}') !== sharedTree) throw Error('Shared Work tree mismatch.');
+}
+
 export async function contributionProblem(root, flow, contribution, knownTarget) {
   const { deliveryRevision: delivery = contribution.revision, target: known = knownTarget } = contribution;
   try {
     const target = known ?? (await currentDestination(root, flow));
     if (!target) return 'Cannot resolve the destination revision.';
     git(root, 'merge-base', '--is-ancestor', delivery, target);
+    verifySharedWork(root, contribution);
     return retentionProblem(root, target, contribution);
   } catch {
     return 'Cannot verify delivery of ' + delivery + ' in the destination history or read its changes.';
