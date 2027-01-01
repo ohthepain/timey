@@ -1,3 +1,4 @@
+import { hasNodePaths, verifyNodePaths } from './node-spec-paths.mjs';
 import { localProofRequired } from './verification-plan.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -118,11 +119,12 @@ export async function* replayFocusedCommands(
       repairAttemptId,
       command,
     };
+    const nested = hasNodePaths(command, selectedCases);
     const pass = githubNodePass(
       githubCoverage,
       { ...candidate, target },
       { ...record, expectedCases: selectedCases },
-      localProofRequired(repair)
+      [nested, localProofRequired(repair)].some(Boolean)
     );
     const runFocused = () =>
       record.focusedBrowserRepair ? replayBrowser(record, log) : focusedExit(ctx, checkout, runner, log, execute);
@@ -135,7 +137,7 @@ export async function* replayFocusedCommands(
           return { commandExit: 0, exit: 0, observed: new Set(selectedCases) };
         }
         const commandExit = await runFocused();
-        const observed = readPasses(focusedOutput(log) ?? '');
+        const observed = replayPasses(log, readPasses, selectedCases, nested);
         const exit = commandExit === 0 ? checkFocusedResult(log, selectedCases, observed) : commandExit;
         return { commandExit, exit, observed };
       },
@@ -166,6 +168,13 @@ export async function* replayFocusedCommands(
     writeFileSync(path, serialized, { mode: 0o600 });
     yield { ...result, record: { path, sha256: digest(serialized), label: 'Focused Merge replay result' } };
   }
+}
+
+function replayPasses(log, readPasses, selectedCases, nested) {
+  const report = focusedOutput(log) ?? '';
+  const observed = readPasses(report);
+  if (nested) verifyNodePaths(report, selectedCases, observed);
+  return observed;
 }
 
 function replaySource(pass) {

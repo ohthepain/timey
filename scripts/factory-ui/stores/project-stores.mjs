@@ -84,7 +84,10 @@ function mergeRecoveryChecks(flow, claim, attemptId) {
 
 function requireActiveCatalog(record) {
   assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
-  assertStoreState(record.value.state !== 'deleted', 'STORE_DELETED', 'This issue was permanently deleted.');
+  if (record.value.state === 'deleted')
+    throw storeFailure('STORE_DELETED', 'This issue was permanently deleted.', {
+      fixedDelivery: record.value.fixedDelivery,
+    });
   assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
   return record;
 }
@@ -550,9 +553,13 @@ export function createProjectStores({
         return records.filter(Boolean).map(({ value }) => value);
       },
       async displayCommands(scope) {
-        const records = scope
-          ? (await Promise.all(scope.map((id) => this.coordination.list('commands/' + id + '/')))).flat()
-          : await this.coordination.list('commands/');
+        if (!scope) return (await this.coordination.list('commands/')).map(({ value }) => value);
+        const prefixes = scope.map((id) => 'commands/' + id + '/');
+        const reader = this.coordination.records;
+        const batches = await reader.listNamespaces?.(prefixes);
+        const records = batches
+          ? prefixes.flatMap((prefix) => batches.get(prefix))
+          : (await Promise.all(prefixes.map((prefix) => this.coordination.list(prefix)))).flat();
         return records.map(({ value }) => value);
       },
       async readDisplaySnapshot({ issueIds, ...options }) {

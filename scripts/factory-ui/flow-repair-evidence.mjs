@@ -521,11 +521,9 @@ function bossFocusedCheck(root, command, replays, work, policy) {
       const { head, commit = head, tree } = replay.candidate;
       return { command, replay, status: bossReplayStatus(root, { commit, tree }, replay, command, policy) };
     });
-  const passed = matching.findLast(({ status }) => status === 'passed');
   return (
-    passed ??
-    passingFocusedWork(command, work) ??
-    matching.findLast(({ status }) => status === 'failed') ?? { command, status: 'missing' }
+    matching.findLast(({ status }) => status === 'passed' || status === 'failed') ??
+    passingFocusedWork(command, work) ?? { command, status: 'missing' }
   );
 }
 

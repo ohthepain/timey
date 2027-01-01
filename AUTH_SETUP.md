@@ -43,9 +43,10 @@ local environment file. None are `VITE_` variables:
   `${BETTER_AUTH_URL}/api/auth/callback/google` as an authorized redirect URI.
   The sign-in screens read `/api/auth-providers` and show **Continue with Google**
   only when the pair is configured. The response contains no credentials.
-  Password signup does not verify email. When Google has verified that same
-  address, sign-in connects the Google identity to the existing account instead
-  of rejecting it as unverified.
+  Google sign-in automatically links to an existing password account only when
+  both Timey and Google have verified the same email address. Password signup
+  leaves the address unverified. Users with an unverified address can still
+  sign in with their password.
 
 The retained mail investigation did not establish straightforward SES readiness.
 Use the approved local SMTP-capture fallback for local/CI verification. The fixture

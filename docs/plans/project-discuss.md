@@ -124,7 +124,9 @@ After reopening, Discuss normally requires an idle thread. If Codex reports
 a system error, Discuss checks that the latest turn matches the saved turn ID,
 failed with an error and has no pending work or decisions. Send a new message
 to continue on that thread. Retry can resend a message rejected before it
-started. It cannot repeat a confirmed failed Codex turn.
+started. Once a retry reaches Codex, Retry on the original rejection or a
+later attempt cannot run that request again, even if the turn failed. Send
+a new message to request more work.
 
 ## Review retros
 
