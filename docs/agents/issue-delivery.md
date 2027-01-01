@@ -626,6 +626,26 @@ If the fetch fails or the PR moves, check branch access and retry Merge.
 If the histories differ, compare both branches and reconcile the changes
 before retrying the same PR.
 
+### Shared PR verification and timing
+
+For ordinary shared PRs, including a pushed repair, Merge starts the Boss
+startup check, browser scenarios and outstanding member commands while
+GitHub checks the published head. The local worker pool also runs focused
+and compatibility checks. Factory credits the two smoke scenarios only for
+a successful matching Factory browser smoke job and verification step.
+A fixture, selector set or CI partition change requires separate evidence.
+
+Before merging, Factory checks the commit, tree, destination, local logs,
+browser results, affected preflight and GitHub coverage receipt. A complete
+plan replaces the second suite run. Missing or changed proof falls back to
+verification. Protected batch and stack verification keep their own gates.
+
+Measure the 30-second goal from the required GitHub test passing to GitHub
+recording the merge. PRs #669 and #671 supply repaired and ordinary timing
+fixtures. Factory stages evidence during verification, releases the Boss
+turn before reporting the result, and drains staged uploads before confirming
+the attempt. A slow upload must not reserve the next merge turn.
+
 ### Focused browser evidence
 
 Merge fetches the destination and resolves any conflicts before it pushes a

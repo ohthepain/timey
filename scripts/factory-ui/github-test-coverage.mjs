@@ -1,3 +1,4 @@
+import { smokeIdentities } from './shared-verification.mjs';
 import { importArtifacts } from './factory-ci-source.mjs';
 import { indexCases, casePass, validFile } from './verification-plan.mjs';
 import { execFileSync } from 'node:child_process';
@@ -61,13 +62,13 @@ function repairPlan(checkout, target, mode = '--ci-coverage') {
 export function localCheckSelector(checkout, target) {
   const hosted = new Set(repairPlan(checkout, target).flat());
   const files = new Set(factoryFiles(checkout));
+  for (const key of smokeIdentities()) hosted.add(key);
   const select = (record) => {
     if (hosted.has(repairIdentity(record))) return false;
     return outsideFactoryFiles(record.command, files);
   };
-  select.affected = repairPlan(checkout, target, '--local-plan').filter(
-    (record) => !hosted.has(repairIdentity(record))
-  );
+  select.hosted = (record) => hosted.has(repairIdentity(record));
+  select.affected = repairPlan(checkout, target, '--local-plan').filter((record) => !select.hosted(record));
   return select;
 }
 
@@ -139,7 +140,16 @@ function suitePasses(jobs, passes, checkout) {
     for (const file of factoryFiles(checkout))
       passes.set(repairIdentity({ command: ['node', '--test', file] }), suites.factory);
   }
-  return { ...suites, ...singleJobSuites(jobs) };
+  return { ...suites, ...smokeSuite(jobs, passes, checkout), ...singleJobSuites(jobs) };
+}
+
+function smokeSuite(jobs, passes, checkout) {
+  const smoke = passingJob(jobs, ciSuites['flow-browser-smoke'].name, 'Run ./.github/actions/verify-suite');
+  if (smoke && matchingInputs(checkout, ['scripts/browser-scenario-policy.mjs', 'scripts/verify-test-results.mjs'])) {
+    for (const key of smokeIdentities()) passes.set(key, smoke);
+    return { browser: smoke };
+  }
+  return {};
 }
 
 function singleJobSuites(jobs) {

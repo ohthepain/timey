@@ -5,6 +5,7 @@ import {
   drainVerification,
   focusedGroups,
 } from './verification-plan.mjs';
+import { prepareSharedChecks, sharedProof } from './shared-verification.mjs';
 import { localCheckSelector, githubTestCoverage } from './github-test-coverage.mjs';
 import { deliveryWait, observeSuite, readinessStep, verificationStep } from './delivery-signals.mjs';
 import { inputDigest } from './stores/coordination.mjs';
@@ -1440,11 +1441,33 @@ function focusedBrowserTiming(result) {
   };
 }
 
+async function prepareMemberChecks(ctx, workspace, execute, state) {
+  if (![combinedDelivery(state), state.bossContributions].every(Boolean)) return;
+  const { head } = state.candidate;
+  workspace.verificationPlan.remember(state.focused.get(head) ?? []);
+  const records = await memberReplays(ctx, workspace, execute, state);
+  const checks = records.map((record) => record.check).filter(Boolean);
+  state.preparation.members = new Map(
+    checks.map((check) => [JSON.stringify(check.command), { check, target: state.comparisonTarget }])
+  );
+  stageEvidence(ctx, records.flatMap(bossReplayEvidence));
+  requirePassingMembers(records);
+}
+
 async function prepareBossEvidence(ctx, workspace, execute, state) {
   const { head } = state.candidate;
-  if (!state.bossContributions || state.bossReplays.has(head)) return;
+  if ([!state.bossContributions, state.bossReplays.has(head)].some(Boolean)) return;
+  const preparedMembers = preparedPlan(state)?.members;
+  const records = await memberReplays(ctx, { ...workspace, preparedMembers }, execute, state);
+  if (state.shared) requireSharedChecks(records, state.bossContributions);
+  state.bossReplays.set(head, records);
+  state.evidence.push(...records.flatMap(bossReplayEvidence));
+}
+
+async function memberReplays(ctx, workspace, execute, state) {
+  const { head } = state.candidate;
   const candidate = { head, tree: treeOf(workspace) };
-  const records = await replayBossContributions(
+  return replayBossContributions(
     ctx,
     workspace,
     state.folder,
@@ -1458,9 +1481,6 @@ async function prepareBossEvidence(ctx, workspace, execute, state) {
       githubCoverage: state.githubCoverage,
     }
   );
-  if (state.shared) requireSharedChecks(records, state.bossContributions);
-  state.bossReplays.set(head, records);
-  state.evidence.push(...records.flatMap(bossReplayEvidence));
 }
 
 function requireSharedChecks(records, contributions) {
@@ -1471,6 +1491,10 @@ function requireSharedChecks(records, contributions) {
     records.length === commands.size,
     'A required member check cannot run on this candidate. Review the selected Work evidence.'
   );
+  requirePassingMembers(records);
+}
+
+function requirePassingMembers(records) {
   const failed = records.filter(({ check, browser }) => (check ?? browser).exit !== 0);
   if (!failed.length) return;
   const retainedChecks = failed.map(sharedFailure);
@@ -2051,7 +2075,7 @@ async function checkMergeCandidate(
     ...workspace,
     base: target,
     githubCoverage,
-    localCoverage: preparedCoverage(state, head, target),
+    localCoverage: preparedCoverage(state),
   };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
   const verify = (directory) =>
@@ -2112,8 +2136,13 @@ function localRepairPass(plan, record, candidate) {
   };
 }
 
-function preparedCoverage(state, head, target) {
-  if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation.report;
+function preparedCoverage(state) {
+  return preparedPlan(state)?.report;
+}
+
+function preparedPlan(state) {
+  const { head, target } = state.candidate;
+  if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation;
 }
 
 function compatibilityKey(state, head, target) {
@@ -2147,7 +2176,7 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
           ...workspace,
           githubCoverage: state.githubCoverage,
           checkHistory: state.checkHistory,
-          preparedChecks: state.preparation?.key === key ? state.preparation.checks : undefined,
+          preparedChecks: preparedPlan(state)?.checks,
           repairPass: (record) => localRepairPass(workspace.verificationPlan, record, state.candidate),
         },
         directory,
@@ -2159,6 +2188,10 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   );
   if (workspace.localOnly) {
     state.preparation.report = localReport(workspace.localOnly, evidence);
+    stageEvidence(
+      ctx,
+      evidence.filter((file) => file.key === 'compatibility')
+    );
     state.evidence.push(...evidence);
     return;
   }
@@ -2303,10 +2336,46 @@ async function checkBatchCandidate(service, ctx, workspace, options, state) {
   if (!needsBatchVerification(state, identity)) return;
   requireBatchLineage(state.batchFinal, workspace, head);
   const folder = join(state.folder, 'boss-batch-' + identity.replace(':', '-'));
-  await checkBatchSuite(service, ctx, workspace, options, state, folder);
+  if (!reuseSharedPlan(ctx, workspace, state, folder, identity))
+    await checkBatchSuite(service, ctx, workspace, options, state, folder);
   if (state.rejoin) await checkRejoiningContribution(ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
   state.batchChecked = identity;
+}
+
+function reuseSharedPlan(ctx, workspace, state, folder, identity) {
+  if (
+    ![
+      combinedDelivery(state),
+      !state.batchFinal,
+      !state.batch,
+      !state.stackBase,
+      state.checked === identity,
+      preparedPlan(state),
+      state.affected,
+    ].every(Boolean)
+  )
+    return false;
+  if (JSON.stringify(state.affected) !== JSON.stringify(sharedPreflight(workspace, state))) return false;
+  const proof = sharedProof(state.candidate, state.preparation, state.githubCoverage);
+  if (!proof) return false;
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, 'shared-verification.json');
+  writeJson(path, { ...proof, preflight: state.affected.report });
+  const file = {
+    path,
+    sha256: digest(readFileSync(path)),
+    key: 'sharedVerification',
+    label: 'Shared verification plan',
+  };
+  state.evidence.push(file);
+  stageEvidence(ctx, [file]);
+  state.timing.mark('local-suite-reused', { ...timingOf(state.candidate), evidence: [file] });
+  ctx.onProgress(
+    'Shared verification completed during GitHub checks. Reusing the matching local and hosted results.\n',
+    true
+  );
+  return true;
 }
 
 async function checkBatchSuite(service, ctx, workspace, options, state, folder) {
@@ -2326,6 +2395,7 @@ async function checkBatchSuite(service, ctx, workspace, options, state, folder) 
   const evidence = await runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
   saveCurrentBossSuite(ctx, workspace, state, inputs, evidence);
+  stageEvidence(ctx, evidence);
   state.batchSuiteSource = undefined;
   state.evidence.push(...evidence);
 }
@@ -2603,8 +2673,7 @@ async function publishedFailure(ctx, workspace, provider, pr, state, changed) {
 }
 
 function preparedReceipt(state) {
-  const { head, target } = state.candidate;
-  if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation.coverage;
+  return preparedPlan(state)?.coverage;
 }
 
 function readHostedCoverage(ctx, workspace, provider, pr, state, polls, prepared) {
@@ -2770,6 +2839,8 @@ async function prepareAudit(ctx, workspace, provider, pr, options, state, error)
   requireCleanCandidate(workspace, head);
   const coverage = await readHostedCoverage(ctx, workspace, provider, pr, state, 0);
   if (!coverage?.source.readyForPreflight) return false;
+  if ([state.preparation.shared.length, !coverage.suites.browser].every(Boolean)) return false;
+  stageEvidence(ctx, [coverage.file]);
   state.preparation.coverage = coverage;
   state.evidence.push(coverage.file);
   ctx.onProgress('Running preflight while the final GitHub check is pending.\n', true);
@@ -2794,7 +2865,10 @@ async function prepareLocalChecks(service, ctx, workspace, provider, pr, options
   } catch {
     return false;
   }
-  state.preparation = { key, checks: new Map() };
+  const shared = combinedDelivery(state)
+    ? prepareSharedChecks(workspace.checkout, state.candidate, localOnly)
+    : { shared: [] };
+  state.preparation = { key, checks: new Map(), ...shared };
   ctx.onProgress('Running local-only checks while GitHub verifies the pushed commit.\n', true);
   await watchPublished(ctx, workspace, provider, pr, state, async (scheduleSignal) => {
     const plan = candidatePlan(state, workspace, state.candidate);
@@ -2806,8 +2880,12 @@ async function prepareLocalChecks(service, ctx, workspace, provider, pr, options
       verificationTarget: target,
     };
     plan.remember(state.focused.get(head) ?? []);
-    const focused = (signal) =>
-      prepareFocusedEvidence(service, ctx, { ...early, scheduleSignal: signal }, head, options, state);
+    const focused = async (signal) => {
+      const pendingWorkspace = { ...early, scheduleSignal: signal };
+      await prepareFocusedEvidence(service, ctx, pendingWorkspace, head, options, state);
+      signal.throwIfAborted();
+      await prepareMemberChecks(ctx, pendingWorkspace, options.execute, state);
+    };
     const compatibility = (signal, pendingPool) =>
       prepareCompatibilityEvidence(ctx, { ...early, scheduleSignal: signal, pendingPool }, options.execute, state);
     await prepareIndependentChecks(scheduleSignal, focused, compatibility);
@@ -2866,6 +2944,13 @@ function needsPublishedBatchCheck(provider, pr, state, key) {
   ].every(Boolean);
 }
 
+function parallelSharedChecks(state) {
+  return (
+    verifiedSharedRepair(state) ||
+    [preparedPlan(state)?.shared?.length, state.githubCoverage?.suites.factory, combinedDelivery(state)].every(Boolean)
+  );
+}
+
 function verifiedSharedRepair(state) {
   const { head, target } = state.candidate;
   return [
@@ -2895,7 +2980,7 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
   plan.remember(state.focused.get(head) ?? []);
   const compatibility = () => prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
   const combined = () => checkCombinedCandidate(service, ctx, workspace, options, state);
-  if (verifiedSharedRepair(state)) await drainVerification([compatibility(), combined()]);
+  if (parallelSharedChecks(state)) await drainVerification([compatibility(), combined()]);
   else {
     await compatibility();
     await refreshCoverage(state);
@@ -4013,10 +4098,6 @@ async function withBossAdmission(
     ]);
     requireContributionAssignment(ctx.flow, contribution);
     result = await executeBossMerge(ctx, source, execute, contribution, finalBatch, preparedMerge);
-    await timing.measure('boss-result-recording', undefined, () =>
-      reportBossMerge(service, boss, ctx, result, source.config.repository)
-    );
-    return result;
   } catch (error) {
     failure = error;
     throw error;
@@ -4032,6 +4113,10 @@ async function withBossAdmission(
       });
     service.flowChanges?.notify('inbox');
   }
+  await timing.measure('boss-result-recording', undefined, () =>
+    reportBossMerge(service, boss, ctx, result, source.config.repository)
+  );
+  return result;
 }
 
 function queuedMergePreparation(request, prepare, save) {

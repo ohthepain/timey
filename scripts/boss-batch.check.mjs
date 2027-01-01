@@ -1442,6 +1442,11 @@ test('Auto-restart names the issue and exact revision of a confirmed direct Boss
     autoRestart: { enqueue: (request) => requests.push(request) },
   });
   assert.equal(outcome.result.revision, world.refs.get(destination));
+  const { intervals } = bossTimingTrace(outcome);
+  const released = intervals.find((row) => row.phase === 'boss-slot-release');
+  const reported = intervals.find((row) => row.phase === 'boss-result-recording');
+  assert.ok(Date.parse(released.finishedAt) <= Date.parse(reported.startedAt));
+  assert.equal((await current(f)).holder, null);
   assert.deepEqual(requests, [
     {
       id: 'direct-issue-merge',

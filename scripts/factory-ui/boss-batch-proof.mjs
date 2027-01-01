@@ -1,4 +1,4 @@
-import { localProofRequired } from './verification-plan.mjs';
+import { localProofRequired, validFile } from './verification-plan.mjs';
 import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -940,6 +940,23 @@ async function runLocalBossCheck(
 
 const untimedBossReplay = { measure: (_phase, _identity, replay) => replay() };
 
+function preparedContribution(workspace, command, candidate, target) {
+  const saved = workspace.preparedMembers?.get(JSON.stringify(command));
+  if (!saved) return;
+  const { check } = saved;
+  if (
+    [
+      JSON.stringify(check.command) === JSON.stringify(command),
+      check.candidate.commit === candidate.head,
+      check.candidate.tree === candidate.tree,
+      saved.target === target,
+      check.exit === 0,
+      [check.log, ...check.files].every(validFile),
+    ].every(Boolean)
+  )
+    return { check };
+}
+
 export async function replayBossContributions(
   ctx,
   workspace,
@@ -956,7 +973,9 @@ export async function replayBossContributions(
     environment: focusedContext(workspace.checkout),
   };
   const commands = contributionCommands(contributions).filter((command) => supportedCommand(command, policy));
-  const run = async ({ command }, index) => {
+  const run = async ({ command, index }) => {
+    const prepared = preparedContribution(workspace, command, candidate, target);
+    if (prepared) return prepared;
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + index);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
     const replay = () =>
@@ -970,8 +989,20 @@ export async function replayBossContributions(
     const record = await timing.measure(phase, { ...identity, command }, replay, replayTiming);
     return record;
   };
-  const items = Array.from(commands, (command) => ({ command }));
-  if (workspace.verificationPlan && !onReplay) return workspace.verificationPlan.run(items, ctx.signal, run);
+  return scheduleContributions(ctx, workspace, commands, run, onReplay);
+}
+
+function scheduleContributions(ctx, workspace, commands, run, onReplay) {
+  const { localOnly = Boolean } = workspace;
+  const items = Array.from(commands, (command, index) => ({ command, index })).filter(localOnly);
+  if ([workspace.verificationPlan, !onReplay].every(Boolean))
+    return workspace.verificationPlan.run(
+      items,
+      workspace.scheduleSignal ?? ctx.signal,
+      run,
+      undefined,
+      workspace.localOnly ? { width: 1 } : undefined
+    );
   return replayInOrder(items, run, onReplay);
 }
 
