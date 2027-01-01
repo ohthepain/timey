@@ -36,7 +36,7 @@ Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-
 to verify protected merges and both announcements on a deployed candidate.
 
 **Restart server** pauses new Flow blocks immediately and lets active work
-finish. Select **Fast restart** to interrupt acknowledged provider turns in
+finish. On local servers, select **Fast restart** to interrupt acknowledged provider turns in
 Work and Merge on playing routes. Factory waits for confirmation, saves partial
 output and releases the execution claim through normal finalization. The new
 server continues the interrupted block only if the attempt and route still
@@ -1653,8 +1653,14 @@ Use **Release claim** only after checking the runner and outstanding operations.
 Confirmed recovery also clears the same attempt’s legacy reservation if it has
 no queue entry, delivery slot or pending write. Other reservations stay in place.
 
-**Restart server** in the header uses the same restart path as deployment and
-maintenance: it drains current work, permission replies, temporary chats and
+On hosted Factory, **Restart server** keeps the web process and container running.
+The supervisor waits for Factory to drain and exit, then starts the same image
+under the workspace lock. Factory verifies the listener and revision before
+resuming work. The supervisor logs a failed startup and retries once. An
+unexpected exit still fails the container. Use the operator deployment command
+to replace the task or change the image.
+
+A local restart drains current work, permission replies, temporary chats and
 coordinator locks before handing the installed listener to a replacement on the
 same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart

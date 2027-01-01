@@ -885,6 +885,14 @@ async function mutation(service, path, value, onStorageProgress, origin, signal)
   if (Object.hasOwn(routes, path)) return routes[path]();
   throw Error('Unknown operation. No action was taken.');
 }
+function restartProbe(request, server) {
+  return (
+    request.method === 'GET' &&
+    request.url === '/api/health' &&
+    request.headers['x-factory-probe'] === server.instanceId
+  );
+}
+
 export function createFactoryServer(service, options = {}) {
   const accountOrigin = projectAccountOrigin(
     options.projectAccountOrigin ?? process.env.FACTORY_PROJECT_ACCOUNT_ORIGIN
@@ -910,6 +918,10 @@ export function createFactoryServer(service, options = {}) {
     body
   );
   const server = createServer(async (request, response) => {
+    if (service.verifyingRestart && !restartProbe(request, server)) {
+      response.statusCode = 503;
+      return response.end();
+    }
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const projectIssueEmbed = request.method === 'GET' && request.url.split('?')[0] === '/project-issues';
@@ -963,7 +975,8 @@ export function createFactoryServer(service, options = {}) {
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss, stopJobs;
   let releaseTimer;
-  server.once('listening', () => {
+  server.once('listening', async () => {
+    if (options.verifyRestart) await options.verifyRestart();
     service.telemetry.start();
     if (service.reviewMode !== 'preview') {
       releaseTimer = setInterval(() => {

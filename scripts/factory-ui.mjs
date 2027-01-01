@@ -45,18 +45,23 @@ async function main() {
     authoritativeUrl: optionValue('--authoritative-url'),
   });
   service.hosted = process.env.FACTORY_HOSTED === '1';
-  if (service.hosted && !preview) {
-    clearPreviousDrain(service.root);
-    if (!reconcileReplacement(service.root).admit) service.deploymentDraining = true;
-  }
+  const expected = prepareHostedRestart(service, preview);
   const server = createFactoryServer(service, {
+    verifyRestart: expected
+      ? () =>
+          verifyHostedRestart(service, server, expected).catch((error) => {
+            console.error('Hosted Factory restart failed: ' + error.message);
+            process.exit(1);
+          })
+      : undefined,
     restart: () => {
-      if (service.hosted) throw Error('Hosted Factory restarts through an operator deployment.');
+      if (service.hosted) return restartHosted(service, shutdown);
       return handoffRestart(service, server);
     },
   });
   const host = bindHost();
   server.listen(port, host, () => {
+    if (expected) return;
     if (service.reviewMode === 'live' && host === '127.0.0.1') publishDiscovery(service.root, server);
     if (!preview) void configureHostedRunLimit(service);
     const printed =
@@ -68,11 +73,14 @@ async function main() {
   const stopProviderMonitoring = preview ? null : monitorProviders(service.root);
   const close = () => {
     if (service.hosted && !preview) noteShutdown(service.root);
+    shutdown();
+  };
+  function shutdown() {
     stopProviderMonitoring?.();
     service.close();
     server.closeAllConnections();
     server.close(() => process.exit(0));
-  };
+  }
   process.once('SIGINT', close);
   process.once('SIGTERM', close);
 }
@@ -83,6 +91,52 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(error.message);
     process.exitCode = 1;
   }
+}
+
+function prepareHostedRestart(service, preview) {
+  if (!service.hosted || preview) return;
+  clearPreviousDrain(service.root);
+  if (!reconcileReplacement(service.root).admit) service.deploymentDraining = true;
+  const expected = process.env.FACTORY_RESTART_REVISION;
+  if (!expected) return;
+  service.ownServer();
+  service.verifyingRestart = true;
+  return expected;
+}
+
+function restartHosted(service, shutdown) {
+  if (!process.connected) throw Error('Hosted restart requires the container supervisor.');
+  const revision = service.runtimeIdentity.revision;
+  return new Promise((resolve, reject) => {
+    process.send({ type: 'factory-restart', revision }, (error) => {
+      if (error) return reject(error);
+      shutdown();
+      resolve();
+    });
+  });
+}
+
+async function verifyHostedRestart(service, server, expected) {
+  const { revision } = service.runtimeIdentity;
+  if (revision !== expected) throw Error('Unexpected hosted Factory revision ' + revision + ', expected ' + expected);
+  const request = service.autoRestart.active();
+  if (
+    request?.phase !== 'restarting' ||
+    request.replacementRevision !== revision ||
+    request.previousPid === process.pid
+  )
+    throw Error('Hosted restart does not match the saved handoff.');
+  const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/health', {
+    headers: { 'x-factory-probe': server.instanceId },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (response.status !== 204 || response.headers.get('x-factory-instance') !== server.instanceId)
+    throw Error('Could not verify the replacement Factory listener.');
+  await configureHostedRunLimit(service);
+  if (service.deploymentDraining) throw Error('Replacement Factory admission is still paused.');
+  if (bindHost() === '127.0.0.1') publishDiscovery(service.root, server);
+  process.send({ type: 'factory-ready', revision });
+  service.verifyingRestart = false;
 }
 
 function prepareLiveProject(root) {

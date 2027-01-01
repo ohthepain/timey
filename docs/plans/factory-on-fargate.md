@@ -103,7 +103,7 @@ existing sign-in and health paths.
   exclusive lock on the persistent workspace that is held for Factory's
   lifetime. Prove that a second task cannot acquire it, and that stopping the
   owner releases it on EFS. Fail closed if ownership is uncertain.
-- Replace hosted PID-based restart with a request for operator deployment.
+- Keep supervised Factory restarts separate from operator deployments.
   Reuse Factory's drain and active-operation checks. Provide a loopback-only
   pre-deploy command that stops admission, waits for current work, and confirms
   a drained state for the exact running task. Run it through a restricted ECS

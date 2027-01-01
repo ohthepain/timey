@@ -23,7 +23,7 @@ async function freePort() {
 }
 
 async function until(check) {
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
     const result = await check();
     if (result) return result;
@@ -101,25 +101,25 @@ async function fixture(t) {
   return { file, events, url, web, runtime, initial, running, log: () => log };
 }
 
-async function requestRestart(page, fixture) {
+async function requestRestart(page, fixture, capture) {
   const control = page.locator('[data-server-restart]');
   await page.goto(fixture.url);
   await control.waitFor();
-  await captureTutorial('Factory', [
-    {
-      screen: page.locator('header').first(),
-      control,
-      instruction: 'Select Restart server to restart Factory in place.',
-      expected: 'Factory waits for active work to finish. The web server stays available.',
-      act: async () => {
-        const response = page.waitForResponse((r) => r.url().endsWith('/api/server-restart'));
-        await control.click();
-        const state = await (await response).json();
-        assert.equal(state.restartPhase, 'draining', JSON.stringify(state));
-        await control.filter({ hasText: 'Cancel restart' }).waitFor();
-      },
+  const step = {
+    screen: page.locator('header').first(),
+    control,
+    instruction: 'Select Restart server to restart Factory in place.',
+    expected: 'Factory waits for active work to finish. The web server stays available.',
+    act: async () => {
+      const response = page.waitForResponse((r) => r.url().endsWith('/api/server-restart'));
+      await control.click();
+      const state = await (await response).json();
+      assert.equal(state.restartPhase, 'draining', JSON.stringify(state));
+      await control.filter({ hasText: 'Cancel restart' }).waitFor();
     },
-  ]);
+  };
+  if (capture) await captureTutorial('Factory', [step]);
+  else await step.act();
 }
 
 async function restart(f, page, fail) {
@@ -129,13 +129,13 @@ async function restart(f, page, fail) {
   writeFileSync(file('hold'), '');
   writeFileSync(file('job'), '');
   await until(() => events()[start]?.event === 'start');
-  await requestRestart(page, f);
+  await requestRestart(page, f, start === 1);
   if (fail) writeFileSync(file('fail'), '');
   writeFileSync(file('job'), '');
   await until(() => existsSync(file('waiting')));
   assert.equal(readFileSync(file('waiting'), 'utf8'), String(old));
-  unlinkSync(file('waiting'));
   unlinkSync(file('hold'));
+  unlinkSync(file('waiting'));
   await until(() =>
     events()
       .slice(start)
@@ -149,7 +149,16 @@ async function restart(f, page, fail) {
   assert.equal(JSON.parse(readFileSync(file('.issues/factory-ui-server.lock/owner.json'))).pid, pid);
   const history = events().slice(start);
   console.log(history);
-  const expected = ['start', 'finish', ...(fail ? ['owner', 'startup failure'] : []), 'owner', 'start', 'finish'];
+  const expected = [
+    'start',
+    'finish',
+    ...(fail ? ['owner', 'listener paused', 'startup failure'] : []),
+    'owner',
+    'listener paused',
+    'ready',
+    'start',
+    'finish',
+  ];
   assert.deepEqual(
     history.map((e) => e.event),
     expected
@@ -158,7 +167,7 @@ async function restart(f, page, fail) {
   for (const previous of new Set(history.map((e) => e.pid)))
     if (previous !== pid) assert.throws(() => process.kill(previous, 0), { code: 'ESRCH' });
   if (fail) assert.match(f.log(), /failed before readiness/);
-  assert.ok(f.log().includes('ready at ' + f.initial));
+  assert.ok(f.log().includes('replacement ' + pid + ' ready at ' + f.initial));
 }
 
 test('Restart server drains work twice and recovers a failed hosted startup', async (t) => {
