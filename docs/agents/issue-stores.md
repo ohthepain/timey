@@ -84,6 +84,20 @@ of at least 250 ms include the operation and time spent acquiring the
 connection. Diagnostics also show the failure category and the pool counts
 at the time of the observation.
 
+Factory also saves local evidence in
+`.issues/factory-ui/flow-evidence/<attemptId>/postgres-incidents.json`.
+Background operations use `_background`. Each file keeps the latest eight incidents
+and counts older ones. Merge retains its separate failure file.
+
+At 250 ms a pending checkout saves the last 30 seconds of pool counts, event-loop
+delay and up to 512 recent events. Match the waiting operation to its outcome by
+`waitId`. Each holder has its own checkout ID, backend PID, age and release time.
+A separate connection checks transaction ages, wait events and blocking PIDs.
+A missing backend, restricted access or an unavailable observer leaves the local
+timeline intact. A late callback can record an elapsed wait after it ends.
+Acquisition failures always trigger capture. SQL, record keys and values stay
+out of the incident file.
+
 If another process locks the local SQLite diagnostics, Factory continues serving
 database requests and may skip diagnostic entries until the lock clears.
 

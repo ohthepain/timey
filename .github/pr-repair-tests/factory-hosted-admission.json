@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "the hosted page rejects anonymous users, a foreign host, and a bad origin",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^the hosted page rejects anonymous users, a foreign host, and a bad origin$",
+    "scripts/factory-hosted.check.mjs"
+  ],
+  "expectedTests": ["the hosted page rejects anonymous users, a foreign host, and a bad origin"],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "53160582850",
+    "jobId": "164620011736",
+    "checkout": "ba9bbd6fffa28846e83fa016b92b7b2e588a452f",
+    "tree": "d2aef7a88ece70da9471abf818c948892039d39c"
+  }
+}

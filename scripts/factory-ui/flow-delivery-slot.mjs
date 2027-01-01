@@ -1,3 +1,4 @@
+import { withPostgresAttempt } from './stores/postgres-context.mjs';
 import { requireDeliveryAuthority } from './delivery-authority.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
@@ -273,10 +274,14 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
   let retain = false;
   let group;
   try {
-    await acquire(boss, ctx, request, notify);
+    await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-wait', () =>
+      acquire(boss, ctx, request, notify)
+    );
     ctx.signal.throwIfAborted();
     notify();
-    group = await awaitGroup(boss, request, ctx);
+    group = await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-wait', () =>
+      awaitGroup(boss, request, ctx)
+    );
     request.groupId = group.id;
     await restoreSelectedFollowers(service, ctx, boss, request, group);
     const execution = {
@@ -301,7 +306,10 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
     delete request.groupId;
     return runDelivery(service, ctx, workspace, options, execute, boss, request);
   } finally {
-    if (!retain) await pauseSlot(boss, request, group, options.provider, ctx);
+    if (!retain)
+      await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-release', () =>
+        pauseSlot(boss, request, group, options.provider, ctx)
+      );
     notify();
   }
 }
