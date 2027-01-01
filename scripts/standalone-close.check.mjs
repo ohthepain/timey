@@ -434,19 +434,73 @@ test('Close never launches checks before separate approval and rejects a stale o
   assert.equal(calls.length, 1);
 });
 
-test('Equivalent shared commands reuse the verified owner log only for the same delivery and group', (t) => {
-  const { root, delivered } = standalone(t);
-  const owner = { issueId: 'owner', delivered, group: { key: 'one', members: ['owner', 'peer'] } };
-  const peer = { ...owner, issueId: 'peer' };
-  const folder = mkdtempSync(join(root, '.issues', 'run-'));
-  const path = join(folder, 'focused.log');
-  writeFileSync(path, 'passed');
-  const log = { path, issueId: owner.issueId, sha256: digest(readFileSync(path)) };
-  saveCloseReplay(root, { sha256: 'owner' }, owner, { candidate: delivered, command: other, exit: 0, log });
-  const restore = (details) => recoveredCloseReplays(root, { sha256: 'peer' }, details, [{ command: other }]);
+function sharedReview(t) {
+  const { root, ctx, delivered, review, calls } = standalone(t);
+  const { issue, flow } = ctx;
+  const { head: commit, tree } = flow.merged;
+  const candidate = { commit, tree };
+  const members = ['owner', issue.id];
+  const shared = {
+    members,
+    leader: issue.id,
+    selected: [{ issue: issue.id, candidate: { ...candidate, branch: flow.workspace.branch } }],
+  };
+  flow.merged.sharedDelivery = shared;
+  const key = digest(JSON.stringify([shared, undefined, members, flow.target]));
+  const peer = { issueId: issue.id, delivered, group: { key, members } };
+  const owner = { ...peer, issueId: 'owner' };
+  const attempt = flow.blocks[0].attempts[0];
+  attempt.result.tree = 'b'.repeat(40);
+  attempt.result.focusedTests = [other];
+  attempt.result.tutorialRequirements = [{ id: issue.id, command: null, reason: 'Checks saved evidence.' }];
+  attempt.artifacts = { files: { proof: retain(root, 'work.json', attempt.result) } };
+  const receipt = retain(root, 'shared.json', { candidate, delivered, focusedReplays: [] });
+  flow.merged.deliveryReceipt = receipt;
+  function save(details, exit = 0) {
+    const folder = mkdtempSync(join(root, '.issues', 'run-'));
+    const path = join(folder, 'focused.log');
+    writeFileSync(path, exit ? 'failed' : 'passed');
+    const log = { path, issueId: details.issueId, sha256: digest(readFileSync(path)) };
+    saveCloseReplay(root, receipt, details, { candidate: delivered, command: other, exit, log });
+    return log;
+  }
+  const restore = (details) => recoveredCloseReplays(root, receipt, details, [{ command: other }]);
+  return { peer, owner, save, restore, review, calls };
+}
+
+test('Close review recovers a shared pass after local log damage without launching checks', async (t) => {
+  const { peer, owner, save, restore, review, calls } = sharedReview(t);
+  const local = save(peer);
+  const log = save(owner);
+  assert.deepEqual(restore(peer)[0].log, local);
+  writeFileSync(local.path, 'damaged');
+  const artifact = await review();
+  const record = JSON.parse(readFileSync(artifact.deliveryRecord.path));
+  assert.deepEqual(record.featureProof.current.checks[0].replay.log, log);
+  assert.deepEqual(calls, []);
+});
+
+test('Close review preserves a verified local failure despite a shared pass', async (t) => {
+  const { peer, owner, save, review, calls } = sharedReview(t);
+  save(peer, 1);
+  save(owner);
+  await assert.rejects(review(), /Delivered check failed.*factory-header/);
+  assert.deepEqual(calls, []);
+});
+
+test('Shared recovery rejects a different delivery, group, owner, environment or damaged owner log', (t) => {
+  const { peer, owner, save, restore } = sharedReview(t);
+  writeFileSync(save(peer).path, 'damaged');
+  const log = save(owner);
   assert.deepEqual(restore(peer)[0].log, log);
-  assert.deepEqual(restore({ ...peer, delivered: { ...delivered, commit: 'moved' } }), []);
+  assert.deepEqual(restore({ ...peer, delivered: { ...peer.delivered, commit: 'moved' } }), []);
   assert.deepEqual(restore({ ...peer, group: { ...peer.group, key: 'different' } }), []);
-  writeFileSync(path, 'changed');
+  assert.deepEqual(restore({ ...peer, group: { ...peer.group, members: [peer.issueId] } }), []);
+  const env = process.env;
+  const mock = t.mock.property(process, 'env', { ...env, CI: env.CI === 'true' ? 'false' : 'true' });
+  assert.deepEqual(restore(peer), []);
+  mock.restore();
+  assert.deepEqual(restore(peer)[0].log, log);
+  writeFileSync(log.path, 'changed');
   assert.deepEqual(restore(peer), []);
 });
