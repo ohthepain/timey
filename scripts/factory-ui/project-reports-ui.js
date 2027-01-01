@@ -48,7 +48,11 @@
     const section = document.getElementById('report-attention');
     const list = document.getElementById('report-attention-list');
     let revision = 0;
+    let displayed;
     function show(entries) {
+      const signature = JSON.stringify(entries);
+      if (displayed === signature) return;
+      displayed = signature;
       badge.hidden = section.hidden = !entries.length;
       badge.textContent = entries.length || '';
       list.replaceChildren(

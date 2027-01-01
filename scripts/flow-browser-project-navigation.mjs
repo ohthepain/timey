@@ -528,7 +528,12 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     await workspace.getByRole('complementary', { name: 'Factory sidebar' }).waitFor({ state: 'hidden' });
     const layout = await investigateLayout(page, header, workspace);
     assert.equal(await home.getAttribute('aria-selected'), 'true');
-    const before = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
+    const selectionState = async () => {
+      const url = new URL(page.url());
+      url.searchParams.sort();
+      return { url: url.href, selection: await picker.inputValue(), title: await heading.innerText() };
+    };
+    const before = await selectionState();
     assert.equal(before.selection, secondId);
     assert.equal(
       new URL(before.url).searchParams.get('issue'),
@@ -546,7 +551,7 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     await investigate.click();
     await heading.waitFor();
     assert.equal(await home.getAttribute('aria-selected'), 'true');
-    const after = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
+    const after = await selectionState();
     assert.deepEqual(after, before, 'Returning from Discuss restores the selected investigation.');
     await screenshot('project-investigate-restored');
     const inspectionUrl = await inspectInvestigationBlock(page, workspace);

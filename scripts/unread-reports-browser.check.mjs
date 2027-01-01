@@ -112,7 +112,7 @@ async function walkthrough(page, first, second) {
     {
       screen,
       control: attention,
-      instruction: 'On Home, open the first report under Needs attention.',
+      instruction: 'On Home, open Architecture review under Needs attention.',
       expected: 'The report opens and the Reports badge drops to one.',
       async act() {
         await attention.click();
@@ -210,6 +210,8 @@ test('only the investigation creator clears unread publications across sessions'
   );
   assert.equal((await publish(author, 'historical', 'Before rollout')).id, historical);
   const second = await publish(author, 'second', 'Storage review');
+  await creator.reload();
+  await checkEntries(creator, [first.id, second.id]);
   await author.goto(new URL('/?projectTab=reports&report=' + first.id, author.url()).href);
   await author.locator('.report-content').waitFor();
   await post(author, 'investigation-report-read', { id: first.id });
@@ -225,7 +227,9 @@ test('only the investigation creator clears unread publications across sessions'
   assert.equal((await regenerate()).id, next.id);
   await fresh.reload();
   await checkEntries(fresh, [next.id]);
+  const read = fresh.waitForResponse((response) => response.url().endsWith('/api/investigation-report-read'));
   await fresh.goto(new URL('/factory/reports?report=' + next.id, fresh.url()).href);
+  assert.ok((await read).ok());
   await fresh.locator('.report-content').waitFor();
   await fresh.locator('#report-unread-count').waitFor({ state: 'hidden' });
   assert.equal((await regenerate()).id, next.id);
