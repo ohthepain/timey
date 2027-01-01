@@ -2075,7 +2075,7 @@ async function checkMergeCandidate(
     ...workspace,
     base: target,
     githubCoverage,
-    localCoverage: preparedCoverage(state),
+    localCoverage: preparedCoverage(state, { head, target }),
   };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
   const verify = (directory) =>
@@ -2136,12 +2136,11 @@ function localRepairPass(plan, record, candidate) {
   };
 }
 
-function preparedCoverage(state) {
-  return preparedPlan(state)?.report;
+function preparedCoverage(state, candidate) {
+  return preparedPlan(state, candidate)?.report;
 }
 
-function preparedPlan(state) {
-  const { head, target } = state.candidate;
+function preparedPlan(state, { head, target } = state.candidate) {
   if (state.preparation?.key === compatibilityKey(state, head, target)) return state.preparation;
 }
 

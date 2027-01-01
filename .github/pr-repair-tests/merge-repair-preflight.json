@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "name": "Merge verifies repaired artifacts and conflicts before publication",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Merge repairs a target conflict before requesting GitHub readiness|Merge retains repaired check results and earlier Work proof through the Artifact store|Resumed Merge repairs a fresh #539 conflict)$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": [
+    "Merge repairs a target conflict before requesting GitHub readiness",
+    "Merge retains repaired check results and earlier Work proof through the Artifact store",
+    "Resumed Merge repairs a fresh #539 conflict"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "source": {
+    "runId": "53078778863",
+    "jobId": "164363297653",
+    "checkout": "31c051509b7f17cb70143e74d16279aefbd3821e",
+    "tree": "d762953a72d412382dec939e856a5ec093bef252"
+  }
+}
