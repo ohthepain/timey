@@ -9,7 +9,7 @@ import { deliveryRetro, retroFile } from './flow-retro-fixture.mjs';
 
 const candidate = { revision: 'repair-head', tree: 'repair-tree', clean: true };
 
-function archiveRepair(root, scenario) {
+function archiveRepair(root, scenario, conflict) {
   const checkout = join(realpathSync(root), 'checkout');
   const output = join(checkout, 'browser');
   const folder = join(root, '.issues/factory-ui/flow-evidence/merge/repair-1');
@@ -23,8 +23,9 @@ function archiveRepair(root, scenario) {
       path: basename(path),
       source: path,
       sha256,
-      revision: scenario === 'wrong revision' && basename(path) === 'browser.log' ? 'other-head' : candidate.revision,
+      revision: candidate.revision,
       tree: candidate.tree,
+      ...(basename(path) === 'browser.log' && conflict),
     })),
   });
   files.push(index);
@@ -34,7 +35,9 @@ function archiveRepair(root, scenario) {
     passed: true,
     results: [],
     files: files.map(({ path, sha256 }) => ({ name: basename(path), sha256 })),
-    attachmentIndex: scenario === 'listed index' ? undefined : { path: basename(index.path), sha256: index.sha256 },
+    attachmentIndex: scenario.startsWith('listed index')
+      ? undefined
+      : { path: basename(index.path), sha256: index.sha256 },
   });
   const retained = retainModelFile(
     { checkout },
@@ -51,17 +54,19 @@ function archiveRepair(root, scenario) {
   return { files, retained };
 }
 
-for (const [scenario, reason] of [
+for (const [scenario, reason, conflict] of [
   ['intact'],
   ['listed index'],
   ['corrupt log', 'digest-mismatch'],
-  ['wrong revision', 'different-candidate'],
+  ['wrong revision', 'different-candidate', { revision: 'other-head' }],
+  ['listed index with wrong revision', 'different-candidate', { revision: 'other-head' }],
+  ['listed index with wrong tree', 'different-candidate', { tree: 'other-tree' }],
 ]) {
   test('Close and Retro recover repair attachments after checkout removal, ' + scenario, async (t) => {
     const close = { id: 'close', evidence: [] };
     let files;
     const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
-      const repair = archiveRepair(root, scenario);
+      const repair = archiveRepair(root, scenario, conflict);
       files = repair.files;
       const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
       const deliveryRecord = retroFile(join(directory, 'delivery.json'), {
@@ -80,7 +85,8 @@ for (const [scenario, reason] of [
       );
     for (const file of files) {
       if (reason && file === files[2]) {
-        assert.ok(!saved.attachments.some((item) => item.source === file.path));
+        for (const archive of [saved.attachments, retro.archive])
+          assert.ok(!archive.some((item) => item.source === file.path));
         continue;
       }
       const copy = saved.attachments.find((item) => item.source === file.path);

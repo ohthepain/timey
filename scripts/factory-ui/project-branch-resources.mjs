@@ -149,7 +149,7 @@ function unarchivedIssueRecords(root) {
   return { issues, actions };
 }
 
-export function issueBranchResources(service, localRefs = null) {
+export function issueBranchResources(service, localRefs = null, excludedIssueId) {
   const { root } = service;
   const resources = new Map();
   if (!localRefs && isMissing(join(root, '.issues/triage-labels.md'))) return resources;
@@ -159,7 +159,8 @@ export function issueBranchResources(service, localRefs = null) {
   const target = flowTarget(root);
   const closed = closedIssueState(root);
   const runs = service.store?.runs || [];
-  for (const issue of issues.filter(({ state }) => localRefs || state !== closed)) {
+  const owners = issues.filter((issue) => issue.id !== excludedIssueId);
+  for (const issue of owners.filter(({ state }) => localRefs || state !== closed)) {
     const title = issue.title || issue.id;
     const label = issue.issueNumber ? `#${issue.issueNumber} ${title}` : title;
     const run = saved[issue.id];

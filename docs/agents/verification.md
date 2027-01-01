@@ -1372,8 +1372,9 @@ During Merge repair, run named failures on the repaired commit before command-on
 failures and saved Work checks. If GitHub supplies only job output, use Node
 failure locations in tracked check files and match the test name literally.
 For a nested Node failure, both repair selectors run the top-level parent
-shown in the spec report. Each failed child must pass by name. A skipped child
-or a file-only pass fails verification. Run `node --test scripts/nested-node-replay.check.mjs`
+shown in the spec report. Factory records each failed child’s full path from the parent
+to the child. The replay must report one pass at that path. A passing sibling
+with the same name cannot cover a skipped, missing or ambiguous result. Run `node --test scripts/nested-node-replay.check.mjs`
 to check both paths.
 A repeated failure stops that revision. A pass still requires the remaining
 Merge checks. Replay saved focused Work checks on the repaired candidate
@@ -2727,7 +2728,10 @@ same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
 Merge repair archives resolve browser files relative to the original result
 before the checkout disappears. The archive preserves the browser revision
-and tree. A saved repair result alone does not satisfy a final replay requirement.
+and tree. When `files` lists the attachment index alongside individual files,
+Factory checks each indexed file against the browser candidate. Close and Retro
+report a `different-candidate` gap and omit the file if its revision or tree differs.
+A saved repair result alone does not satisfy a final replay requirement.
 Run `node --test scripts/repair-attachments.check.mjs` to check recovery and
 corruption reporting after checkout removal.
 
@@ -3151,6 +3155,11 @@ The fixture restarts Factory with the original claim and running pending Flow.
 Fixer checks the repair request, provider turn and command statuses before
 recording an interruption as blocked. The ordinary Merge route owns the retry,
 approval and any later verification failure.
+
+Run `node --test scripts/github-quota.check.mjs` to check recovery across
+two runners. If the probe fails before GitHub responds, both runners wait
+one minute before electing a single retry. A newer cooldown from another
+runner takes precedence. Guarded work waits for fresh PR status.
 
 Run `node --test scripts/github-quota-guard.check.mjs` to check a blocked
 Merge or Resume. The fixture simulates GitHub failures before a block starts,

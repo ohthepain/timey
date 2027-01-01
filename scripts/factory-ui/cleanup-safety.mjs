@@ -358,7 +358,6 @@ function contents(root, path, head, admin, missing, rewind) {
     protectedFileCount: state.files.size,
     recoveryCount: state.recoveryCount,
     bytes: digest(state.entries),
-    index: digest(readFileSync(join(admin, 'index'))),
   };
 }
 
@@ -368,7 +367,9 @@ function adminDirectory(common, path) {
     .map((name) => join(base, name))
     .filter((dir) => readFileSync(join(dir, 'gitdir'), 'utf8').trimEnd() === join(path, '.git'));
   requireThat(matches.length === 1, 'Missing or ambiguous worktree registration.');
-  return matches[0];
+  const [admin] = matches;
+  requireThat(realpathSync(admin) === admin && commonDir(admin) === common, 'Worktree repository changed.');
+  return admin;
 }
 
 function verifyLocation(path, admin, common) {
@@ -411,11 +412,17 @@ function registration(root, path, branch, missing) {
   );
   if (missing) requireMissing(row, path);
   else verifyLocation(path, admin, common);
-  const identity = digest([identifier(common), identifier(admin), missing ? path : identifier(path), branch]);
-  return { admin, identity, head: row.HEAD };
+  const directories = [identifier(common), identifier(admin)];
+  const identity = digest([...directories, missing ? path : identifier(path), branch]);
+  const index = digest(readFileSync(join(admin, 'index')));
+  const registrationDigest = digest([directories, path, branch, row.HEAD, index]);
+  return { admin, identity, registrationDigest, index, head: row.HEAD };
 }
 
 function requireMissing(row, path) {
+  let parent = dirname(path);
+  while (!stat(parent)) parent = dirname(parent);
+  requireThat(realpathSync(parent) === parent, 'Worktree parent path changed.');
   requireThat(!stat(path) && 'prunable' in row, 'The checkout is no longer missing.');
 }
 
@@ -429,11 +436,12 @@ function inspect(root, checkout, branch, missing, rewind) {
   try {
     const path = missing ? resolve(checkout) : realpathSync(checkout);
     requireThat(!stat(checkout)?.isSymbolicLink(), 'Worktree path is a symbolic link.');
-    const { admin, identity, head } = registration(root, path, branch, missing);
+    const { admin, identity, registrationDigest, index, head } = registration(root, path, branch, missing);
     const data = contents(root, path, head, admin, missing, rewind);
     const reason = protection(root, head, branch, data);
     return {
       identity,
+      registrationDigest,
       head,
       branch,
       missing,
@@ -441,7 +449,7 @@ function inspect(root, checkout, branch, missing, rewind) {
       protectedFiles: data.protectedFiles,
       protectedFileCount: data.protectedFileCount,
       reason,
-      digest: digest([identity, head, data]),
+      digest: digest([identity, head, { ...data, index }]),
     };
   } catch (error) {
     return { branch, missing, protectedFiles: [], reason: 'Cannot safely remove ' + checkout + ': ' + error.message };
@@ -479,5 +487,19 @@ export function removeCheckout(root, path, snapshot, { checkRefs, directory } = 
   requireThat(!snapshot.reason, snapshot.reason);
   revalidate(root, path, snapshot, removalReview(snapshot, directory));
   checkRefs?.();
-  git(root, 'worktree', 'remove', '--', path);
+  const canonical = snapshot.missing ? resolve(path) : realpathSync(path);
+  unregisterCheckout(root, canonical, snapshot);
+}
+
+function unregisterCheckout(root, canonical, snapshot) {
+  const current = registration(root, canonical, snapshot.branch, snapshot.missing);
+  requireThat(
+    current.identity === snapshot.identity && current.registrationDigest === snapshot.registrationDigest,
+    'Worktree registration changed.'
+  );
+  git(root, 'worktree', 'remove', '--', canonical);
+  requireThat(
+    !stat(canonical) && !registrations(root).some((row) => row.worktree === canonical),
+    'Worktree removal was not confirmed.'
+  );
 }
