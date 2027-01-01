@@ -41,7 +41,7 @@ for (const scenario of ['release', 'cancel', 'restart', 'immediate']) {
     else await run;
     const evidence = ctx.mergeTiming.evidence({ endedAt: new Date().toISOString() });
     const { intervals } = JSON.parse(readFileSync(evidence.path));
-    const waits = intervals.filter((item) => item.phase === 'boss-slot-wait');
+    const waits = intervals.filter((item) => item.phase === 'boss-delivery-slot-wait');
     t.diagnostic(JSON.stringify({ scenario, start, end, intervals }));
     assert.equal(waits.length, queued ? 1 : 0);
     if (!queued) return;

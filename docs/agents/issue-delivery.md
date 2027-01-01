@@ -220,6 +220,11 @@ the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
 
+When the first delivery request queues, Merge timing records one
+`boss-delivery-slot-wait` interval across all polls. It ends as `granted` before
+Merge resumes Run capacity, or as `stopped` if cancellation or restart interrupts
+the wait. Immediate admission adds no delivery wait.
+
 The Coordination store records the owner by repository, branch, issue, attempt
 and runner. A Run checkpoint frees capacity while the same Merge keeps its
 delivery slot. A review pause releases ownership and retains queue priority.
