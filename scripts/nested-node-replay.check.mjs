@@ -67,12 +67,13 @@ for (const select of [failedTestReplays, pushTestReplays]) {
     const failure = await replay({ command: ['node', '--test', file] });
     assert.equal(failure.commandExit, 1);
     const [selected] = select(root, [failure], {}, root);
-    assert.deepEqual(selected.expectedCases, ['retry']);
+    const name = 'node-path:["parent (one)","retry"]';
+    assert.deepEqual(selected.expectedCases, [name]);
 
     fixture('');
     const fixed = await replay(selected);
     assert.equal(fixed.exit, 0, readFileSync(fixed.log.path, 'utf8'));
-    assert.deepEqual(fixed.caseResults, [{ name: 'retry', passed: true }]);
+    assert.deepEqual(fixed.caseResults, [{ name, passed: true }]);
     const output = readFileSync(fixed.log.path, 'utf8');
     assert.doesNotMatch(output, /unrelated/);
     t.diagnostic(JSON.stringify([selected.command, fixed.caseResults, output.split('ℹ')[0]]));
@@ -86,7 +87,7 @@ for (const select of [failedTestReplays, pushTestReplays]) {
       );
       assert.equal(result.commandExit, 0);
       assert.equal(result.exit, 1);
-      assert.deepEqual(result.caseResults, [{ name: 'retry', passed: false }]);
+      assert.deepEqual(result.caseResults, [{ name, passed: false }]);
     }
   });
   test(`${select.name} distinguishes retry under two branches with identical failure durations`, async (t) => {
@@ -100,6 +101,12 @@ for (const select of [failedTestReplays, pushTestReplays]) {
     const selected = select(root, [failure], {}, root).filter((row) => row.expectedCase);
     assert.equal(selected.length, 2);
     assert.deepEqual(selected[0].command, selected[1].command);
+    const job = { name: 'github-job', log: failure.log };
+    const inferred = select(root, [selected[0], job], {}, root);
+    assert.deepEqual(
+      inferred.map((row) => row.expectedCases),
+      selected.map((row) => row.expectedCases)
+    );
     for (const [mode, body, expected] of [
       ['skipped', "await t.test('retry', t => t.skip());", false],
       ['missing', '', false],
@@ -117,6 +124,15 @@ for (const select of [failedTestReplays, pushTestReplays]) {
       );
       assert.equal((await replay(selected[1])).exit, result.exit);
     }
+
+    fixture(branch('right', retry + fail));
+    const duplicate = await replay({ command: ['node', '--test', file] });
+    assert.equal(duplicate.commandExit, 1);
+    const [ambiguous] = select(root, [duplicate], {}, root);
+    fixture(branch('right', retry));
+    const unresolved = await replay(ambiguous);
+    assert.equal(unresolved.commandExit, 0);
+    assert.equal(unresolved.exit, 1);
   });
 }
 
@@ -141,7 +157,7 @@ test at ${file}:3:1
   const rows = pushTestReplays(root, [job, job], {}, root);
   assert.deepEqual(
     rows.flatMap((row) => row.expectedCases),
-    ['retry', 'resume']
+    ['node-path:["parent","retry"]', 'node-path:["parent","resume"]']
   );
   assert.deepEqual(rows[0].command, rows[1].command);
 });

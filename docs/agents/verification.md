@@ -1369,8 +1369,9 @@ During Merge repair, run named failures on the repaired commit before command-on
 failures and saved Work checks. If GitHub supplies only job output, use Node
 failure locations in tracked check files and match the test name literally.
 For a nested Node failure, both repair selectors run the top-level parent
-shown in the spec report. Each failed child must pass by name. A skipped child
-or a file-only pass fails verification. Run `node --test scripts/nested-node-replay.check.mjs`
+shown in the spec report. Factory records each failed child’s full path from the parent
+to the child. The replay must report one pass at that path. A passing sibling
+with the same name cannot cover a skipped, missing or ambiguous result. Run `node --test scripts/nested-node-replay.check.mjs`
 to check both paths.
 A repeated failure stops that revision. A pass still requires the remaining
 Merge checks. Replay saved focused Work checks on the repaired candidate

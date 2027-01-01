@@ -1,3 +1,4 @@
+import { nodeCase, nodeFailurePaths } from './node-spec-paths.mjs';
 import { repairIdentity } from '../verify-test-results.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -63,26 +64,18 @@ function browserNames(command, policy) {
   return [...new Set(command.filter(policy.isSelector).map(policy.scenarioName))];
 }
 
-function failedSubtestParents(output) {
-  const parents = new Map();
-  let parent;
-  const lines = /^(?:▶ (.+)|[✔✖] .+|[ \t]+✖ (.+))$/gm;
-  for (const [, title, failure] of output.matchAll(lines)) {
-    if (!failure) parent = title;
-    else if (parent) parents.set(failure, parent);
-  }
-  return parents;
-}
-
 function nodeCases(_command, output, _policy, records) {
-  const parents = failedSubtestParents(output);
-  return Array.from(output.matchAll(nodeFailure), ([, file, result, name]) => {
-    const saved = records.find((record) => record.expectedTests?.includes(name) && record.command?.includes(file));
+  const failures = [...output.matchAll(nodeFailure)];
+  const paths = nodeFailurePaths(output, failures);
+  return failures.map(([, file, , name], index) => {
+    const path = paths[index];
+    const expected = nodeCase(path, name);
+    const saved = records.find((record) => record.expectedTests?.includes(expected) && record.command?.includes(file));
     if (saved) return { ...saved, expectedCases: saved.expectedTests };
     return {
       name,
-      expectedCases: [name],
-      command: ['node', '--test', `--test-name-pattern=^${regexLiteral(parents.get(result) ?? name)}$`, file],
+      expectedCases: [expected],
+      command: ['node', '--test', `--test-name-pattern=^${regexLiteral(path?.[0] ?? name)}$`, file],
     };
   });
 }
@@ -151,7 +144,7 @@ export function failedTestReplays(root, checks, policy, checkout = root) {
   const jobs = checks
     .filter((check) => check.name === 'github-job')
     .flatMap((check) => githubJobCases(root, checkout, check, policy))
-    .filter((replay) => !covered.has(JSON.stringify([replay.command.at(-1), replay.name])));
+    .filter((replay) => !covered.has(JSON.stringify([replay.command.at(-1), replay.expectedCases[0]])));
   return [...named, ...jobs, ...replays.filter((replay) => !replay.expectedCase)];
 }
 
