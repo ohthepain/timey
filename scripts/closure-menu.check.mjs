@@ -51,8 +51,9 @@ test('Close and Reopen publish the decision and destination together once', asyn
         resolution: 'wont-do',
       }),
     });
-    assert.equal(response.status, 200, await response.clone().text());
-    const result = await response.json();
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    const result = JSON.parse(body);
     assert.equal(result.state, expectedState);
     const saved = await stores.readIssue(id);
     assert.equal(saved.location, destination);
@@ -244,8 +245,9 @@ test('Close shows attached and removed sub-issues from the saved master', async 
   const { url, cookie } = await startFactoryHttp(t, service);
   const { panel, ui } = await closureDialogFixture(t);
   const response = await fetch(url + '/api/issue-closure?issue=20261025-existing', { headers: { cookie } });
-  assert.equal(response.status, 200, await response.clone().text());
-  const context = await response.json();
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  const context = JSON.parse(body);
   assert.equal(context.subIssues?.length, 2, JSON.stringify(context.subIssues));
   await ui.open(() => context);
   assert.deepEqual(
