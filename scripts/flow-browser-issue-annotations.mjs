@@ -163,7 +163,8 @@ async function checkListControls(page, output, poll) {
   assert.equal(await sidebar.locator(`[data-issue="${standalone}"]`).count(), 0);
   await sidebar.locator(`[data-issue="${empty}"]`).click();
   const heading = page.locator('#issue-heading');
-  await heading.getByRole('heading', { name: titles[empty], exact: true }).waitFor();
+  await waitForLiveIssue(page, empty);
+  await heading.locator(badge('empty')).waitFor({ state: 'attached' });
   assert.equal(await heading.locator(badge('master-issue')).count(), 1);
   assert.equal(await heading.locator(badge('empty')).count(), 1);
   await sidebarFilter.selectOption('');
