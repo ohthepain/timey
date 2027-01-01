@@ -274,7 +274,7 @@ The client keeps the device key in its user's private state directory. Use **Dis
 
 ## CI and releases
 
-The Verify workflow runs the test suites alongside the Terraform job. That job checks Terraform formatting and validation, the hosted Issues token binding and execution role permissions, shell syntax, and database provisioning against a disposable PostgreSQL 18 container. Pull request jobs do not need AWS credentials.
+The Verify workflow runs the test suites alongside the Terraform job. That job checks Terraform formatting and validation, provider checksums for the Linux AMD64 Verify runner and ARM64 deployment runners, the hosted Issues token binding and execution role permissions, shell syntax, and database provisioning against a disposable PostgreSQL 18 container. Pull request jobs do not need AWS credentials.
 
 A push to `dev` deploys staging after those checks pass. A push to `main` deploys production. Both jobs check out the full history, assume `AWS_ROLE_ARN_DEPLOY` with GitHub OIDC, read the existing state, build an ARM64 image, push the environment tag and the commit SHA tag, force a new ECS deployment, wait until that deployment completes, and request `GET /api/health`. They do not run Terraform apply and they do not provision a database. The service must already exist with a desired count of at least 1. The Factory source bundle is still completed from origin when the checkout is shallow.
 
@@ -297,13 +297,15 @@ The task uses the mutable environment image tag. The commit SHA tag is the rollb
 
 ```sh
 terraform -chdir=terraform fmt -check -recursive
-TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform init -backend=false -input=false
+TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform validate
 node --test scripts/factory-issues-binding.check.mjs
 scripts/test-database-provisioning.sh
 ```
 
 Keep that init in its own data directory. Running it in `terraform/.terraform` clears the S3 backend, and the next plan then stops until `terraform init -reconfigure -backend-config=backend.hcl`.
+
+After updating a provider, run `terraform -chdir=terraform providers lock -platform=linux_amd64 -platform=linux_arm64` after initialization and commit the updated lock file.
 
 Those checks do not prove that a listener priority is free, that the certificate and DNS exist, or that the current shared state matches this configuration.
 

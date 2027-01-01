@@ -435,7 +435,11 @@ jobs:
       - run: terraform -chdir=terraform fmt -check -recursive
       - name: Check hosted Issues credential binding
         run: node --test scripts/factory-issues-binding.check.mjs
-      - run: terraform -chdir=terraform init -backend=false -input=false
+      - run: terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
+      - name: Check Linux provider lock file
+        run: |
+          terraform -chdir=terraform providers lock -platform=linux_amd64 -platform=linux_arm64
+          git diff --exit-code -- terraform/.terraform.lock.hcl
       - run: terraform -chdir=terraform validate
       - name: Check shell syntax
         run: |
