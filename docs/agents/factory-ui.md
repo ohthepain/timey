@@ -107,7 +107,11 @@ shows the storage error and provides the Pause and Stop controls.
 If Merge is still running when Fixer tries to resume it, that check does
 not use the retry for a later confirmed blocked result. Fixer can resume
 the same run once after storage reconnects and confirms that attempt.
-Pause, Stop and required Merge approval still take precedence.
+If an interrupted resume has no receipt, Fixer can also resume once after
+it reconciles the interruption and confirms the exact result of a newer
+blocked Merge attempt on the same route. An active owner, Pause, Stop or
+required Merge approval still prevents recovery. The [revision 24 replay](../../scripts/fixer-merge-resume.check.mjs)
+checks both recovery and these safeguards.
 
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.

@@ -81,8 +81,16 @@ function rejectedResume(operation, rejectionId, runId) {
 }
 
 function mergeFinishedSince(operation, state) {
+  const interruptedResume = [
+    operation.status === 'reconciled',
+    !operation.receipt,
+    operation.attemptId,
+    state.nextAttemptId,
+    operation.attemptId !== state.nextAttemptId,
+    state.attemptId === state.nextAttemptId,
+  ].every(Boolean);
   return [
-    operation.receipt?.status === 'running',
+    operation.receipt?.status === 'running' || interruptedResume,
     operation.basis !== state.fingerprint,
     operation.observedConfirmation !== state.confirmation,
     state.confirmation === 'finish-' + state.nextAttemptId,
