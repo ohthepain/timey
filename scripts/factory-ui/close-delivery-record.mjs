@@ -174,8 +174,13 @@ function replayMismatch(expected, observed) {
   return expected.revision !== observed.revision || expected.tree !== observed.tree;
 }
 
-function attachmentEntry(root, { path, sha256 }, { expected, parent }) {
-  const source = resolve(parent ? dirname(parent) : root, path);
+function requiredBrowserOutput({ output, preferOutput }, sha256) {
+  if (preferOutput && !digestPattern.test(sha256)) return output;
+}
+
+function attachmentEntry(root, { path, sha256 }, context) {
+  const { expected, parent } = context;
+  const source = resolve(requiredBrowserOutput(context, sha256) || (parent ? dirname(parent) : root), path);
   return { source, sha256, ...expected, ...(parent && { parent, reference: path }) };
 }
 
@@ -198,7 +203,7 @@ function attachmentSources(storage, entry, context, key) {
   const { roots } = storage;
   const { checkout = storage.checkout } = context;
   const sources = [{ source: entry.source, roots }];
-  if (!relativeReference(reference)) return sources;
+  if (!relativeReference(reference) || requiredBrowserOutput(context, entry.sha256)) return sources;
   addBrowserSource(sources, context, reference, roots);
   const workSource = checkoutSource(checkout, roots, entry, checkoutScope(entry, context, key));
   if (workSource) sources.push(workSource);
