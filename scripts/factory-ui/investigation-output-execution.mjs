@@ -10,7 +10,7 @@ function reportResult(outputs, context, manifest) {
     );
   if (saved) return saved;
   const values = manifest.values || {};
-  return outputs.reports.publish({
+  return outputs.publish({
     ...context,
     title: values.reportTitle,
     report: manifest.files?.report,

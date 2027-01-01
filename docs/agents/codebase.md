@@ -139,7 +139,7 @@ The default Flow page opens **Project home** when no issue or folder is selected
 `scripts/factory-ui/project-home.mjs` composes project statistics, investigations,
 and Automate me behind the authenticated project-home routes in `http.mjs`.
 `project-home-ui.js` owns the home page, create-only investigation dialog, and
-Automate me page and dialog. The Home cards open Reports, Tests, Automate me and Metrics
+Automate me page and dialog. The Home cards open investigation management, Reports, Tests, Automate me and Metrics
 using the existing projectTab URLs. Reports links back to Home. Close on Tests,
 Metrics and Automate me returns to the previous workspace or Home for a direct link. `project-investigations.mjs` owns reusable inquiry settings
 and runs. `flow-ui.js` renders the ordinary investigation workspace;
@@ -1206,7 +1206,8 @@ user-facing copy and its linked `report-design.md` for a self-contained editoria
 HTML document. Internal issue records and machine-readable outputs keep their
 existing formats. The Generate report block delegates copy and layout to the
 selected skill.
-`project-reports-ui.js` owns the Reports library and full-width reader. It links
+`project-reports-ui.js` owns the Reports library and full-width reader. It updates the Reports header badge and Home attention links from the same creator-specific list.
+`investigation-reports.mjs` stores an unread marker beside each new publication using the creator key saved at issue capture. The reader acknowledges the publication after rendering it. The reader links
 issues created by the selected run using provenance from saved issue records.
 Complete HTML reports render in a script-disabled iframe with isolated styles and a
 restrictive resource policy. Evidence links resolve to verified retained copies;

@@ -1,3 +1,4 @@
+import { factoryUser } from './developer-session.mjs';
 import { reconcileDelivery } from './reconcile-delivery.mjs';
 import {
   acceptanceBasis,
@@ -7744,6 +7745,7 @@ class IssueFlows {
       autonomy: 'ask',
       request_type: type,
       ...captureInvestigationMetadata(input),
+      ...(factoryUser.getStore() && { creator_key: factoryUser.getStore() }),
       category: type === 'bug' ? 'bug' : 'enhancement',
       ...(input.runRetro && { run_retro: true }),
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),

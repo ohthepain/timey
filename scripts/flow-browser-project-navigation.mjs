@@ -31,7 +31,7 @@ const projectTabs = [
     target: '#discuss-new',
     screenshot: 'project-navigation-discuss',
   },
-  { name: 'Investigate', route: 'investigate', target: '#project-investigate select' },
+  { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
   { name: 'Night Run', visibleLabel: '☾', route: 'night', target: 'h2' },
   { name: 'Admin', route: 'admin', target: '#admin-prune-worktrees' },
   { name: 'Publish', route: 'publish', target: '#release-form' },
@@ -297,7 +297,7 @@ async function checkHomePages(page, header, screenshot, suffix) {
     'Automate me',
     'Metrics',
   ]);
-  assert.doesNotMatch(await header.textContent(), /Reports|Automate me/);
+  assert.doesNotMatch(await header.textContent(), /Investigate|Automate me/);
   const card = home
     .locator('.home-operation')
     .filter({ has: page.getByRole('heading', { name: 'Reports', exact: true }) });
@@ -331,12 +331,12 @@ async function checkReportsPage(page, header, home, suffix) {
     {
       control: open,
       instruction: 'Choose View reports on Project Home.',
-      expected: 'Reports opens with Home selected.',
+      expected: 'The Reports tab opens.',
       async act() {
         await open.click();
         await page.locator('.reports-heading h1').waitFor();
         assert.equal(new URL(page.url()).searchParams.get('projectTab'), 'reports');
-        await header.locator('#project-tab-home[aria-selected="true"]').waitFor();
+        await header.locator('#project-tab-reports[aria-selected="true"]').waitFor();
       },
     },
     {
@@ -480,21 +480,21 @@ async function createInvestigation(page, workspace) {
   return (await response.json()).issueId;
 }
 
-async function checkInvestigateTabOrder(header, tablist, discuss, investigate) {
+async function checkReportsTabOrder(header, tablist, discuss, reports) {
   const tabOrder = await tablist
     .getByRole('tab')
     .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label') || tab.textContent.trim()));
   const discussPosition = tabOrder.indexOf('Discuss');
   assert.notEqual(discussPosition, -1);
-  assert.equal(tabOrder[discussPosition + 1], 'Investigate');
-  assert.equal(await header.getByRole('button', { name: 'Investigate', exact: true }).count(), 0);
+  assert.equal(tabOrder[discussPosition + 1], 'Reports');
+  assert.equal(await header.getByRole('tab', { name: 'Investigate', exact: true }).count(), 0);
   const discussBounds = await discuss.boundingBox();
-  const investigateBounds = await investigate.boundingBox();
+  const reportsBounds = await reports.boundingBox();
   assert.ok(discussBounds);
-  assert.ok(investigateBounds);
-  assert.equal(investigateBounds.y, discussBounds.y);
-  assert.ok(investigateBounds.x >= discussBounds.x + discussBounds.width);
-  return { tabOrder, discussBounds, investigateBounds };
+  assert.ok(reportsBounds);
+  assert.equal(reportsBounds.y, discussBounds.y);
+  assert.ok(reportsBounds.x >= discussBounds.x + discussBounds.width);
+  return { tabOrder, discussBounds, reportsBounds };
 }
 
 export async function projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot }) {
@@ -509,8 +509,9 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     const header = page.locator('.factory-header');
     const tablist = header.getByRole('tablist');
     const discuss = tablist.getByRole('tab', { name: 'Discuss', exact: true });
-    const investigate = tablist.getByRole('tab', { name: 'Investigate', exact: true });
-    const tabs = await checkInvestigateTabOrder(header, tablist, discuss, investigate);
+    const home = tablist.getByRole('tab', { name: 'Home', exact: true });
+    const investigate = page.getByRole('link', { name: 'Manage investigations' });
+    const tabs = await checkReportsTabOrder(header, tablist, discuss, tablist.getByRole('tab', { name: 'Reports' }));
     const workspace = page.getByRole('tabpanel', { name: 'Investigate', exact: true });
     const picker = workspace.getByRole('combobox', { name: 'Investigation', exact: true });
     await investigate.click();
@@ -526,7 +527,7 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     await workspace.locator('#graph [data-block="generate-report"]').waitFor();
     await workspace.getByRole('complementary', { name: 'Factory sidebar' }).waitFor({ state: 'hidden' });
     const layout = await investigateLayout(page, header, workspace);
-    assert.equal(await investigate.getAttribute('aria-selected'), 'true');
+    assert.equal(await home.getAttribute('aria-selected'), 'true');
     const before = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
     assert.equal(before.selection, secondId);
     assert.equal(
@@ -541,9 +542,10 @@ export async function projectInvestigateBrowserChecks({ page, project, output, c
     await workspace.waitFor({ state: 'hidden' });
     assert.equal(await discuss.getAttribute('aria-selected'), 'true');
     const discussUrl = page.url();
+    await home.click();
     await investigate.click();
     await heading.waitFor();
-    assert.equal(await investigate.getAttribute('aria-selected'), 'true');
+    assert.equal(await home.getAttribute('aria-selected'), 'true');
     const after = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
     assert.deepEqual(after, before, 'Returning from Discuss restores the selected investigation.');
     await screenshot('project-investigate-restored');

@@ -177,15 +177,27 @@ report the specific check it could not finish. Reviewable Git and command
 permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
-saved investigations, and investigation controls. Select **Investigate** immediately
-after the star-shaped Project Chat button in the shared header. Start an investigation or choose a saved
-one to open its flow across the workspace. The header and tabs stay available,
-and returning to **Investigate** restores your selection. **Automate me** contains
+saved investigations, and investigation controls. Select **Manage investigations** on Home
+to start an investigation or reopen a saved one in the workspace.
+Select **Reports** beside Project Chat to browse published reports.
+The badge counts unread publications for investigations you created.
+**Needs attention** on Home links to each one. Opening a report clears
+its alert across sessions. Browsing the list or another user opening the report
+leaves it unread. Retry preserves read status. Generating again creates a new alert.
+Reports published before rollout have no alerts.
+
+Factory identifies the creator by the signed-in developer account within the
+hosted operator account, or by the operator alone without a developer login.
+Local Factory without configured accounts uses one local identity. On a local
+server with developer accounts, sign in before creating an investigation to
+receive alerts.
+
+**Automate me** contains
 the session history and the control to start a conversation.
 
 On Project home, choose **View reports**, **Open Tests**, **Open Automate me**
 or **Open Metrics**.
-Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
+Reports offers **Back to Home**. In Tests, Metrics
 and Automate me, **Close** returns to the previous workspace. If you opened
 the page directly, **Close** returns to Project home.
 

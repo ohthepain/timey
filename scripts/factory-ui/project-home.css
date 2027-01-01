@@ -347,6 +347,23 @@
   display: flex;
   gap: inherit;
 }
+[data-project-tab='reports'][role='tab'] {
+  white-space: nowrap;
+}
+[id='report-unread-count'] {
+  padding: 1px 6px;
+  border-radius: 12px;
+  background: light-dark(var(--light-selected-ink), #eee);
+  color: light-dark(white, #222);
+  font-size: 12px;
+  font-weight: 600;
+}
+[id='report-attention-list'] {
+  display: grid;
+  gap: 8px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
 .workspace[data-investigate-view] {
   grid-template-columns: minmax(0, 1fr) var(--inspector-width, 390px);
 }

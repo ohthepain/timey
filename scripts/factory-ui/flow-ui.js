@@ -5690,11 +5690,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (investigating) {
       app.dataset.investigateView = issue ? 'selected' : 'empty';
       app.setAttribute('role', 'tabpanel');
-      app.setAttribute('aria-labelledby', 'project-tab-investigate');
+      app.setAttribute('aria-label', 'Investigate');
     } else {
       delete app.dataset.investigateView;
       app.removeAttribute('role');
-      app.removeAttribute('aria-labelledby');
+      app.removeAttribute('aria-label');
     }
     projectHome.setInvestigationSelection(state.issueId, issue?.title);
   }
