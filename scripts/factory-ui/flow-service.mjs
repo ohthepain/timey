@@ -4469,7 +4469,16 @@ class IssueFlows {
   async playGeneration(flow, input, runId) {
     const stores = this.service.projectStores;
     if (input[recoveryPlayback]) {
-      const value = (await readPlayback(stores, flow.issueId))?.value;
+      const decision = await readPlayback(stores, flow.issueId);
+      const value = decision?.value;
+      if (value?.action === 'manual') {
+        const { blockId, attemptId } = input[recoveryPlayback].blocker;
+        const merge = flow.blocks.find((block) => block.id === blockId && block.kind === 'merge');
+        const attempt = merge && latestCurrentAttempt(merge);
+        requireThat(attempt && attempt.id === attemptId, 'Playback changed before recovery.');
+        await this.requireCurrentPlay(flow, input, attempt.playbackGeneration);
+        return decidePlayback(stores, flow, 'play', decision, runId);
+      }
       requireThat(!value || (value.action === 'play' && value.runId === runId), 'Playback changed before recovery.');
       return value?.generation;
     }
