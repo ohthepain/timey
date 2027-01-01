@@ -15,6 +15,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { recoveredMergeReplays } from './recovered-merge-replays.mjs';
 import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
@@ -352,10 +353,10 @@ export function receiptFeatureProof(
   root,
   receipt,
   { head, tree },
-  { delivered, workProof, repairs, boss, includeChildRequirements = true, closeReplays = [] } = {}
+  { issueId, flow, delivered, workProof, repairs, boss, includeChildRequirements = true, closeReplays = [] } = {}
 ) {
   const candidate = { commit: head, tree };
-  const data = matchingFeatureReceipt(root, receipt, candidate);
+  const data = matchingFeatureReceipt(root, receipt, candidate, { issueId, flow, delivered, boss });
   const proof = receiptWorkProof(workProof, data.workProof, boss);
   const summary = deliveryFeatureProof(
     root,
@@ -416,7 +417,9 @@ function orderedWork({ openBrowserReplays = [], attempts = [] }) {
   return [...openBrowserReplays, ...attempts.flatMap(({ orderedBrowserReplay }) => orderedBrowserReplay ?? [])];
 }
 
-function matchingFeatureReceipt(root, receipt, { commit, tree }) {
+function matchingFeatureReceipt(root, receipt, { commit, tree }, { issueId, flow, delivered, boss }) {
+  if ([!receipt, !boss, flow].every(Boolean))
+    return { focusedReplays: recoveredMergeReplays(root, issueId, flow, { head: commit, tree }, delivered) };
   const data = readEvidence(root, receipt);
   return receiptMatches(data?.candidate, commit, tree) ? data : {};
 }
