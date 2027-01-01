@@ -4,6 +4,7 @@ import { recordMergePostgresFailure } from '../merge-store-failures.mjs';
 import pg from 'pg';
 import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
 import { beginActivity, diagnosticContext, recordActivity } from '../diagnostic-activity.mjs';
+import { postgresIncidents } from './postgres-incidents.mjs';
 import { projectEnvironment } from '../project-env.mjs';
 import { storeUnavailable, databaseDiagnostic } from './availability.mjs';
 import { assertStore, storeError } from './providers/records.mjs';
@@ -225,11 +226,20 @@ function safePool(options, root, defaultOperation = 'Access Factory database') {
   class FactoryPool extends pg.Pool {
     connect(callback) {
       const operation = databaseOperation.getStore() ?? defaultOperation;
-      const finish = observeAcquisition(this, root, operation, acquisitionErrors);
+      const wait = incidents.begin(operation, Boolean(callback));
+      const activity = observeAcquisition(this, root, operation, acquisitionErrors);
+      const finish = (error, client) => {
+        activity(error);
+        incidents.acquired(
+          wait,
+          client,
+          error ? (acquisitionErrors.get(error)?.postgresReason ?? 'unknown') : undefined
+        );
+      };
       if (!callback) {
         return super.connect().then(
           (client) => {
-            finish();
+            finish(null, client);
             return client;
           },
           (error) => {
@@ -239,14 +249,16 @@ function safePool(options, root, defaultOperation = 'Access Factory database') {
         );
       }
       return super.connect((error, client, release) => {
-        finish(error);
+        finish(error, client);
         return callback(error, client, release);
       });
     }
   }
   const pool = createMonitoredPostgresPool(options, 'Factory', FactoryPool);
+  const incidents = postgresIncidents(pool, options, root);
   const idleAttempts = new WeakMap();
   pool.on('release', (error, client) => {
+    incidents.release(client, error && postgresFailure(error, false).postgresReason);
     if (!error) idleAttempts.set(client, diagnosticAttempt(pool, root));
   });
   pool.on('error', (error, client) => {
@@ -255,12 +267,17 @@ function safePool(options, root, defaultOperation = 'Access Factory database') {
   });
   const query = async (target, args) => {
     const record = diagnosticAttempt(pool, root, true);
+    const start = performance.now();
+    let reason;
     try {
       return await target.query(...args);
     } catch (error) {
       const failure = acquisitionErrors.get(error) ?? postgresFailure(error, false);
+      reason = failure.postgresReason;
       record(failure);
       throw failure;
+    } finally {
+      if (target !== pool) incidents.query(target, start, reason);
     }
   };
   return {
@@ -277,9 +294,14 @@ function safePool(options, root, defaultOperation = 'Access Factory database') {
         record(failure);
         throw failure;
       }
-      return checkedOutClient(client, query, diagnosticAttempt(pool, root));
+      const idle = diagnosticAttempt(pool, root);
+      return checkedOutClient(client, query, (error) => {
+        idle(error);
+        incidents.disconnected(client, error.postgresReason);
+      });
     },
     async end() {
+      incidents.stop();
       await pool.end();
     },
   };

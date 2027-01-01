@@ -42,6 +42,14 @@ increments, automatic Issue Storage refresh queries, and the details shown in
 the recent-call popover. It retains a screenshot and the rendered observations
 in its reported evidence directory.
 
+`node --test scripts/postgres-incidents.check.mjs` starts disposable loopback
+PostgreSQL with `initdb` and `pg_ctl` on PATH. It holds a table lock for over
+30 seconds, checks blocker PIDs and checkout history, then compares recovery
+with a stalled event loop and restricted database visibility.
+`node --test scripts/postgres-outage.check.mjs` checks connection loss, opening
+timeouts without the threshold callback, redaction and bounded outage evidence.
+Both checks leave the local incident files under `.issues/evidence/pg-incidents-*`.
+
 `node --test --test-name-pattern="^Postgres settings explain pool failures and record safe Shared stores diagnostics$" scripts/factory-postgres-failures.check.mjs`
 exhausts a disposable PostgreSQL pool and checks the waiting operation in the
 top error banner, Postgres settings, and Shared stores diagnostics. It releases a
