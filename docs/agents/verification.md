@@ -1149,7 +1149,10 @@ records from other attempts.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. It records contribution queue entry and Boss
-admission separately from the wait to regain Run capacity. A Run wait before
+admission separately from the wait to regain Run capacity. For a shared PR,
+`shared-receipt-wait` measures the follower's polling until the leader's receipt
+arrives, polling is cancelled, or the group fails or pauses. The subsequent
+`run-resume-wait` measures the wait to regain Run capacity. A Run wait before
 attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
