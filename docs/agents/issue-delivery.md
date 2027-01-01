@@ -102,9 +102,13 @@ another owner blocks the group. Review the named issue before retrying the
 lead. Factory checks an existing PR against the saved assembly before recording
 the result for every member.
 
-Before uploading the assembly checkpoint, Factory records the assembly commit
-and tree. After an interruption, the lead checkout must match that assembly
-or the selected lead Work. If neither matches, preserve unrelated commits
+Before each clean shared Publish merge, Boss records the starting commit and
+tree, the incoming revision and the expected result tree. If storage fails
+after Git advances the branch, Retry and restart can recognize the exact
+ordered parents and tree or a verified fast-forward. Factory also accepts
+the starting point, the selected lead Work or a saved assembly. The assembly
+checkpoint replaces the merge record before upload. If no record matches,
+preserve unrelated commits
 on a separate branch and restore the selected Work before retrying Publish.
 
 Boss records each selected Work commit and tree. Factory assembles the group

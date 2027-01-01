@@ -74,7 +74,8 @@ after outstanding writes clear. It preserves a shared selection while any
 member survives. Once all catalog entries confirm deletion, the same transaction
 removes the reservations and saves their history under `boss/retired-deliveries/`
 without issuing a merge receipt.
-`shared-delivery.mjs` assembles selected Work commits and verifies the landed
+`shared-delivery.mjs` records each planned destination and member merge in Boss,
+checks interrupted merges against their parents and tree, and verifies the landed
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
 the archive. `shared-member-publication.mjs` confirms interrupted member
