@@ -49,6 +49,10 @@ async function createFixtures(project) {
 
 async function openIssue(page, id) {
   await page.goto('/?issue=' + id);
+  await waitForLiveIssue(page, id);
+}
+
+async function waitForLiveIssue(page, id) {
   await page.locator('#issue-heading').getByRole('heading', { name: titles[id], exact: true }).waitFor();
   await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
 }
@@ -106,10 +110,11 @@ async function badgeCounts(page, expected) {
   return counts;
 }
 
-async function checkIncomingReference(page, output) {
+async function checkIncomingReference(page, output, comment) {
   const heading = page.locator('#issue-heading [data-incoming-reference-count]');
   const sidebar = page.locator(`#open-issues [data-issue="${other}"] [data-incoming-reference-count]`);
-  await openIssue(page, other);
+  await page.locator(`#active-issue-annotations [data-annotation-id="${comment.id}"]`).getByRole('link').click();
+  await waitForLiveIssue(page, other);
   assert.equal(await sidebar.count(), 0, 'An ordinary mention does not contribute a reference.');
   const note = 'Keep the issue while reviewing this change.';
   const response = await page.request.post('/api/issue-annotation', {
@@ -426,7 +431,7 @@ export async function issueAnnotationBrowserChecks({
       const first = await addAnnotation(page, 'blocked', 'Waiting on an API decision.', master);
       const second = await addAnnotation(page, 'blocked', 'Missing a fixture.');
       const comment = await addAnnotation(page, 'comment', 'The comment stays active.', other);
-      const incoming = await checkIncomingReference(page, output);
+      const incoming = await checkIncomingReference(page, output, comment);
       await checkDependencies({ page, project, root, output });
       const both = await badgeCounts(page, 1);
       const list = await checkListControls(page, output, poll);
