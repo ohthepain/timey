@@ -8,7 +8,7 @@ import { childRequestBody } from './flow-group-scope.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { stackedMaster } from './stacked-master.mjs';
-import { contributionDelivered, issueContribution } from './flow-issue-contribution.mjs';
+import { contributionProblem, issueContribution } from './flow-issue-contribution.mjs';
 
 const activeDependency = ({ type, cleared }) => type === 'dependency' && !cleared;
 const typed = (id) => [id, 'typed'];
@@ -143,10 +143,8 @@ class FlowIssueDependencies {
     const contribution = await issueContribution(this.flows, issue, flow, targetRevision);
     const { root, runtimeIdentity } = this.flows.service;
     if (!contribution) return this.unconfirmedDelivery(issue);
-    if (!(await contributionDelivered(root, flow, contribution, targetRevision)))
-      return reconcileDelivery(
-        'Cannot confirm the destination retains all changes from ' + contribution.revision + '.'
-      );
+    const problem = await contributionProblem(root, flow, contribution, targetRevision);
+    if (problem) return reconcileDelivery(problem);
     if (kind !== 'restart') return null;
     const { deliveryRevision = contribution.revision } = contribution;
     return this.restartBlocker(runtimeIdentity, deliveryRevision, issue);

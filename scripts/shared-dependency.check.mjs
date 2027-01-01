@@ -49,6 +49,7 @@ async function decision(t, edit, guard) {
     members: ['other', source.id],
     selected: [{ issue: source.id, candidate }],
   };
+  if (guard === 'missing') sharedDelivery.selected = [];
   const delivery = {
     merged: { pr: 629, revision, sharedDelivery },
     blocks: [{ kind: 'work', attempts: [{ status: 'completed', result }] }],
@@ -101,6 +102,8 @@ async function decision(t, edit, guard) {
   assert.deepEqual(await issueAnnotations(service).list(dependent.id), records);
   t.diagnostic(JSON.stringify({ reason: wait?.reason, queued: queued?.reason, granted: !!slot }));
   if (wait) assert.equal(queued.reason, wait.reason);
+  if (guard === 'restart') assert.ok(wait.reason.includes(revision));
+  if (guard === 'capacity') assert.match(queued.reason, /capacity/);
   return { reason: wait?.reason, granted: !!slot };
 }
 
@@ -108,7 +111,16 @@ for (const [name, edit, guard, reason] of [
   ['another member changes', delivered],
   ['overlapping refactor', refactor],
   ['partial revert with refactor', original + 'await resume(route, generation);\n', null, /route.js/],
+  [
+    'restored value beside a new argument',
+    'export const durable=false;\nawait resume(route, true);\n',
+    null,
+    /route.js/,
+  ],
   ['lost addition with refactor', 'export const durable = true;\nlog(generation);\n', null, /route.js/],
+  ['commented out call', 'export const durable = true;\n// resume(route);\n', null, /route.js/],
+  ['replaced call', 'export const durable = true;\nstop(route);\n', null, /route.js/],
+  ['missing member evidence', delivered, 'missing', /matching Work/],
   ['full revert', original, null, /route.js/],
   ['rewritten destination', delivered, 'rewrite', /delivery/i],
   ['restart', refactor, 'restart', /Restart Factory/],
