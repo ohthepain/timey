@@ -13,6 +13,7 @@ import { groupingClaim } from './group-reservation.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   existsSync,
   lstatSync,
@@ -765,6 +766,100 @@ function classifyRetryResource(id, current, expected) {
   if (!current.eligible || !sameCleanupIdentity(expected, current))
     return { id, current: null, result: retryPreservedResult(id) };
   return { id, current, result: null };
+}
+
+function legacyReceiptBytes(root, path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+  if (realpathSync(path) !== resolve(realpathSync(root), relative(root, path))) return;
+  return readFileSync(path);
+}
+
+function legacyClosureMatches(record, issue, closing, attempt) {
+  return [
+    record.version === 1,
+    record.issueId === issue.id,
+    record.status === 'complete',
+    record.attemptId === undefined,
+    record.executionId === undefined,
+    record.source === undefined,
+    sameClosure(attempt, closing),
+    sameArchiveClosure(record, issue),
+    isDeepStrictEqual(record.closure, issue.closure),
+    record.resolution === issue.closure?.reason,
+    record.resolution === closing.resolution,
+    isDeepStrictEqual(closing.branches, []),
+    Date.parse(attempt.startedAt) <= Date.parse(record.created),
+    Date.parse(record.updated) <= Date.now(),
+  ].every(Boolean);
+}
+
+function completedLegacyRemoval(record, resource) {
+  const result = record.results?.[0];
+  if (!result || !resource) return false;
+  return [
+    isDeepStrictEqual(record.selected, [resource.id]),
+    isDeepStrictEqual(record.selectedResources, [resource]),
+    isDeepStrictEqual(record.preview, { issueId: record.issueId, resources: [resource] }),
+    isDeepStrictEqual(record.results, [result]),
+    result.id === resource.id,
+    result.kind === 'workspace',
+    result.name === resource.name,
+    result.status === 'complete',
+    result.reason === 'Issue workspace removed.',
+    Date.parse(record.created) <= Date.parse(result.at),
+    Date.parse(result.at) <= Date.parse(record.updated),
+  ].every(Boolean);
+}
+
+function removedLegacyWorkspace(root, issueId, workspace, resource) {
+  if (![workspace?.checkout, resource.revision].every(Boolean)) return false;
+  const path = resolve(workspace.checkout);
+  const canonical = canonicalSavedCheckout(root, path);
+  return [
+    resource.kind === 'workspace',
+    resource.id === resourceId('workspace', path),
+    resource.issueId === issueId,
+    resource.name === path,
+    resource.canonicalPath === canonical,
+    ownedWorkspacePath(root, issueId, canonical),
+    resource.branch === workspace.branch,
+    resource.state === 'present',
+    resource.eligible === true,
+    refs(root).get(heads + resource.branch) === resource.revision,
+    !worktrees(root).some((tree) => tree.path === canonical || tree.branch === heads + resource.branch),
+    isMissing(path),
+    isMissing(canonical),
+  ].every(Boolean);
+}
+
+function legacyReceipt(root, issue, attempt) {
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(attempt.id)) return;
+  const path = join(root, '.issues/factory-ui/flow-evidence', attempt.id, 'result.json');
+  const bytes = legacyReceiptBytes(root, path);
+  if (!bytes || !legacyReceiptBytes(root, cleanupPath(root, issue.id))?.equals(bytes)) return;
+  const result = JSON.parse(bytes);
+  const evidence = [{ key: 'result', path, label: 'Recorded operation result', sha256: digest(bytes) }];
+  return { summary: 'Cleanup complete.', result, evidence };
+}
+
+export function confirmedLegacyCleanup({ root }, issue, flow, attempt) {
+  const receipt = legacyReceipt(root, issue, attempt);
+  if (!receipt) return;
+  const { result, evidence } = receipt;
+  const { selectedResources: [resource] = [] } = result;
+  if (
+    ![
+      legacyClosureMatches(result, issue, flow.closing, attempt),
+      completedLegacyRemoval(result, resource),
+      matchingAttemptEvidence(attempt, evidence),
+    ].every(Boolean)
+  )
+    return;
+  if (removedLegacyWorkspace(root, issue.id, flow.workspace, resource)) return receipt;
+}
+
+function matchingAttemptEvidence({ evidence = [] }, expected) {
+  return !evidence.length || isDeepStrictEqual(evidence, expected);
 }
 
 export async function confirmedCleanup(service, issue, attempt, intent) {

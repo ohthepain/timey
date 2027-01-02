@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { renameSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { projectFlowFixture } from './project-flow-fixture.mjs';
@@ -64,7 +64,8 @@ async function fixture(t) {
   git('branch', branch);
   const revision = git('rev-parse', branch);
   const checkout = join(root, '.issues/issue-work', issueId);
-  mkdirSync(dirname(checkout), { recursive: true });
+  git('worktree', 'add', checkout, branch);
+  git('worktree', 'remove', checkout);
   const { flows, project, service, issues } = await projectFlowFixture(t, assert.fail, 'files', undefined, {
     root,
     git,
@@ -106,6 +107,8 @@ async function fixture(t) {
     blockId: block.id,
     attempt,
     expectedRevision: saved.revision,
+    flow: saved,
+    purpose: 'closure',
     operationId: 'attempt-' + attemptId,
   });
   const assignment = {
@@ -143,7 +146,14 @@ async function fixture(t) {
 }
 
 test('#528 confirms the original Cleanup once and preserves its branch', async (t) => {
-  const { project, git, revision, record, path, cleanup, recover, resume } = await fixture(t);
+  const { project, git, revision, record, path, cleanup, recover, resume, checkout } = await fixture(t);
+  const trace = join(dirname(path), 'git.log');
+  const previous = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = trace;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = previous;
+  });
   const sha256 = digest(readFileSync(path));
   assert.equal(digest(readFileSync(cleanup)), sha256);
   t.diagnostic('Disposable receipt pair SHA-256 ' + sha256);
@@ -160,6 +170,10 @@ test('#528 confirms the original Cleanup once and preserves its branch', async (
   await recover();
   assert.deepEqual((await project.readIssue(issueId)).flow, flow);
   assert.equal(git('rev-parse', branch), revision);
+  assert.ok(!git('worktree', 'list', '--porcelain').includes(checkout));
+  const commands = readFileSync(trace, 'utf8');
+  assert.match(commands, /worktree list/);
+  assert.doesNotMatch(commands, /worktree (remove|prune)|branch -[dD]|update-ref -d/);
   assert.equal(digest(readFileSync(cleanup)), sha256);
 });
 
@@ -169,6 +183,29 @@ const changes = {
   'changed selection': ({ record }) => record.selected.push('local-branch'),
   'incomplete result': ({ record }) => (record.results[0].status = 'checking'),
   'recreated workspace': ({ checkout }) => mkdirSync(checkout),
+  'stale Git registration': ({ git, checkout }) => {
+    git('worktree', 'add', checkout, branch);
+    renameSync(checkout, checkout + '-moved');
+  },
+  'a conflicting saved effect': ({ project }) => {
+    const key = 'attempt-effects/' + attemptId;
+    return project.coordination.commit(
+      'effect',
+      [{ key, revision: null }],
+      [{ key, value: { identity: 'different' } }]
+    );
+  },
+  'a changed report closure': async ({ project }) => {
+    const current = await project.readIssueReport(issueId);
+    await project.issueStore(current.storeId).commit({
+      issueId,
+      location: current.location,
+      expectedRevision: current.revision,
+      operationId: 'reclosed',
+      report: current.report.replace('05:30:31', '05:30:32'),
+    });
+  },
+  'wrong issue': ({ record }) => (record.issueId = 'other'),
   'changed claim': async ({ project, owner }) => {
     const key = 'claims/' + issueId;
     const claim = await project.coordination.get(key);
