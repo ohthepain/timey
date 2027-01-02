@@ -791,8 +791,20 @@ current target into the clean saved stack, commit any conflict resolution, and
 retry Work. Factory checks that the local stack still contains the retained
 remote stack and the current target. It preserves the original base and runs
 the full suite against the new target. Other changes require reconciliation.
-Factory attempts
-repair before detachment and records the reason on the Master. Detached reports
+A focused verification outage preserves the child, its dependents and completed
+integrations. Factory retries temporary verification failures up to three times
+on the same revision and base. A Fallow worktree setup error records the base,
+temporary directory and Git metadata access, visible locks and free space.
+Factory leaves existing locks and worktrees alone.
+
+For a failed assembled check, Boss and Stacked Master require matching evidence
+before blaming a contribution. Factory repeats the original failure, compares
+all eligible removals with their dependents, restores the original failure and
+repeats the only passing removal. A missing result, a different failure or
+multiple passing removals leaves membership unchanged. The decision records the
+tested revisions before membership changes. Run
+`pnpm run test:factory:boss-attribution` and
+`pnpm run test:factory:stack-attribution` for the disposable Git cases. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
 any changed candidate. Each declared evidence file can be up to 25 MB. Keep

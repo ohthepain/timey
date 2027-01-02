@@ -10,7 +10,7 @@ export function repairableBlocker(code, message, evidence = []) {
 }
 
 export function infrastructureFailure(error) {
-  if (terminalInfrastructure(error)) return false;
+  if (error.recoveryStopped || terminalInfrastructure(error)) return false;
   return (
     error.transient === true ||
     /ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|HTTP (429|500|502|503|504)|error connecting to api.github.com|connection (reset|timed out)|temporary failure|could not resolve host|failed to connect|operation timed out/i.test(
@@ -192,5 +192,5 @@ async function executeAfterRepair(service, record, run, pending, execute, repair
 }
 
 export function repairInstruction(error, blocker) {
-  return `Required repair attempt: ${blocker.attempts.length}/3 for this blocker. Continue in this SAME owning chat and checkout. Fix the actual blocker, including inherited defects outside the original feature when necessary. Preserve intended behavior; do not weaken tests, Fallow thresholds, exclusions or merge safeguards. Read the actual failure evidence before editing. Problem: ${error.message}\nEvidence: ${JSON.stringify(error.evidence || [])}\nEarlier attempts: ${JSON.stringify(blocker.attempts.slice(0, -1))}\nUse a materially different approach. Commit the repair separately, publish the issue branch and return repair {approach, evidence} describing the change and actual evidence paths. If a new product decision or external permission is required, return blocker.kind human or permission instead of guessing. Do not rerun the aggregate verifier; the server verifies the changed candidate.`;
+  return `Required repair attempt: ${blocker.attempts.length}/3 for this blocker. Continue in this SAME owning chat and checkout. Fix the actual blocker, including inherited defects outside the original feature when necessary. Diagnose the failure before editing. Preserve intended behavior, approved checks, quality thresholds, exclusions and merge safeguards. Read the actual failure evidence before editing. Problem: ${error.message}\nEvidence: ${JSON.stringify(error.evidence || [])}\nEarlier attempts: ${JSON.stringify(blocker.attempts.slice(0, -1))}\nUse a materially different approach. Commit the repair separately, publish the issue branch and return repair {approach, evidence} describing the change and actual evidence paths. If a new product decision or external permission is required, return blocker.kind human or permission instead of guessing. Do not rerun the aggregate verifier; the server verifies the changed candidate.`;
 }

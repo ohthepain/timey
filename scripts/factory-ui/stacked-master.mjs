@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { confirmAttribution } from './delivery-recovery.mjs';
 import { digest, requireThat } from './common.mjs';
 
 export const stackedMaster = (issue) => issue.issue_group?.stacked === true;
@@ -91,7 +92,10 @@ async function settleChild(children, result, io, tasks) {
   child.work = work;
   if (work.status === 'ineligible') return detach(children, child, work.summary, io);
   const integration = await integrateChild(child, io);
-  if (recordedFailure(integration)) return detach(children, child, integration.summary, io);
+  if (recordedFailure(integration)) {
+    requireThat(recordedFailure(work), integration.summary);
+    return detach(children, child, integration.summary, io);
+  }
   Object.assign(child, { status: 'integrated', integration });
   io.save();
 }
@@ -123,28 +127,61 @@ async function verifyStack(children, io) {
   const initial = await io.suite();
   if (!recordedFailure(initial)) return initial;
 
-  const repair = await io.repairStack(initial);
-  if (repair?.status === 'passed') return repair;
-  return recoverByRemoval(children, integrated, io);
+  const outcome = await recoverStack(children, integrated, io, initial);
+  if (outcome?.status === 'passed') return outcome;
+  throw Object.assign(
+    Error('The assembled stack still fails its full suite. Factory withheld final delivery. ' + initial.summary),
+    {
+      code: 'STACK_VERIFICATION_FAILED',
+    }
+  );
 }
 
-async function recoverByRemoval(children, integrated, io) {
+async function recoverStack(children, integrated, io, initial) {
+  if (initial.kind !== 'source') return;
+  const repair = await io.repairStack(initial);
+  if ([repair, !initial.proof?.signature].some(Boolean)) return repair;
+  return recoverByRemoval(children, integrated, io, initial);
+}
+
+function probeResult(original, trial) {
+  const proof = trial.proof ?? {};
+  if (original.proof.coverage !== proof.coverage) return { ...trial, status: 'unknown' };
+  const expected = { failed: original.proof.signature }[trial.status];
+  if (trial.proof.signature === expected) return trial;
+  return { ...trial, status: 'unknown' };
+}
+
+async function recoverByRemoval(children, integrated, io, initial) {
+  const groups = new Map();
   for (const child of integrated) {
     const ids = dependentIds(integrated, child.id);
-    if (ids.size === integrated.length) continue;
-    const outcome = await io.tryRemoval(integrated.filter(({ id }) => ids.has(id)));
-    if (recordedFailure(outcome)) continue;
-    await detach(
-      children,
-      child,
-      'Removing this contribution and its dependents resolved the assembled suite failure.',
-      io
-    );
-    return outcome;
+    if (ids.size < integrated.length)
+      groups.set(
+        child.id,
+        integrated.filter(({ id }) => ids.has(id))
+      );
   }
-  throw Object.assign(Error('The assembled stack still fails its full suite. Factory withheld final delivery.'), {
-    code: 'STACK_VERIFICATION_FAILED',
+  const probes = [];
+  const culprit = await confirmAttribution({
+    issues: [...groups.keys()],
+    baseline: async () => probeResult(initial, await io.trialBaseline()),
+    removal: async (id) => probeResult(initial, await io.tryRemoval(groups.get(id))),
+    signal: io.ctx.signal,
+    probes,
   });
+  if (!culprit) return;
+  const outcome = probes.at(-1);
+  const group = groups.get(culprit);
+  await io.prepareDetachment(initial, outcome, group, probes);
+  await detach(
+    children,
+    group.find(({ id }) => id === culprit),
+    'Repeated full suites isolated the failure to this contribution.',
+    io
+  );
+  io.promote(outcome.head);
+  return outcome;
 }
 
 function admissionFailure(child, protocol) {
