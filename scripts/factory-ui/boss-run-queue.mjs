@@ -8,6 +8,7 @@ import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
 import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
 
 export const bossRunKey = 'boss/run';
+export const existingRunMessage = 'This issue already has a Boss Run request.';
 const key = bossRunKey;
 export const claimWaitReason = 'Waiting for another attempt to release its claim.';
 const queuedStart = (entry) => !entry.owner && ['action', 'route'].includes(entry.kind);
@@ -188,7 +189,7 @@ export function bossRunQueue(store) {
       );
       const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
       if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
-      assertStoreState(!existing, 'BOSS_RUN_REQUESTED', 'This issue already has a Boss Run request.');
+      assertStoreState(!existing, 'BOSS_RUN_REQUESTED', existingRunMessage);
       const { expected, writes } = await consumeHandoff(intent);
       const requestedAt = store.now();
       const ticket = {

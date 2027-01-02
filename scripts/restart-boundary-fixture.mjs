@@ -91,7 +91,7 @@ function connectDelivery(flows, root, write, changed) {
   });
 }
 
-async function executeEffect(factory, ctx, head, write) {
+async function executeEffect(factory, ctx, head, write, findings) {
   const {
     block: { kind },
     attempt,
@@ -101,7 +101,7 @@ async function executeEffect(factory, ctx, head, write) {
   if (kind === 'create-issues') {
     const result = await new InvestigationOutputs(service.flows).createIssues({
       source: attempt.investigationSource,
-      items: [finding],
+      items: findings,
     });
     assert.ok(result.items[0].result, result.items[0].error);
     return result;
@@ -150,10 +150,13 @@ async function executeEffect(factory, ctx, head, write) {
 
 export async function openBoundary(fixture, kind, cut, changed = false) {
   const { root } = fixture;
+  const findings = [finding];
+  if (cut === 'pair')
+    findings.push({ ...finding, key: 'index', title: 'Repair the index', description: 'Rebuild missing entries.' });
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   function write(value) {
     record(root, 'writes', value);
-    if (cut === 'external') crash();
+    if (cut === 'external' || (cut === 'pair' && records(root, 'writes').length === 2)) crash();
   }
   async function run(ctx) {
     const current = ctx.block.kind;
@@ -164,7 +167,7 @@ export async function openBoundary(fixture, kind, cut, changed = false) {
     assert.equal(claim.attemptId, ctx.attempt.id);
     record(root, 'original', claim);
     if (kind === 'cleanup' && cut) connectArchive(factory.service, write);
-    const result = await executeEffect(factory, ctx, head, write);
+    const result = await executeEffect(factory, ctx, head, write, findings);
     if (cut === 'followup') result.recommendations = [{ ...finding, requestId }];
     return { summary: 'Completed ' + kind, result };
   }
@@ -257,12 +260,22 @@ async function dispatch(factory, kind) {
   await factory.service.flows.active.get(id)?.task;
 }
 
+async function dispatchRoute(factory, kind) {
+  if (['retro', 'cleanup'].includes(kind)) return dispatch(factory, kind);
+  const { flow } = await issueFlow(factory, issue);
+  return factory.request('flow-action', { action: 'play', issueId: id, revision: flow.revision });
+}
+
 export async function interrupt(root, kind, cut, control) {
   configureFixtureBranch(root);
   const writer = acquireProjectWriter(root);
   const factory = await openBoundary({ root, servers: [] }, kind, cut, control === 'changed resource');
   const { flows, fixer } = factory.service;
   interruptConfirmation(flows, kind, cut);
+  if (control === 'route') {
+    await dispatchRoute(factory, kind);
+    return waitFor(() => records(root, 'writes').length >= (cut === 'pair' ? 2 : 1), 'expected a crash during ' + kind);
+  }
   if (kind === 'create-issues') await dispatch(factory, 'investigate');
   await dispatch(factory, kind);
   await waitFor(

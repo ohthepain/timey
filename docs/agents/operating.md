@@ -198,6 +198,12 @@ recover an older repair that Boss marked failed solely for that review wait.
 If the source attempt changed, inspect the current attempt on the original
 issue and resolve its blocker there. Do not restart the old repair.
 
+If the repair already has a Boss Run request, recovery stays pending while
+that request runs. For an older recovery that failed on this conflict before
+Merge, resume the linked Merge on the original runner. Factory checks the
+source attempt and the published PR against the tested Work commit before
+restoring recovery. A previous substantive Merge failure still blocks it.
+
 For an already-started Flow, Boss assigns a Fixer for other operational
 blockers. The assignment and its recovery record survive a Factory
 restart in `.issues/fixers/`, including when the store cannot accept a report.

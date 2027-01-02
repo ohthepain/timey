@@ -188,6 +188,26 @@ function issueDescription(item, source) {
   ].join('\n\n');
 }
 
+async function captureChecks(stores, child) {
+  const catalog = await stores.catalog(child.id);
+  const report = await stores.readIssueReport(child.id);
+  // The selected proposal is a projection. Pin only a revision of the same bytes.
+  if (
+    ![
+      report.location === 'open',
+      report.report === child.content,
+      report.storeId === catalog.value.storeId,
+      report.storeId === stores.records.id,
+      stores.issueStore(report.storeId).supportsCoordinatedCommit,
+    ].every(Boolean)
+  )
+    return;
+  return [
+    { key: catalog.key, revision: catalog.revision },
+    { key: 'issues/' + child.id + '/head', revision: report.revision },
+  ];
+}
+
 export class InvestigationOutputs {
   constructor(flows) {
     this.flows = flows;
@@ -248,12 +268,13 @@ export class InvestigationOutputs {
       requests: drafts.map((draft) => findingIdentity(savedFinding(saved.items, draft), source)),
     });
   }
-  confirmedIssues(source, requests) {
+  async confirmedIssues(source, requests, stores) {
     const { saved } = this.ledger(source);
-    if (!requests.length) return;
-    if (!requests.every((request) => this.confirmFinding(saved, source, request))) return;
-    if (saved.items.every((item) => item.result))
-      return { summary: 'Confirmed saved investigation issues.', result: saved };
+    const children = requests.map((request) => this.confirmFinding(saved, source, request));
+    if (![requests.length, children.every(Boolean), saved.items.every((item) => item.result)].every(Boolean)) return;
+    const checks = await Promise.all(children.map((child) => captureChecks(stores, child)));
+    if (checks.every(Boolean))
+      return { summary: 'Confirmed saved investigation issues.', result: saved, childChecks: checks.flat() };
   }
   confirmFinding(saved, source, { id, signature }) {
     if (!/^[a-f0-9-]{36}$/.test(id)) return false;
@@ -279,7 +300,7 @@ export class InvestigationOutputs {
       return false;
 
     item.result = { issueId: child.id, relation: 'created', deleted: false };
-    return true;
+    return child;
   }
   readCapture(path, item) {
     if (!existsSync(path)) return;

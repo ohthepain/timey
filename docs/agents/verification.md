@@ -1242,6 +1242,16 @@ Even restoring the original value must invalidate an older inspection.
 Rejected finishes must preserve the current claim and original flow without
 a receipt or another write. An unchanged replay must yield one confirmed finish.
 
+Run `pnpm run test:factory:provider-window` for the
+[provider races](../../scripts/provider-window.check.mjs). These restart a saved
+route, then change the provider's answer after inspection and immediately before
+the real atomic commit. Each stale case requires the original running attempt
+and claim, no finish receipt, no downstream execution and no completed closure.
+The paired controls require one finish and normal continuation. All cases count
+writes, including a two-child capture where only the last proposal changes.
+The [recovery design](../plans/provider-confirmation.md) describes the outstanding
+remote guarantees.
+
 The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
 interrupts an artifact upload before confirming the original finish receipt.
 It covers the original batch route and a saved Investigation route with the

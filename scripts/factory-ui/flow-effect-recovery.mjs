@@ -105,7 +105,7 @@ async function readEffect(flows, observed, current, saved) {
   if (block.kind === 'cleanup') return cleanupOutcome(flows.service, observed, current.attempt, saved);
   const { intent } = saved.value;
   if (block.kind === 'retro') return confirmedRetro(flows.service, intent);
-  if (block.kind === 'create-issues') return confirmedFindings(flows, current.attempt, intent);
+  if (block.kind === 'create-issues') return confirmedFindings(flows, current.attempt, intent, observed.stores);
   return delivery(flows, observed.flow, block, intent);
 }
 function cleanupOutcome(service, { issue, flow }, attempt, saved) {
@@ -113,7 +113,7 @@ function cleanupOutcome(service, { issue, flow }, attempt, saved) {
   return confirmedLegacyCleanup(service, issue, flow, attempt);
 }
 
-function confirmedFindings(flows, attempt, { source, requests }) {
+function confirmedFindings(flows, attempt, { source, requests }, stores) {
   const original = attempt.investigationSource;
   if (
     original.issueId !== source.issueId ||
@@ -121,7 +121,7 @@ function confirmedFindings(flows, attempt, { source, requests }) {
     original.revision !== source.revision
   )
     return;
-  return new InvestigationOutputs(flows).confirmedIssues(source, requests);
+  return new InvestigationOutputs(flows).confirmedIssues(source, requests, stores);
 }
 
 function eligible({ issue, flow, claim }, { block, attempt }) {
@@ -228,9 +228,10 @@ export async function inspectEffect(flows, observed, current) {
   const proof = await recoveryBasis(observed, current);
   if (!proof) return;
   const { saved, checks } = proof;
-  const outcome = await readEffect(flows, observed, current, saved);
-  if ([!outcome, flows.active.has(issue.id), flows.service.fixer.isIssueHeld(issue.id)].some(Boolean)) return;
-  const recoveryChecks = [...checks, { key: 'claims/' + issue.id, revision: basis.claimRevision }];
+  const evidence = await readEffect(flows, observed, current, saved);
+  if ([!evidence, flows.active.has(issue.id), flows.service.fixer.isIssueHeld(issue.id)].some(Boolean)) return;
+  const { childChecks = [], ...outcome } = evidence;
+  const recoveryChecks = [...checks, ...childChecks, { key: 'claims/' + issue.id, revision: basis.claimRevision }];
   const effect = digest(JSON.stringify([recoveryChecks, outcome]));
   const result = { ...attempt, ...outcome, id: attempt.id, status: 'completed', endedAt: new Date().toISOString() };
   return { block, result, effect, recoveryChecks, recoveryRevision: flow.revision };

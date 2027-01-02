@@ -2,6 +2,7 @@ import { requireRepairDestination } from './boss-repair-destination.mjs';
 import { stringify } from 'yaml';
 import { redactValue } from './activity.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { existingRunMessage } from './boss-run-queue.mjs';
 import { git, requireThat } from './common.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
@@ -211,12 +212,10 @@ function reviewBeforeDenials(attempts) {
   );
 }
 
-function requireStrandedReview({ block, attempt }) {
+function priorMerge({ block, attempt }) {
   requireThat([block?.kind === 'merge', attempt?.status === 'running'].every(Boolean), noRecovery);
   requireThat(latestCurrentAttempt(block)?.id === attempt.id, noRecovery);
-  const prior = reviewBeforeDenials(block.attempts.slice(0, -1));
-  requireThat(waitingForReview(prior), noRecovery);
-  requireThat(![prior.invalidatedAt, prior.cancelledByEdit].some(Boolean), noRecovery);
+  return reviewBeforeDenials(block.attempts.slice(0, -1));
 }
 
 function verifyPublishedRepair(flow, issue) {
@@ -242,13 +241,30 @@ function verifyWaitingReview({ flow, block, attempt }, { pr, url }) {
   );
 }
 
-async function restoreReview(coordination, saved, ctx) {
+function requireStrandedRun(ctx) {
+  requireThat(!ctx.acceptingBase && !priorMerge(ctx), noRecovery);
+  const { flow, issue } = ctx;
+  const work = latestCurrentAttempt(repairBlock(flow, 'work'));
+  requireThat(work?.status === 'completed', noRecovery);
+  const candidate = repairWork(work, flow);
+  const publication = verifyPublishedRepair(flow, issue);
+  requireThat(candidate.head === publication.head, noRecovery);
+}
+
+const restorations = new Map([
+  [existingRunMessage, { verify: requireStrandedRun, field: 'restoredRun', stage: '/restore-run' }],
+  [reviewFailure, { verify: requireRecoveryReview, field: 'restoredReview', stage: '/restore-review' }],
+]);
+
+async function restoreRecovery(coordination, saved, ctx) {
   const { key, revision, value } = saved;
-  requireThat(value.status === 'failed' && value.error === reviewFailure && ctx, noRecovery);
-  requireRecoveryReview(ctx);
+  const restoration = restorations.get(value.error);
+  requireThat([value.status === 'failed', ctx, restoration].every(Boolean), noRecovery);
   const { error, evidence = [], ...operation } = value;
-  const pending = { ...operation, status: 'pending', restoredReview: { error, evidence } };
-  await coordination.commit(value.id + '/restore-review', [{ key, revision }], [{ key, value: pending }]);
+  const { verify, field, stage } = restoration;
+  verify(ctx);
+  const pending = { ...operation, status: 'pending', [field]: { error, evidence } };
+  await coordination.commit(value.id + stage, [{ key, revision }], [{ key, value: pending }]);
 }
 
 async function authorizedRequest(controller, id, repairIssueId, ctx) {
@@ -269,7 +285,7 @@ async function authorizedRequest(controller, id, repairIssueId, ctx) {
   await stores.refresh({ issueIds: [input.issueId] });
   verifyRepairOrigin(controller, input);
   if (ctx) requireRepairIssueLink(ctx.issue, ctx.flow, input);
-  if (status !== 'pending') await restoreReview(stores.coordination, saved, ctx);
+  if (status !== 'pending') await restoreRecovery(stores.coordination, saved, ctx);
   return input;
 }
 
@@ -433,9 +449,8 @@ function advanceRepairMerge(controller, scope) {
 }
 
 function requireRecoveryReview(ctx) {
-  if (ctx.acceptingBase) {
-    const prior = reviewBeforeDenials(ctx.block.attempts);
-    requireThat(waitingForReview(prior) && !prior.invalidatedAt && !prior.cancelledByEdit, noRecovery);
-    verifyWaitingReview(ctx, verifyPublishedRepair(ctx.flow, ctx.issue));
-  } else requireStrandedReview(ctx);
+  const prior = ctx.acceptingBase ? reviewBeforeDenials(ctx.block.attempts) : priorMerge(ctx);
+  requireThat(waitingForReview(prior), noRecovery);
+  requireThat(![prior.invalidatedAt, prior.cancelledByEdit].some(Boolean), noRecovery);
+  if (ctx.acceptingBase) verifyWaitingReview(ctx, verifyPublishedRepair(ctx.flow, ctx.issue));
 }

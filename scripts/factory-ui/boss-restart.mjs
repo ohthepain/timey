@@ -1,4 +1,5 @@
 import { recordRecoveryMessage } from './boss-chat.mjs';
+import { existingRunMessage } from './boss-run-queue.mjs';
 import { redactValue } from './activity.mjs';
 import { requireThat } from './common.mjs';
 import { factoryRecoveryBlockLabels, factoryRecoveryKind } from './flow-factory-blocker.mjs';
@@ -36,9 +37,22 @@ async function openRequests(store, controller, issues) {
   }
 }
 
+async function requestRepair(operations, input, report) {
+  try {
+    return await operations.advanceRepair(input, report);
+  } catch (error) {
+    if (error.code === 'BOSS_RUN_REQUESTED' && error.message === existingRunMessage) return { waitingRun: true };
+    throw error;
+  }
+}
+
+function waitingForRepair(result) {
+  return result?.waitingReview || result?.waitingRun;
+}
+
 async function advanceDelivery(store, record, operations, report) {
-  const delivery = await operations.advanceRepair(record.value.input, report);
-  if (delivery?.waitingReview) return delivery;
+  const delivery = await requestRepair(operations, record.value.input, report);
+  if (waitingForRepair(delivery)) return delivery;
   if (!delivery) return;
   requireThat(/^[a-f0-9]{40}$/.test(delivery.revision), 'The repair merge did not provide a confirmed commit.');
   await report('merged', 'GitHub confirmed the protected merge of Boss fix PR #' + delivery.pr + '.', delivery.url);
@@ -100,7 +114,11 @@ async function advanceRequest(store, record, controller, operations) {
 
 async function failRecovery(store, record, report, { message, evidence = [] }) {
   const error = redactValue(message);
-  const stage = record.value.restoredReview ? 'failed-after-review' : 'failed';
+  const stage = record.value.restoredRun
+    ? 'failed-after-run'
+    : record.value.restoredReview
+      ? 'failed-after-review'
+      : 'failed';
   await report(stage, 'Factory recovery stopped. ' + error, record.value.delivery?.url);
   await store.updateOperation(record, { status: 'failed', error, evidence }, stage);
 }
@@ -124,6 +142,6 @@ export async function processBossRestarts(store, controller, operations) {
 async function advanceUntilBusy(pending, store, controller, operations) {
   for (const record of pending) {
     const result = await advanceRequest(store, record, controller, operations);
-    if (!result?.waitingReview) return;
+    if (!waitingForRepair(result)) return;
   }
 }

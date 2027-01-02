@@ -80,7 +80,8 @@
     "test:pr-repair:control": "node --test scripts/pr-repair-tests.check.mjs",
     "test:factory:publish-recovery": "node --test --test-name-pattern='Publish recovery #585' scripts/fixer.check.mjs",
     "test:factory:restart-boundary": "node --test scripts/restart-boundary.check.mjs",
-    "test:factory:recovery-safety": "node --test scripts/restart-boundary.check.mjs scripts/recovery-confirmation.check.mjs"
+    "test:factory:recovery-safety": "node --test scripts/restart-boundary.check.mjs scripts/recovery-confirmation.check.mjs",
+    "test:factory:provider-window": "node --test scripts/provider-window.check.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1175.0",
