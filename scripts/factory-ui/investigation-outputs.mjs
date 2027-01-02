@@ -159,6 +159,12 @@ function savedFinding(items, draft) {
   );
 }
 
+function findingIdentity(item, source) {
+  return {
+    id: item.requestId,
+    signature: digest(JSON.stringify([item.key, item.type, item.folder, findingDescription(item, source)])),
+  };
+}
 function findingDescription(item, source) {
   return item.captureDescription || issueDescription(item, source);
 }
@@ -229,11 +235,56 @@ export class InvestigationOutputs {
     mkdirSync(this.directory, { recursive: true });
     for (const draft of drafts) stageFinding(saved, draft, folder, source);
     writeJson(path, saved);
+    await this.retainRequests(source, drafts, saved);
     for (const draft of drafts) {
       await this.saveIssue(savedFinding(saved.items, draft), source);
       writeJson(path, saved);
     }
     return structuredClone(saved);
+  }
+  async retainRequests(source, drafts, saved) {
+    await this.flows.active?.get(source.issueId)?.retainFindings?.({
+      source,
+      requests: drafts.map((draft) => findingIdentity(savedFinding(saved.items, draft), source)),
+    });
+  }
+  confirmedIssues(source, requests) {
+    const { saved } = this.ledger(source);
+    if (!requests.length) return;
+    if (!requests.every((request) => this.confirmFinding(saved, source, request))) return;
+    if (saved.items.every((item) => item.result))
+      return { summary: 'Confirmed saved investigation issues.', result: saved };
+  }
+  confirmFinding(saved, source, { id, signature }) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) return false;
+    const item = saved.items.find((entry) => entry.requestId === id);
+    if (!item || findingIdentity(item, source).signature !== signature) return false;
+    return this.confirmCapture(item, source);
+  }
+  confirmCapture(item, source) {
+    const path = join(this.flows.store.directory, 'captures', item.requestId + '.json');
+    const receipt = this.readCapture(path, item);
+    if (!receipt) return false;
+    const child = this.flows.selected(receipt.id);
+    if (
+      ![
+        child.state === 'needs-approval',
+        child.source_issue === source.issueId,
+        child.source_attempt === source.attemptId,
+        child.id === receipt.id,
+        receipt.flow.blocks.find((block) => block.kind === 'request').data.wording === findingDescription(item, source),
+        !item.result || item.result.issueId === child.id,
+      ].every(Boolean)
+    )
+      return false;
+
+    item.result = { issueId: child.id, relation: 'created', deleted: false };
+    return true;
+  }
+  readCapture(path, item) {
+    if (!existsSync(path)) return;
+    const receipt = JSON.parse(readFileSync(path, 'utf8'));
+    if ([receipt.complete, !receipt.deleted, receipt.flow.captureId === item.requestId].every(Boolean)) return receipt;
   }
   existingIssues() {
     const records = [...this.flows.issues(), ...projectIssueRecords(this.flows.service.root)];

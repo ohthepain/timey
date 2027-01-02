@@ -339,6 +339,11 @@ function confirmedReceipt(operationId, kind, input, inputHash, runnerId, at) {
 }
 
 async function finishRecoveredAttempt(project, owner, { result, operationId, recoveryRevision, recoveryChecks = [] }) {
+  assertStoreState(
+    result?.id === owner.attemptId && operationId === 'finish-' + owner.attemptId,
+    'STORE_OPERATION_MISMATCH',
+    'The recovered result and finish operation must belong to the original attempt.'
+  );
   const { coordination } = project;
   const { key } = flowSaveKeys(owner.issueId, operationId);
   const input = { owner, result };
@@ -355,6 +360,11 @@ async function finishRecoveredAttempt(project, owner, { result, operationId, rec
     return (await project.readIssue(owner.issueId)).flow;
   }
   const claim = await coordination.owned(owner);
+  assertStoreState(
+    recoveryChecks.every((check) => check.key !== claim.key || check.revision === claim.revision),
+    'STORE_CONFLICT',
+    'The claim changed after recovery inspection.'
+  );
   assertStoreState(!claim.value.stopRequested, 'STORE_RECOVERY_HELD', 'Stop was requested for this attempt.');
   const record = await coordination.get(flowKey(owner.issueId));
   assertFlowVersion(record, recoveryRevision);

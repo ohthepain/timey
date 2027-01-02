@@ -1013,13 +1013,28 @@ function exportRepair(root, directory, entries, repairIndex) {
   };
 }
 
+async function retainReview(ctx, intent) {
+  try {
+    await ctx.retainEffect?.(intent);
+  } catch {
+    ctx.onProgress?.('Could not save the Retro recovery record. Continuing with normal result recording.\n', true);
+  }
+}
+
 export async function runRetro(service, ctx, create = createDiscussionRuntime) {
+  const requests = Array.from({ length: 12 }, () => randomUUID());
+  let recording;
   let ended = false;
   const session = create(undefined, {
     root: service.root,
     model: ctx.attempt?.modelSettings?.model,
     onEvent(event) {
-      if (!ended) ctx.onEvent?.(event);
+      if (ended) return;
+      ctx.onEvent?.(event);
+      if (event.method === 'turn/started') {
+        const { threadId, turn } = event.params;
+        recording = retainReview(ctx, { threadId, turnId: turn.id, requests, evidence });
+      }
     },
   });
   const evidence = [];
@@ -1069,25 +1084,52 @@ export async function runRetro(service, ctx, create = createDiscussionRuntime) {
       return session.ask(JSON.stringify(index), [], retroSchema);
     };
     ctx.signal.throwIfAborted();
-    const result = parseRetroResult(await Promise.race([expired, review()]));
-    requireThat(
-      result.recommendations.length <= 12 &&
-        result.recommendations.every((item) =>
-          ['title', 'description', 'reason', 'verification'].every(
-            (key) => typeof item?.[key] === 'string' && item[key].trim()
-          )
-        ),
-      'Retro returned invalid follow-up issues.'
-    );
-    return {
-      evidence,
-      summary: redactValue(result.summary),
-      recommendations: result.recommendations.map((item) => ({ ...redactValue(item), requestId: randomUUID() })),
-    };
+    const result = retroOutcome(await Promise.race([expired, review()]), evidence, requests);
+    await recording;
+    await retainReview(ctx, { completed: result });
+    return result;
   } finally {
     ended = true;
     clearTimeout(timer);
     ctx.signal.removeEventListener('abort', abort);
     session.close();
   }
+}
+
+function retroOutcome(text, evidence, requests) {
+  const result = parseRetroResult(text);
+  requireThat(
+    result.recommendations.length <= 12 &&
+      result.recommendations.every((item) =>
+        ['title', 'description', 'reason', 'verification'].every(
+          (key) => typeof item?.[key] === 'string' && item[key].trim()
+        )
+      ),
+    'Retro returned invalid follow-up issues.'
+  );
+  return {
+    evidence,
+    summary: redactValue(result.summary),
+    recommendations: result.recommendations.map((item, index) => ({
+      ...redactValue(item),
+      requestId: requests[index],
+    })),
+  };
+}
+export async function confirmedRetro(service, intent) {
+  if (intent.completed) return { summary: intent.completed.summary, result: intent.completed };
+  const { threadId, turnId, evidence, requests } = intent;
+  if (![threadId, turnId].every(Boolean)) return;
+  await service.codex.ready();
+  const { thread } = await service.codex.call('thread/read', { threadId, includeTurns: true });
+  if (thread.id !== threadId) return;
+  return completedReview(thread, turnId, evidence, requests);
+}
+function completedReview(thread, id, evidence, requests) {
+  const turn = thread.turns.find((t) => t.id === id);
+  if (turn?.status !== 'completed') return;
+  const message = turn.items.findLast((item) => item.type === 'agentMessage');
+  if (!message) return;
+  const result = retroOutcome(message.text, evidence, requests);
+  return { summary: result.summary, result };
 }
