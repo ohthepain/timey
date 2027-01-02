@@ -262,7 +262,8 @@ function mergeExecutor(service, provider, remote, currentPR) {
   });
 }
 
-async function runBlock({ page, service, id, block, poll, selectBlock, clickAction }) {
+async function runBlock({ page, service, id, block, poll, selectBlock, clickAction, pr }) {
+  const publicationRounds = pr?.advanceAtMerge ? 2 : 1;
   const current = () => service.flows.read(service.flows.selected(id)).blocks.find(({ id }) => id === block.id);
   await page.goto('/?issue=' + id);
   await selectBlock(block.id);
@@ -271,7 +272,7 @@ async function runBlock({ page, service, id, block, poll, selectBlock, clickActi
     () => ({ attempt: current().attempts.at(-1), active: service.flows.active.has(id) }),
     ({ attempt, active }) => attempt?.endedAt && !active,
     'The block did not finish.',
-    45_000
+    45_000 * publicationRounds
   );
   return attempt;
 }
