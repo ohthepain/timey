@@ -294,6 +294,7 @@ import {
   withoutBlock,
 } from './flow-block-data.mjs';
 import { clarifyRequest, requestGroupDetails } from './flow-request.mjs';
+import { retainEffect } from './flow-effect-recovery.mjs';
 import {
   bundledFlow,
   draftFlowDefinition,
@@ -6608,6 +6609,8 @@ class IssueFlows {
         })
       );
       owned.storeOwner = admitted.owner;
+      if (block.kind === 'create-issues')
+        owned.retainFindings = (intent) => retainEffect(this.service.projectStores, admitted.owner, block, intent);
       flow = admitted.flow;
     } else {
       block.attempts.push(attempt);
@@ -6822,6 +6825,7 @@ class IssueFlows {
                 stageMergeEvidence(this.service.projectStores, this.active.get(issue.id), owner, evidence),
               onPhase,
               deliveryClaim: deliveryClaim(owner),
+              retainEffect: owner && ((intent) => retainEffect(this.service.projectStores, owner, block, intent)),
               onRestartableTurn: (running) => {
                 const active = this.active.get(issue.id);
                 if (active?.attemptId !== attemptId) return;

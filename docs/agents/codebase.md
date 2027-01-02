@@ -389,7 +389,12 @@ Cleanup saves the reason and completed results. The issue view, Actions and
 restart drain reconcile a running record only when the latest Cleanup attempt
 has ended and no owner remains. Older records without an attempt ID must fit
 inside that attempt’s time window. Recovery preserves unchecked resources.
-Retry checks their identities again. Issue
+Retry checks their identities again. For a running legacy Cleanup without a
+saved effect, `flow-effect-recovery.mjs` checks the original admission and claim.
+It confirms workspace removal only when the attempt and issue receipts match
+byte for byte, the closure and selection still match, the checkout and Git
+registration are gone, and the branch still points to the saved commit.
+Recovery records the result without running Cleanup again. Issue
 closure also archives eligible idle issue chats while preserving active or unknown
 threads. It keeps
 durable per-resource outcomes outside the removable workspace and supports retry
@@ -451,6 +456,15 @@ Flow dispatches and resumes issue work through `factory-ui/flow-service.mjs` and
 The coordinator reconnects to its own conversation. Neither operation starts
 issue work. `lifecycle-store.mjs` retains local workspace and conversation
 references used by Flow and manual Factory operations.
+
+When a runner loses confirmation after an external write, `flow-fixer.mjs`
+prefers the saved terminal result. Otherwise `flow-effect-recovery.mjs` checks
+the original claim and recorded operation against the standalone PR, captured
+investigation proposals, completed Retro review or archived chats. Recovery
+only reads provider evidence. It uses the original finish operation to record
+success and release the claim together. Missing evidence, including an expired
+temporary Retro session without a saved result, leaves the claim unconfirmed.
+Shared delivery and Boss retain their own confirmation paths.
 
 `factory-ui/output-history.mjs` reads earlier public JSONL events using stable byte
 cursors through the authenticated read-only output-history endpoint.

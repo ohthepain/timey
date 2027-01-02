@@ -1213,6 +1213,45 @@ report claim prevents Cleanup from starting after Retro confirmation. Fixer
 keeps continuation pending across restart, respects Pause, and checks the saved
 closure on Play. The test requires one unchanged Retro and one Cleanup attempt.
 
+Run `pnpm run test:factory:restart-boundary` for the
+[restart suite](../../scripts/restart-boundary.check.mjs). Each case exits a
+child process in a disposable project and opens a replacement Factory against
+the same stores. The four interruption points are external success before
+return, local result before evidence upload, failed confirmation with a saved
+Fixer assignment, and committed finish before acknowledgement. The suite
+uses simulated PR, turn and archive providers and local issue capture.
+It counts writes and checks the original attempt, claim and finish receipt
+after four recovery passes. A held claim with no finish is a failure for
+matching success. Changed evidence, Pause and Stop must prevent replay.
+The approval probe supplies a needs-approval issue at restart. Recording an
+already completed operation must never authorize a subsequent block.
+The additional Retro case interrupts follow-up capture before filing is saved.
+
+Use `pnpm run test:factory:recovery-safety` to run the restart suite together
+with the [confirmation races](../../scripts/recovery-confirmation.check.mjs).
+Each race restarts a disposable Publish after the simulated PR write, inspects
+the original claim and PR, then changes one record immediately before the
+atomic finish. The approval and observed PR are versioned fixture records
+supplied through `recoveryChecks`. These cases exercise the store contract.
+Production recovery reads the provider twice and compares the outcomes.
+The atomic finish checks the flow, claim, operation intent, catalog, playback
+and, when stored with coordination, the issue report revision. Remote providers
+do not participate in this transaction. A remote change after the last read
+cannot be ruled out by these store tests.
+Even restoring the original value must invalidate an older inspection.
+Rejected finishes must preserve the current claim and original flow without
+a receipt or another write. An unchanged replay must yield one confirmed finish.
+
+Run `pnpm run test:factory:provider-window` for the
+[provider races](../../scripts/provider-window.check.mjs). These restart a saved
+route, then change the provider's answer after inspection and immediately before
+the real atomic commit. Each stale case requires the original running attempt
+and claim, no finish receipt, no downstream execution and no completed closure.
+The paired controls require one finish and normal continuation. All cases count
+writes, including a two-child capture where only the last proposal changes.
+The [recovery design](../plans/provider-confirmation.md) describes the outstanding
+remote guarantees.
+
 The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
 interrupts an artifact upload before confirming the original finish receipt.
 It covers the original batch route and a saved Investigation route with the

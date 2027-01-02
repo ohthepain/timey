@@ -5,6 +5,7 @@ import { redactValue } from './activity.mjs';
 import { digest } from './common.mjs';
 import { restoredBossMergeRoute } from './boss-batch-route-recovery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
+import { inspectEffect } from './flow-effect-recovery.mjs';
 import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
@@ -177,8 +178,19 @@ function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) 
   return true;
 }
 
+function detachedClosure(flow, block = {}, attempt, code) {
+  return (
+    code === 'FLOW_STALLED' &&
+    ownsClosure(flow, attempt) &&
+    [!flow.closing.complete, ['retro', 'cleanup'].includes(block.kind)].every(Boolean) &&
+    runningAttempt(flow, blockAnchor(block, attempt))
+  );
+}
+
 function reportClosureConfirmation(flows, issue, flow, block, attempt, error, code) {
-  if (!['STORE_UNAVAILABLE', 'FLOW_STALLED'].includes(code) || !closureConfirmation(flow, block, attempt)) return;
+  const detached = detachedClosure(flow, block, attempt, code);
+  if (!['STORE_UNAVAILABLE', 'FLOW_STALLED'].includes(code) || !(detached || closureConfirmation(flow, block, attempt)))
+    return;
   return Boolean(
     flows.service.fixer?.report({
       runId: attempt.id,
@@ -790,8 +802,15 @@ async function reportConfirmation(flows, blocker, observed) {
 }
 
 async function detachedResult(flows, blocker, observed) {
-  if (blocker.blockKind === 'generate-report' && !observed.receipt) return reportConfirmation(flows, blocker, observed);
-  return exactTerminalAttempt(flows.store, observed) ?? interruptedAttempt(flows, blocker, observed);
+  if ([blocker.blockKind === 'generate-report', !observed.receipt].every(Boolean))
+    return reportConfirmation(flows, blocker, observed);
+  const terminal = exactTerminalAttempt(flows.store, observed) ?? (await interruptedAttempt(flows, blocker, observed));
+  return terminal ?? externalResult(flows, blocker, observed);
+}
+function externalResult(flows, blocker, observed) {
+  if ([blocker.admission, flows.store.pendingFlow(observed.issue.id)].some(Boolean)) return;
+  const current = runningAttempt(observed.flow, blocker);
+  if (current) return inspectEffect(flows, observed, current);
 }
 
 async function reconcileAdmission(blocker, observed) {
@@ -838,10 +857,11 @@ function readyResult(terminal, observed, claim, basis) {
   return {
     ...observed,
     ...terminal,
-    state: state('retryable', 'The exact local attempt result is available for confirmation.', {
+    state: state('retryable', 'The original attempt result is available for confirmation.', {
       ...basis,
       operation: finishId(claim.attemptId),
       interruption: terminal.interruption,
+      effect: terminal.effect,
       paired: terminal.paired,
     }),
   };
@@ -899,14 +919,14 @@ function resumeConfirmedClosure(flows, issue, operation) {
 async function confirmDetachedAttempt(
   flows,
   assignment,
-  { issue, claim, stores, block, receipt, result, localFlow, flow, recoveryRevision }
+  { issue, claim, stores, block, receipt, result, localFlow, flow, recoveryRevision, recoveryChecks }
 ) {
   const operationId = finishId(claim.attemptId);
   flows.service.ownServer();
   flows.service.serverControl.allow('/api/flow-action', { action: 'play', issueId: issue.id });
   if (receipt) await confirmAttemptFinish(stores, flows.store, claim, receipt);
   else if (!localFlow) {
-    await stores.finishAttempt(claim, { operationId, result, recoveryRevision });
+    await stores.finishAttempt(claim, { operationId, result, recoveryRevision, recoveryChecks });
     retireRecoveredPending(flows.store, claim, { operationId });
     await stores.refresh({ issueIds: [issue.id] });
   } else {

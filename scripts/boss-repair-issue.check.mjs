@@ -17,6 +17,7 @@ import { factoryRecoveryKind, factoryRestartRequest } from './factory-ui/flow-fa
 import { factoryGitFixture } from './git-fixture.mjs';
 
 import { processBossRestarts } from './factory-ui/boss-restart.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -35,11 +36,15 @@ const sourceAttempt = {
   factoryBlocker: { reason: 'The Factory worktree guard rejects a valid managed checkout.', runnerId: 'fixture' },
   endedAt: '2026-12-01T17:47:55.735Z',
 };
-function fixture(t, sourceKind = 'work') {
-  const sourceIssue = { id: 'original-issue', request_type: sourceKind === 'investigate' ? 'investigation' : 'bug' };
-  const block = { id: 'work', kind: sourceKind, attempts: [sourceAttempt] };
+function fixture(t, sourceKind = 'work', origin = {}) {
+  const sourceIssue = {
+    id: origin.issueId ?? 'original-issue',
+    request_type: sourceKind === 'investigate' ? 'investigation' : 'bug',
+  };
+  const source = origin.attempt ?? sourceAttempt;
+  const block = { id: origin.blockId ?? 'work', kind: sourceKind, attempts: [source] };
   const sourceFlow = { blocks: [block] };
-  const request = factoryRestartRequest(sourceIssue, sourceFlow, block, sourceAttempt, 'fixture');
+  const request = factoryRestartRequest(sourceIssue, sourceFlow, block, source, 'fixture');
   const { root, git } = factoryGitFixture(t, 'boss-repair-');
   mkdirSync(join(root, '.issues'), { recursive: true });
   const settings = join(root, 'folder.md');
@@ -234,8 +239,8 @@ test('Boss stops before Publish without passing focused Work evidence', async (t
   assert.deepEqual(f.providerCalls, []);
 });
 
-async function reviewFixture(t) {
-  const f = fixture(t, 'investigate');
+async function reviewFixture(t, origin) {
+  const f = origin ? fixture(t, 'merge', origin) : fixture(t, 'investigate');
   const { controller, request, pr } = f;
   const { service } = controller;
   const records = await openFilesRecords({ id: 'coordination' }, { root: service.root, projectId: 'review' });
@@ -253,7 +258,7 @@ async function reviewFixture(t) {
   Object.assign(flow.destination, { pr: prNumber, url: prUrl });
   Object.assign(pr, { title: issue.title, state: 'open', mergeable: true, merged_at: null });
   attempt(flow, 'work', { head: f.head, focusedTests });
-  attempt(flow, 'publish', { pr: prNumber, url: prUrl, title: issue.title, target });
+  attempt(flow, 'publish', { pr: prNumber, url: prUrl, title: issue.title, target, head: f.head });
   await f.advance();
   controller.active.clear();
   const merge = flow.blocks.find((b) => b.kind === 'merge');
@@ -344,6 +349,76 @@ test('Boss preserves review waits and schedules one restart after approval on th
   assert.deepEqual(f.effects, ['merge', 'restart']);
   await assert.rejects(f.authorize(), /already merged/);
   assert.equal(f.started.filter(({ blockId }) => blockId === 'merge').length, 1);
+});
+
+async function strandedRun(t) {
+  const f = await reviewFixture(t, {
+    issueId: '20261231T040706113-a979824b7adf61b5',
+    blockId: 'merge',
+    attempt: { ...sourceAttempt, id: '68808ea9-5d0f-4164-ab39-00ca47db3bd0', endedAt: '2027-01-02T03:27:41.462Z' },
+  });
+  assert.equal(f.request.repairIssueId, '20270102T032741462-f537eadfdb07f0db');
+  await f.store.updateOperation(
+    f.record,
+    {
+      status: 'failed',
+      error: 'This issue already has a Boss Run request.',
+    },
+    'failed'
+  );
+  for (let i = 0; i < 4; i++) {
+    f.merge.attempts.push({
+      id: 'denial-' + i,
+      status: 'blocked',
+      summary: 'The linked repair has no matching pending Boss recovery operation.',
+    });
+  }
+  return f;
+}
+
+test('#758 Resume recovers the published repair after four denials and resumes #673 once', async (t) => {
+  const f = await strandedRun(t);
+  assert.equal(await retryMerge(f), 'waiting');
+  assert.equal((await f.poll()).status, 'pending');
+  assert.deepEqual(f.effects, []);
+  assert.equal(await retryMerge(f, f.head), 'merged');
+  await f.poll();
+  f.operations.observeRestart = () => ({
+    status: 'ready',
+    readiness: { outcome: 'ready', observed: { revision: f.revision, pid: 2 } },
+  });
+  f.controller.resumeBossRestart = (request) => {
+    assert.deepEqual(request, f.request);
+    f.effects.push('resume');
+    return { blockId: request.blockId };
+  };
+  assert.equal((await f.poll()).status, 'confirmed');
+  await f.poll();
+  assert.deepEqual(f.effects, ['merge', 'restart', 'resume']);
+});
+
+test('#758 Resume rejects changed publication evidence and cannot skip a failed Merge', async (t) => {
+  const f = await strandedRun(t);
+  const publication = f.flow.blocks.find((block) => block.kind === 'publish').attempts[0].result;
+  publication.head = f.workspace.base;
+  await assert.rejects(retryMerge(f, f.head), /matching pending Boss recovery/);
+  publication.head = f.head;
+  f.merge.attempts.unshift({ id: 'failed-check', status: 'blocked', summary: 'Required check failed.' });
+  await assert.rejects(retryMerge(f, f.head), /matching pending Boss recovery/);
+  assert.equal((await f.poll()).status, 'failed');
+  assert.deepEqual(f.effects, []);
+});
+
+test('#758 duplicate Boss Run admission keeps recovery pending and preserves the existing ticket', async (t) => {
+  const f = await reviewFixture(t);
+  const queue = bossRunQueue(f.store);
+  const issueId = f.request.repairIssueId;
+  const existing = await queue.request({ issueId, kind: 'action', blockId: 'publish' });
+  f.controller.start = () => queue.request({ issueId, kind: 'action', blockId: 'merge' });
+  const saved = await f.poll();
+  assert.equal(saved.status, 'pending', saved.error);
+  assert.equal(await queue.has(existing), true);
+  assert.deepEqual(f.effects, []);
 });
 
 async function strandedReview(t) {

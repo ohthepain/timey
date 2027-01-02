@@ -159,6 +159,12 @@ function savedFinding(items, draft) {
   );
 }
 
+function findingIdentity(item, source) {
+  return {
+    id: item.requestId,
+    signature: digest(JSON.stringify([item.key, item.type, item.folder, findingDescription(item, source)])),
+  };
+}
 function findingDescription(item, source) {
   return item.captureDescription || issueDescription(item, source);
 }
@@ -180,6 +186,26 @@ function issueDescription(item, source) {
     'Investigation run: ' + source.attemptId,
     'Inspected source revision: ' + source.revision,
   ].join('\n\n');
+}
+
+async function captureChecks(stores, child) {
+  const catalog = await stores.catalog(child.id);
+  const report = await stores.readIssueReport(child.id);
+  // The selected proposal is a projection. Pin only a revision of the same bytes.
+  if (
+    ![
+      report.location === 'open',
+      report.report === child.content,
+      report.storeId === catalog.value.storeId,
+      report.storeId === stores.records.id,
+      stores.issueStore(report.storeId).supportsCoordinatedCommit,
+    ].every(Boolean)
+  )
+    return;
+  return [
+    { key: catalog.key, revision: catalog.revision },
+    { key: 'issues/' + child.id + '/head', revision: report.revision },
+  ];
 }
 
 export class InvestigationOutputs {
@@ -229,11 +255,57 @@ export class InvestigationOutputs {
     mkdirSync(this.directory, { recursive: true });
     for (const draft of drafts) stageFinding(saved, draft, folder, source);
     writeJson(path, saved);
+    await this.retainRequests(source, drafts, saved);
     for (const draft of drafts) {
       await this.saveIssue(savedFinding(saved.items, draft), source);
       writeJson(path, saved);
     }
     return structuredClone(saved);
+  }
+  async retainRequests(source, drafts, saved) {
+    await this.flows.active?.get(source.issueId)?.retainFindings?.({
+      source,
+      requests: drafts.map((draft) => findingIdentity(savedFinding(saved.items, draft), source)),
+    });
+  }
+  async confirmedIssues(source, requests, stores) {
+    const { saved } = this.ledger(source);
+    const children = requests.map((request) => this.confirmFinding(saved, source, request));
+    if (![requests.length, children.every(Boolean), saved.items.every((item) => item.result)].every(Boolean)) return;
+    const checks = await Promise.all(children.map((child) => captureChecks(stores, child)));
+    if (checks.every(Boolean))
+      return { summary: 'Confirmed saved investigation issues.', result: saved, childChecks: checks.flat() };
+  }
+  confirmFinding(saved, source, { id, signature }) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) return false;
+    const item = saved.items.find((entry) => entry.requestId === id);
+    if (!item || findingIdentity(item, source).signature !== signature) return false;
+    return this.confirmCapture(item, source);
+  }
+  confirmCapture(item, source) {
+    const path = join(this.flows.store.directory, 'captures', item.requestId + '.json');
+    const receipt = this.readCapture(path, item);
+    if (!receipt) return false;
+    const child = this.flows.selected(receipt.id);
+    if (
+      ![
+        child.state === 'needs-approval',
+        child.source_issue === source.issueId,
+        child.source_attempt === source.attemptId,
+        child.id === receipt.id,
+        receipt.flow.blocks.find((block) => block.kind === 'request').data.wording === findingDescription(item, source),
+        !item.result || item.result.issueId === child.id,
+      ].every(Boolean)
+    )
+      return false;
+
+    item.result = { issueId: child.id, relation: 'created', deleted: false };
+    return child;
+  }
+  readCapture(path, item) {
+    if (!existsSync(path)) return;
+    const receipt = JSON.parse(readFileSync(path, 'utf8'));
+    if ([receipt.complete, !receipt.deleted, receipt.flow.captureId === item.requestId].every(Boolean)) return receipt;
   }
   existingIssues() {
     const records = [...this.flows.issues(), ...projectIssueRecords(this.flows.service.root)];
