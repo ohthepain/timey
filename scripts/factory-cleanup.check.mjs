@@ -1,3 +1,4 @@
+import { withCleanupLock } from './factory-ui/cleanup-safety.mjs';
 import { recordOutput } from './factory-ui/cleanup-output.mjs';
 import { moveStoredIssue } from './factory-ui/issue-report-storage.mjs';
 import test from 'node:test';
@@ -212,6 +213,162 @@ test('local branch cleanup allows archived references and rechecks active refere
     retained.length + changed.length
   );
   await assert.rejects(cleanup.apply({ id: preview.id, selected: candidates }), /fresh local branch preview/);
+});
+
+function interceptDeletion(t, root, script) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+  });
+  writeFileSync(
+    join(bin, 'git'),
+    `#!/bin/sh
+PATH="\${PATH#*:}"
+if [ "$3" = update-ref ] && [ "$4" = --stdin ]; then
+  cd "$2" || exit 1
+  touch intercepted
+  ${script}
+fi
+exec git "$@"
+`,
+    { mode: 0o755 }
+  );
+  process.env.PATH = bin + ':' + original;
+}
+
+for (const [archive, force] of [
+  [false, false],
+  [true, false],
+  [true, true],
+]) {
+  test(`local branch cleanup protects a checkout at deletion (archive=${archive}, force=${force})`, async (t) => {
+    const {
+      queue: { root },
+      service,
+    } = fixture(t);
+    const id = '20261025-race';
+    const name = 'codex/issue-' + id;
+    const revision = git(root, 'rev-parse', 'HEAD');
+    git(root, 'branch', name);
+    git(root, 'branch', 'unrelated');
+    git(root, 'update-ref', 'refs/remotes/origin/dev', 'HEAD');
+    git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/dev');
+    const report = join(root, '.issues/archive', id + '.md');
+    const local = new ProjectLocalBranchCleanup(service);
+    if (archive) {
+      mkdirSync(join(root, '.issues/archive'));
+      writeFileSync(report, `---\nid: ${id}\ntitle: race\nstate: verify\n---\nArchived.\n`);
+    }
+    const cleanup = archive ? new ProjectArchiveDeletion(service, local) : local;
+    const preview = await cleanup.preview();
+    interceptDeletion(t, root, `git worktree add ${force ? '--force' : ''} competitor ${name} 2>checkout.log`);
+    const { results } = await cleanup.apply({
+      id: preview.id,
+      selected: archive ? [{ id, branches: [name] }] : [name],
+    });
+    assert.ok(existsSync(join(root, 'intercepted')));
+    if (archive) {
+      assert.equal(results[0].status, 'deleted');
+      assert.equal(existsSync(report), false);
+    }
+    const result = archive ? results[0].branches[0] : results[0];
+    const path = join(root, 'competitor');
+    assert.equal(git(root, 'rev-parse', 'unrelated'), revision);
+    if (force) assert.ok(existsSync(path));
+    if (existsSync(path)) {
+      assert.equal(git(path, 'symbolic-ref', 'HEAD'), 'refs/heads/' + name);
+      assert.equal(git(path, 'rev-parse', '--verify', 'HEAD'), revision);
+      assert.equal(git(path, 'write-tree'), git(root, 'rev-parse', revision + '^{tree}'));
+      assert.equal(git(path, 'status', '--porcelain'), '');
+      assert.equal(readFileSync(join(path, 'code.js'), 'utf8'), readFileSync(join(root, 'code.js'), 'utf8'));
+      assert.equal(result.status, 'kept');
+      assert.match(result.reason, /worktree/);
+    } else {
+      assert.match(readFileSync(join(root, 'checkout.log'), 'utf8'), /already (used|checked out)/);
+      assert.equal(result.status, 'deleted');
+      assert.equal(git(root, 'branch', '--list', name), '');
+      assert.equal(git(root, 'worktree', 'list', '--porcelain').split('worktree ').length, 2);
+    }
+  });
+}
+
+for (const [label, script, pattern] of [
+  ['tip', 'git update-ref refs/heads/reviewed HEAD', /tip/],
+  ['comparison', 'git update-ref refs/heads/base HEAD', /comparison/],
+  [
+    'issue',
+    "printf '%s\\n' '---' 'id: 20261025-owner' 'state: verify' '---' 'Use `reviewed`.' >.issues/20261025-owner.md",
+    /20261025-owner/,
+  ],
+]) {
+  test(`local branch cleanup retains a branch after a late ${label} change`, async (t) => {
+    const {
+      queue: { root },
+      service,
+    } = fixture(t);
+    const original = git(root, 'rev-parse', 'HEAD');
+    git(root, 'branch', 'reviewed');
+    git(root, 'branch', 'base');
+    git(root, 'commit', '--allow-empty', '-m', 'next');
+    const cleanup = new ProjectLocalBranchCleanup(service);
+    const preview = await cleanup.preview('refs/heads/base');
+    interceptDeletion(t, root, script);
+    const {
+      results: [result],
+    } = await cleanup.apply({ id: preview.id, selected: ['reviewed'] });
+    assert.equal(result.status, 'kept');
+    assert.match(result.reason, pattern);
+    assert.equal(git(root, 'rev-parse', 'reviewed'), label === 'tip' ? git(root, 'rev-parse', 'HEAD') : original);
+    assert.equal(git(root, 'worktree', 'list', '--porcelain').split('worktree ').length, 2);
+  });
+}
+
+test('archive deletion reports contention separately and local branch cleanup retries against current ownership', async (t) => {
+  const {
+    queue: { root },
+    service,
+  } = fixture(t);
+  const id = '20261025-contention';
+  const name = 'codex/issue-' + id;
+  git(root, 'branch', name);
+  git(root, 'update-ref', 'refs/remotes/origin/dev', 'HEAD');
+  git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/dev');
+  mkdirSync(join(root, '.issues/archive'));
+  const report = join(root, '.issues/archive', id + '.md');
+  writeFileSync(report, `---\nid: ${id}\ntitle: contention\nstate: verify\n---\nArchived.\n`);
+  const local = new ProjectLocalBranchCleanup(service);
+  const archive = new ProjectArchiveDeletion(service, local);
+  const preview = await archive.preview();
+  const {
+    results: [row],
+  } = await withCleanupLock(root, () => archive.apply({ id: preview.id, selected: [{ id, branches: [name] }] }));
+  assert.equal(row.status, 'deleted');
+  assert.equal(existsSync(report), false);
+  assert.equal(row.branches[0].status, 'kept');
+  assert.match(row.branches[0].reason, /Another cleanup/);
+  const retry = await local.preview();
+  const path = join(root, 'other');
+  git(root, 'worktree', 'add', path, name);
+  const {
+    results: [kept],
+  } = await local.apply({ id: retry.id, selected: [name] });
+  assert.match(kept.reason, /worktree/);
+  assert.equal(git(path, 'rev-parse', 'HEAD'), git(root, 'rev-parse', 'HEAD'));
+  git(root, 'worktree', 'remove', path);
+  const other = new ProjectLocalBranchCleanup(service);
+  const first = await local.preview();
+  const second = await other.preview();
+  const [winner, competitor] = await Promise.allSettled([
+    local.apply({ id: first.id, selected: [name] }),
+    other.apply({ id: second.id, selected: [name] }),
+  ]);
+  assert.equal(winner.status, 'fulfilled');
+  assert.equal(winner.value.results[0].status, 'deleted');
+  assert.equal(competitor.status, 'rejected');
+  assert.match(competitor.reason.message, /Another cleanup/);
+  assert.equal(git(root, 'branch', '--list', name), '');
 });
 
 test('project cleanup applies a reviewed batch and preserves worktrees and branches that changed', (t) => {

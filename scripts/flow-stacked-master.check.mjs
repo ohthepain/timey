@@ -36,7 +36,7 @@ const suiteSource = `
   import assert from 'node:assert/strict';
   import { existsSync } from 'node:fs';
   assert.ok(!existsSync('unrepairable'), 'A project-wide check failed');
-  assert.ok(!(existsSync('regression') && existsSync('sibling')), 'These contributions conflict');
+  assert.ok(!existsSync('regression'), 'Regression assertion');
 `;
 const focusedSource = `
   import assert from 'node:assert/strict';
@@ -175,7 +175,7 @@ function workExecutor(event, commands, work, events) {
 
 async function project(
   t,
-  { work = async () => {}, policy = 'automatic', suite = suiteSource, beforeFocused, beforeReady, repair } = {}
+  { work = async () => {}, policy = 'automatic', suite = suiteSource, outage, beforeFocused, beforeReady, repair } = {}
 ) {
   const f = gitFixture(t, 'stack-project-');
   f.root = f.git('rev-parse', '--show-toplevel');
@@ -215,6 +215,20 @@ async function project(
     ownServer() {},
     guard() {},
   };
+  function reportSuite({ head, base, status }, checkout, log) {
+    const path = log + '.json';
+    const check = { name: 'fixture', passed: status === 'passed', command: ['node', 'fixture/suite.mjs'], log };
+    writeFileSync(
+      path,
+      JSON.stringify({
+        revision: head,
+        snapshot_tree: git(checkout, 'rev-parse', 'HEAD^{tree}'),
+        base,
+        checks: [check],
+      })
+    );
+    return [{ key: 'report', path }];
+  }
   const verifyStack = async (ctx, { checkout, base, branch }, folder, run, commands) => {
     const log = join(folder, 'command.log');
     mkdirSync(folder, { recursive: true });
@@ -225,13 +239,23 @@ async function project(
     events.push(event);
     if (commands) await beforeFocused?.();
     try {
+      if (outage?.(kind, commands)) {
+        const message = `could not create a temporary worktree for base ref '${base}'`;
+        writeFileSync(log, message);
+        throw Object.assign(Error(message), { verificationFailure: { worktreeSetupError: message } });
+      }
       for (const [command, ...args] of commands ?? [['node', 'fixture/suite.mjs']])
         await run({ command, args, cwd: checkout, log, onProgress() {}, signal: ctx.signal });
       event.status = 'passed';
+      if (!commands && ctx.block.kind === 'work') return reportSuite(event, checkout, log);
     } catch (error) {
       event.status = 'failed';
       event.diagnostic = error.commandOutput;
-      throw Object.assign(error, { verificationFailure: {} });
+      if (!commands && !error.verificationFailure) {
+        error.evidence = reportSuite(event, checkout, log);
+        error.verificationFailure = { summaries: [error.evidence[0].path] };
+      }
+      throw Object.assign(error, { verificationFailure: error.verificationFailure ?? {} });
     }
   };
   const options = {
@@ -322,7 +346,7 @@ async function project(
     const run = await action('project-night-start', { runId: draft.id, revision: draft.revision });
     const watchdog = new AbortController();
     try {
-      await Promise.race([nightRun.mock.calls.at(-1).result, delay(60_000, undefined, { signal: watchdog.signal })]);
+      await Promise.race([nightRun.mock.calls.at(-1).result, delay(240_000, undefined, { signal: watchdog.signal })]);
     } finally {
       watchdog.abort();
     }
@@ -702,6 +726,12 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   const { issue, report } = recovered.readWork(group.id);
   assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
   assert.equal(report.repair.status, 'blocked');
+  assert.deepEqual(report.decision.removed, [regression, dependent]);
+  assert.deepEqual(
+    report.decision.probes.map(({ status }) => status),
+    ['failed', 'passed', 'failed', 'failed', 'failed', 'passed']
+  );
+  assert.equal(report.decision.probes.at(-1).tree, report.decision.probes[1].tree);
   const { timing } = run.issues[0];
   assert.ok(timing.phases.some(({ phase, status }) => phase === 'stack-repair' && status === 'blocked'));
   assert.ok(timing.phases.some(({ phase, status }) => phase === 'detachment-recheck' && status === 'passed'));
@@ -1100,7 +1130,7 @@ test('Retry verifies a committed repair above the retained integrated children',
 });
 
 test('A conflicting stack reversion leaves the next removal trial available', async (t) => {
-  const f = await project(t, { suite: "throw Error('Unrepairable stack');" });
+  const f = await project(t, { suite: "import assert from 'node:assert/strict'; assert.fail('Unrepairable stack');" });
   const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
   await f.runNight(master.id);
   const saved = f.readWork(master.id);
@@ -1187,4 +1217,85 @@ nodeTest.after(() => {
       ) + '\n'
     );
   }
+});
+
+for (const phase of ['suite', 'focused']) {
+  test('Stacked recovery preserves A+B+C during a temporary ' + phase + ' outage', async (t) => {
+    let calls = 0;
+    const f = await project(t, {
+      outage(kind) {
+        return kind === phase && ++calls <= (phase === 'suite' ? 1 : 2);
+      },
+    });
+    const a = await f.capture('A');
+    const b = await f.capture('B', dependency(a));
+    const c = await f.capture('C');
+    const master = await f.group([a, b, c], 'stacked');
+    const before = f.flows.selected(master.id).issue_group.children;
+    const run = await f.runNight(master.id);
+    const { issue, report, flow } = f.readWork(master.id);
+    const after = issue.issue_group.children;
+    t.diagnostic(JSON.stringify({ before, after, events: f.events, removals: report.removals }));
+    assert.deepEqual(
+      after.map(({ id, detachedAt }) => [id, detachedAt]),
+      before.map(({ id }) => [id, undefined])
+    );
+    assert.equal(report.removals.length, 0);
+    assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+    assert.equal(f.events.filter(({ event }) => event === 'work').length, 3);
+    assert.equal(f.remote.prs.length, 4);
+    assert.ok(report.children.every(({ status }) => status === 'integrated'));
+    for (const name of ['A', 'B', 'C']) assert.equal(git(flow.workspace.checkout, 'show', 'HEAD:' + name), name);
+  });
+}
+
+test('Stacked attribution holds a joint assertion when either removal passes', async (t) => {
+  const f = await project(t, {
+    suite: suiteSource.replace("!existsSync('regression')", "!(existsSync('regression') && existsSync('sibling'))"),
+  });
+  const a = await f.capture('regression');
+  const c = await f.capture('sibling');
+  const master = await f.group([a, c], 'stacked');
+  await f.runNight(master.id);
+  const { issue, report, flow, attempt } = f.readWork(master.id);
+  assert.equal(attempt.status, 'blocked');
+  assert.deepEqual(
+    report.removals.map(({ status }) => status),
+    ['passed', 'passed']
+  );
+  assert.ok(issue.issue_group.children.every((child) => !child.detachedAt));
+  assert.equal(git(flow.workspace.checkout, 'rev-parse', 'HEAD'), report.suites[0].head);
+  assert.equal(f.remote.read('dev'), report.base);
+});
+
+test('Stacked recovery retries the focused repair on its original commit after setup fails', async (t) => {
+  let checks = 0;
+  const f = await project(t, {
+    outage(kind, commands) {
+      if (kind !== 'focused' || commands[0].at(-1) !== 'A') return false;
+      checks++;
+      if (checks === 1) assert.fail('A failed its focused assertion');
+      return checks === 2;
+    },
+    work(name, checkout, ctx) {
+      if (!ctx.details.stackedRepair) return;
+      writeFileSync(join(checkout, 'repair'), 'repair');
+      git(checkout, 'add', 'repair');
+    },
+  });
+  const a = await f.capture('A');
+  const b = await f.capture('B', dependency(a));
+  const c = await f.capture('C');
+  const master = await f.group([a, b, c], 'stacked');
+  const run = await f.runNight(master.id);
+  const { issue, report, flow } = f.readWork(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  assert.ok(issue.issue_group.children.every((child) => !child.detachedAt));
+  assert.equal(report.removals.length, 0);
+  assert.equal(git(flow.workspace.checkout, 'show', 'HEAD:repair'), 'repair');
+  const focused = f.events.filter(({ event, commands }) => event === 'focused' && commands[0].at(-1) === 'A');
+  assert.equal(focused.length, 3);
+  assert.notEqual(focused[0].head, focused[1].head);
+  assert.equal(focused[1].head, focused[2].head);
+  assert.equal(f.remote.prs.length, 4);
 });

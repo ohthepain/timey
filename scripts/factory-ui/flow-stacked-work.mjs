@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { deliveryConnection } from './delivery-connection.mjs';
+import { attributionEvidence } from './delivery-attribution.mjs';
+import { failureKind, recoverVerification } from './delivery-recovery.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
@@ -87,10 +88,11 @@ function artifact(path) {
 }
 
 function retainedStackReport(block, branch, head) {
-  const matches = (report) => report?.branch === branch && report.suites[0]?.head === head;
+  const matches = ({ branch: savedBranch, suites, decision }) =>
+    savedBranch === branch && [suites[0]?.head, decision?.original].includes(head);
   for (const attempt of [...block.attempts].reverse()) {
     const report = readStackReport(attempt);
-    if (matches(report)) return report;
+    if (report && matches(report)) return report;
   }
 }
 
@@ -222,8 +224,12 @@ function nightInput(nightRun, child, result) {
   return deferChildInput(child, result);
 }
 
+function interruptSuite(error, kind) {
+  return error.deliveryRecovery || !['unknown', 'source'].includes(kind) || !error.verificationFailure;
+}
+
 function rethrowVerification(error) {
-  if (error.deliveryRecovery || !error.verificationFailure) throw error;
+  if (error.deliveryRecovery || failureKind(error) !== 'source') throw error;
 }
 
 function stackedParentCommit(checkout, head, reported, stackParent) {
@@ -422,6 +428,7 @@ class StackedWork {
   }
 
   retainIntegratedStack(local, remote, previous) {
+    if (previous.decision && this.resumeDecision(local, remote, previous)) return;
     const retained = previous.children.filter((child) => child.status !== 'detached' || child.integration);
     requireThat(
       sameIntegratedChildren(retained, this.children),
@@ -431,6 +438,32 @@ class StackedWork {
     this.children = previous.children;
     this.report.children = this.children;
     this.retainLiveProof(previous.liveProofRequirements);
+  }
+
+  resumeDecision(local, remote, previous) {
+    const { original, head, removed, probes } = previous.decision;
+    const retained = previous.children.filter((child) => child.integration && !removed.includes(child.id));
+    if (!sameIntegratedChildren(retained, this.children)) return false;
+    requireThat(
+      original === remote && [original, head].includes(local),
+      'The saved detachment decision no longer matches the stack.'
+    );
+    const winner = probes.at(-1);
+    requireThat(
+      [
+        winner.status === 'passed',
+        winner.head === head,
+        git(this.stack.checkout, 'rev-parse', head + '^{tree}') === winner.tree,
+      ].every(Boolean),
+      'The retained removal candidate changed.'
+    );
+    this.report.decision = previous.decision;
+    this.children = retained;
+    this.report.children = retained;
+    this.retainLiveProof(previous.liveProofRequirements);
+    this.save();
+    if (local === original) this.promote(head);
+    return true;
   }
 
   resumePartialStack(local, remote) {
@@ -624,13 +657,15 @@ class StackedWork {
 
   verifyCandidate(workspace, folder, commands) {
     this.ctx.onPhase('verification');
-    const run = () => this.verify(this.ctx, workspace, folder, this.execute, commands);
-    if (!this.nightRun) return run();
     const head = checkoutHead(workspace.checkout);
-    const label = commands ? 'focused stack verification' : 'assembled stack verification';
-    return deliveryConnection(this.ctx, this.options.deliveryDelay).read(label, () => {
-      requireUnchanged(workspace.checkout, head);
-      return run();
+    return recoverVerification({
+      ctx: this.ctx,
+      workspace,
+      folder,
+      verify: (directory, verificationRetry) => {
+        requireUnchanged(workspace.checkout, head);
+        return this.verify({ ...this.ctx, verificationRetry }, workspace, directory, this.execute, commands);
+      },
     });
   }
 
@@ -754,14 +789,20 @@ class StackedWork {
     this.report.suites.push(row);
     this.save();
     try {
-      await this.verifyCandidate({ checkout, base: this.comparisonTarget }, folder);
+      row.tree = tree(checkout);
+      row.target = this.comparisonTarget;
+      const evidence = await this.verifyCandidate({ checkout, base: this.comparisonTarget }, folder);
+      row.proof = attributionEvidence(row, evidence);
       requireUnchanged(checkout, head);
       return Object.assign(row, passed({ head }));
     } catch (error) {
-      if (error.deliveryRecovery || !error.verificationFailure) {
+      row.kind = failureKind(error);
+      if (interruptSuite(error, row.kind)) {
         Object.assign(row, failed(error));
         throw error;
       }
+      requireUnchanged(checkout, head);
+      row.proof = attributionEvidence(row, error.evidence);
       return Object.assign(row, failed(error));
     } finally {
       row.finishedAt = new Date().toISOString();
@@ -830,6 +871,40 @@ class StackedWork {
     }
   }
 
+  trialBaseline() {
+    const name = this.ctx.attempt.id + '-' + this.report.suites.length;
+    return this.suite(workspace(this.root, 'stack-baseline-', name, this.head()), 'stack-baseline');
+  }
+
+  async prepareDetachment(initial, outcome, group, probes) {
+    const master = this.flows.selected(this.ctx.issue.id);
+    const current = await stackChildren(this.flows, master, this.ctx.flow, this.comparisonTarget);
+    const integrated = this.children.filter(({ status }) => status === 'integrated');
+    requireThat(
+      sameIntegratedChildren(integrated, current),
+      'Stack membership or dependencies changed during attribution.'
+    );
+    const { checkout, branch } = this.stack;
+    const { remote } = this.target;
+    requireThat(
+      remoteRevision(checkout, remote, branch) === initial.head,
+      'The remote stack moved during attribution.'
+    );
+    requireThat(
+      remoteRevision(checkout, remote, this.target.branch) === this.comparisonTarget,
+      'The delivery target moved during attribution.'
+    );
+    await requireOpenDeliveryIssues(
+      this.service,
+      this.ctx,
+      integrated.map(({ id }) => id)
+    );
+    this.ctx.signal.throwIfAborted();
+    requireUnchanged(checkout, initial.head);
+    this.report.decision = { original: initial.head, head: outcome.head, removed: group.map(({ id }) => id), probes };
+    this.save();
+  }
+
   async tryRemoval(children) {
     const record = { children: children.map(({ id }) => id) };
     this.report.removals.push(record);
@@ -849,9 +924,7 @@ class StackedWork {
     const revisions = new Set(children.map(({ integration }) => integration.revision));
     const conflict = revertIntegrations(work, revisions);
     if (conflict) return conflict;
-    const outcome = await this.suite(work, 'detachment-recheck');
-    if (outcome.status === 'passed') this.promote(outcome.head);
-    return outcome;
+    return this.suite(work, 'detachment-recheck');
   }
 
   promote(head) {

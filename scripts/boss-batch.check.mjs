@@ -433,7 +433,7 @@ async function runMerge(f, world, pr, id, runs, setup) {
   });
 }
 
-for (const scenario of ['transient', 'persistent', 'actionable finding']) {
+for (const scenario of ['transient', 'diagnosed', 'persistent', 'actionable finding']) {
   test('Merge Fallow audit handles ' + scenario, async (t) => {
     const f = await fixture(t);
     addChange(f.root, '.gitignore', '.issues/\nnode_modules\n');
@@ -464,7 +464,9 @@ for (const scenario of ['transient', 'persistent', 'actionable finding']) {
     const merge = runMerge(f, world, pr, 'fallow-audit', [], {
       verifyWork(ctx, workspace, folder) {
         return runWorkVerification(ctx, workspace, folder, async (input) => {
-          const output = finding || (scenario === 'transient' && audits.length) ? report : setupError;
+          const recovered =
+            (scenario === 'transient' && audits.length) || (scenario === 'diagnosed' && audits.length >= 2);
+          const output = finding || recovered ? report : setupError;
           const exit = output.exit_code ?? Number(finding);
           writeFileSync(
             command,
@@ -472,7 +474,11 @@ for (const scenario of ['transient', 'persistent', 'actionable finding']) {
             { mode: 0o755 }
           );
           audits.push({ head: git(input.cwd, 'rev-parse', 'HEAD'), base: input.args.at(-1), exit });
-          return executeCommand({ ...input, environment: { TIMEY_FALLOW_COMMAND: command } }).catch((error) => {
+          t.diagnostic(JSON.stringify({ scenario, candidate: audits.at(-1), output }));
+          return executeCommand({
+            ...input,
+            environment: { ...input.environment, TIMEY_FALLOW_COMMAND: command, TIMEY_FALLOW_ENFORCE: '1' },
+          }).catch((error) => {
             if (!error.commandOutput?.includes('FAIL fallow:')) t.diagnostic(error.commandOutput);
             throw error;
           });
@@ -483,7 +489,7 @@ for (const scenario of ['transient', 'persistent', 'actionable finding']) {
         return { status: 'blocked', summary: 'Fixture stopped after recording the repair handoff.' };
       },
     });
-    if (scenario === 'transient') {
+    if (['transient', 'diagnosed'].includes(scenario)) {
       const result = await merge;
       assert.equal(result.result.head, head);
       assert.ok(world.prs.get(pr.number).merged_at);
@@ -504,7 +510,9 @@ for (const scenario of ['transient', 'persistent', 'actionable finding']) {
     }
     assert.deepEqual(
       audits,
-      (finding ? [1] : [2, scenario === 'transient' ? 0 : 2]).map((exit) => ({ head, base, exit }))
+      { 'actionable finding': [1], transient: [2, 0], diagnosed: [2, 2, 0], persistent: [2, 2, 2, 2] }[scenario].map(
+        (exit) => ({ head, base, exit })
+      )
     );
     assert.equal(repairs.length, Number(finding));
     if (finding) {
@@ -1747,7 +1755,7 @@ test('Boss batch Merge recovers its exact claim after a suite outage and runner 
   }
 });
 
-function disposableSuite(fails) {
+function disposableSuite(fails, failureKind = 'assertion') {
   return ({ head, tree, folder, workspace, commands }) => {
     if (commands) return [];
     mkdirSync(folder, { recursive: true });
@@ -1759,7 +1767,14 @@ function disposableSuite(fails) {
         revision: head,
         snapshot_tree: tree,
         base: workspace.base,
-        checks: [{ name: 'combined fixture assertion', passed }],
+        checks: [
+          {
+            name: 'combined fixture assertion',
+            command: ['node', 'fixture.mjs'],
+            passed,
+            ...(!passed && { failureKind }),
+          },
+        ],
       })
     );
     const evidence = [{ path, key: 'report', label: 'Disposable full suite' }];
@@ -3560,8 +3575,14 @@ test('Boss batch recovery defers an isolated failure and its dependents, then re
       ['fault', 'passed'],
       ['healthy', 'failed'],
       ['dependent', 'failed'],
+      [undefined, 'failed'],
+      ['fault', 'passed'],
+      [undefined, 'passed'],
     ]
   );
+  assert.deepEqual(decision.probes[1].excluded, ['fault', 'dependent']);
+  assert.equal(decision.probes[1].candidate.tree, decision.probes.at(-1).candidate.tree);
+  assert.equal(decision.probes.at(-1).candidate.head, decision.rebuilt);
   const restarted = { ...f, boss: await f.reopen() };
   const stored = await restarted.boss.batch(batch.issue);
   assert.deepEqual(Object.keys(stored.included), ['healthy']);
@@ -3759,7 +3780,7 @@ test('a legacy batch conflict names its contribution and leaves other batches de
   const conflicting = addChange(f.root, 'later.txt', 'upstream edits the same file\n');
   world.refs.set(target, conflicting);
   const nextPR = finalPullRequest(f, world, next, 22);
-  const missingRepair = Error('Stop with the conflict saved.');
+  const missingRepair = Object.assign(Error('Stop with the conflict saved.'), { terminalStatus: 'interrupted' });
   const progress = [];
   await assert.rejects(
     runMerge(f, world, nextPR, 'conflicting-later', runs, {
@@ -6774,6 +6795,111 @@ test('Boss projects the exact edited membership while preserving the original Gi
   assert.equal(resolvedDelivery(flow, moved).revision, result.result.revision);
 });
 
+for (const stage of ['suite', 'compatibility']) {
+  for (const cause of ['setup', 'unknown']) {
+    test('Boss preserves membership during intermittent ' + stage + ' ' + cause, async (t) => {
+      const f = await fixture(t);
+      const world = repositoryWorld(f.root);
+      const runs = [];
+      const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['a', 'b', 'c'], runs);
+      const initial = world.refs.get(target);
+      const observed = [];
+      const suite = disposableSuite(() => observed.length !== 3, cause);
+      function verify(candidate) {
+        if (candidate.commands) return [];
+        const {
+          head,
+          tree,
+          workspace: { base },
+        } = candidate;
+        observed.push({ head, tree, base });
+        try {
+          return suite(candidate);
+        } catch (error) {
+          error.message =
+            cause === 'setup'
+              ? "could not create a temporary worktree for base ref '" + base + "'"
+              : 'Intermittent runner exit';
+          if (cause === 'setup') error.verificationFailure.worktreeSetupError = error.message;
+          throw error;
+        }
+      }
+      const outcome = await runMerge(f, world, finalPR, 'intermittent-' + stage + '-' + cause, runs, {
+        batch,
+        prerequisites: { b: ['a'] },
+        repair: () => ({}),
+        verifySuite: stage === 'suite' ? verify : undefined,
+        verifyCompatibility(head, workspace) {
+          if (stage === 'compatibility')
+            return verify({
+              head,
+              workspace,
+              tree: git(workspace.checkout, 'rev-parse', 'HEAD^{tree}'),
+              folder: join(f.root, '.issues', 'compat-' + observed.length),
+            });
+        },
+      }).catch((error) => error);
+      const stored = await (await f.reopen()).batch(batch.issue);
+      t.diagnostic(
+        JSON.stringify({
+          observed,
+          before: batch.included,
+          after: stored.included,
+          initial,
+          target: world.refs.get(target),
+          message: outcome.message,
+        })
+      );
+      assert.deepEqual(stored.included, batch.included);
+      assert.equal(stored.deferrals, undefined);
+      assert.equal(stored.rebuilds, undefined);
+      assert.ok(observed.length);
+      assert.equal(new Set(observed.map(({ head }) => head)).size, 1);
+      if (outcome instanceof Error) assert.equal(world.refs.get(target), initial);
+      for (const id of ['a', 'b', 'c']) assert.ok(existsSync(join(finalPR.checkout, id + '.txt')));
+    });
+  }
+}
+
+for (const [phase, interruptAt] of [
+  ['baseline', 2],
+  ['trial', 3],
+  ['post-trial', 5],
+  ['recheck', 8],
+]) {
+  test('Boss preserves membership on isolation interruption during ' + phase, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const runs = [];
+    const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['fault', 'dependent', 'healthy'], runs);
+    const controller = new AbortController();
+    let checks = 0;
+    const initial = world.refs.get(target);
+    const failure = disposableSuite((checkout) => existsSync(join(checkout, 'fault.txt')));
+    const options = { batch, prerequisites: { dependent: ['fault'] }, repair: () => ({}), verifySuite: failure };
+    await assert.rejects(
+      runMerge(f, world, finalPR, 'interrupt-' + phase, runs, {
+        ...options,
+        signal: controller.signal,
+        verifySuite(candidate) {
+          if (!candidate.commands && ++checks === interruptAt) controller.abort();
+          return failure(candidate);
+        },
+      })
+    );
+    assert.equal(checks, interruptAt);
+    const restarted = { ...f, boss: await f.reopen() };
+    const stored = await restarted.boss.batch(batch.issue);
+    assert.deepEqual(stored.included, batch.included);
+    assert.equal(stored.rebuilds, undefined);
+    assert.equal(world.refs.get(target), initial);
+    const result = await runMerge(restarted, world, finalPR, 'resume-' + phase, runs, options);
+    const delivered = await restarted.boss.batch(batch.issue);
+    assert.equal(delivered.rebuilds.length, 1);
+    assert.deepEqual(Object.keys(delivered.included), ['healthy']);
+    assert.equal(result.result.revision, world.refs.get(target));
+  });
+}
 export function registerBossBatchChecks(part, offset = 0, stride = 1) {
   const casesByPart = {
     delivery: cases.slice(0, deliveryCases),

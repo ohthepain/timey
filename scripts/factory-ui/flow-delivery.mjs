@@ -1,3 +1,4 @@
+import { recoverHook } from './delivery-recovery.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
@@ -629,6 +630,10 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (!rejectedPublicationAudit(error, workspace.branch, preview.previousHead)) throw error;
+    if (error.hookSetup)
+      return recoverHook(ctx, workspace.checkout, log + '.recovery', error, () =>
+        recoverDeliveryPush(connection, { ...request, resume: true })
+      );
     ctx.onProgress(
       'The pre-push Fallow audit failed. Rechecking the branch and retrying once with the same commit.\n',
       true

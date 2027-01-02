@@ -232,6 +232,19 @@ function dependencyCause(error) {
   );
 }
 
+export function hookSetupFailure(command, args, cwd, output, startedAt) {
+  if (![command === 'git', ['commit', 'merge', 'push'].includes(args[0])].every(Boolean)) return;
+  const report = verificationReport(cwd, output, startedAt, operationName(command, args));
+  const failure = report?.checks.find((check) => check.name === 'fallow' && !check.passed && check.worktreeSetupError);
+  if (failure && validRevision(report.base))
+    return {
+      worktreeSetupError: failure.worktreeSetupError,
+      base: report.base,
+      head: report.revision,
+      tree: report.snapshot_tree,
+    };
+}
+
 function reportCause(report) {
   if (report.errorCode === 'PREFLIGHT_DEPENDENCIES' && !report.checks.length) return dependencyCause(report.error);
   const name = report.checks
@@ -243,6 +256,11 @@ function reportCause(report) {
 }
 
 function verificationCause(cwd, output, startedAt, operation) {
+  const setup = verificationReport(cwd, output, startedAt, operation)?.checks.find((check) => check.worktreeSetupError);
+  if (setup) return safeDiagnostic(setup.worktreeSetupError);
+  return otherVerificationCause(cwd, output, startedAt, operation);
+}
+function otherVerificationCause(cwd, output, startedAt, operation) {
   const path = output.match(/^FAIL fallow: (.+-fallow\.log)$/m);
   if (path) return fallowFailure(cwd, output, operation, path[1]);
   const report = verificationReport(cwd, output, startedAt, operation);

@@ -48,7 +48,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
-returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
+returns capacity at worker checkpoints. A refresh or grant error on one ticket
+does not stop dispatch of later tickets. After prerequisites clear, a conflicting
+claim keeps the request queued until the owner releases it. The
+[Start recovery check](../../scripts/boss-start-recovery.check.mjs) exercises
+periodic dispatch across a restart without resubmission.
+
+Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
 write markers against its exclusive owner. The same store transaction saves the
 redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
@@ -940,6 +946,13 @@ continues the saved strategy in the owning chat so target conflicts stay with th
 work. `factory-strategy.check.mjs` covers handoff, merge boundaries, preservation,
 failures, explicit starts and missing review capabilities.
 
+`delivery-recovery.mjs` classifies failed checks and Git hook reports, journals
+infrastructure retries against the head, tree and comparison base, and compares
+removal trials. `delivery-attribution.mjs` matches the verification reports to
+each trial. Boss and Stacked Master keep their own ownership and membership writes.
+`import-operations.mjs` validates reviewed project commands and supplies the
+worker instructions. `timey-work-instructions.mjs` holds the Timey Work rules.
+
 `strategy-repair.mjs` owns the active run's bounded repair ledger and infrastructure
 retries; `strategy-target.mjs` fetches/merges the configured target and preserves
 conflicts for the owner. `strategy-readiness.mjs` classifies PR blockers, observes
@@ -1476,6 +1489,10 @@ transaction.
 `project-local-branch-cleanup.mjs` owns the Admin preview and conditional local
 ref deletion. It uses `project-branch-resources.mjs` to inspect Git worktrees and
 Factory issue references in open and unarchived closed reports.
+`local-branch-reservations.mjs` registers temporary worktrees without populating
+files so Git excludes ordinary competing checkouts. Cleanup rechecks ownership
+after Git prepares the reviewed ref transaction and holds the reservations
+through commit or abort.
 `project-archive-deletion.mjs` owns the Admin archive deletion preview and batch.
 It binds deletion to the archived report contents and uses the same local branch
 cleanup for explicitly selected branches associated with the deleted reports.

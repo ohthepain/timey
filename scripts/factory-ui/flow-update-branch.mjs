@@ -1,3 +1,5 @@
+import { recoverHook } from './delivery-recovery.mjs';
+import { importedOperations, runImported } from './import-operations.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -223,6 +225,7 @@ async function finishMerge(workspace, target, { invoke, signal }, merge) {
   try {
     return await merge();
   } catch (error) {
+    if (importedOperations(checkout)) return retryProjectHook(checkout, identity, invoke, signal, error);
     if (!lockMismatch.test(error.commandOutput ?? '')) throw error;
     signal.throwIfAborted();
     const tree = stagedMergeTree(checkout, identity);
@@ -231,6 +234,28 @@ async function finishMerge(workspace, target, { invoke, signal }, merge) {
     await retryMergeCommit(checkout, identity, tree, invoke, signal, error);
     return error.evidence ?? [];
   }
+}
+
+async function retryProjectHook(checkout, identity, invoke, signal, error) {
+  signal.throwIfAborted();
+  if (
+    permissionFailure(error) ||
+    !/missing dependencies|dependencies (?:missing|not installed)|cannot find module|command not found/i.test(
+      error.commandOutput || ''
+    )
+  )
+    throw error;
+  const tree = stagedMergeTree(checkout, identity);
+  if (!tree) throw error;
+  requireFullyStaged(checkout);
+  const home = gitPath(checkout, 'project-hook-evidence');
+  const prepared = await runImported(checkout, home, signal, 'prepare');
+  if (!prepared?.report.checks.length) throw error;
+  signal.throwIfAborted();
+  requireFullyStaged(checkout);
+  requireThat(stagedMergeTree(checkout, identity) === tree, 'The staged merge changed during project preparation.');
+  await invoke('git', ['commit', '--no-edit']);
+  return [...(error.evidence ?? []), ...prepared.evidence];
 }
 
 async function retryMergeCommit(checkout, identity, tree, invoke, signal, error) {
@@ -253,12 +278,28 @@ async function retryMergeCommit(checkout, identity, tree, invoke, signal, error)
   }
 }
 
+async function recoverStagedHook(checkout, invoke, error, signal) {
+  if (!error.hookSetup) throw error;
+  const { head, tree } = error.hookSetup;
+  const identity = { head, target: git(checkout, 'rev-parse', 'MERGE_HEAD'), branch: branch(checkout) };
+  const folder = join(checkout, '.issues', 'evidence', 'merge-hook-' + tree);
+  return recoverHook({ signal }, checkout, folder, error, () => {
+    requireFullyStaged(checkout);
+    requireThat(tree && stagedMergeTree(checkout, identity) === tree, 'The staged merge changed during hook recovery.');
+    return invoke('git', ['commit', '--no-edit']);
+  });
+}
+
 async function commitConflictResolution(checkout, result, invoke, signal) {
   try {
     requireStagedResolution(checkout, result);
     await invoke('git', ['commit', '--no-edit']);
     return null;
   } catch (error) {
+    if (error.hookSetup) {
+      await recoverStagedHook(checkout, invoke, error, signal);
+      return null;
+    }
     const dependencyFailure = error.commandOutput?.match(
       /^Execution preflight: (?:installed dependenc(?:ies|y lock)|workspace dependencies)[^\r\n]*Run pnpm install --frozen-lockfile[^\r\n]*/m
     );
@@ -391,7 +432,7 @@ export async function mergeIssueTarget(checkout, target, invoke, onConflict, tel
     await invoke('git', ['merge', '--no-edit', '--no-overwrite-ignore', ...(message ? ['-m', message] : []), target]);
   } catch (error) {
     const files = conflicts(checkout);
-    if (!files.length) throw error;
+    if (!files.length) return recoverStagedHook(checkout, invoke, error);
     await recordLocalMergeConflict(telemetry, checkout);
     return onConflict(files, error);
   }
@@ -405,6 +446,7 @@ function reportSaveFailure(error) {
 }
 
 async function formatLocalChanges(checkout, invoke) {
+  if (importedOperations(checkout)) return;
   const formatter = join(checkout, 'node_modules', '.bin', 'vp');
   if (!existsSync(formatter)) return;
   const files = formattingFiles(checkout, paths(checkout, 'diff', '--cached', '--name-only', '--diff-filter=ACMR'));
@@ -575,7 +617,9 @@ async function recoverBranchMerge(workspace, pending, target, operations) {
 async function completePendingMerge(workspace, pending, files, operations, decision) {
   if (files.length) return resolveConflicts(workspace, pending, files, operations, decision);
   requireFullyStaged(workspace.checkout);
-  await operations.invoke('git', ['commit', '--no-edit']);
+  await operations
+    .invoke('git', ['commit', '--no-edit'])
+    .catch((error) => recoverStagedHook(workspace.checkout, operations.invoke, error, operations.signal));
   return [];
 }
 

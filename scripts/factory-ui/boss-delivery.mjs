@@ -471,6 +471,11 @@ export async function assignmentFor(boss, attempt) {
 export function deferBatchContributions(boss, attempt, issue, decision) {
   return boss.update((target) => {
     const batch = requireDeferrableBatch(target, attempt, issue);
+    assertStoreState(
+      inputDigest([batch.tip, batch.included]) === decision.membership,
+      'BOSS_BATCH_CHANGED',
+      'The batch changed during failure isolation.'
+    );
     (batch.rebuilds ??= []).push(decision);
     batch.deferrals ??= {};
     for (const id of decision.excluded) deferContribution(batch, id, decision);

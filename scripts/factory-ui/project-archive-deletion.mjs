@@ -127,12 +127,11 @@ async function removeApprovedBranches(service, cleanup, preview, reports) {
   const eligible = reports.flatMap((row) => row.eligible);
   if (!eligible.length) return new Map();
   try {
-    let owners;
-    const extraBlocker = (name) => {
-      owners ??= branchOwners(archivedIssueBranches(service, listIssueStorage(service, 'archive').issues));
-      return owners.has(name) ? 'An archived issue still uses this branch.' : null;
+    const inspectOwners = () => {
+      const owners = branchOwners(archivedIssueBranches(service, listIssueStorage(service, 'archive').issues));
+      return (name) => (owners.has(name) ? 'An archived issue still uses this branch.' : null);
     };
-    const { results } = await cleanup.apply({ id: preview.branchPreviewId, selected: eligible }, { extraBlocker });
+    const { results } = await cleanup.apply({ id: preview.branchPreviewId, selected: eligible }, { inspectOwners });
     return new Map(results.map((entry) => [entry.name, entry]));
   } catch (error) {
     return new Map(eligible.map((name) => [name, { name, status: 'kept', reason: error.message }]));
