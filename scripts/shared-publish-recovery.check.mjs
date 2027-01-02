@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
@@ -20,6 +21,8 @@ import {
   ownership,
   prepareSharedGroup,
   launchGroup,
+  interruptUpload,
+  uploadFailure,
 } from './shared-publish-fixture.mjs';
 function prepareGroup(t, pr) {
   return prepareSharedGroup(t, pr, ids, merge628);
@@ -27,28 +30,6 @@ function prepareGroup(t, pr) {
 
 const ids = [608, 593, 609, 610].map((number) => '608-issue-' + number);
 const [leader, follower] = ids;
-const uploadFailure = 'STORE_UNAVAILABLE during assembly upload';
-
-function interruptUpload(state) {
-  const { stores, actors } = state;
-  const original = stores.issueArtifacts.bind(stores);
-  stores.issueArtifacts = async (id) => {
-    const artifacts = await original(id);
-    if (id !== leader) return artifacts;
-    return {
-      ...artifacts,
-      put(args) {
-        if (args.mediaType !== 'application/x-git-bundle') return artifacts.put(args);
-        stores.issueArtifacts = original;
-        const lead = actors.get(leader);
-        state.interruptedHead = lead.git('rev-parse', 'HEAD');
-        for (const actor of actors.values()) lead.git('merge-base', '--is-ancestor', actor.head, 'HEAD');
-        throw storeFailure('STORE_UNAVAILABLE', uploadFailure);
-      },
-    };
-  };
-}
-
 async function strand(t, loseResult = false) {
   const state = await prepareGroup(t, 608);
   state.loseResult = loseResult;
@@ -134,6 +115,85 @@ async function verified(t, state) {
   t.diagnostic(
     'One PR, four identical results, no leaked claims, unchanged Work ' + JSON.stringify(result.sharedDelivery.selected)
   );
+}
+
+async function interruptAssembly(t, legacy = false) {
+  const state = await prepareSharedGroup(t, 686, ['686-issue-686', '686-issue-683']);
+  const lead = state.actors.get(state.leader);
+  const destination = lead.advance();
+  const update = BossDelivery.prototype.updateDelivery;
+  const mock = t.mock.method(BossDelivery.prototype, 'updateDelivery', function (request, patch) {
+    if (legacy && patch.assemblyStep) return Promise.resolve();
+    if (
+      patch.pendingAssembly?.commit === lead.git('rev-parse', 'HEAD') &&
+      lead.git('rev-parse', 'HEAD^2') === state.actors.get(state.ids[1]).head
+    ) {
+      state.interruptedHead = patch.pendingAssembly.commit;
+      throw storeFailure('STORE_UNAVAILABLE', 'Timed out waiting for a free database connection');
+    }
+    return update.call(this, request, patch);
+  });
+  await launchGroup(state);
+  mock.mock.restore();
+  assert.equal(last(state).operationalBlocker, 'STORE_UNAVAILABLE', last(state).summary);
+  assert.equal(lead.git('rev-parse', 'HEAD^1^2'), destination);
+  assert.equal(lead.git('rev-parse', 'HEAD^1^1'), lead.head);
+  assert.equal(lead.git('rev-parse', 'HEAD'), state.interruptedHead);
+  assert.deepEqual(lead.events, []);
+  return state;
+}
+
+for (const mode of [
+  'retry',
+  'restart',
+  'unrelated',
+  'changed tree',
+  'legacy retry',
+  'legacy restart',
+  'legacy changed tree',
+  'legacy unrelated',
+]) {
+  test('#686 interrupted after merging destination and #683 on ' + mode, { timeout: 60000 }, async (t) => {
+    const state = await interruptAssembly(t, mode.startsWith('legacy'));
+    const lead = state.actors.get(state.leader);
+    if (mode.endsWith('unrelated') || mode.endsWith('changed tree')) {
+      if (mode.endsWith('changed tree')) {
+        writeFileSync(join(lead.root, 'extra'), 'unselected');
+        lead.git('add', 'extra');
+        lead.git('commit', '--amend', '--no-edit');
+      } else lead.git('commit', '--allow-empty', '-m', 'Unselected change');
+      const changed = lead.git('rev-parse', 'HEAD');
+      await start(state, state.leader);
+      await settle(state);
+      assert.equal(last(state).status, 'blocked');
+      assert.match(last(state).summary, /Restore the selected/);
+      assert.equal(lead.git('rev-parse', 'HEAD'), changed);
+      assert.deepEqual(lead.events, []);
+      return;
+    }
+    if (mode.endsWith('restart')) {
+      await state.close();
+      await open(t, state);
+      state.flows.issues();
+      await tick(state);
+    } else {
+      await start(state, state.leader);
+      await settle(state);
+    }
+    const saved = last(state);
+    assert.equal(saved.status, 'completed', saved.summary);
+    assert.equal(saved.result.head, state.interruptedHead);
+    assert.deepEqual(saved.result.sharedDelivery.members, state.ids);
+    assert.deepEqual(
+      lead.events.map(([name]) => name),
+      ['push', 'publish']
+    );
+    for (const id of state.ids) {
+      assert.deepEqual(last(state, id).result, saved.result);
+      assert.deepEqual(read(state, id).blocks[1].attempts[0].result, state.actors.get(id).work);
+    }
+    assert.equal((await state.boss.store.list('claims/')).length, 0);
+  });
 }
 
 for (const mode of ['lead-only', 'restart', 'legacy restart', 'interrupt']) {
@@ -303,7 +363,8 @@ async function merge628(service, ctx, actor, state) {
     if (['before receipt', 'release failure'].includes(state.cut)) throw Error('Interrupted before receipt');
     return result;
   });
-  if (state.cut === 'lost confirmation') throw Object.assign(Error('Lost Merge confirmation'), { uncertain: true });
+  if (state.cut === 'legacy lost confirmation')
+    throw Object.assign(Error('Lost Merge confirmation'), { uncertain: true });
   return outcome;
 }
 
@@ -312,7 +373,7 @@ async function protectedMerge(state, actor, attempt) {
   const result = last(state).result;
   const { head, pr } = result;
   const target = actor.workspace.base;
-  const identity = { head, pr, target };
+  const identity = { head, pr, target, branch: 'dev', url: result.url };
   assert.equal(await boss.admission(leader, attempt), true);
   let landed;
   try {
@@ -324,14 +385,16 @@ async function protectedMerge(state, actor, attempt) {
       await boss.beginUpdate(attempt, { operation: 'push', ...identity });
       throw Error('Lost repair response');
     }
-    await boss.markWrite(attempt, identity);
-    if (cut === 'intent') throw Error('Interrupted after write intent');
     const tree = actor.git('rev-parse', head + '^{tree}');
+    if (cut === 'legacy lost confirmation') await boss.markWrite(attempt, identity);
+    else await boss.markWrite(attempt, identity, { tree, sharedDelivery: result.sharedDelivery, checks: [] });
+    if (cut === 'intent') throw Error('Interrupted after write intent');
     const revision = actor.git('commit-tree', tree, '-p', target, '-p', head, '-m', 'Protected merge');
     state.revision = revision;
     const provider = actor.options.provider;
     Object.assign(await provider.inspect(), {
       state: 'closed',
+      merged: true,
       merged_at: new Date().toISOString(),
       merge_commit_sha: revision,
     });
@@ -368,7 +431,10 @@ async function restart628(t, state) {
     assert.equal(saved.result.pr, 628);
   }
   const claims = await boss.store.list('claims/');
-  assert.equal(claims.length, state.interrupted.length + Number(state.cut === 'lost confirmation'));
+  assert.equal(
+    claims.length,
+    state.interrupted.length + Number(['lost confirmation', 'legacy lost confirmation'].includes(state.cut))
+  );
   t.diagnostic('Restart claims ' + claims.length);
   if (state.cut === 'released claims') {
     assert.equal(claims.length, 3);
@@ -396,6 +462,7 @@ async function restart628(t, state) {
       stores,
       state.actors.get(leader).options.provider,
       (e) => {
+        if (state.cut === 'draft') return assert.match(e.message, /Draft inspection unavailable/);
         throw e;
       },
       () => false
@@ -434,15 +501,25 @@ const interruptions = [
   { cut: 'prewrite', merge: 'blocked' },
   { cut: 'orphan grant', merge: 'blocked', owner: true },
   { cut: 'repair push', merge: 'blocked', fenced: true },
-  { cut: 'draft', merge: 'blocked', held: true },
+  { cut: 'draft', merge: 'blocked', review: true },
   { cut: 'intent', merge: 'blocked', fenced: true },
   { cut: 'postwrite', merge: 'blocked', landed: true, fenced: true },
-  { cut: 'release failure', merge: 'blocked', landed: true, fenced: true, owner: true },
+  { cut: 'release failure', merge: 'blocked', landed: true },
   { cut: 'before receipt', merge: 'blocked', landed: true },
   { cut: 'lost confirmation', merge: 'uncertain', landed: true },
+  { cut: 'legacy lost confirmation', merge: 'uncertain', landed: true },
   { cut: 'receipt', merge: 'completed', landed: true },
 ];
-for (const { cut, missing = [], held = false, merge, landed = false, owner = false, fenced = false } of interruptions) {
+for (const {
+  cut,
+  missing = [],
+  held = false,
+  merge,
+  landed = false,
+  owner = false,
+  fenced = false,
+  review = false,
+} of interruptions) {
   test('#628 restart characterizes ' + cut, { timeout: 60000 }, async (t) => {
     const state = await prepareGroup(t, 628);
     state.cut = cut;
@@ -450,6 +527,7 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
     const finish = state.stores.finishAttempt.bind(state.stores);
     state.stores.finishAttempt = async (owner, input) => {
       if (missing.includes(owner.issueId)) throw Error('Lost Publish confirmation');
+      if (cut === 'lost confirmation' && state.revision) throw Error('Lost Merge confirmation');
       return finish(owner, input);
     };
     await launchGroup(state);
@@ -472,6 +550,10 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
       t.diagnostic(m.status + ' ' + m.summary);
       assert.equal(m.status, merge, m.summary);
       assert.equal(Boolean(state.revision), landed, m.summary);
+      if (cut === 'lost confirmation') {
+        assert.equal(m.confirmationFailure.status, 'completed');
+        assert.equal(m.result.revision, state.revision);
+      }
       if (cut === 'draft') assert.match(m.summary, /Draft inspection unavailable/);
       if (cut === 'repair push') assert.match(m.summary, /Lost repair response/);
       if (cut === 'orphan grant') assert.match(m.summary, /Interrupted after grant/);
@@ -485,7 +567,7 @@ for (const { cut, missing = [], held = false, merge, landed = false, owner = fal
     assert.equal(observed.held, held ? leader : undefined);
     assert.equal(observed.owner, owner);
     assert.equal(observed.writes, Number(fenced));
-    assert.equal(observed.admitted, !held && !fenced && !owner);
+    assert.equal(observed.admitted, !held && !fenced && !owner && !review);
     if (cut === 'all saved' || cut === 'three missing') await compareSavedPlayback(t, state);
   });
 }

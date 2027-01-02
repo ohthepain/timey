@@ -184,6 +184,12 @@
           const source = $('factory-initial-issue');
           if (!source) return;
           const snapshot = JSON.parse(source.textContent);
+          const link = document.createElement('link');
+          link.rel = 'preload';
+          link.as = 'fetch';
+          link.crossOrigin = 'anonymous';
+          link.href = '/api/flow?' + new URLSearchParams({ issue: snapshot.issue.id, view: 'selected' });
+          document.head.append(link);
           previewWhenParsed(snapshot);
           document.addEventListener('pointerdown', activateStyles, {
             once: true,
@@ -219,11 +225,14 @@
     <script src="/project-asset-storage-ui.js" defer></script>
     <script src="/developer-session-ui.js" defer></script>
     <script src="/flow-library-ui.js" defer></script>
+    <link rel="stylesheet" href="/skill-inspector.css" data-issue-secondary-style />
+    <script src="/skill-inspector.js" defer></script>
     <script src="/project-settings-ui.js" defer></script>
     <link rel="stylesheet" href="/project-discuss.css" />
     <link rel="stylesheet" href="/chat-progress.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/project-reports.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/local-notes.css" />
+    <link rel="stylesheet" href="/chat-search.css" />
     <link rel="stylesheet" href="/flow-interactions.css" />
     <link rel="stylesheet" href="/project-workspace.css" />
     <link rel="stylesheet" href="/issue-group.css" />
@@ -470,6 +479,7 @@
         </div>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
+        <button type="button" id="show-issues" class="small-button pane-menu">Sidebar</button>
         <a
           id="project-tab-home"
           href="/"
@@ -515,14 +525,14 @@
             <img src="/assets/chat-icons/icon_chat_star.png" alt="" width="24" height="24" />
           </a>
           <a
-            id="project-tab-investigate"
-            href="/?projectTab=investigate"
+            id="project-tab-reports"
+            href="/?projectTab=reports"
             role="tab"
             aria-selected="false"
-            aria-controls="app"
-            data-project-tab="investigate"
+            aria-controls="project-reports"
+            data-project-tab="reports"
           >
-            Investigate
+            Reports <span id="report-unread-count" hidden></span>
           </a>
         </div>
         <a
@@ -768,8 +778,8 @@
           class="sidebar-search"
           id="issue-search"
           type="search"
-          placeholder="Search notes and issues…"
-          aria-label="Search notes and issues"
+          placeholder="Search notes, issues and chats"
+          aria-label="Search notes, issues and chats"
           aria-controls="sidebar-search-results"
         />
         <nav class="search-results" id="sidebar-search-results" aria-label="Search results" hidden></nav>
@@ -1005,6 +1015,9 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <button type="button" id="back-to-issues" class="small-button pane-back list-back">
+          <span aria-hidden="true">← </span>Back to Issues
+        </button>
         <section id="markdown-editor" class="markdown-editor" aria-labelledby="markdown-title" hidden>
           <header class="markdown-editor-heading">
             <div class="markdown-file-heading">
@@ -1153,7 +1166,14 @@
             <div id="markdown-chat" class="project-discuss"></div>
           </section>
         </section>
-        <div id="project-investigate" class="project-investigate" hidden>
+        <div
+          id="project-investigate"
+          class="project-investigate"
+          role="group"
+          data-project-page="investigate"
+          aria-label="Investigate"
+          hidden
+        >
           <label
             >Investigation
             <select id="project-investigation-picker"></select
@@ -1350,6 +1370,7 @@
               <span class="muted" id="playback-status" aria-live="polite"></span>
             </div>
           </div>
+          <section class="acceptance-banner" id="acceptance-banner" aria-labelledby="acceptance-label" hidden></section>
           <p class="inline-error" id="group-pending-cleanup" hidden></p>
           <section class="issue-grouping" id="issue-recovery" hidden></section>
           <button class="small-button" type="button" id="group-history" hidden>View preserved work</button>
@@ -1827,6 +1848,10 @@
               <p id="home-freshness" role="status"></p>
               <p>Understand the codebase. Improve how work gets done.</p>
             </div>
+            <section id="report-attention" aria-labelledby="report-attention-heading" hidden>
+              <h2 id="report-attention-heading">Needs attention</h2>
+              <ul id="report-attention-list"></ul>
+            </section>
             <div class="home-operations home-menu">
               <article class="home-operation">
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
@@ -1834,6 +1859,9 @@
                 <p>Explore your project, ask questions, and turn evidence into actionable issues.</p>
                 <div class="home-controls">
                   <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                  <a class="small-button" data-open-page="investigate" href="/?projectTab=investigate"
+                    >Manage investigations</a
+                  >
                 </div>
               </article>
               <article class="home-operation">
@@ -2028,8 +2056,7 @@
             id="project-reports"
             class="project-reports"
             role="tabpanel"
-            aria-label="Reports"
-            data-project-page="reports"
+            aria-labelledby="project-tab-reports"
             hidden
           ></section>
           <section
@@ -2614,6 +2641,9 @@
         </footer>
       </main>
       <aside class="inspector" aria-label="Block inspector">
+        <button type="button" id="back-to-issue" class="small-button pane-back issue-back">
+          <span aria-hidden="true">← </span>Back to issue
+        </button>
         <div
           id="inspector-resizer"
           class="inspector-resizer"
@@ -2713,6 +2743,16 @@
         <div id="pinned-chat-transcript" hidden></div>
       </section>
     </div>
+    <dialog class="modal chat-search-preview" id="chat-search-preview" aria-labelledby="chat-search-title">
+      <form method="dialog" class="modal-heading">
+        <div>
+          <span class="eyebrow">Read-only chat preview</span>
+          <h2 id="chat-search-title"></h2>
+        </div>
+        <button>Close</button>
+      </form>
+      <div id="chat-search-history" class="chat-search-history" tabindex="0"></div>
+    </dialog>
     <dialog class="modal" id="group-history-dialog" aria-labelledby="group-history-title">
       <div class="modal-heading"><h2 id="group-history-title">Preserved work</h2></div>
       <p>Historical evidence only. Verify each issue again on the combined candidate.</p>
@@ -2722,6 +2762,10 @@
     <dialog class="modal" id="restart-server-dialog" aria-labelledby="restart-server-title">
       <div class="modal-heading"><h2 id="restart-server-title">Restart server</h2></div>
       <p>Factory pauses new work and waits for active work to finish.</p>
+      <p>
+        <label><input type="checkbox" name="fast" /> Fast restart</label>
+        Interrupt eligible Work and Merge conversations and resume them after restart. Other operations finish normally.
+      </p>
       <p>
         <label><input type="checkbox" name="pull" checked /> Pull latest changes</label>
       </p>
@@ -3318,6 +3362,7 @@
       </div>
       <div class="discuss-chat">
         <p id="discuss-error" class="inline-error" role="alert" hidden></p>
+        <p id="discuss-context-warning" class="inline-error" role="status" hidden></p>
         <div id="discuss-messages" class="discuss-messages" role="log" aria-label="Project conversation messages"></div>
         <div id="discuss-approvals" class="discuss-approvals"></div>
         <div id="discuss-queue" class="discuss-queue" aria-label="Queued messages"></div>

@@ -13,6 +13,7 @@ export class FlowRunCapacity {
     this.flows = flows;
     this.session = randomUUID();
     this.internalWaiters = new Set();
+    this.pendingApprovals = new Set();
     this.slots = new Map();
     this.handoffs = new Map();
     this.closed = false;
@@ -262,12 +263,13 @@ function checksDependencies(ticket, flow) {
   return ticket.kind === 'route' || (block && requiresIssueDependencies(block));
 }
 
-function runnableTicket(capacity, entry, runner) {
+export function runnableTicket(capacity, entry, runner) {
   const { state, issueId, owner, createdBy, runnerId } = entry;
   return [
     state === 'queued',
     !owner,
     !createdBy,
+    !capacity.pendingApprovals.has(entry.reviewedReportDigest),
     runnerId === runner || transferableRoute(entry),
     !capacity.slots.has(issueId),
     !capacity.flows.overnight.owns(issueId),
@@ -405,13 +407,14 @@ function resumeConfirmedRoute(flows, id, handoff, flow, valid) {
 
 async function dispatchTicket(queue, capacity, ticket) {
   if ([capacity.closed, capacity.paused()].some(Boolean)) return;
+  let slot;
   try {
     await capacity.flows.service.projectStores.refresh({ issueIds: [ticket.issueId] });
+    slot = await capacity.grant(queue, ticket);
   } catch (error) {
-    console.warn('Could not refresh queued issue ' + ticket.issueId + ': ' + redactValue(error.message));
+    console.warn('Could not dispatch queued issue ' + ticket.issueId + ': ' + redactValue(error.message));
     return;
   }
-  const slot = await capacity.grant(queue, ticket);
   if (!slot) return;
   capacity.runInBackground(slot, () => capacity.flows.resumeRunRequest(slot));
 }

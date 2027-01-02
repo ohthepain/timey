@@ -1,3 +1,4 @@
+import { affectedCIRecords } from './factory-ui/flow-ci-preflight.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -451,4 +452,282 @@ test('shared playback collects related failures before broad checks and binds re
   fixture.git('merge', '--no-edit', fixed);
   const calls = await run(fixture.git('rev-parse', 'HEAD'), moved, jobs, []);
   assert.deepEqual(calls.toSorted(), patterns.toSorted());
+});
+
+test('pending compatibility can fill a spare slot beside a named group', async () => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const jobs = [
+    { command: ['node', '--test', 'slow'], expectedCases: ['slow'] },
+    { command: ['node', '--test', 'other'] },
+  ];
+  const started = [];
+  const result = verificationPlan({}, null, 3).run(jobs, undefined, async (_, i) => started.push(i), undefined, {
+    width: 2,
+  });
+  assert.deepEqual(started, [0, 1]);
+  await result;
+});
+
+test('a freed focused worker starts queued checks while the other worker is busy', async () => {
+  const { prepareIndependentChecks, verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const focus = Promise.withResolvers(),
+    slow = Promise.withResolvers();
+  const jobs = ['a', 'b'].map((name) => ({ command: ['node', '--test', name] }));
+  const calls = [];
+  const result = prepareIndependentChecks(
+    new AbortController().signal,
+    () => focus.promise,
+    (signal, pool) =>
+      verificationPlan({}, null, 2).run(
+        jobs,
+        signal,
+        async (_, i) => {
+          calls.push(i);
+          if (!i) await slow.promise;
+        },
+        undefined,
+        pool
+      ),
+    2
+  );
+  assert.deepEqual(calls, [0]);
+  focus.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [0, 1]);
+  slow.resolve();
+  await result;
+});
+
+test('verification plan bounds independent checks, drains failures and preserves order', async () => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const plan = verificationPlan({}, null, 2);
+  const jobs = ['one', 'two', 'three'].map((name) => ({ command: ['node', '--test', name] }));
+  const latch = Promise.withResolvers();
+  const started = [];
+  const run = async ({ command }) => {
+    const name = command.at(-1);
+    started.push(name);
+    if (name === 'one') await latch.promise;
+    return name;
+  };
+  const result = plan.run(jobs, undefined, run, (name) => name === 'two');
+  assert.deepEqual(started, ['one', 'two']);
+  await new Promise((resolve) => setImmediate(resolve));
+  latch.resolve();
+  assert.deepEqual(await result, ['one', 'two']);
+  assert.deepEqual(started, ['one', 'two']);
+  const controller = new AbortController();
+  await assert.rejects(
+    plan.run(jobs, controller.signal, async () => {
+      controller.abort();
+    }),
+    /aborted/
+  );
+});
+
+test('verification plan shares browser evidence only for covered scenarios with intact matching inputs', async (t) => {
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const { digest } = await import('./factory-ui/common.mjs');
+  const { root } = gitFixture(t, 'browser-plan-');
+  const path = join(root, 'result');
+  const file = { path, sha256: digest('receipt') };
+  const candidate = { head: 'a', tree: 'b', target: 'c' };
+  const policy = {
+    isSelector: (flag) => ['--one', '--two'].includes(flag),
+    isCiPart: () => false,
+    scenarioName: (flag) => flag.slice(2),
+  };
+  const plan = verificationPlan(candidate, policy);
+  const command = ['node', 'scripts/flow-browser.mjs', '--one'];
+  let calls = 0;
+  const run = async () => {
+    calls++;
+    writeFileSync(path, 'receipt');
+    return {
+      candidate,
+      command,
+      exit: 0,
+      results: file,
+      log: file,
+      files: [],
+      scenarios: [
+        { name: 'one', passed: true },
+        { name: 'two', passed: true },
+      ],
+    };
+  };
+  const grouped = { command: [...command, '--two'], timeoutMs: 240000 };
+  const reversed = async () => {
+    const check = await run();
+    check.scenarios.reverse();
+    return check;
+  };
+  const shared = await Promise.all([plan.browser(grouped, reversed), plan.browser(grouped, reversed)]);
+  assert.equal(calls, 1);
+  assert.deepEqual(shared[1].reusedFrom, file);
+  assert.deepEqual((await plan.browser(grouped, reversed)).reusedFrom, file);
+  const slow = { ...grouped, timeoutMs: 300000 };
+  let failures = 0;
+  const fail = async () => {
+    failures++;
+    return { exit: 1 };
+  };
+  const failed = await Promise.all([plan.browser(slow, fail), plan.browser(slow, fail)]);
+  assert.equal(failures, 1);
+  assert.deepEqual(
+    failed.map((check) => check.exit),
+    [1, 1]
+  );
+  const standalone = { command: [...command.slice(0, 2), '--two'] };
+  assert.deepEqual(
+    plan.groupsFirst([standalone, grouped, { ...grouped, timeoutMs: undefined }]).map((r) => r.command.length),
+    [4, 4, 3]
+  );
+  assert.deepEqual(plan.groupsFirst([standalone, grouped]), [standalone, grouped]);
+  const [, reused] = await Promise.all([
+    plan.browser({ command: [...command, '--two'] }, run),
+    plan.browser(standalone, run),
+  ]);
+  assert.deepEqual(reused.reusedFrom, file);
+  assert.deepEqual((await plan.browser({ command }, run)).reusedFrom, file);
+  await plan.browser({ command, environment: { CI: 'true' } }, run);
+  await plan.browser({ command: [...command, '--reverse-fixture-scenarios'] }, run);
+  writeFileSync(path, 'changed');
+  await plan.browser({ command }, run);
+  assert.equal(calls, 5);
+});
+
+test('shared Flow edits select feature regressions and retain explicit failed suites', () => {
+  const target = 'HEAD';
+  const selected = (paths, jobs = []) => {
+    const records = affectedCIRecords(process.cwd(), { head: target, target }, paths, jobs);
+    return records.checks.map((item) => item.path);
+  };
+  const changes = [
+    'scripts/flow-browser.mjs',
+    'scripts/browser-scenario-policy.mjs',
+    'scripts/factory-ui/flow-ui.js',
+    'scripts/factory-ui/sidebar-files-ui.js',
+  ];
+  const discuss = '.github/pr-repair-tests/flow-inbox-discuss-pause.json';
+  assert.ok(selected(changes).includes('.github/pr-repair-tests/flow-interface-state.json'));
+  assert.ok(!selected(changes).includes(discuss));
+  assert.ok(selected(['scripts/factory-ui/project-discuss-ui.js']).includes(discuss));
+  assert.ok(selected(['scripts/flow-browser-fixture.mjs']).includes(discuss));
+  assert.ok(selected(changes, [{ name: 'Flow browser (1b/2)' }]).includes(discuss));
+});
+
+test('GitHub failure stops dispatch and drains running compatibility checks', async () => {
+  const { monitorVerification, verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const failure = Error('GitHub failed');
+  const started = [];
+  const drained = [];
+  const checks = Array.from({ length: 6 }, () => ({ command: ['node', '--test', 'example.mjs'] }));
+  await assert.rejects(
+    monitorVerification(
+      new AbortController().signal,
+      async () => failure,
+      (signal) =>
+        verificationPlan({}, null, 2).run(checks, signal, async (_, index) => {
+          started.push(index);
+          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          drained.push(index);
+        }),
+      1
+    ),
+    failure
+  );
+  assert.deepEqual(started, [0, 1]);
+  assert.deepEqual(drained, [0, 1]);
+});
+
+test('pending compatibility defers a standalone focused command but requires its result at reconciliation', async (t) => {
+  const { focusedReplayKey } = await import('./factory-ui/flow-focused-evidence.mjs');
+  const fixture = gitFixture(t, 'pending-standalone-');
+  const target = commit(fixture, 'README.md', 'base');
+  const path = 'scripts/demo-recovery.check.mjs';
+  const head = commit(fixture, path, '');
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const pendingFocused = new Set([focusedReplayKey({ command: ['node', '--test', path] })]);
+  let calls = 0;
+  const run = (localOnly) =>
+    runMergeCompatibility(
+      ctx,
+      { checkout: fixture.root, pendingFocused, localOnly, preparedChecks: new Map() },
+      join(fixture.root, 'evidence'),
+      head,
+      { head, target },
+      async () => {
+        calls++;
+      }
+    );
+  await run(() => true);
+  assert.equal(calls, 0);
+  await run();
+  assert.equal(calls, 1);
+});
+
+test('pending compatibility results survive final reconciliation only with intact files', async (t) => {
+  const fixture = gitFixture(t, 'prepared-compatibility-');
+  const target = commit(fixture, 'README.md', 'base');
+  const head = commit(fixture, manifest, JSON.stringify(record));
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const preparedChecks = new Map();
+  let calls = 0;
+  const execute = async ({ log }) => {
+    calls++;
+    writeFileSync(log, cases.map((name, i) => 'ok ' + (i + 1) + ' - ' + name).join('\n') + '\n');
+    return 0;
+  };
+  const run = (localOnly) =>
+    runMergeCompatibility(
+      ctx,
+      { checkout: fixture.root, localOnly, preparedChecks },
+      join(fixture.root, localOnly ? 'early' : 'final'),
+      head,
+      { head, target },
+      execute
+    );
+  await run(() => true);
+  assert.equal(calls, 1);
+  await run();
+  assert.equal(calls, 1);
+  writeFileSync([...preparedChecks.values()][0].log, 'corrupt');
+  await run();
+  assert.equal(calls, 2);
+});
+
+test('independent focused and compatibility work overlap within the worker budget and drain on failure', async () => {
+  const { prepareIndependentChecks, scheduledChecks } = await import('./factory-ui/verification-plan.mjs');
+  const { repairIdentity } = await import('./verify-test-results.mjs');
+  const controller = new AbortController();
+  const calls = [];
+  const items = ['short', 'long', 'failed'].map((name, index) => ({
+    command: ['node', '--test', name],
+    estimatedSeconds: index + 1,
+  }));
+  const history = new Map([[repairIdentity(items[2]), { passed: false, runtimeMs: 1 }]]);
+  assert.deepEqual(
+    scheduledChecks(items, history).map((x) => x.command.at(-1)),
+    ['failed', 'long', 'short']
+  );
+  const failure = Error('regression');
+  await assert.rejects(
+    prepareIndependentChecks(
+      controller.signal,
+      async (signal) => {
+        calls.push('focused');
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        calls.push('drained');
+      },
+      async (_, pool) => {
+        calls.push(pool.width);
+        throw failure;
+      },
+      4
+    ),
+    failure
+  );
+  assert.deepEqual(calls, ['focused', 4, 'drained']);
+  assert.equal(controller.signal.aborted, false);
 });

@@ -12,7 +12,6 @@ import { factoryGitFixture } from './git-fixture.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
-import { ProjectDiscuss } from './factory-ui/project-discuss.mjs';
 
 function slowFormatter(t) {
   const run = childProcess.execFileSync;
@@ -40,7 +39,8 @@ function discuss(service) {
     skills: async () => [],
     createProvider: () => ({
       async turn(session, message, context) {
-        if (message.recommendation?.id !== 'create') return { text: 'Ready to create.' };
+        if (message.recommendation?.id !== 'create')
+          return { text: 'Ready to create.', recommendations: [{ steps: ['create'] }] };
         await createProjectDiscussTools(service, context).invoke('issue_create', { description });
         return { text: 'Saved.' };
       },
@@ -57,6 +57,9 @@ async function openNote(page, notes, url) {
     .locator('[data-note-id="' + id + '"]')
     .getByRole('button', { name: 'Discuss note' })
     .click();
+  await page.waitForFunction(
+    () => document.querySelector('#discuss-draft')?.value === 'Ask me questions before creating the issue.'
+  );
   await page.locator('#discuss-draft').fill('Use this wording.');
   await page.locator('#discuss-send').click();
   await page.getByText('Ready to create.', { exact: true }).waitFor();
@@ -72,7 +75,7 @@ test('Create issue from Discuss confirms a single linked issue while Factory sta
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   page.setDefaultTimeout(12000);
   const id = await openNote(page, notes, url);
-  const control = page.locator('#discuss-note-actions [data-prompt-id="create"]');
+  const control = page.locator('#discuss-recommendations [data-prompt-id="create"]');
   await control.waitFor();
   const stores = service.projectStores;
   const original = stores.createIssue.bind(stores);
@@ -98,7 +101,7 @@ test('Create issue from Discuss confirms a single linked issue while Factory sta
       screen: page.locator('body'),
       control,
       instruction: 'Click Create issue in the note discussion.',
-      expected: 'The conversation links to the new issue and offers to delete the note.',
+      expected: 'The conversation links to the new issue and keeps the note.',
       async act() {
         const start = performance.now();
         await control.click();
@@ -139,14 +142,12 @@ async function noteRetry(t) {
   git('branch', 'dev');
   const flows = createIssueFlows(service);
   await ensureProjectStores(service);
-  const discuss = new ProjectDiscuss(service);
   const notes = new LocalNotes(service.root);
   const noteId = randomUUID();
   notes.action({ action: 'create', id: noteId, text: description });
   const submit = (issueCreated) => {
-    const message = { id: randomUUID(), recommendation: { id: 'create', noteId } };
     return createProjectDiscussTools(service, {
-      prepareIssueCreation: (input) => discuss.prepareNoteIssue(message, input),
+      prepareIssueCreation: (input) => ({ ...input, requestId: noteId }),
       issueCreated,
     }).invoke('issue_create', { description });
   };

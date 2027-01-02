@@ -1,5 +1,7 @@
 import { withCleanupLock } from './cleanup-safety.mjs';
-import { execFileSync } from 'node:child_process';
+import { withBranchReservations } from './local-branch-reservations.mjs';
+import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { startBackgroundAction } from './server-action-inventory.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -51,8 +53,16 @@ function operationBranches(directory) {
   return direct.filter(Boolean).map(localBranch);
 }
 
-function worktreeBranches(root) {
-  const checkedOut = worktrees(root)
+function worktreeBranches(root, reservations = new Map()) {
+  const registered = worktrees(root);
+  for (const [path, ref] of reservations) {
+    requireThat(
+      registered.some((tree) => tree.path === path && tree.branch === ref),
+      'The cleanup worktree reservation changed. Refresh the preview.'
+    );
+  }
+  const checkedOut = registered
+    .filter(({ path }) => !reservations.has(path))
     .map(({ branch }) => localBranch(branch))
     .filter(Boolean);
   const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir');
@@ -111,7 +121,7 @@ function mergedBranches(root, comparison) {
   );
 }
 
-function inspection(service, requested, providerNames) {
+function inspection(service, requested, providerNames, reservations) {
   const { root } = service;
   const branches = refs(root);
   const aliases = symbolicRefs(root);
@@ -132,7 +142,7 @@ function inspection(service, requested, providerNames) {
     branches,
     protectedBranches,
     merged: mergedBranches(root, comparison),
-    inUse: worktreeBranches(root),
+    inUse: worktreeBranches(root, reservations),
     issueRefs: issueBranchResources(service, branches),
   };
 }
@@ -153,35 +163,72 @@ function comparisonLabel(ref) {
   return ref.replace(/^refs\/(?:heads|remotes)\//, '');
 }
 
-function deleteReviewed(root, comparison, entries) {
-  if (!entries.length) return [];
+async function commitReviewed(root, comparison, entries, recheck) {
   const input = [
+    'start',
     `option no-deref\nverify ${comparison.ref} ${comparison.revision}`,
     ...entries.map(({ name, revision }) => `option no-deref\ndelete ${heads}${name} ${revision}`),
+    'prepare',
     '',
   ].join('\n');
+  const child = spawn('git', ['-C', root, 'update-ref', '--stdin'], {
+    env: cleanEnvironment(),
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const closed = new Promise((resolve) => {
+    child.on('error', () => resolve(null));
+    child.on('close', resolve);
+  });
+  child.stdin.on('error', () => child.kill());
   try {
-    execFileSync('git', ['-C', root, 'update-ref', '--stdin'], {
-      input,
-      env: cleanEnvironment(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    return entries.map(({ name }) => ({ name, status: 'deleted' }));
-  } catch {
-    return entries.map(({ name }) => ({
-      name,
-      status: 'kept',
-      reason: 'Git rejected the batch. Refresh the preview before trying again.',
-    }));
+    await prepareAndCommit(child, input, recheck);
+  } finally {
+    if (!child.stdin.writableEnded) child.stdin.end('abort\n');
+    await closed;
   }
 }
 
-function applyBatch(service, preview, entries, providerNames, extraBlocker) {
+async function prepareAndCommit(child, input, recheck) {
+  const lines = createInterface({ input: child.stdout });
+  child.stdin.write(input);
+  for await (const line of lines) {
+    if (line === 'prepare: ok') {
+      recheck();
+      child.stdin.end('commit\n');
+    }
+    if (line === 'commit: ok') return;
+  }
+  throw Error('Git rejected the transaction. Check the reviewed branch tips and comparison and retry.');
+}
+
+async function deleteReviewed(service, comparison, entries, providerNames, inspectOwners) {
+  if (!entries.length) return [];
+  let status = 'kept';
+  try {
+    await withBranchReservations(service.root, entries, async (reservations) => {
+      await commitReviewed(service.root, comparison, entries, () => {
+        const state = inspection(service, comparison.ref, providerNames, reservations);
+        const extraBlocker = inspectOwners();
+        for (const { name } of entries) {
+          const reason = blocker(state, heads + name) ?? extraBlocker(name);
+          requireThat(!reason, `Batch cancelled for ${name}. ${reason}`);
+        }
+      });
+      status = 'deleted';
+    });
+    return entries.map(({ name }) => ({ name, status }));
+  } catch (error) {
+    return entries.map(({ name }) => ({ name, status, reason: error.message }));
+  }
+}
+
+async function applyBatch(service, preview, entries, providerNames, inspectOwners) {
   const state = inspection(service, preview.comparison.ref, providerNames);
   requireThat(
     state.comparison.revision === preview.comparison.revision,
     'The comparison branch moved. Review a fresh preview.'
   );
+  const extraBlocker = inspectOwners();
   const kept = [];
   const eligible = [];
   for (const entry of entries) {
@@ -193,7 +240,8 @@ function applyBatch(service, preview, entries, providerNames, extraBlocker) {
     if (reason) kept.push({ name: entry.name, status: 'kept', reason });
     else eligible.push(entry);
   }
-  return { results: [...deleteReviewed(service.root, state.comparison, eligible), ...kept] };
+  const results = await deleteReviewed(service, state.comparison, eligible, providerNames, inspectOwners);
+  return { results: [...results, ...kept] };
 }
 
 export class ProjectLocalBranchCleanup {
@@ -223,7 +271,7 @@ export class ProjectLocalBranchCleanup {
     };
   }
 
-  async apply({ id, selected }, { extraBlocker = () => null } = {}) {
+  async apply({ id, selected }, { inspectOwners = () => () => null } = {}) {
     requireThat(this.service.reviewMode !== 'preview', 'Open the live project to delete local branches.');
     this.service.ownServer();
     requireThat(!this.action, 'A local branch cleanup is already running.');
@@ -242,8 +290,8 @@ export class ProjectLocalBranchCleanup {
     );
     try {
       const protection = await providerProtection(this.service.root, this.provider);
-      return withCleanupLock(this.service.root, () =>
-        applyBatch(this.service, preview, entries, protection, extraBlocker)
+      return await withCleanupLock(this.service.root, () =>
+        applyBatch(this.service, preview, entries, protection, inspectOwners)
       );
     } finally {
       this.action = null;

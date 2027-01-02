@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { statSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { cleanupDeletedCache } from './factory-ui/stores/deletion-cache.mjs';
@@ -73,4 +73,19 @@ test('peer refresh clears verified deleted caches while retaining shared evidenc
   assert.equal(readFileSync(files[2].path, 'utf8'), shared);
   assert.equal(readFileSync(outside, 'utf8'), unique);
   assert.equal(readFileSync(join(root, '.issues/store-runtime/evidence/b', digest(shared)), 'utf8'), shared);
+});
+
+test('refreshing a snapshot leaves unchanged watched reports and issue numbers in place', (t) => {
+  const { root } = gitFixture(t, 'snapshot-watch-');
+  const snapshot = { version: 1, projectId: 'fixture', issues: [issue('a', 1, null)] };
+  const report = join(root, '.issues/archive/a.md');
+  const numbers = join(root, '.issues/issue-numbers.json');
+  installSnapshot(root, snapshot);
+  const identities = () => [report, numbers].map((path) => statSync(path).ino);
+  const before = identities();
+  installSnapshot(root, structuredClone(snapshot));
+  assert.deepEqual(identities(), before);
+  snapshot.issues[0].report += ' changed';
+  installSnapshot(root, snapshot);
+  assert.equal(readFileSync(report, 'utf8'), snapshot.issues[0].report);
 });

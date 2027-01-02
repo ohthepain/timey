@@ -9,6 +9,8 @@ import { assertStoreState, sameOwner, validIdentity } from './stores/coordinatio
 
 export const bossRunKey = 'boss/run';
 const key = bossRunKey;
+export const claimWaitReason = 'Waiting for another attempt to release its claim.';
+const queuedStart = (entry) => !entry.owner && ['action', 'route'].includes(entry.kind);
 const initial = () => ({ limit: null, entries: [] });
 const isRetro = ({ kind, blockId }) => kind === 'internal' && blockId === 'closure-retro';
 const waitingRetro = (row) => row.state === 'queued' && isRetro(row) && !row.dependencies;
@@ -37,6 +39,7 @@ function sameSubmission(entry, intent, runnerId) {
     !entry.owner,
     ['action', 'route'].includes(intent.kind),
     entry.kind === intent.kind,
+    entry.reviewedReportDigest === intent.reviewedReportDigest,
     entry.playbackGeneration === intent.playbackGeneration,
     entry.blockId === intent.blockId,
     entry.revision === intent.revision,
@@ -244,7 +247,7 @@ export function bossRunQueue(store) {
         state.entries = state.entries.filter((row) => row !== entry);
         return {};
       }
-      if (wait) return observeDependencyWait(entry, wait);
+      if (wait) return observeRequestWait(entry, wait);
       return grantDelivery(state, entry, session, playback);
     });
   }
@@ -286,7 +289,12 @@ export function bossRunQueue(store) {
 
   async function reserveWithClaim(entry, session, skipped) {
     const { key: claimKey, value, revision } = await claimFor(entry.issueId);
-    if (!matchesClaim(value, entry.owner)) return;
+    if (!matchesClaim(value, entry.owner)) {
+      if (!queuedStart(entry)) return;
+      return observeRequestWait(entry, { reason: claimWaitReason, dependencies: undefined }, [
+        { key: claimKey, revision },
+      ]);
+    }
     const { expected, writes } = await grantReply(entry);
     if (!(await transfer(entry, skipped))) return;
     reserve(entry, session);
@@ -302,16 +310,16 @@ export function bossRunQueue(store) {
     return true;
   }
 
-  function observeDependencyWait(entry, wait) {
+  function observeRequestWait(entry, wait, expected = []) {
     if (entry.reason === wait.reason && isDeepStrictEqual(entry.dependencies, wait.dependencies)) return;
     delete entry.waitStartedAt;
     Object.assign(entry, wait);
-    return { result: 'waiting' };
+    return { result: 'waiting', expected };
   }
 
   function observeDispatchWait(entry) {
     if (entry.waitStartedAt) return;
-    const changed = entry.dependencies !== undefined;
+    const changed = entry.dependencies !== undefined || entry.reason === claimWaitReason;
     delete entry.dependencies;
     entry.reason = 'Waiting for Run capacity.';
     entry.waitStartedAt = store.now();

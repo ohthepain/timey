@@ -42,6 +42,14 @@ increments, automatic Issue Storage refresh queries, and the details shown in
 the recent-call popover. It retains a screenshot and the rendered observations
 in its reported evidence directory.
 
+`node --test scripts/postgres-incidents.check.mjs` starts disposable loopback
+PostgreSQL with `initdb` and `pg_ctl` on PATH. It holds a table lock for over
+30 seconds, checks blocker PIDs and checkout history, then compares recovery
+with a stalled event loop and restricted database visibility.
+`node --test scripts/postgres-outage.check.mjs` checks connection loss, opening
+timeouts without the threshold callback, redaction and bounded outage evidence.
+Both checks leave the local incident files under `.issues/evidence/pg-incidents-*`.
+
 `node --test --test-name-pattern="^Postgres settings explain pool failures and record safe Shared stores diagnostics$" scripts/factory-postgres-failures.check.mjs`
 exhausts a disposable PostgreSQL pool and checks the waiting operation in the
 top error banner, Postgres settings, and Shared stores diagnostics. It releases a
@@ -432,6 +440,14 @@ to return the requested PR number, the configured source repository and the
 saved issue branch. The restored checkout supplies Git objects and may use a
 different branch. Only proof for the delivered tree counts as current.
 
+Run `node --test scripts/delivery-summary.check.mjs` to check how Merge and
+Close report PR #668’s replay. Each failed command links to its retained log.
+Only checks without a matching result on the delivered tree appear as missing.
+The fixture uses the recorded revisions and a disposable log. For Boss deliveries,
+the last verified pass or failure for the command on the delivered tree takes
+precedence over passing Work proof. The browser check opens the selected failure
+log in both Merge and Close and checks that a later pass removes both links.
+
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
 uses the recorded Git identities and reconstructs the evidence structure with
@@ -809,6 +825,9 @@ to enter text with the injected recognizer and verifies that a failure after an
 interim result restores the draft. It also
 checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
+After an empty "go", the check waits for the save response matching the
+conversation and "Explain go in this code". It verifies the saved text and
+reloads the same conversation to confirm the draft remains unsent.
 `project-discuss-dictation.json` retains the observations and provider submissions.
 `node --test scripts/discuss-dictation-restart.check.mjs` checks the draft and
 caret when a final result arrives during Stop. It restarts immediately and after
@@ -1137,9 +1156,22 @@ that the linked PR already merged, recovery attaches the receipt and timing to
 the interrupted attempt before saving its result. It reuses matching local
 evidence and leaves unobserved timing intervals unknown.
 
+Retro links each Merge attempt’s timing and PostgreSQL diagnostics in
+`mergeTimings`. Open the file linked by `storeFailures` to compare operation
+names, pool counts, wait times, and coordination receipt matches. A missing
+record does not rule out a database failure. Retro marks unavailable evidence
+and keeps the attempt’s timing link separate.
+
+Run `node --test scripts/retro-store-failures.check.mjs` to check a recovered
+checkpoint followed by a blocking timeout and verify that Retro excludes
+records from other attempts.
+
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. It records contribution queue entry and Boss
-admission separately from the wait to regain Run capacity. A Run wait before
+admission separately from the wait to regain Run capacity. For a shared PR,
+`shared-receipt-wait` measures the follower's polling until the leader's receipt
+arrives, polling is cancelled, or the group fails or pauses. The subsequent
+`run-resume-wait` measures the wait to regain Run capacity. A Run wait before
 attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
@@ -1336,7 +1368,16 @@ a failed check and fetches it if missing. A newer branch head must
 contain the saved tip. Only the sealed contributions enter the candidate.
 The repair worker uses the final candidate
 checkout. Factory resolves the worker’s relative evidence paths in that checkout.
-During Merge repair, replay saved focused Work checks on the repaired candidate
+During Merge repair, run named failures on the repaired commit before command-only
+failures and saved Work checks. If GitHub supplies only job output, use Node
+failure locations in tracked check files and match the test name literally.
+For a nested Node failure, both repair selectors run the top-level parent
+shown in the spec report. Factory records each failed child’s full path from the parent
+to the child. The replay must report one pass at that path. A passing sibling
+with the same name cannot cover a skipped, missing or ambiguous result. Run `node --test scripts/nested-node-replay.check.mjs`
+to check both paths.
+A repeated failure stops that revision. A pass still requires the remaining
+Merge checks. Replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.
@@ -1384,6 +1425,14 @@ the outage check failing before the first push and passing on the repaired revis
 Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.
+
+For a changed recovery or verification file, Merge can reuse the file's
+result from a plain focused Node run in the same checkout. The clean commit,
+tree, target and environment must match. Merge checks the saved log and result
+digests and requires complete Node test counts for the grouped command.
+A failed file still blocks Merge and links to the original output. Missing or
+uncertain evidence triggers a fresh run. Repair manifests and CI snapshots
+still run independently.
 
 The preflight report records the candidate commit and tree, comparison target,
 command, elapsed time, and result. A focused browser failure retains the
@@ -1445,6 +1494,12 @@ tests remain in their existing suites. `browser-scenario-policy.mjs` applies thi
 selection in both browser runners; its focused check verifies ordinary, full and
 explicit selection.
 
+When a local check fails on an open published candidate, Merge also looks for
+failed GitHub checks on the same PR head and destination revision. It includes
+verified job evidence in the same repair request. Pending checks and unavailable
+or stale logs do not delay local repair until CI completes. The usual GitHub
+readiness check still gates delivery.
+
 Before Merge invokes its repair worker, it copies the verification summaries,
 command output and each failed check log into the issue checkout. The prompt
 identifies failed checks separately from successful checks and references the
@@ -1490,6 +1545,13 @@ Hosted CI keeps its own candidate. Outstanding browser, historical, and hosted
 checks require evidence that covers the specific request. Close retains any
 explicit exception and the outstanding checks it accepted.
 
+When a hosted observation requested by Work is missing, choose **Fixed** in
+Close, check **Accept as Fixed with outstanding hosted proof**, and enter a
+reason. Close records the reason and missing observations in the Close attempt
+and delivery evidence. The observations stay missing. Automatic closure cannot
+accept this exception. Required CI, focused checks, browser evidence and human
+checks still apply. A changed request requires another review.
+
 `node scripts/flow-browser.mjs --close-feature-proof` opens Close for a saved
 receipt, reads the linked Work log, and checks the hosted proof status. It
 exercises absent replays, including when Work passed on the same candidate,
@@ -1530,15 +1592,39 @@ candidate tree and the upstream Work blocks' requested proof. The Close export
 copies checkout-relative files linked from Work proof by SHA-256. Each copy
 keeps its original commit and tree, and Close marks proof from a different tree
 as `different-tree`. Missing files and digest mismatches remain evidence gaps.
+When an embedded browser result names an output directory, Close resolves
+relative attachments there. Close can use a copy beside the Work proof only
+if its SHA-256 matches the digest in the result.
 
 Before checking required Daily tutorials, Merge reports any failed focused
 command and its diagnostic. It keeps recordings from successful checks with
 the attempt. Once the checks pass, a missing required recording still blocks
 delivery. Run `pnpm run test:factory:merge-tutorials` to verify all three cases.
 
+Boss Close keeps the sealed rows when an archived contribution is permanently
+deleted. The batch takes ownership of the retained attachments its proof
+references. The deletion record keeps the Fixed commit and tree. Both must
+match the delivery for acceptance to count. Older deletion records without
+this information leave outstanding checks open. Run
+`node --test scripts/boss-close-deletion.check.mjs` to check the review after
+restart and `node --test scripts/boss-deletion-retention.check.mjs` for
+dependency holds and interrupted cleanup.
+
+For a Boss contribution, Close compares the contribution merge with its first
+parent after checking that the second parent is the issue head. Daily and Retro
+use that same file list. A UI file inherited from an earlier batch member only
+counts if this contribution changes it. When the merge is unavailable or lacks
+matching parents, Close falls back to the workspace comparison. Run
+`node --test --test-name-pattern='Daily Boss contribution' scripts/flow-delivery.check.mjs`
+to check both cases.
+
 For standalone deliveries, Close runs only missing focused checks in a clean,
 detached worktree at the delivered commit. It verifies the saved result, log
-and tutorial files against their digests before reusing them on retry. Failed
+and tutorial files against their digests before reusing them on retry.
+For a shared PR, Close can recover a missing or damaged local replay from
+another member's verified log for the same command, group, delivered commit,
+tree and environment. A verified local failure takes precedence over a shared
+pass. Browser checks and tutorial captures stay with their original issue. Failed
 checks, unavailable revisions and missing required tutorials block acceptance.
 If invalidation left a standalone UI delivery without current Work, Close
 can recover one focused Node test command from the invalidated attempt's
@@ -1558,6 +1644,11 @@ issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
 when an aggregate command would include unrelated tests. Work leaves aggregate
 suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed.
+Concurrent Work invocations in the same checkout share the affected compatibility
+run when their exported trees, revisions, bases, runner arguments and execution
+environments match. Each caller keeps its own report and log. Later invocations
+run fresh, as do interrupted checks and invocations without local socket support.
+
 After Work's response, Factory runs `verify -- --work-checks --base REF --work-merge-checks`.
 When the candidate changes Merge target reconciliation, PR readiness, conflict
 metadata, or their verification files, this checkpoint runs the Merge ordering
@@ -1696,6 +1787,7 @@ The series lists runs from oldest to newest. A dash marks a missing timing,
 which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
+The optional coverage job runs alongside the required test job once the suites finish.
 The **JavaScript and TypeScript coverage** table in the Verify run summary
 combines the app Vitest tests, the Factory test shards, Factory browser smoke,
 and the Timey browser check. Download the `verify-coverage` artifact and
@@ -2636,7 +2728,10 @@ same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
 Merge repair archives resolve browser files relative to the original result
 before the checkout disappears. The archive preserves the browser revision
-and tree. A saved repair result alone does not satisfy a final replay requirement.
+and tree. When `files` lists the attachment index alongside individual files,
+Factory checks each indexed file against the browser candidate. Close and Retro
+report a `different-candidate` gap and omit the file if its revision or tree differs.
+A saved repair result alone does not satisfy a final replay requirement.
 Run `node --test scripts/repair-attachments.check.mjs` to check recovery and
 corruption reporting after checkout removal.
 
@@ -2644,9 +2739,28 @@ In Close, expand a delivery revision, then expand **Evidence by revision** to
 see the local replays and hosted CI recorded for that commit and tree. The
 dialog identifies required browser replays that lack evidence on the delivered
 tree.
+
+If a standalone Close record has no direct browser replay, Retro uses the
+verified results, log and attachments from the Close archive for the delivered
+tree. A missing or corrupt attachment leaves a gap. An earlier replay on a
+different tree cannot fill it. Run `node --test scripts/retro-close-replay.check.mjs`
+to check both outcomes after the original files are removed.
+
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
+
+Work records the Factory runner's Node version, platform, architecture,
+checkout and temporary directory alongside its focused commands and candidate.
+The paths include their resolved names. Merge records the same context for
+focused command replays. These are runner observations. A check that overrides
+its environment should record the override in its proof.
+
+Merge can reuse retained Work commands on the same clean commit and tree
+when the runner fingerprints match. Repairs, interactive review and named
+authentication checks still request replay. Boss suite receipts compare
+the resolved temporary directory so a symlink to the same directory matches
+and a change of destination invalidates the receipt.
 
 Boss plans focused verification from the sealed contributions and their
 matching receipts. A conflict repair can complete without requiring a focused
@@ -2914,7 +3028,7 @@ Use `factory_test_runtime` from a read-only Investigate turn. For example,
 runs the registered Node manifest through the inspected PR repair runner.
 Use `merge` for direct compatibility reporting. The checked-in manifest must
 match the installed Factory registration. For `project`, choose `flow-save-git`,
-`branch-repair` or `pr-repair-tests`. The tool accepts one request at a time,
+`branch-repair`, `pr-repair-tests` or `factory-postgres-pool`. The tool accepts one request at a time,
 1–10 repetitions and 1–2 workers. Both counts default to one.
 
 Factory verifies the clean snapshot against its commit, tree and Factory history.
@@ -2934,6 +3048,39 @@ a JSON reference, append its ID to `parents` (up to three levels). Pass
 `nextOffset` as `offset` for the next 20 entries or 16,384 characters.
 Missing, expired and corrupt results return no content. Truncated results
 without a next offset exceed the 4 MiB read limit.
+
+### PostgreSQL pool comparison for #648
+
+Run `factory_test_runtime` with `{"runner":"project","id":"factory-postgres-pool"}`
+on a macOS runner with initdb and pg_ctl on PATH. To replay the registration on
+HEAD, run `node --test scripts/investigation-pool.check.mjs`. It runs five repetitions and saves the retained
+evidence under `.issues/evidence/pool-<commit>.json` and checks failure cleanup.
+The runner owns the password-protected cluster. Only this command gets outbound
+access to its temporary loopback port and a non-superuser account.
+
+The baseline models #641 (056c9b8dd) with the inspected revision's monitored
+pg pool, four evidence workers per runner and compact reads that reuse histories.
+This is a synthetic SQL workload. Two logical runners share one Node event loop.
+IDs start at zero. Runner 1 takes IDs congruent to 1 modulo 5. Runner 0 takes
+the rest. Each issue starts once, checks ownership before each of 12 checkpoints,
+finishes once, uploads 64 KiB to PostgreSQL and refreshes the queue and status
+four times. Every fifth 1 MiB history changes once. No production traces or
+object storage transfers are involved.
+
+Each runner gets ten connections. Priority admits up to three waiting critical
+operations before serving another class. Split reserves seven for critical
+operations and three for reads and uploads. One additional maintenance session
+in postgres samples pg_stat_activity and controls the outage in every case.
+After the timed replay it disables connections to usage_fixture, terminates
+sessions during four active queries, then restores access. Recovery ends when
+both runners have read completions and stored another checkpoint.
+
+Each result line reports successful operations per replay second, timeouts,
+and [p95, p99] milliseconds for admission plus acquisition, hold and total time.
+The longest routine wait includes admission. Loop delay is p99 in milliseconds.
+Outage attempts are separate. The measurements array retains redacted samples
+and session counts outside the preview. Compare repeated runs before choosing
+a policy. A failed assertion stops the remaining cases.
 
 ### Read-only auth investigations
 
@@ -3009,6 +3156,11 @@ Fixer checks the repair request, provider turn and command statuses before
 recording an interruption as blocked. The ordinary Merge route owns the retry,
 approval and any later verification failure.
 
+Run `node --test scripts/github-quota.check.mjs` to check recovery across
+two runners. If the probe fails before GitHub responds, both runners wait
+one minute before electing a single retry. A newer cooldown from another
+runner takes precedence. Guarded work waits for fresh PR status.
+
 Run `node --test scripts/github-quota-guard.check.mjs` to check a blocked
 Merge or Resume. The fixture simulates GitHub failures before a block starts,
 refreshes the linked PR, rotates the recent calls and reopens the issue.
@@ -3031,11 +3183,162 @@ sentence in `check`, the single-file `node --test` argument array from
 `focusedTests` in `command` and the exact case name in `test`. Repeat the
 link for each request the case covers.
 
-Delivery checks the retained log for the individual pass and verifies the
-candidate and evidence. A successful suite alone cannot satisfy a case link.
+Close checks retained repair rounds as well as the delivery receipt for both
+the focused command and the named case. A replay on the repaired commit
+can count for a merge with the same tree. Close verifies the candidate and
+log digest and looks for the exact passing case name. A successful suite alone cannot satisfy a case link.
 Historical replay uses the receipt’s comparison commit. Keeping Daily review
 recordings creates no execution requirement. Asking to run both retained
 scripts requires proof for each one.
 
 Run `node --test scripts/browser-case-proof.check.mjs` and
 `node --test scripts/tutorial-retention-proof.check.mjs` to check these verdicts.
+
+## Reusing GitHub tests during Merge
+
+For an open, published PR, Merge looks up the Verify workflow for the candidate
+commit and target revision. It matches completed jobs from the same run attempt
+to the PR repair plan. A passing shard covers its commands, named cases, replay
+environment and timeout. An unrecognized runner, missing result or skipped test step
+leaves the check local. Merge waits up to two minutes for active repair shards.
+PRs using the preceding runner from `c3d216a6b` use the installed planner
+after Factory checks the recorded source digests. The full Factory suite needs
+every Factory shard. The application tests, build and type check can each use
+their own passing job.
+
+GitHub splits stacked master repairs across three test files. Merge reuses
+a passing job when the runner matches the stacked master and all three files
+and the job checks every expected test name. If the files differ or the job
+cannot prove which tests passed, Merge runs the repair locally.
+
+The Merge evidence includes the GitHub run, attempt, jobs, commit, tree and
+comparison target. Work, local audits, browser checks requiring local artifacts
+and final GitHub approval and readiness checks still run. Run
+`pnpm run test:pr-repair:control` to exercise mixed results and fallback.
+
+When the affected compatibility command times out after a heartbeat gap
+at least as long as its entire deadline, the verifier retains the interrupted
+output and retries once. The checkout revision and exported snapshot must
+still match. Cancellation, uncertain process cleanup and recorded test failures
+prevent this retry. A second timeout follows the ordinary failure path.
+
+When repairing an open PR with a replayable test failure, Merge runs the
+retained failed checks locally and pushes as soon as they pass. On a shared
+PR, Merge keeps the command and log for each failed member check so the
+repair can rerun the named failures together. After GitHub acknowledges the
+repaired commit, Merge can prepare local evidence while CI runs. Matching
+passing jobs count toward the final verification. Local-only checks and approval still
+gate the merge. A changed target or candidate, missing replay instructions,
+an imported project or a protected batch update uses normal verification.
+
+After a restart, Merge checks that the repaired commit and tree, target and
+PR identity (including its published head) still match the interrupted repair.
+It reruns the failures before pushing. Older shared repairs can recover failed
+commands from the same attempt's timing report and matching failure logs.
+These records select tests to run and never count as passing results.
+
+### Shared merge confirmation
+
+Factory saves the asynchronous merge request ID before checking its status.
+It polls that same request for up to 30 seconds. A pending result at the
+deadline leaves the original request with Boss for recovery. Polling never
+submits a second merge.
+
+The queue counts a recovered delivery for the matching shared PR and exact
+selection even if its lead Merge attempt ended blocked. The final head can
+differ from the published head after repair. Once every member has confirmed
+delivery, the group disappears from the queue. Merge history and each issue’s
+Close review remain independent. The shared queue regressions cover PR #666
+(repaired head) and #667 (unchanged head).
+
+The shared leader saves the verified merge identity with its Merge result.
+When an older result lacks evidence, Close checks the archived receipt against
+the saved PR, selection, head, target, revision and tree. It checks both parents
+in order and leaves the saved records unchanged. Run
+`node --test scripts/shared-leader-acceptance.check.mjs` to replay review after
+a restart and check that conflicting evidence blocks acceptance.
+
+### Shared verification plan
+
+A structured Node failure takes precedence over the same test inferred from
+a GitHub job log. A standalone browser selector can use a passing scenario
+anywhere in a matching group. Ordered groups still require their sequence.
+
+While the final GitHub `test` job is queued or running, Merge shortens its
+poll delay and prepares local preflight once the suite and repair receipts
+are complete. Merge checks the workflow run, attempt, candidate, target and
+receipt digest again before reuse. GitHub readiness and target freshness
+remain mandatory. The goal is to merge within 30 seconds of required CI
+passing when approval and all other gates are ready.
+
+After a repair, only the failed checks run before pushing when the PR and
+target still match and the failure has a supported selector. Focused browser
+failures keep the scenario names and command in repair history. Merge records
+`repair-verification-fallback` with the reason in Merge timing when it needs
+broader verification. During fallback, Merge looks up prepared coverage using
+the repaired commit and comparison target, even before it prepares the PR
+candidate. A shared plan retains successful browser results across
+repair, pending CI and final verification. Identical commands can share
+results even when the runner executes scenarios in registry order. Different
+targets, timeouts, settings and explicit order requirements stay separate.
+
+Once GitHub confirms the published head, Merge compares the Work and repair
+results, GitHub jobs, compatibility checks and shared PR member requirements
+for that commit, tree and target. A member check may use matching GitHub evidence
+after the repair passed locally. An independent proof request still runs.
+
+When every Factory shard passes, Merge also reads the individual test reports
+from that run attempt. A filtered Node check can use a broader file run if
+every required case has one passing result in that file with compatible
+settings. Missing reports, duplicate names, skipped cases and unsupported
+selectors leave the filtered check local. The receipt records the job and
+case IDs. A passing file alone cannot establish an individual result.
+
+Merge retains successful local browser evidence for matching scenario
+prefixes in the same plan. It checks the recorded output hashes, environment,
+CI part, timeout and scenario order. Reverse-order runs stay independent.
+Independent checks use up to four workers per group. Work checkpoints and
+the initial named failure group finish before broader compatibility checks.
+A repaired shared PR with passing Factory shards can run the remaining batch
+suite alongside compatibility. Merge drains started checks before repair,
+keeps results in plan order and still requires approval and a clean candidate.
+
+While GitHub checks a published candidate or a pushed repair, Merge reserves
+one worker for focused checks and uses up to three for independent compatibility
+and affected checks outside the GitHub plan. The focused worker joins that
+queue as soon as it finishes. A single worker runs them in
+sequence. Within the attempt, prior failures take priority, followed by long
+checks using measured durations or estimates. The pending queue can start
+independent work beside a named group after the pre-push gate has passed.
+
+The final affected pass verifies the prepared report and file hashes, commit,
+tree, target, command, environment, timeout and case selection. Missing or
+changed evidence leaves that check local. Retro runs separately. After
+upstream integration, retained clean Work evidence can still cover a focused
+check when the original commit is an ancestor with the same Git tree and
+the execution context still matches.
+
+The final pass still requires GitHub readiness, approval, a clean checkout
+and the current target. A hosted failure stops scheduling more local checks
+and lets running checks finish before repair. During CI, the poll delay is
+at most eight seconds. The operating goal is a merge within one minute of
+required checks passing for an approved, current PR.
+
+Browser regression selection follows feature paths and failed suites. Shared
+fixture, route and server changes keep broad coverage. Editing the scenario
+registry, runner or Flow UI alone no longer selects every historical replay.
+The optional coverage job runs alongside the required test job.
+
+Merge starts retaining evidence in S3 as checks finish. Only the final save
+publishes the manifest. It rechecks the files and retries missing uploads.
+The attempt records the staged digest count, failed batches and remaining
+wait in milliseconds under `evidenceStaging`.
+
+### AWS investigation evidence
+
+Use the [bounded diagnostics registry](../aws-diagnostics.md) and
+[isolated benchmark procedure](../benchmark-stack.md) from a read-only snapshot.
+The offline checks are `node --test scripts/aws-diagnostics.check.mjs`,
+`node --test scripts/benchmark-controller.check.mjs` and
+`node --test scripts/benchmark-worker.check.mjs`. They use simulated AWS
+responses and two local directories. Live work requires separate approval.

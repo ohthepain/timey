@@ -128,8 +128,9 @@ test('HTTP approval refreshes the selected peer report without loading unrelated
     headers: { cookie, origin: url, 'content-type': 'application/json', 'x-factory-action': 'manual' },
     body: JSON.stringify({ action: 'approve-issue', issueId: selectedId, revision: 0 }),
   });
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.equal((await response.json()).title, 'Peer changed selected report');
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  assert.equal(JSON.parse(body).title, 'Peer changed selected report');
   assert.equal(
     readSnapshot(root).issues.some((issue) => issue.id === otherId),
     true

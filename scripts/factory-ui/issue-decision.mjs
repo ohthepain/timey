@@ -26,12 +26,22 @@ import { groupChildScopes, groupChildren, requireIndependentIssue } from './issu
 import { afterReportWrite, registeredProjectStores } from './stores/report-access.mjs';
 import { writeGitHubWorkflowField } from './github-workflow-fields.mjs';
 
+const withoutAcceptance = {
+  id: 'without-acceptance',
+  label: 'Closed without acceptance',
+  description: 'Leave checks and unfinished work unchanged.',
+};
+
+function closureOptions(settings) {
+  return [withoutAcceptance, ...settings.closureReasons.filter((choice) => choice.id !== withoutAcceptance.id)];
+}
+
 export function issueClosurePreview(service, issue, settings = issueDecisionSettings(service.root)) {
   return {
     issueId: issue.id,
     state: clarificationState(settings, issue.state),
     basis: decisionBasis(settings, issue),
-    closureReasons: settings.closureReasons,
+    closureReasons: closureOptions(settings),
     sharedQueue: Boolean(service.sharedIssues),
     subIssues: closureSubIssues(service.root, groupChildScopes(issue)),
   };
@@ -215,7 +225,7 @@ function closureChoice(queue, role, kind, resolution) {
     requireThat(['ready-to-close', 'closed'].includes(role), 'This issue is not at final review or closed.');
     return { choice: null, dismissed: false };
   }
-  const choice = queue.closureReasons.find((entry) => entry.id === resolution && entry.id !== 'fixed-by');
+  const choice = closureOptions(queue).find((entry) => entry.id === resolution && entry.id !== 'fixed-by');
   requireThat(choice, 'Choose a closure reason from the project’s current list.');
   const dismissed = choice.id !== 'fixed';
   return { choice, dismissed };
@@ -256,9 +266,14 @@ function closureRevisions(artifact) {
   return { candidate, delivered };
 }
 
+function dismissalSummary(choice) {
+  if (choice.id === withoutAcceptance.id) return withoutAcceptance.label + '.';
+  return `Closed by the user: ${choice.label}. No fix or acceptance is claimed.`;
+}
+
 function decisionSummary(kind, choice, dismissed, automatic) {
   if (kind === 'reopen') return 'Reopened by the user for investigation.';
-  if (dismissed) return `Closed by the user: ${choice.label}. No fix or acceptance is claimed.`;
+  if (dismissed) return dismissalSummary(choice);
   if (automatic) return 'Accepted and closed after Factory Merge using the saved opt-in.';
   return 'Accepted and closed by the user.';
 }
@@ -282,7 +297,10 @@ function applyClosure(result, choice, reason, target, { dismissed, automatic, re
 }
 
 function applyDismissal(result, choice, reason, target) {
-  result.notes = `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
+  result.notes =
+    choice.id === withoutAcceptance.id
+      ? [choice.description, reason.trim()].filter(Boolean).join(' ')
+      : `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
   result.stage_records = [{ state: target, outcome: 'completed', actor: 'human', reason: result.summary }];
 }
 function decisionRun(service, id, closure, artifact, head) {

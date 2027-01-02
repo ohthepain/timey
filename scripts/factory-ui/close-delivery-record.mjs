@@ -174,8 +174,13 @@ function replayMismatch(expected, observed) {
   return expected.revision !== observed.revision || expected.tree !== observed.tree;
 }
 
-function attachmentEntry(root, { path, sha256 }, { expected, parent }) {
-  const source = resolve(parent ? dirname(parent) : root, path);
+function requiredBrowserOutput({ output, preferOutput }, sha256) {
+  if (preferOutput && !digestPattern.test(sha256)) return output;
+}
+
+function attachmentEntry(root, { path, sha256 }, context) {
+  const { expected, parent } = context;
+  const source = resolve(requiredBrowserOutput(context, sha256) || (parent ? dirname(parent) : root), path);
   return { source, sha256, ...expected, ...(parent && { parent, reference: path }) };
 }
 
@@ -198,7 +203,7 @@ function attachmentSources(storage, entry, context, key) {
   const { roots } = storage;
   const { checkout = storage.checkout } = context;
   const sources = [{ source: entry.source, roots }];
-  if (!relativeReference(reference)) return sources;
+  if (!relativeReference(reference) || requiredBrowserOutput(context, entry.sha256)) return sources;
   addBrowserSource(sources, context, reference, roots);
   const workSource = checkoutSource(checkout, roots, entry, checkoutScope(entry, context, key));
   if (workSource) sources.push(workSource);
@@ -269,13 +274,19 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
   const attachments = [];
   const gaps = [];
   const visited = new Set();
+  const indexedPaths = options.browserCandidate ? new Set() : undefined;
   const workProofs = savedWorkProofs(record);
   const base = identity(record.testedIssueCandidate ?? record, {});
+  function alreadyCollected(entry, context, key) {
+    if (key === 'files' && indexedPaths?.has(entry.source)) return true;
+    const id = JSON.stringify([entry, key === 'results', context.output, context.preferOutput]);
+    if (visited.has(id)) return true;
+    visited.add(id);
+    return false;
+  }
   function collect(reference, context, key) {
     const entry = attachmentEntry(root, reference, context);
-    const id = JSON.stringify([entry, key === 'results', context.output, context.preferOutput]);
-    if (visited.has(id)) return;
-    visited.add(id);
+    if (alreadyCollected(entry, context, key)) return;
     const found = attachmentBytes(storage, entry, context, key);
     if (!found.body) {
       gaps.push(attachmentGap(entry, found));
@@ -303,6 +314,7 @@ function archiveAttachments(root, checkout, directory, record, options = {}) {
   }
   function importAttachment({ path, sha256, ...original }, context) {
     const entry = attachmentEntry(root, { path, sha256 }, context);
+    indexedPaths?.add(entry.source);
     const { source = entry.source } = original;
     const observed = identity(original, entry);
     if (options.browserCandidate && replayMismatch(entry, observed)) {
@@ -404,7 +416,14 @@ function writeAttachmentIndex(directory, index, attachments, gaps) {
 
 function browserInventory({ candidate, attachmentIndex, files }) {
   if (attachmentIndex?.path) return { candidate, attachmentIndex };
-  if ([candidate, Array.isArray(files)].every(Boolean)) return { candidate, files };
+  if ([candidate, Array.isArray(files)].every(Boolean)) return { candidate, files: indexFirst(files) };
+}
+
+function indexFirst(files) {
+  const index = files.find(
+    (file) => file && basename(referenceOf(file, 'files')?.path ?? '') === 'browser-attachments.json'
+  );
+  return index ? [index, ...files.filter((file) => file !== index)] : files;
 }
 
 export function retainBrowserResultAttachments(result, original, checkout) {

@@ -377,6 +377,8 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
   if (!delivered) return;
   const block = flow.blocks.find(({ kind }) => kind === 'close') ?? {};
   return receiptFeatureProof(root, receipt, candidate, {
+    issueId: issue.id,
+    flow,
     delivered,
     includeChildRequirements: !singleRunMaster(issue),
     workProof: deliveryWorkProof(
@@ -390,33 +392,59 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
 
 export async function reviewBatchContributionClosures(stores, groupProof) {
   if (groupProof?.kind !== 'boss-batch') return groupProof;
-  const { delivered } = groupProof;
   const children = await Promise.all(
-    groupProof.children.map((row) => reviewContributionClosure(stores, row, delivered))
+    groupProof.children.map((row) => reviewContributionClosure(stores, row, groupProof))
   );
+  await markDeletedSubIssues(stores, children);
   const reviewed = { ...groupProof, children };
   return { ...reviewed, requiresProofConfirmation: outstandingChildProof(reviewed).length > 0 };
 }
 
-async function reviewContributionClosure(stores, row, delivered) {
-  const report = await readContributionReport(stores, row.id);
-  if (!['closed', 'archive'].includes(report?.location)) return row;
-  const acceptance = contributionAcceptance(report.report, delivered);
+async function markDeletedSubIssues(stores, rows) {
+  const children = rows.flatMap((row) => row.children ?? []);
+  if (!children.length) return;
+  const catalogs = await stores.displayCatalogs(children.map((child) => child.id));
+  const deleted = new Set(catalogs.filter(({ value }) => value.state === 'deleted').map(({ value }) => value.id));
+  for (const row of rows) {
+    if (row.children)
+      row.children = row.children.map((child) => (deleted.has(child.id) ? { ...child, deleted: true } : child));
+  }
+}
+
+async function reviewContributionClosure(stores, { acceptedClosure: _previous, ...row }, groupProof) {
+  if (!row.id) return row;
+  const { fixedDelivery, deleted } = await stores.readIssueReport(row.id).then(savedDecision, deletedDecision);
+  if (deleted) row = { ...useBatchEvidence(row, row.id, groupProof.issueId), deleted: true };
+  const acceptance = matchingAcceptance(fixedDelivery, groupProof.delivered);
   return acceptance ? { ...row, acceptedClosure: acceptance } : row;
 }
 
-function readContributionReport(stores, id) {
-  if (id) return stores.readIssueReport(id).catch(ignoreMissingContribution);
+function useBatchEvidence(value, owner, batchId) {
+  const transfer = (item) => useBatchEvidence(item, owner, batchId);
+  if (Array.isArray(value)) return value.map(transfer);
+  if (!(value instanceof Object)) return value;
+  return transferEvidenceObject(value, owner, batchId, transfer);
 }
 
-function ignoreMissingContribution(error) {
-  if (error.code !== 'STORE_ISSUE_MISSING') throw error;
+function transferEvidenceObject(value, owner, batchId, transfer) {
+  if (value.issueId === owner && value.sha256) return { ...value, issueId: batchId };
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, transfer(item)]));
 }
 
-function contributionAcceptance(report, delivered) {
+function savedDecision({ location, report }) {
+  if (!['closed', 'archive'].includes(location)) return {};
+  return contributionAcceptance(report);
+}
+
+function contributionAcceptance(report) {
   const closure = reportMetadata(report)?.closure;
-  if (closure?.reason !== 'fixed') return;
-  return matchingAcceptance(closure.delivered, delivered);
+  return closure?.reason === 'fixed' ? { fixedDelivery: closure.delivered } : {};
+}
+
+function deletedDecision(error) {
+  if (error.code === 'STORE_DELETED') return { deleted: true, fixedDelivery: error.fixedDelivery };
+  if (error.code === 'STORE_ISSUE_MISSING') return {};
+  throw error;
 }
 
 function matchingAcceptance(accepted, delivered) {

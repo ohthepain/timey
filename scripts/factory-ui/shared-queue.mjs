@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { mergedDelivery } from './merged-issue.mjs';
 import { eligibleTickets, deliveryTargetKey } from './boss-ready-delivery.mjs';
 import { orderDeliveryEntries, readyMembers } from './boss-delivery.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
@@ -84,10 +86,27 @@ function offlineAction(service) {
   return service.sharedRecoveryScheduled?.() ? 'Retry scheduled' : 'Check connectivity';
 }
 
+function confirmedGroupDelivery(flow, group) {
+  if (group.state !== 'delivered') return false;
+  const delivery = mergedDelivery(flow);
+  if (!delivery) return false;
+  return [
+    delivery.revision,
+    delivery.mergedAt,
+    delivery.pr === group.pr.pr,
+    delivery.url === group.pr.url,
+    isDeepStrictEqual(delivery.sharedDelivery, group.pr.sharedDelivery),
+  ].every(Boolean);
+}
+
 function memberState(ctx, id, group) {
   const row = ctx.rows.get(id) ?? {};
-  const flow = ctx.headerFlows.get(id);
-  const attempt = latest(flow ?? { blocks: [] }, 'merge');
+  const flow = ctx.headerFlows.get(id) ?? { blocks: [] };
+  if (confirmedGroupDelivery(flow, group)) return { row, id, done: true };
+  return attemptState(ctx, id, group, row, latest(flow, 'merge'));
+}
+
+function attemptState(ctx, id, group, row, attempt) {
   if (!attempt) return { row, id };
   const done = completed(attempt, group.pr);
   const recovering = recoveringMember(ctx.flows.active.get(id), attempt, group);
@@ -153,9 +172,12 @@ function selectionStatus(group, attention) {
 }
 
 async function pausedGuidance(ctx, group, attention, members) {
+  if (group.slotReview)
+    return { affected: group.leader, label: 'Details', status: 'Admission held', reason: group.slotReview };
+
   const blocked = members.some(({ row }) => [row.humanInput, row.paused, row.waitingForApproval].some(Boolean));
 
-  const resume = !ctx.unavailable && !blocked && (await sharedResume(ctx.flows, group));
+  const resume = [ctx.unavailable, blocked].some(Boolean) ? undefined : await sharedResume(ctx.flows, group);
   const detail = attention ?? pausedDetails(group, ctx.headerFlows.get(group.leader));
   return { ...detail, resume };
 }
@@ -180,10 +202,19 @@ function pausedDetails(group, flow) {
   };
 }
 
+function openMember(rows, id) {
+  return rows.has(id) && rows.get(id).status !== 'closed';
+}
+
+function queueMembers(rows, { leader, members, state }) {
+  const ordered = [leader, ...members.filter((issue) => issue !== leader)];
+  return state === 'delivered' ? ordered.filter((id) => openMember(rows, id)) : ordered;
+}
+
 async function projectGroup(ctx, group) {
   const { id, leader, pr, conflicts } = group;
-  const members = [leader, ...group.members.filter((issue) => issue !== leader)];
-  const detail = await guidance(ctx, group);
+  const members = queueMembers(ctx.rows, group);
+  const detail = await guidance(ctx, { ...group, members });
   if (!detail) return;
   return {
     id,
@@ -207,9 +238,7 @@ export async function sharedQueue(flows, queues, index, partial) {
     if (next) waiting.push(next);
     addSelected(groups, target, slots);
   }
-  const visible = [...groups.values()].filter((group) =>
-    group.members.some((id) => rows.has(id) && rows.get(id).status !== 'closed')
-  );
+  const visible = [...groups.values()].filter((group) => group.members.some((id) => openMember(rows, id)));
   const selected = await Promise.all(visible.map((group) => projectGroup(ctx, group)));
   return [...selected.filter(Boolean), ...waiting];
 }

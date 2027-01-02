@@ -43,9 +43,11 @@
       approve.disabled = true;
       dialog.showModal();
       try {
-        const { closureReasons, sharedQueue, subIssues, groupProof, repairReview, ...decision } = await getContext();
+        const { closureReasons, sharedQueue, subIssues, groupProof, repairReview, acceptance, ...decision } =
+          await getContext();
         if (!showing(session)) return;
         session.decision = decision;
+        session.acceptance = acceptance;
         session.requiresProofReason = addProofDecision(groupProof, decision.cleanupOnly);
         if (decision.cleanupOnly) {
           session.heading.textContent = 'Clean up this issue';
@@ -54,8 +56,9 @@
         initializeFields(session, closureReasons, sharedQueue);
         session.heading.insertAdjacentHTML(
           'afterend',
-          closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
+          acceptanceMessage(acceptance) + closureReviewSummary(subIssues, groupProof, decision.issueId, repairReview)
         );
+        offerChecks(session, () => open(getContext, issue));
       } catch (failure) {
         showError(session, failure);
       } finally {
@@ -63,8 +66,33 @@
       }
     }
 
+    function offerChecks(session, review) {
+      if (!session.acceptance?.missingChecks) return;
+      const { token } = session.acceptance.missingChecks;
+      const summary = checkSummary(session.acceptance.missingChecks);
+      session.heading.nextElementSibling.after(summary);
+      summary.querySelector('[data-recover]').onclick = review;
+      summary.querySelector('[data-approve-checks]').onclick = async () => {
+        summary.disabled = true;
+        session.running = true;
+        session.updateApproval();
+        try {
+          await request('acceptance-checks', { issueId: session.decision.issueId, token });
+          if (showing(session)) await review();
+        } catch (failure) {
+          showError(session, failure);
+          if (showing(session)) {
+            summary.disabled = false;
+            summary.querySelector('[data-approve-checks]').disabled = true;
+            session.running = false;
+            session.updateApproval();
+          }
+        }
+      };
+    }
+
     function addProofDecision(groupProof, cleanupOnly) {
-      if (!requiresProofConfirmation(groupProof)) return false;
+      if (!groupProof || !requiresProofConfirmation(groupProof)) return false;
       panel.insertAdjacentHTML(
         'beforeend',
         '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
@@ -76,28 +104,79 @@
       return panel.querySelector('#close-with-unresolved-proof')?.checked ? { closeWithUnresolvedProof: true } : {};
     }
 
-    function closureFields({ decision, requiresProofReason }, reasons, sharedQueue) {
-      const fixedUnavailable = decision.resolved === false && !decision.cleanupOnly;
+    function acceptanceMessage(acceptance) {
+      return acceptance ? '<p><strong>' + esc(acceptance.label) + '</strong> ' + esc(acceptance.reason) + '</p>' : '';
+    }
+    function cannotAccept(decision, acceptance) {
+      if (decision.cleanupOnly) return false;
+      if (!acceptance) return decision.resolved === false;
+      return acceptance.state !== 'ready' && !acceptance.requiresConfirmation;
+    }
+    function closureFields({ decision, requiresProofReason, acceptance }, reasons, sharedQueue) {
+      const fixedUnavailable = cannotAccept(decision, acceptance);
       const explanation = closureExplanation(decision.cleanupOnly, sharedQueue);
       const options = reasons.map((choice) => reasonOption(choice, fixedUnavailable)).join('');
       const placeholder = fixedUnavailable ? '<option value="" selected disabled>Choose a reason</option>' : '';
       return `<p>${explanation}</p>
-        ${fixedUnavailable ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
+        ${decision.resolved === false ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
         <label>Reason<select class="closure-reason" id="closure-reason" aria-label="Reason">${placeholder}${options}</select></label>
         ${closureDetailsField(requiresProofReason)}`;
     }
 
+    function detailsLabel(required) {
+      return required ? 'Reason for closing with outstanding proof (required)' : 'Details or related issue (optional)';
+    }
     function closureDetailsField(required) {
-      const label = required
-        ? 'Reason for closing with outstanding proof (required)'
-        : 'Details or related issue (optional)';
+      const label = detailsLabel(required);
       return `<label>${label}<textarea id="reopen-reason" maxlength="4000"${required ? ' required' : ''}></textarea></label>`;
     }
 
     function closureExplanation(cleanupOnly, sharedQueue) {
       if (sharedQueue) return sharedExplanation;
       if (cleanupOnly) return 'Review the resources before running Cleanup.';
-      return 'Fixed requires the existing acceptance checks.';
+      return 'Acceptance is optional. Choose Fixed to verify and accept the result.';
+    }
+
+    function exceptionDecision(resolution) {
+      if (resolution === 'fixed' && panel.querySelector('#hosted-proof-exception')?.checked)
+        return { hostedProofException: current.acceptance.hostedBasis };
+      return {};
+    }
+
+    function hostedException(session, reason, details) {
+      if (!session.acceptance?.hostedBasis || session.decision.cleanupOnly) return () => false;
+      const label = details.closest('label');
+      label.insertAdjacentHTML(
+        'beforebegin',
+        '<label data-closure-checkbox><input type="checkbox" id="hosted-proof-exception"> Accept as Fixed with outstanding hosted proof. Keep the missing checks in Close history.</label>'
+      );
+      const box = panel.querySelector('#hosted-proof-exception');
+      const original = label.firstChild.textContent;
+      box.addEventListener('change', () => session.updateApproval());
+      return () => {
+        const fixed = reason.value === 'fixed';
+        box.closest('label').hidden = !fixed;
+        if (!fixed) box.checked = false;
+        label.firstChild.textContent = fixed ? 'Reason for the hosted proof exception (required)' : original;
+        details.required = fixed;
+        return fixed && !box.checked;
+      };
+    }
+
+    function updateChildProof(session, reason, details) {
+      const box = panel.querySelector('#close-with-unresolved-proof');
+      if (!box) return;
+      const skip = reason.value === 'without-acceptance';
+      box.closest('label').hidden = skip;
+      if (skip) box.checked = false;
+      if (session.requiresProofReason) {
+        details.required = !skip;
+        details.closest('label').firstChild.textContent = detailsLabel(!skip);
+      }
+    }
+
+    function missingReason(details) {
+      return details.required && !details.value.trim();
     }
 
     function initializeFields(session, reasons, sharedQueue) {
@@ -111,12 +190,21 @@
         details.closest('label').hidden = true;
         reason.value = session.decision.resolution || reason.value;
       }
+      const needsException = hostedException(session, reason, details);
       session.updateApproval = () => {
-        approve.disabled = !reason.value || (session.requiresProofReason && !details.value.trim()) || session.checking;
+        const unchecked = needsException();
+        updateChildProof(session, reason, details);
+        approve.disabled = [unchecked, !reason.value, missingReason(details), session.checking, session.running].some(
+          Boolean
+        );
       };
       reason.addEventListener('change', session.updateApproval);
       details.addEventListener('input', session.updateApproval);
       session.updateApproval();
+      initializeCleanupOptions(session, reason);
+    }
+
+    function initializeCleanupOptions(session, reason) {
       if (!session.decision.cleanupOnly && !session.decision.reviewWorkspace) return;
       panel.insertAdjacentHTML('beforeend', '<fieldset id="cleanup-options"></fieldset>');
       reason.onchange = () => void loadCleanup(session, reason.value, selectedItems());
@@ -222,6 +310,7 @@
         reason: panel.querySelector('#reopen-reason').value,
         resolution,
         ...proofDecision(),
+        ...exceptionDecision(resolution),
         ...(fixedRetroDefault !== undefined
           ? { runClosureRetro: panel.querySelector('#run-closure-retro').checked }
           : {}),
@@ -244,7 +333,7 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
-  function requiresProofConfirmation({ requiresProofConfirmation, children = [] } = {}) {
+  function requiresProofConfirmation({ requiresProofConfirmation, children = [] }) {
     return requiresProofConfirmation ?? children.some(hasOutstandingProof);
   }
 
@@ -252,22 +341,26 @@
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
   }
 
-  function requiredRepairSummary({ original, repair, current, matched, unavailable }) {
-    if (unavailable) return `<p>Could not verify required checks for Fixed. ${esc(unavailable)}</p>`;
-    const link = ({ pr, run, url }) => {
-      const label = `PR #${esc(pr)} run ${esc(run)}`;
-      return /^https:\/\/github\.com\//.test(url)
-        ? `<a href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
-        : label;
-    };
-    return `<p>Required check failed on ${link(original)}. Repair passed on ${link(repair)}.
-      ${current ? 'Current target verified on ' + link(current) + '.' : ''}
+  const repairRunLink = ({ pr, run, url }) => {
+    const label = `PR #${esc(pr)} run ${esc(run)}`;
+    return /^https:\/\/github\.com\//.test(url)
+      ? `<a href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
+      : label;
+  };
+  function targetVerification(current, stale) {
+    if (!current) return '';
+    return (stale ? 'Previous target verified on ' : 'Current target verified on ') + repairRunLink(current) + '.';
+  }
+  function requiredRepairSummary({ original, repair, current, matched, stale }) {
+    if (!repair) return `<p>Required check failed on ${repairRunLink(original)}.</p>`;
+    return `<p>${stale ? 'Previous review only. ' : ''}Required check failed on ${repairRunLink(original)}. Repair passed on ${repairRunLink(repair)}.
+      ${targetVerification(current, stale)}
       <strong>${esc(matched)}/${esc(matched)} previously failing tests passed.</strong></p>`;
   }
 
   function closureReviewSummary(subIssues, groupProof, issueId, repairReview) {
     const warning = subIssues?.some(({ removed }) => !removed)
-      ? '<p>Closing as Fixed also closes the attached sub-issues.</p>'
+      ? '<p>Closing as Fixed or without acceptance also closes the attached sub-issues.</p>'
       : '';
     return (
       warning +
@@ -290,8 +383,9 @@
 
   window.renderSavedClosureProof = (groupProof, issueId, attemptId) => {
     const decision = groupProof.proofDecision;
+    const proofLabel = decision?.outstandingHosted ? 'hosted' : 'child';
     const recorded = decision
-      ? `<p>Closed with outstanding child proof · ${esc(decision.resolution)} ${esc(decision.reason)}</p>`
+      ? `<p>Closed with outstanding ${proofLabel} proof · ${esc(decision.resolution)} ${esc(decision.reason)}</p>`
       : '';
     return recorded + closureProofSummary([], groupProof, issueId, 'closure-' + attemptId);
   };
@@ -451,14 +545,16 @@
   }
 
   function bossProofIssue(
-    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt, acceptedClosure },
+    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt, acceptedClosure, deleted },
     issueId
   ) {
     const label = issueProofLabel(number, title) + (acceptedClosure ? ' · Accepted as Fixed on this delivery' : '');
     const request = proofRequestText(requestedProof, requirements);
     const receipt = receiptLink(id, deliveryReceipt, 'Contribution receipt');
     const subIssues = children.map((child) => bossProofIssue(child, id)).join('');
-    const link = `<p><a href="/?issue=${encodeURIComponent(id)}">Open issue</a></p>`;
+    const link = deleted
+      ? '<p>This issue was permanently deleted.</p>'
+      : `<p><a href="/?issue=${encodeURIComponent(id)}">Open issue</a></p>`;
     const details =
       link +
       receipt +
@@ -512,14 +608,57 @@
     return `<section aria-labelledby="${headingId}"><h3 id="${headingId}">Sub-issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
+  function checkSummary(plan) {
+    const { issueId, commit, tree, commands, failures = [], history } = plan;
+    const summary = document.createElement('fieldset');
+    const retry = failures.length > 0;
+    const [title, review, action] = retry
+      ? ['Failed verification', 'Review again', 'Retry failed checks']
+      : ['Missing verification', 'Recover existing proof', 'Approve and run listed checks'];
+    const checks = retry
+      ? failedRows(failures, issueId)
+      : commands.map((command) => '<li><code>' + esc(command.join(' ')) + '</code></li>').join('');
+    summary.innerHTML = `<legend>${title}</legend><p>Issue ${esc(issueId)} · commit ${esc(commit)} · tree ${esc(tree)}</p>
+        <ul>${checks}</ul>${failureHistory(history, issueId)}
+        <button type="button" class="small-button" data-recover>${review}</button>
+        <button type="button" class="small-button" data-approve-checks>${action}</button>`;
+    return summary;
+  }
+
+  function failedRows(rows, issueId) {
+    return rows
+      .map(
+        ({ command, exit, log }) =>
+          `<li>Failed (exit ${esc(exit)}) · <code>${esc(command.join(' '))}</code>${proofLinks(issueId, [{ ...log, label: 'View log' }])}</li>`
+      )
+      .join('');
+  }
+
+  function failureHistory(history = [], issueId) {
+    return proofSection('Previous Close failures', failedRows(history, issueId));
+  }
+
+  window.renderDeliveryLogs = (verification, issueId) =>
+    (verification?.failures ?? [])
+      .map(
+        ({ command, log }) =>
+          '<p>' + proofLinks(issueId, [{ ...log, label: 'View failure log for ' + command.join(' ') }]) + '</p>'
+      )
+      .join('');
+
+  function failedReplayLink(issueId, status, replay) {
+    if (status !== 'failed' || !replay?.log) return '';
+    return proofLinks(issueId, [{ ...replay.log, label: 'View log' }]);
+  }
+
   function featureCheckSummary(featureProof, issueId) {
     if (!featureProof) return '';
     const { current, retainedWork = [], outstandingHosted = [], outstandingBrowser = [] } = featureProof;
     const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
     const checks = (current?.checks ?? [])
       .map(
-        ({ command, status, workAttempt }) =>
-          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code></li>`
+        ({ command, status, workAttempt, replay }) =>
+          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code>${failedReplayLink(issueId, status, replay)}</li>`
       )
       .join('');
     const hosted = outstandingHosted.map(hostedProofRow).join('');
@@ -527,6 +666,7 @@
       proofSection('Retained Work proof', work) +
       featureReplayStatus(current) +
       proofSection('Merge replay', checks) +
+      failureHistory(featureProof.history, issueId) +
       proofSection('Outstanding browser proof', outstandingBrowser.map(hostedProofRow).join('')) +
       proofSection('Outstanding hosted proof', hosted)
     );
@@ -543,12 +683,14 @@
     return `<li>${label} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
   }
 
-  function featureReplayStatus(current = {}) {
-    if (current.status === 'passed' && !current.checks?.some(({ workAttempt }) => workAttempt)) {
-      return '<p>Feature replay passed</p>';
-    }
-    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
-    return '';
+  function featureReplayStatus({ status, checks = [], reason } = {}) {
+    if (status === 'passed') return checks.some(({ workAttempt }) => workAttempt) ? '' : '<p>Feature replay passed</p>';
+    if (checks.some((check) => check.status === 'failed')) return '<p>Delivery verification failed</p>';
+    return pendingReplay(reason);
+  }
+
+  function pendingReplay(reason) {
+    return reason ? `<p>Delivery verification pending · ${esc(reason)}</p>` : '';
   }
 
   function proofSection(title, rows) {

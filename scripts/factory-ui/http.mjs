@@ -1,3 +1,4 @@
+import { approveChecks, previewAcceptance, closeReady } from './bulk-acceptance.mjs';
 import { designCatalog } from './design-skills.mjs';
 import { projectReleases } from './project-releases.mjs';
 import { chatContext } from './chat-context.mjs';
@@ -49,6 +50,7 @@ import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
 import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
+import { skillCollections } from './skill-collections.mjs';
 import { projectUserSkills } from './skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
@@ -72,7 +74,7 @@ import { editProjectIssues } from './project-issues-bulk.mjs';
 import { projectIssueReportMatches, projectIssuesList } from './project-issues-list.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
-import { developerSessions } from './developer-session.mjs';
+import { developerSessions, factoryUser } from './developer-session.mjs';
 import { createServer } from 'node:http';
 import { codexDeviceRoutes } from './device-routes.mjs';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
@@ -121,6 +123,7 @@ import {
   projectDiscussionSkills,
   discussionContext,
   discussChatIndex,
+  searchChats,
   hideChatNotification,
   recordFixerMessage,
 } from './project-discuss.mjs';
@@ -190,7 +193,7 @@ export async function decideIssueAndCleanup(service, value, reviewProof) {
   let artifact = null;
   if (isFixedAcceptance(value)) {
     try {
-      artifact = await fixedAcceptanceArtifact(service, value);
+      artifact = await fixedAcceptanceArtifact(service, value, reviewProof?.reviewCache);
     } catch (error) {
       if (reviewProof && !reviewProof.current()) return { closureReview: {} };
       retainCloseAdmission(service, value, error, reviewProof);
@@ -230,12 +233,12 @@ async function decideWithoutFlowClosure(service, value, artifact) {
   return decision;
 }
 
-async function fixedAcceptanceArtifact(service, value) {
+async function fixedAcceptanceArtifact(service, value, reviewCache) {
   if (value.flowRevision !== undefined) {
     const workflow = flows(service);
     const issue = workflow.selected(value.issueId);
     if (!(await workflow.issueResolved(issue))) await recoverMergedStrategyDelivery(service, issue);
-    return workflow.manualClosureArtifact(value.issueId, value.flowRevision, { replayBossProof: true });
+    return workflow.manualClosureArtifact(value.issueId, value.flowRevision, { reviewCache });
   }
   const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
   requireThat(issue, 'Choose a saved issue.');
@@ -305,6 +308,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 
 const pauseSafeActions = {
   '/api/chat-notification': ['dismiss', 'postpone'],
+  '/api/investigation-report-read': ['read'],
   '/api/boss-batch-kill': ['kill'],
   '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
@@ -339,6 +343,8 @@ const cachedIssueActions = new Set([
 ]);
 
 const mergedReadRoutes = new Set([
+  '/api/acceptance-preview',
+  '/api/acceptance-checks',
   ...cachedIssueActions,
   '/api/boss-batch-kill',
   '/api/boss-batch-membership',
@@ -594,6 +600,7 @@ function mutationIssueIds(service, path, value) {
 
 const independentActions = new Set([
   '/api/chat-notification',
+  '/api/investigation-report-read',
   '/api/ai-provider-enabled',
   '/api/ai-providers',
   '/api/ai-provider-action',
@@ -690,7 +697,7 @@ function retainCloseAdmission(service, value, error, reviewProof) {
     flows(service).waitForClose(value.issueId, error, { input: value, reviewRequired: Boolean(reviewProof) });
 }
 
-async function mutation(service, path, value, onStorageProgress, origin) {
+async function mutation(service, path, value, onStorageProgress, origin, signal) {
   requireLiveMutation(service, path);
   await prepareStoreMutation(service, path, value).catch((error) => {
     if (path === '/api/issue-decision') retainCloseAdmission(service, value, error);
@@ -721,6 +728,8 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value, origin),
     '/api/folder-discuss-action': () => folderDiscussAction(service, value),
+    '/api/investigation-report-read': () =>
+      new InvestigationReports(service.root).markRead(value.id, factoryUser.getStore()),
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
       await stageReportDeletionAssets(service, value.ids);
@@ -759,6 +768,12 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/flow-library': () => {
       service.ownServer();
       return flowLibrary(service.root, value);
+    },
+    '/api/skill-collections': () => {
+      service.ownServer();
+      return skillCollections(service.codex, service.root, value, {
+        hosted: service.hosted || Boolean(openAiOperator.getStore()),
+      });
     },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
@@ -841,7 +856,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
     '/api/server-play': () => service.serverControl.play(),
-    '/api/server-restart': () => service.serverControl.request(value.pull),
+    '/api/server-restart': () => service.serverControl.request(value.pull, value.fast),
     '/api/server-auto-restart-retry': async () => {
       requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
       await service.autoRestart.retry(value.approvedRevision);
@@ -863,12 +878,25 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       const queue = readQueue(service.root);
       return assignIssueFolder(service.root, queue.issues, value);
     },
+    '/api/acceptance-preview': () =>
+      previewAcceptance(flows(service), value.issueIds, signal, value.withoutAcceptance === true),
+    '/api/acceptance-close': () =>
+      closeReady(flows(service), value, (input, proof) => closeReviewedIssue(service, input, proof), signal),
+    '/api/acceptance-checks': () => approveChecks(flows(service), value),
     '/api/issue-decision': () => decideIssueAndCleanup(service, value),
     '/api/closure-review': () => closureReviewAction(service, value),
   };
   if (Object.hasOwn(routes, path)) return routes[path]();
   throw Error('Unknown operation. No action was taken.');
 }
+function restartProbe(request, server) {
+  return (
+    request.method === 'GET' &&
+    request.url === '/api/health' &&
+    request.headers['x-factory-probe'] === server.instanceId
+  );
+}
+
 export function createFactoryServer(service, options = {}) {
   const accountOrigin = projectAccountOrigin(
     options.projectAccountOrigin ?? process.env.FACTORY_PROJECT_ACCOUNT_ORIGIN
@@ -894,6 +922,10 @@ export function createFactoryServer(service, options = {}) {
     body
   );
   const server = createServer(async (request, response) => {
+    if (service.verifyingRestart && !restartProbe(request, server)) {
+      response.statusCode = 503;
+      return response.end();
+    }
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const projectIssueEmbed = request.method === 'GET' && request.url.split('?')[0] === '/project-issues';
@@ -930,8 +962,20 @@ export function createFactoryServer(service, options = {}) {
       }
       response.setHeader('X-Factory-Instance', server.instanceId);
       const operator = gate.audience === 'public' ? { ...browserOperator(request), service } : null;
-      await openAiOperator.run(operator, () =>
-        respond(service, request, response, token, server.address().port, accountFrameOrigin, gate.actionOrigin, hosted)
+      const user = service.developerSession.user(request, operator?.operatorId);
+      await factoryUser.run(user, () =>
+        openAiOperator.run(operator, () =>
+          respond(
+            service,
+            request,
+            response,
+            token,
+            server.address().port,
+            accountFrameOrigin,
+            gate.actionOrigin,
+            hosted
+          )
+        )
       );
     } catch (error) {
       response.statusCode = 400;
@@ -947,7 +991,8 @@ export function createFactoryServer(service, options = {}) {
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss, stopJobs;
   let releaseTimer;
-  server.once('listening', () => {
+  server.once('listening', async () => {
+    if (options.verifyRestart) await options.verifyRestart();
     service.telemetry.start();
     if (service.reviewMode !== 'preview') {
       releaseTimer = setInterval(() => {
@@ -1044,7 +1089,7 @@ async function respond(service, request, response, token, port, accountOrigin, a
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
   response.setHeader('Content-Type', 'application/json');
   if (url.pathname === '/api/developer-session')
-    return service.developerSession(request, response, body, actionOrigin.startsWith('https:'));
+    return service.developerSession.handle(request, response, body, actionOrigin.startsWith('https:'));
   if (request.method === 'POST' && url.pathname === '/api/codex-device') {
     requireThat(hosted && request.headers.host === hosted.host, 'Open the hosted Factory page to pair a device.');
     const browserId = /(?:^|;\s*)factory_codex_browser=([\w-]+)(?:;|$)/.exec(request.headers.cookie || '')?.[1];
@@ -1088,7 +1133,7 @@ async function respondToAction(service, request, response, path) {
     request.headers.accept === 'application/x-ndjson';
   const content = stream
     ? await streamingIssueStorageAction(service, request, response)
-    : JSON.stringify(await postedAction(service, request));
+    : JSON.stringify(await postedAction(service, request, undefined, response));
   const topic = mutationNotifications.get(path);
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
@@ -1248,6 +1293,7 @@ async function read(service, request, response, owner) {
       }),
     '/api/project-preferences': () => readProjectPreferences(service.root),
     '/api/project-home': () => projectHome(service).view(),
+    '/api/unread-reports': () => new InvestigationReports(service.root).unread(factoryUser.getStore()),
     '/api/investigation-reports': () => {
       const reports = new InvestigationReports(service.root);
       const id = url.searchParams.get('report');
@@ -1255,6 +1301,7 @@ async function read(service, request, response, owner) {
       const report = reports.read(id);
       return {
         report,
+        unread: reports.isUnread(id, factoryUser.getStore()),
         createdIssues: investigationCreatedIssues(projectIssueRecords(service.root), report.source),
         reports: reports.list().filter((entry) => entry.source.issueId === report.source.issueId),
       };
@@ -1269,6 +1316,7 @@ async function read(service, request, response, owner) {
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
+    '/api/chat-search': () => searchChats(projectDiscuss(service), url.searchParams),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/merge-diagnostics': () => mergeDiagnostics(service, url.searchParams),
     '/api/boss-chat': () => bossView(service),
@@ -1407,9 +1455,9 @@ async function read(service, request, response, owner) {
     '/api/issue-closure': () => {
       const id = issue(selectedIssue);
       const kind = url.searchParams.get('kind');
-      if (kind === 'repair') return flows(service).reviewRequiredRepair(id);
+      if (kind === 'repair') return flows(service).reviewAcceptance(id, false);
       return kind === 'boss-close'
-        ? flows(service).reviewBossClosure(id)
+        ? flows(service).reviewAcceptance(id, true)
         : issueClosureContext(service, id, kind === 'reopen');
     },
     '/api/queue': () =>
@@ -1673,6 +1721,7 @@ function readResource(service, request, response, owner) {
     '/activity-indicator-ui.js': 'activity-indicator-ui.js',
     '/local-notes-ui.js': 'local-notes-ui.js',
     '/local-notes.css': 'local-notes.css',
+    '/chat-search.css': 'chat-search.css',
     '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/chat-bridge-ui.js': 'chat-bridge-ui.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
@@ -1691,6 +1740,7 @@ function readResource(service, request, response, owner) {
     '/flow-ui.js': 'flow-ui.js',
     '/preservation-ui.js': 'preservation-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
+    '/chat-match.mjs': 'chat-match.mjs',
     '/merge-repair-history-ui.mjs': 'merge-repair-history-ui.mjs',
     '/merge-timing-ui.mjs': 'merge-timing-ui.mjs',
     '/flow-interactions.css': 'flow-interactions.css',
@@ -1712,6 +1762,8 @@ function readResource(service, request, response, owner) {
     '/developer-session-ui.js': 'developer-session-ui.js',
     '/project-publish-ui.js': 'project-publish-ui.js',
     '/flow-library-ui.js': 'flow-library-ui.js',
+    '/skill-inspector.js': 'skill-inspector.js',
+    '/skill-inspector.css': 'skill-inspector.css',
     '/project-settings-ui.js': 'project-settings-ui.js',
     '/project-asset-storage-ui.js': 'project-asset-storage-ui.js',
     '/project-settings.css': 'project-settings.css',
@@ -2050,19 +2102,21 @@ const standaloneMutations = new Map([
   ],
 ]);
 
-async function postedAction(service, request, onStorageProgress) {
+async function postedAction(service, request, onStorageProgress, response) {
+  const controller = new AbortController();
+  response?.once('close', () => controller.abort());
   if (request.url.startsWith('/api/deployment-')) return deploymentAction(service, request.url);
   requireThat(!service.deploymentDraining, 'The factory UI is restarting. Refresh when it is ready.');
   const value = await body(request);
   const views = request.url === '/api/github-issues' && value.action === 'view-all' ? null : service.selectedViews;
   views?.invalidate();
   try {
-    return await applyPostedAction(service, request, value, onStorageProgress);
+    return await applyPostedAction(service, request, value, onStorageProgress, controller.signal);
   } finally {
     views?.invalidate();
   }
 }
-function applyPostedAction(service, request, value, onStorageProgress) {
+function applyPostedAction(service, request, value, onStorageProgress, signal) {
   if (request.url === '/api/openai-connection') {
     requireLiveMutation(service, request.url);
     return openAiAction(service, value);
@@ -2073,7 +2127,7 @@ function applyPostedAction(service, request, value, onStorageProgress) {
     return standalone(service, value);
   }
   if (typeof value.issueId === 'string') value.issueId = resolveIssueNumber(service, value.issueId);
-  return mutation(service, request.url, value, onStorageProgress, request.headers.origin);
+  return mutation(service, request.url, value, onStorageProgress, request.headers.origin, signal);
 }
 
 function resolveIssueNumber(service, value) {

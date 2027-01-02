@@ -145,10 +145,14 @@ async function targetChanges(root, original, repair, target, matches) {
   return controls || tests;
 }
 
-async function laterChecks(provider, number, head, state, review) {
-  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, number, head, undefined, review);
+function requireCurrentTarget(state, targetRevision) {
   if (targetRevision !== state.targetRevision)
     throw Object.assign(Error('Target changed while reviewing repairs.'), { targetChanged: true });
+}
+
+async function laterChecks(provider, number, head, state, review) {
+  const { targetRevision, checks } = await inspectRequiredPRChecks(provider, number, head, undefined, review);
+  requireCurrentTarget(state, targetRevision);
   const check = requiredSuccess(state.required, checks, state.failed);
   return { check, checks: checks.filter((item) => item.isRequired) };
 }
@@ -179,7 +183,7 @@ async function subsequentPage({ provider, state, api }, pr, review) {
   const observations = await subsequentPulls(provider, entries, review);
   const page = entries.map(({ sha, pr: number }, i) => {
     const { checks, targetRevision, mergedAt } = observations[i];
-    requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+    requireCurrentTarget(state, targetRevision);
     requireThat(Date.parse(mergedAt) > Date.parse(pr.merged_at), 'Cannot confirm later merged PR #' + number);
     requiredSuccess(state.required, checks, state.failed);
     return { sha, pr: number, checks };
@@ -265,7 +269,7 @@ async function confirmEarlierPages({ provider, state }, review, earlier) {
     const scope = confirmationScope(review, i);
     const live = await subsequentPulls(provider, entries, scope);
     live.forEach(({ checks, targetRevision }, index) => {
-      requireThat(targetRevision === state.targetRevision, 'Target changed while reviewing repairs.');
+      requireCurrentTarget(state, targetRevision);
       if (JSON.stringify(checks) !== JSON.stringify(entries[index].checks)) {
         finishReview(review);
         throw Error('Required checks changed on PR #' + entries[index].pr + '. Retry Close to review the new run.');
@@ -331,7 +335,7 @@ function historyRoot(service, workspace, target) {
   throw Error('The current target commit ' + target + ' is unavailable in local Git history.');
 }
 
-function repairPath(service, provider, merged) {
+export function repairPath(service, provider, merged) {
   const key = digest(
     JSON.stringify([provider.config.repository, provider.config.target, merged.pr, merged.head, merged.revision])
   );
@@ -399,7 +403,11 @@ export async function verifySubsequentRepair(service, provider, workspace, flow,
   verifyReceipt(service, flow, merged, original.record);
   const history = repairReview(service, provider, original.record, state);
   const review = reviewCursor(root, history, revision(merged.revision), workspace.preview);
-  const result = await discover({ root, api, provider, state, original }, pr, review);
+  const result = await discover({ root, api, provider, state, original }, pr, review).catch((error) => {
+    const { pr, run, url } = original.record;
+    error.failedRun = { pr, run, url };
+    throw error;
+  });
   const evidence = {
     repository: provider.config.repository,
     target: pr.base.ref,

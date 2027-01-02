@@ -1,4 +1,5 @@
 import { preservationUI } from './preservation-ui.js';
+import { chatMatch } from './chat-match.mjs';
 import './issue-links.js';
 import { renderDecisions } from './decision-ui.js';
 import { createMarkdownEditor } from './markdown-editor-ui.js';
@@ -245,12 +246,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     openConversation: openComposerConversation,
   });
   const projectSettingsUI = window.createProjectSettingsUI({
+    markdownEditor,
     visibilityChanged: composerDock.moveTo,
     request: json,
-    changed: () => {
-      state.storeSelection = null;
-      void load(true);
-    },
+    changed: issueStoreUI.createProfileReload(state, load),
   });
 
   const appButton = $('project-app');
@@ -914,10 +913,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     projectSettingsUI.returnToWorkspace(() => selectComposerConversation(entry));
   }
 
-  function selectComposerConversation({ kind, ownerId, conversationId }) {
+  function selectComposerConversation({ kind, ownerId, conversationId, messageId }) {
     if (kind === 'project') {
       navigateWorkspace({ projectTab: 'discuss', conversation: conversationId });
-      return projectHome.openDiscussion(conversationId);
+      return projectHome.openDiscussion(conversationId, messageId);
     }
     if (kind === 'issue') {
       if (state.issueId !== ownerId) selectIssue(ownerId);
@@ -1002,12 +1001,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const url = new URL(location.href);
     if (tab === 'chat') {
       url.searchParams.set('chat', 'issue');
-      history.replaceState(history.state, '', url);
     } else if (url.searchParams.get('chat') === 'issue') {
       if (fixerConversationFromUrl(url)) url.searchParams.delete('conversation');
       url.searchParams.delete('chat');
-      history.replaceState(history.state, '', url);
     }
+    history.replaceState({ ...history.state, issueTab: tab, issuePane: 'issue' }, '', url);
     issueTab = tab;
     render();
     if (tab === 'chat') revealIssueChat();
@@ -1563,7 +1561,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
     $('close-with-reason').disabled = busy;
-    document.querySelectorAll('[data-close-issue]').forEach((button) => {
+    document.querySelectorAll('[data-close-issue], [data-review-acceptance]').forEach((button) => {
       button.disabled = busy || Boolean(state.view?.closureBusy) || state.view?.flow?.blocks.some(isRunning);
     });
     $('reopen-issue').hidden = !closed;
@@ -1673,10 +1671,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return state.badgeFilter ? state.collapsedSearchCollections : state.collapsedCollections;
   }
 
-  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
+  function renderIssuePane() {
+    const app = $('app');
+    if (state.issueId && !projectHome.isInvestigating() && !document.documentElement.dataset.projectIssueRequestEmbed) {
+      const selected = state.requestedBlock ? 'block' : 'issue';
+      app.dataset.pane =
+        state.view?.masterRun?.child || state.issueUnavailable ? 'issue' : (history.state?.issuePane ?? selected);
+    } else if (new URL(location.href).searchParams.get('sidebar') === 'issues') app.dataset.pane = 'issues';
+    else delete app.dataset.pane;
+  }
+
+  function activateInspector(event) {
+    if (event?.target === $('inspector-resizer')) return;
+    if ($('app').dataset.pane !== 'issue' || !state.blockId) return;
+    history.replaceState({ ...history.state, issuePane: 'block' }, '', location.href);
+    renderIssuePane();
+  }
+
+  document.querySelector('.inspector').addEventListener('focusin', activateInspector);
+  document.querySelector('.inspector').addEventListener('pointerdown', activateInspector);
+
+  $('show-issues').addEventListener('click', () => navigateWorkspace({ sidebar: 'issues' }));
+  $('back-to-issues').addEventListener('click', () => {
+    if (history.state?.fromPane === 'issues') history.back();
+    else navigateWorkspace({ sidebar: 'issues' }, { replace: true });
+  });
+  $('back-to-issue').addEventListener('click', () => {
+    if (history.state?.fromPane === 'issue' && state.requestedBlock) return history.back();
+    const url = new URL(location.href);
+    url.searchParams.delete('block');
+    history.replaceState({ ...history.state, issuePane: 'issue' }, '', url);
+    restoreWorkspace();
+  });
+
+  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat, sidebar }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       issue: window.issueLinks.reference(issue),
+      sidebar,
       block,
       folder,
       githubIssue: null,
@@ -1691,12 +1723,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (conversation) url.searchParams.set('conversation', conversation);
     else if (chat === 'issue') url.searchParams.delete('conversation');
-    if (url.href === location.href) return;
+    if (url.href === location.href) {
+      if (issue && !block && $('app').dataset.pane === 'block') setIssueTab('flow');
+      return;
+    }
     if (options?.replace) history.replaceState(null, '', url);
     else if (['tests', 'metrics', 'automate', 'reports'].includes(projectTab)) {
       history.replaceState({ ...history.state, homeScroll: $('project-home').scrollTop }, '', location.href);
       history.pushState({ fromWorkspace: true }, '', url);
-    } else history.pushState(null, '', url);
+    } else {
+      const pane = $('app').dataset.pane;
+      const fromPane = pane === 'issues' || (block && issue === state.issueId) ? pane : null;
+      history.pushState({ fromPane }, '', url);
+    }
     restoreWorkspace(options);
   }
 
@@ -1711,6 +1750,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
     if (hasInteractivePreview(issue)) {
       state.requestedBlock = block;
+      renderIssuePane();
       renderInspector();
       return;
     }
@@ -1720,11 +1760,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (history.state?.fromWorkspace || history.state?.homeScroll != null)
       $('project-home').scrollTop = history.state.homeScroll ?? 0;
     if (issue && issue === state.issueId && state.view) {
-      const requestedTab = issueTabFromLocation(issue);
-      if (issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
+      const requestedTab = history.state?.issueTab ?? issueTabFromLocation(issue);
+      if (history.state?.issueTab || issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
       if (block !== state.requestedBlock) {
         state.requestedBlock = block;
-        restoreBlock();
+        state.deleteBlockId = null;
+        if (block || !activeBlock()) restoreBlock();
       }
       if (reveal) state.graphScrollIntent = { nodeId: block, mode: 'reveal' };
       render();
@@ -1745,7 +1786,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-search-form').reset();
     $('folder-issue-view').value = 'open';
     state.issueId = issue;
-    issueTab = issueTabFromLocation(issue);
+    issueTab = history.state?.issueTab ?? issueTabFromLocation(issue);
     state.blockId = null;
     state.requestedBlock = block;
     state.issueUnavailable = false;
@@ -1769,13 +1810,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   });
 
   function selectBlock(id, { armDeletion = false } = {}) {
-    if (state.requestedBlock === id) restoreWorkspace({ reveal: true });
-    else
+    if (state.requestedBlock === id) {
+      activateInspector();
+      restoreWorkspace({ reveal: true });
+    } else
       navigateWorkspace(
         { issue: state.issueId, block: id, projectTab: projectHome.isInvestigating() ? 'investigate' : null },
         { reveal: true }
       );
-    if (armDeletion && state.view) state.deleteBlockId = state.blockId;
+    if (armDeletion && state.view && $('graph').getClientRects().length) state.deleteBlockId = state.blockId;
   }
 
   function issueRowStatus(issue) {
@@ -1792,6 +1835,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         `<a data-prerequisite="${escape(id)}" href="?issue=${encodeURIComponent(id)}">${escape(title || id)}</a>`
     );
     return `<span data-run-wait="${escape(issueId)}">${prefix}${escape(wait.reason)} ${links.join(', ')}</span>`;
+  }
+
+  function backlogBadge(issue, queued) {
+    return queued && issue?.state === 'backlog' ? '<span class="issue-badge">Backlog</span>' : '';
   }
 
   function sidebarRunWait(issue, row) {
@@ -2164,6 +2211,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </div></div>`;
   }
 
+  function acceptanceLine(acceptance) {
+    if (!acceptance) return '';
+    const { label, reason, action } = acceptance;
+    return `<small data-acceptance="${escape(acceptance.state)}" title="${escape(reason + ' · ' + action)}">${escape(label)}</small>`;
+  }
+
   function sidebarIssueLink({
     href,
     title,
@@ -2219,7 +2272,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         label: issue.issueNumber ? `#${issue.issueNumber} - ${issue.title}` : issue.title,
         status: issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`),
         github: issue.github,
-        extra: issueBadges(issue, true) + issueInputLabel(issue),
+        extra:
+          backlogBadge(issue, issue.runWait) +
+          issueBadges(issue, true) +
+          issueInputLabel(issue) +
+          acceptanceLine(issue.acceptance),
         className: selected ? ' selected' : '',
         attributes:
           sidebarIssueDragAttributes(issue) +
@@ -2323,7 +2380,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
               label: `#${issue.number} ${issue.title}`,
               status,
               github: true,
-              extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
+              extra: workflow
+                ? window.issueGroupUI.issueBadges(workflow, true) +
+                  issueInputLabel(workflow) +
+                  acceptanceLine(workflow.acceptance)
+                : '',
               className: current ? ' selected' : '',
               attributes:
                 ' data-sidebar-github-issue' +
@@ -3930,17 +3991,26 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : 'Merged externally. GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
   }
 
+  function acceptanceSummary(block) {
+    const { acceptance, historicalAttempt } = state.view.issue;
+    if (block.kind === 'close') return acceptance;
+    if (block.id === historicalAttempt?.blockId)
+      return { state: 'delivered', label: 'Delivered', reason: 'Previous attempt blocked · View history' };
+  }
+
   function cardContents(block, style) {
     const attempt = displayedAttempt(block);
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
-    const description = blockDescription(block, style);
+    const summary = acceptanceSummary(block);
+    const description = summary?.reason || blockDescription(block, style);
+    const badge = summary ? ` data-acceptance="${escape(summary.state)}"` : '';
     const timing =
       state.view?.databaseWait?.blockId === block.id
         ? 'Waiting for database'
-        : blockTiming(block, attempt, currentStatus);
+        : escape(summary?.label || '') || blockTiming(block, attempt, currentStatus);
     const parts = {
-      status: `<span class="block-topline"><span class="block-icon" aria-hidden="true">${style.icon}</span>${escape(words(block.kind))}<span class="block-status${isRunning(block) && !attempt?.inputRequestedAt ? ' running' : ''}">${timing || escape(statusText(currentStatus, attempt))}</span></span>`,
+      status: `<span class="block-topline"><span class="block-icon" aria-hidden="true">${style.icon}</span>${escape(words(block.kind))}<span class="block-status${isRunning(block) && !attempt?.inputRequestedAt ? ' running' : ''}"${badge}>${timing || escape(statusText(currentStatus, attempt))}</span></span>`,
       title: `<span class="block-label">${escape(block.label || words(block.kind))}</span>`,
       description: `<span class="block-description">${escape(description)}</span>`,
       footer: `<span class="block-bottomline"><span data-skill-picker="${escape(block.id)}" title="Choose this block’s skill">${escape(block.effectiveSkill || block.skill || 'Choose a skill')} ▾</span><span>${hasEvidence ? `${hasEvidence} evidence` : attempt ? `Attempt ${block.attempts.length}` : block.lane > 0 ? `Lane ${block.lane + 1}` : 'View details ↗'}</span></span>`,
@@ -4213,15 +4283,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('graph')
       .querySelector(`[data-block="${CSS.escape(preview?.blockId || '')}"]`)
       ?.toggleAttribute('data-reorder-source', Boolean(preview?.blocks));
-    requestAnimationFrame(() => {
-      drawConnections();
-      const intent = state.graphScrollIntent;
-      state.graphScrollIntent = null;
-      if (intent) {
-        state.graphScrollAnchor = ['center', 'end'].includes(intent.mode) ? intent : null;
-        scrollToBlock(intent);
-      }
-    });
+    requestAnimationFrame(layoutGraph);
+  }
+
+  function layoutGraph() {
+    if (!$('graph-scroll').clientHeight) return;
+    drawConnections();
+    const intent = state.graphScrollIntent;
+    if (!intent) return;
+    state.graphScrollIntent = null;
+    state.graphScrollAnchor = ['center', 'end'].includes(intent.mode) ? intent : null;
+    scrollToBlock(intent);
   }
 
   function startingPointNode(flow) {
@@ -4781,7 +4853,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const count = (state.view.artifacts || []).filter(
       (artifact) => artifact.blockId === block.id && artifact.attemptId === attempt?.id
     ).length;
-    return `<section class="detail-section" aria-label="Merge proof"><p>${count} proof ${count === 1 ? 'artifact' : 'artifacts'} from the latest run. <a href="#tab-artifacts" data-open-merge-artifacts>Open Artifacts</a></p></section>`;
+    return `<section class="detail-section" aria-label="Merge proof"><p>${count} proof ${count === 1 ? 'artifact' : 'artifacts'} from the latest run. <a href="#tab-artifacts" data-open-merge-artifacts>Open Artifacts</a></p>${window.renderDeliveryLogs(attempt?.result?.deliveryVerification, state.issueId)}</section>`;
   }
 
   function blockSettings(block, values) {
@@ -5056,8 +5128,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       conversation && (inspectorRender?.scope !== scope || view.follows(body, view.captureSelection(body)));
     body.toggleAttribute('data-chat-scroll', conversation);
     const field = body.querySelector('[data-view-key=block-settings] :focus, .system-prompt :focus');
+    const bounds = field?.getBoundingClientRect();
+    const pane = field && body.getBoundingClientRect();
+    const wasVisible = bounds && bounds.bottom > pane.top && bounds.top < pane.bottom;
     view.render(body, html, scope);
-    if (field && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
+    if (wasVisible && field === document.activeElement) field.scrollIntoView({ block: 'nearest' });
     if (follow && !view.dragging(body)) body.scrollTop = body.scrollHeight;
     observeInspectorHistory(body, conversation);
   }
@@ -5514,6 +5589,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function submitFlowAction(input, snapshot) {
     const previous = failureKey(snapshot?.issueErrorHistory?.latest);
+    const proposal = snapshot?.issue;
+    if (
+      proposal?.reportBasis &&
+      proposal.id === input.issueId &&
+      ['play', 'start', 'continue', 'run-request', 'confirm-publish'].includes(input.action)
+    )
+      input = { ...input, reportBasis: proposal.reportBasis };
     const result = await postFlowAction(input);
     if (result.error) throw new Error(result.error);
     const started = result.accepted ?? (input.action === 'play' && result.flow?.issueId === input.issueId);
@@ -5525,8 +5607,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const { latest, latestStart } = state.view?.issueErrorHistory || {};
     const key = failureKey(latest);
     const recent = $('most-recent-error');
+    const activity = issue?.activity;
     const recovering =
-      latest && state.view?.databaseWait?.attemptId && latest.attemptId === state.view.databaseWait.attemptId;
+      latest?.attemptId &&
+      (latest.attemptId === state.view?.databaseWait?.attemptId ||
+        (latest.attemptId === activity?.attemptId && ['branch-update', 'retry-work'].includes(activity.code)));
     recent.hidden = recovering || archived || !latest || latestStart > latest.at || dismissedFailure(issue?.id) === key;
     recent.dataset.errorKey = key || '';
     $('recent-error-message').textContent = latest?.message || '';
@@ -5638,11 +5723,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (investigating) {
       app.dataset.investigateView = issue ? 'selected' : 'empty';
       app.setAttribute('role', 'tabpanel');
-      app.setAttribute('aria-labelledby', 'project-tab-investigate');
+      app.setAttribute('aria-label', 'Investigate');
     } else {
       delete app.dataset.investigateView;
       app.removeAttribute('role');
-      app.removeAttribute('aria-labelledby');
+      app.removeAttribute('aria-label');
     }
     projectHome.setInvestigationSelection(state.issueId, issue?.title);
   }
@@ -5673,7 +5758,36 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     document.querySelectorAll('[data-activity-issue]').forEach(updateActivityNode);
   }
 
+  function renderAcceptance(issue) {
+    const banner = $('acceptance-banner');
+    banner.hidden = !issue?.acceptance;
+    if (banner.hidden) return;
+    const { state: assessment, label, reason, action } = issue.acceptance;
+    banner.dataset.acceptance = assessment;
+    const history = issue.historicalAttempt
+      ? '<div data-acceptance-history>Previous attempt blocked · <button type="button" data-merge-history>Merge history</button></div>'
+      : '';
+    view.render(
+      banner,
+      `<div><strong id="acceptance-label">${escape(label)}</strong>
+      <div>${escape(reason)}</div>${history}</div>
+      <button class="primary-button" type="button" data-review-acceptance aria-haspopup="dialog">${escape(action)}</button>`
+    );
+  }
+
+  $('acceptance-banner').addEventListener('click', (event) => {
+    if (event.target.closest('[data-review-acceptance]')) return openClosure('fixed');
+    if (!event.target.closest('[data-merge-history]')) return;
+    const { blockId, attemptId } = state.view.issue.historicalAttempt;
+    openIssueBlockError(blockId);
+    const attempt = $('attempt-' + attemptId);
+    const history = attempt?.closest('.attempt-history');
+    if (history) history.open = true;
+    attempt?.scrollIntoView({ block: 'center' });
+  });
+
   function renderIssueActivity(issue) {
+    renderAcceptance(issue);
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
@@ -5703,6 +5817,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function render() {
+    renderIssuePane();
     updateIssueActivities();
     renderQueueHeader();
     renderSidebar();
@@ -5728,7 +5843,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const badges = issue?.badges?.filter((badge) => badge !== 'master-issue');
     updateFolderMarkup(
       $('issue-heading-badges'),
-      window.issueGroupUI.issueBadges({ badges, incomingReferenceCount: issue?.incomingReferenceCount })
+      backlogBadge(issue, state.view?.runRequest?.state === 'queued') +
+        window.issueGroupUI.issueBadges({ badges, incomingReferenceCount: issue?.incomingReferenceCount })
     );
     renderIssueAnnotations(issue);
     renderBlockingError();
@@ -5838,7 +5954,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderMergedIssueNotice(issue) {
-    const awaitingClose = issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
+    const awaitingClose =
+      !issue?.acceptance && issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
     const batchNotice = ['Deferred', 'Removed from batch'].includes(issue?.bossBatch?.status)
       ? issue.bossBatch.reason
       : null;
@@ -7481,12 +7598,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function reviewClosure(preview, flow) {
     const id = encodeURIComponent(preview.issueId);
-    if (flow.bossBatch) return json('/api/issue-closure?kind=boss-close&issue=' + id);
-    if (!preview.resolved) return preview;
+
+    if (![preview.resolved, flow.bossBatch, flow.destination?.pr, flow.bossContribution].some(Boolean)) return preview;
     try {
-      return { ...preview, ...(await json('/api/issue-closure?kind=repair&issue=' + id)) };
+      const kind = flow.bossBatch ? 'boss-close' : 'repair';
+      const result = await json('/api/issue-closure?kind=' + kind + '&issue=' + id);
+      void load(true);
+      return { ...preview, ...result };
     } catch (error) {
-      return { ...preview, repairReview: { unavailable: error.message } };
+      return {
+        ...preview,
+        acceptance: { state: 'review', label: 'Review required', reason: 'Verification unavailable. ' + error.message },
+      };
     }
   }
 
@@ -7509,14 +7632,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return;
     }
     void closureDialog.open(async () => {
-      const preview = await reviewClosure(closurePreview, flow);
+      const preview = suggestedResolution === 'fixed' ? await reviewClosure(closurePreview, flow) : closurePreview;
       return {
         flowRevision,
         ...preview,
         kind: 'close',
         reviewWorkspace: Boolean(flow.workspace?.checkout || state.view?.environment?.worktreeExists),
         fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
-        suggestedResolution,
+        suggestedResolution: suggestedResolution ?? 'without-acceptance',
       };
     }, state.view.issue);
   }
@@ -7878,6 +8001,102 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a class="issue-row" href="${escape(href)}"${target}>${text}</a>`;
   }
 
+  function chatSearchRow({ id, title, closed, excerpt, messageId, reopenable }) {
+    const preview = `<button type="button" class="issue-row" data-search-chat="${escape(id)}" data-message="${escape(messageId)}">
+      <strong>Chat · ${closed ? 'Closed · ' : ''}${escape(title)}</strong>
+      <span>${escape(excerpt)}</span>
+    </button>`;
+    if (!reopenable) return preview;
+    return `<div data-closed-chat-result>${preview}
+      <button type="button" class="small-button" data-reopen-chat="${escape(id)}" data-message="${escape(messageId)}">Reopen</button>
+    </div>`;
+  }
+
+  async function reopenChat(button) {
+    const { reopenChat: conversationId, message: messageId } = button.dataset;
+    button.disabled = true;
+    try {
+      await post('project-discuss-action', { action: 'reopen', conversationId });
+      searchChats($('issue-search').value.trim());
+      renderSearchResults();
+      openComposerConversation({ kind: 'project', conversationId, messageId });
+    } catch (failure) {
+      button.disabled = false;
+      toast(failure.message);
+    }
+  }
+
+  let chatResults = '';
+  let chatSearchTimer;
+  let chatSearchRequest;
+
+  function searchChats(query) {
+    clearTimeout(chatSearchTimer);
+    chatSearchRequest?.abort();
+    chatResults = '';
+    if (!query) return;
+    chatSearchRequest = new AbortController();
+    const { signal } = chatSearchRequest;
+    chatResults = '<p class="sidebar-empty">Searching chats…</p>';
+    chatSearchTimer = setTimeout(async () => {
+      try {
+        const chats = await json('/api/chat-search?' + new URLSearchParams({ q: query }), { signal });
+        if (signal.aborted) return;
+        chatResults = chats.map(chatSearchRow).join('');
+      } catch {
+        if (signal.aborted) return;
+        chatResults = '<p class="sidebar-empty">Chat search unavailable.</p>';
+      }
+      renderSearchResults();
+    }, 180);
+  }
+
+  function highlightMatch(text, query) {
+    const match = chatMatch(text, query);
+    if (!match) return escape(text);
+    const { start, end } = match;
+    return (
+      escape(text.slice(0, start)) + '<mark>' + escape(text.slice(start, end)) + '</mark>' + escape(text.slice(end))
+    );
+  }
+
+  function previewMessage({ id, role, text, attachments }, message, query) {
+    const body = id === message ? highlightMatch(text, query) : escape(text);
+    const files = attachments.map(({ name }) => `<div>Attachment · ${escape(name)}</div>`).join('');
+    return `<article><strong>${escape(words(role))}</strong><p>${body}</p>${files}</article>`;
+  }
+
+  async function previewChat({ searchChat, message }) {
+    const dialog = $('chat-search-preview');
+    const title = $('chat-search-title');
+    const history = $('chat-search-history');
+    const query = $('issue-search').value.trim().toLowerCase();
+    const request = new AbortController();
+    dialog.addEventListener(
+      'close',
+      () => {
+        request.abort();
+        history.replaceChildren();
+        title.textContent = '';
+        $('issue-search').focus();
+      },
+      { once: true }
+    );
+    title.textContent = 'Loading chat…';
+    dialog.showModal();
+    try {
+      const params = new URLSearchParams({ conversation: searchChat });
+      const chat = await json('/api/chat-search?' + params, { signal: request.signal });
+      if (request.signal.aborted) return;
+      title.innerHTML =
+        (chat.closed ? 'Closed · ' : '') + (message ? escape(chat.title) : highlightMatch(chat.title, query));
+      history.innerHTML = chat.messages.map((entry) => previewMessage(entry, message, query)).join('');
+      history.querySelector('mark')?.scrollIntoView({ block: 'center' });
+    } catch {
+      if (!request.signal.aborted) title.textContent = 'This chat is unavailable.';
+    }
+  }
+
   function renderSearchResults() {
     const results = $('sidebar-search-results');
     const query = $('issue-search').value.trim().toLowerCase();
@@ -7889,7 +8108,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (/^\d+$/.test(number)) matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
     view.render(
       results,
-      matches.map(searchRow).join('') || '<p class="sidebar-empty">No matching notes or issues.</p>'
+      matches.map(searchRow).join('') + chatResults ||
+        '<p class="sidebar-empty">No matching notes, issues or chats.</p>'
     );
   }
 
@@ -7897,14 +8117,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('issue-search').addEventListener('input', () => {
     const results = $('sidebar-search-results');
     const opening = results.hidden;
+    searchChats($('issue-search').value.trim());
     renderSearchResults();
     results.scrollTop = 0;
     if (opening && !results.hidden && !state.archivedIssues) void loadArchive();
   });
   $('sidebar-search-results').addEventListener('click', (event) => {
-    const row = event.target.closest('[data-search-issue], [data-search-note]');
+    const reopen = event.target.closest('[data-reopen-chat]');
+    if (reopen) return void reopenChat(reopen);
+    const row = event.target.closest('[data-search-issue], [data-search-note], [data-search-chat]');
     if (!row || !view.isPlainClick(event)) return;
     event.preventDefault();
+    if (row.dataset.searchChat) return void previewChat(row.dataset);
+    searchChats('');
     $('issue-search').value = '';
     renderSearchResults();
     if (row.dataset.searchNote) window.localNotesUI.edit(row.dataset.searchNote);
@@ -8212,8 +8437,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   new ResizeObserver(() => {
     const previousHeight = graphViewportHeight;
     graphViewportHeight = graphViewport.clientHeight;
-    drawConnections();
-    if (previousHeight !== graphViewportHeight) preserveGraphAlignment(previousHeight);
+    layoutGraph();
+    if (previousHeight && graphViewportHeight && previousHeight !== graphViewportHeight)
+      preserveGraphAlignment(previousHeight);
   }).observe(graphViewport);
   let changes;
   let changeSelection;

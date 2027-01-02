@@ -36,12 +36,15 @@ export async function recoverPublishLead(flows, issueId, signal) {
 }
 
 async function resumePausedLeader(flows, flow, signal) {
-  const { issueId } = flow;
+  const target = await publishTarget(flows, flow);
+  if (target) return retrySelectedLead(flows, flow.issueId, target.value, signal);
+}
+
+export function publishTarget(flows, flow) {
   const { coordination } = flows.service.projectStores;
   const { repository } = flows.deliveryProvider(flow).config;
   const boss = new BossDelivery(coordination, repository, deliveryTarget(flow).branch);
-  const target = await coordination.get(boss.key);
-  if (target) return retrySelectedLead(flows, issueId, target.value, signal);
+  return coordination.get(boss.key);
 }
 
 function retrySelectedLead(flows, issueId, { deliveries = [], deliveryGroups = {} }, signal) {
@@ -107,7 +110,7 @@ export function confirmedWork(flow, candidate) {
   ].every(Boolean);
 }
 
-function requireWork(flow, candidate, group, leader) {
+function requireWork(flow, candidate, group, leader, block) {
   const checks = flow.blocks
     .filter((item) => item.kind === 'work')
     .flatMap((item) => latestCurrentAttempt(item)?.result?.focusedTests ?? []);
@@ -121,7 +124,7 @@ function requireWork(flow, candidate, group, leader) {
     !git(workspace.checkout, 'status', '--porcelain'),
     'Restore the clean selected branch before retrying Publish.'
   );
-  if (leader) return requirePublishHead(workspace, group);
+  if (leader) return requirePublishHead(workspace, group, { flow, block, issue: { id: flow.issueId } });
   requireThat(selectedCheckout(workspace, candidate), 'Restore the selected Work checkout before retrying Publish.');
 }
 
@@ -176,7 +179,7 @@ export async function publishRetry(flows, issue, flow, block, entry, group) {
     'Restore the original shared PR selection and destination.'
   );
   await requireFinish(flows.service.projectStores, entry, last);
-  requireWork(flow, entry.candidate, group, leader);
+  requireWork(flow, entry.candidate, group, leader, block);
   await requireMemberOwner(flows, issue, entry.candidate.owner);
   const { attempt, runner, claim } = entry;
   return { groupId: group.id, attempt, runner, claim, leader };

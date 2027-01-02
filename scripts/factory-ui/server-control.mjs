@@ -179,26 +179,22 @@ export function serverControl(service, restart) {
     service.flowChanges?.notify('actions');
     if (currentPhase() === 'idle') service.wakeBossRunQueue?.();
   }
-  function request(pull) {
+  function request(pull, fast = false) {
+    requireThat(typeof fast === 'boolean', 'Choose whether to interrupt active conversations.');
     requireThat(pull === undefined || typeof pull === 'boolean', 'Choose whether to pull before restarting.');
-    if (service.hosted) return requestOperatorDeployment();
+    requireThat(
+      !service.deploymentDraining && localPhase !== 'deployment',
+      'The deployment command owns this restart.'
+    );
     requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
     service.ownServer();
     if (service.autoRestart?.requestUser) {
-      service.autoRestart.requestUser(pull);
+      service.autoRestart.requestUser(service.hosted ? false : pull, service.hosted ? false : fast);
       localPhase = 'idle';
       return status();
     }
     if (!restartPhase()) localPhase = 'draining';
     return status();
-  }
-  function requestOperatorDeployment() {
-    requireThat(service.reviewMode !== 'preview', 'Restart the live server, not a preview.');
-    const state = pauseForDeployment();
-    const path = join(service.root, '.issues', 'factory-ui', 'operator-deployment.json');
-    mkdirSync(dirname(path), { recursive: true });
-    writeJson(path, { requestedAt: new Date().toISOString(), task: process.env.ECS_TASK_ARN || null });
-    return { ...state, deployment: 'operator' };
   }
   function allowNewBlock() {
     pollRestart();
@@ -249,7 +245,9 @@ export function serverControl(service, restart) {
     if (localPhase === 'idle') await drainRestart();
   }
   async function drainRestart() {
-    if (pollRestart()?.phase !== 'draining') return;
+    const request = pollRestart();
+    if (request?.phase !== 'draining') return;
+    if (request.fast) service.flows?.interruptRestartTurns();
     if (!readyForRestart()) return;
     await service.autoRestart.start(restart, readyForRestart);
   }

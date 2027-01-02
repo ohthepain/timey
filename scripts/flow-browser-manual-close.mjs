@@ -145,11 +145,11 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
     assert.equal(await select(second).isChecked(), true);
     const dialog = frame.getByRole('dialog', { name: 'Close resolved issues' });
     await close.click();
-    await dialog.getByText('Close as Fixed without Retro.', { exact: false }).waitFor();
+    await dialog.getByText('Close without acceptance.', { exact: false }).waitFor();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(service.flows.selected(first).closed, false);
     await close.click();
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Close selected', exact: true }).click();
     await dialog.getByText('Closed.', { exact: false }).last().waitFor();
     await dialog.getByRole('button', { name: 'Dismiss' }).click();
     for (const id of [first, second]) await select(id).waitFor({ state: 'detached' });
@@ -167,7 +167,7 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
     });
     for (const id of [first, second, retro, extra]) {
       const issue = service.flows.selected(id);
-      assert.equal(issue.closure.reason, 'fixed');
+      assert.equal(issue.closure.reason, 'without-acceptance');
       const closing = await poll(
         () => service.flows.read(service.flows.selected(id)).closing,
         (state) => state?.complete || state?.error,
@@ -242,6 +242,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   try {
     await close.click();
     await dialog.locator('#closure-reason').waitFor({ timeout: 5000 });
+    assert.equal(await dialog.locator('#closure-reason').inputValue(), 'without-acceptance');
     assert.equal(await dialog.locator('#confirm-issue-closure').isEnabled(), true);
   } finally {
     await removeUnavailable();
@@ -309,6 +310,7 @@ async function checkLostCloseResponse({ page, dialog, close, flows, id }) {
     await close.click();
     await dialog.locator('#confirm-issue-closure').click();
     await saved.promise;
+    assert.equal(flows.selected(id).closure.reason, 'without-acceptance');
     assert.equal(flows.selected(id).closed, true);
     await page.evaluate(() => window.expireCloseResponse());
     await dialog.waitFor({ state: 'hidden' });
@@ -390,7 +392,7 @@ async function checkRetroCapacity({ page, service, poll, screenshot, frame, dial
         control,
         instruction: 'Confirm Close with retro(s) for the selected issues.',
         expected:
-          'Both closures are accepted. One Retro runs alongside the individual Retro and the other waits for a slot.',
+          'Both issues close without acceptance. One Retro runs alongside the individual Retro and the other waits for a slot.',
         async act() {
           await control.click();
           await dialog.getByText('Closed with Retro.', { exact: false }).nth(1).waitFor();

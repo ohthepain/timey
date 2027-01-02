@@ -15,7 +15,7 @@ export function pausedSharedMerge(block) {
   if (block?.kind !== 'merge') return false;
   const last = latestCurrentAttempt(block);
   if ([!last, last !== block.attempts.at(-1)].some(Boolean)) return false;
-  return resumableAttempt(last);
+  return resumableAttempt(block, last);
 }
 
 export function missingMemberMerge(flow) {
@@ -28,13 +28,36 @@ export function missingMemberMerge(flow) {
 function sharedAttempt(publish, issueId) {
   const last = latestCurrentAttempt(publish);
   if (!last || last !== publish.attempts.at(-1)) return false;
+  return memberAttempt(last, issueId);
+}
+
+function memberAttempt(last, issueId) {
+  const { confirmationFailure = {} } = last;
+  if (confirmationFailure.status === 'blocked')
+    return last.status === 'uncertain' && confirmationFailure.summary === sharedPause;
   const { result = {}, sharedMember } = last;
   const { sharedDelivery: { members = [] } = {} } = result;
   return [['completed', 'uncertain'].includes(last.status), sharedMember || members.includes(issueId)].every(Boolean);
 }
 
-function resumableAttempt(last) {
-  if (last.status === 'blocked') return last.summary === sharedPause;
+function databaseTimeout({ postgresReason, summary }) {
+  if (postgresReason) return ['pool-timeout', 'connection-timeout'].includes(postgresReason);
+  return (
+    summary === 'Factory timed out waiting for a free database connection while running "Read Factory store record".'
+  );
+}
+
+function storeTimeout(block, attempt) {
+  return [
+    block.kind === 'merge',
+    attempt.status === 'blocked',
+    attempt.operationalBlocker === 'STORE_UNAVAILABLE',
+    databaseTimeout(attempt),
+  ].every(Boolean);
+}
+
+function resumableAttempt(block, last) {
+  if (last.status === 'blocked') return last.summary === sharedPause || storeTimeout(block, last);
   return ['running', 'uncertain'].includes(last.status);
 }
 
@@ -106,7 +129,7 @@ function currentSelection(flow, group) {
   ].every(Boolean);
 }
 
-function matchesReceipt(group, publication) {
+function matchesReceipt(group = {}, publication) {
   const receipt = group.receipt;
   if (!receipt?.delivered) return false;
 
@@ -125,7 +148,7 @@ function unrelatedBlocker(flow, block, publication = {}) {
     last.stopRequested,
     last.result?.mergeConfirmation,
     last.confirmationFailure,
-    last.operationalBlocker,
+    last.operationalBlocker && !storeTimeout(block, last),
     last.pauseRequestedAt,
     last.factoryBlocker,
     flowHumanInput(flow),
@@ -149,6 +172,14 @@ function interruptedMember(group, issueId, attempt) {
 }
 
 function publishedMember(group, id, publication, block) {
+  const last = latestCurrentAttempt(block);
+  if (storeTimeout(block, last))
+    return [
+      id !== group.leader,
+      publication.target === group.branch,
+      publication.head === group.receipt.head,
+      isDeepStrictEqual(group.pr, publication),
+    ].every(Boolean);
   if (block.kind !== 'publish') return true;
   return group.leader !== id && isDeepStrictEqual(group.pr, publication);
 }
@@ -157,13 +188,12 @@ export async function memberReceipt(stores, flow, block) {
   const publication = publicationForMember(flow);
   if ([!publication, unrelatedBlocker(flow, block, publication)].some(Boolean)) return;
   const group = await archivedGroup(stores, flow.issueId, latestCurrentAttempt(block).id, publication.sharedDelivery);
-  if (!group) return;
+  if (!matchesReceipt(group, publication)) return;
 
   if (
     [
       publishedMember(group, flow.issueId, publication, block),
       interruptedMember(group, flow.issueId, latestCurrentAttempt(block)),
-      matchesReceipt(group, publication),
       currentSelection(flow, group),
     ].every(Boolean)
   )

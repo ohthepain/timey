@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Missing clarification skill",
+  "expectedTests": ["missing selected clarification skill fails before starting a model turn"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^missing selected clarification skill fails before starting a model turn$",
+    "scripts/project-discuss-provider.check.mjs"
+  ],
+  "source": {
+    "runId": "52980334651",
+    "jobId": "164037657604",
+    "checkout": "b10f77193818b81c6d7fbbf9cc584717b0345a5a",
+    "tree": "438502a758a922e2e6b0faf85075096da1d0b361"
+  }
+}

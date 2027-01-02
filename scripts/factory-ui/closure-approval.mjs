@@ -11,8 +11,7 @@ import { afterReportWrite } from './stores/report-access.mjs';
 export function recordClosingApproval(service, queue, issue, savedArtifact, automatic) {
   const artifact = savedArtifact || recordedResult(queue, issue);
   validateRecordedEvidence(queue, artifact);
-  requireActualObservations(issue);
-  requireRecordedChecklist(issue);
+  requireClosingChecks(issue);
   const id = issue.id;
   return afterReportWrite(issue.plan_verification ? retainClosingRegistry(service, queue, issue) : queue, (current) => {
     const next = (latest) => {
@@ -26,6 +25,10 @@ export function recordClosingApproval(service, queue, issue, savedArtifact, auto
     };
     return next(current);
   });
+}
+export function requireClosingChecks(issue) {
+  requireActualObservations(issue);
+  requireRecordedChecklist(issue);
 }
 function closureJudgment(check) {
   return check.kind === 'judgment' && check.blocks === 'closure' && check.status === 'pending';

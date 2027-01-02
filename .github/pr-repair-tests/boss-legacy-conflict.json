@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "a legacy batch conflict names its contribution and leaves other batches deliverable",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^a legacy batch conflict names its contribution and leaves other batches deliverable$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "expectedTests": ["a legacy batch conflict names its contribution and leaves other batches deliverable"],
+  "source": {
+    "runId": "53226336155",
+    "jobId": "164828759152",
+    "checkout": "97d4583f86a437738751ebdf99ffa60ed59a13d1",
+    "tree": "980973149fe747a9f98eb66c9734ad17c925ad1b"
+  }
+}

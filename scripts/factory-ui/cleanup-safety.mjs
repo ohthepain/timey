@@ -1,7 +1,9 @@
+import { beginRecovery, recoverFile } from './rewind-recovery.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  constants,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,7 +16,7 @@ import {
 } from 'node:fs';
 import { dependencyFiles, safeLink } from './cleanup-dependencies.mjs';
 import { readOutputs, checkRetainedOutputs } from './cleanup-output.mjs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { execFileSync } from 'node:child_process';
@@ -230,7 +232,7 @@ function blob(path, info, algorithm) {
   const hash = algorithm ? createHash(algorithm).update('blob ' + info.size + '\0') : createHash('sha256');
   if (info.isSymbolicLink()) return hash.update(readlinkSync(path, { encoding: 'buffer' })).digest('hex');
   requireThat(info.isFile(), 'Special file in checkout: ' + path);
-  const fd = openSync(path, 'r');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const buffer = Buffer.allocUnsafe(Math.min(65536, info.size + 1));
     let size;
@@ -259,8 +261,10 @@ function inventory(state, dir = '') {
     if (key === '.git') continue;
     const path = join(state.path, key);
     const info = lstatSync(path);
-    if (info.isDirectory()) inventory(state, key);
-    else inspectFile(state, key, path, info);
+    if (info.isDirectory()) {
+      state.entries.push([key, info.mode]);
+      inventory(state, key);
+    } else inspectFile(state, key, path, info);
   }
 }
 
@@ -271,10 +275,47 @@ function inspectGenerated(state, key, path, info, receipt) {
   if (actual !== hash || mode !== info.mode) state.files.add(key);
 }
 
+function recoveryPath(state, key, info) {
+  if (!state.rewind || state.expected.has(key) || state.files.has(key)) return false;
+  return recoverable(state, key, info);
+}
+
+function recoverable(state, key, info) {
+  if (key.startsWith('.issues/')) return info.isFile();
+  return state.legacy && /^(?:src\/server\/auth-runtime\/)?node_modules\//.test(key);
+}
+
+function inspectRecovery(state, key, path, info) {
+  const hash = blob(path, info, null);
+  state.entries.push([key, hash, info.mode]);
+  state.recoveryCount++;
+  const { copy, verify = copy } = state.rewind;
+  if (copy) recoverFile(copy, key, path, info);
+  if (verify) {
+    const saved = join(verify, key);
+    requireThat(realpathSync(dirname(saved)) === dirname(saved), 'Unsafe recovery path ' + saved);
+    const savedInfo = lstatSync(saved);
+    requireThat(
+      savedInfo.mode === info.mode && blob(saved, savedInfo, null) === hash,
+      'Cannot verify recovery of ' + key
+    );
+  }
+}
+
+function skillEntry(state, key) {
+  return state.rewind && /^\.agents\/skills\/[^/]+$/.test(key);
+}
+
 function inspectFile(state, key, path, info) {
+  if (skillEntry(state, key)) return inspectGitFile(state, key, path, info);
   if (info.isSymbolicLink() && !safeLink(state.path, path)) state.files.add(key);
+  inspectOutput(state, key, path, info);
+}
+
+function inspectOutput(state, key, path, info) {
   const receipt = state.generated.get(key);
   if (receipt) return inspectGenerated(state, key, path, info, receipt);
+  if (recoveryPath(state, key, info)) return inspectRecovery(state, key, path, info);
   inspectGitFile(state, key, path, info);
 }
 
@@ -293,10 +334,13 @@ function generatedFiles(path, admin, expected, outputs) {
   return files;
 }
 
-function contents(root, path, head, admin, missing) {
+function contents(root, path, head, admin, missing, rewind) {
   const staged = gitData(root, ['--git-dir=' + admin, 'diff-index', '--cached', '--name-only', '-z', head, '--']);
   const state = {
     path,
+    rewind,
+    recoveryCount: 0,
+    legacy: !stat(join(admin, 'factory-dependencies.json')),
     entries: [],
     files: new Set(staged.split('\0').filter(Boolean)),
     algorithm: head.length === 40 ? 'sha1' : 'sha256',
@@ -312,8 +356,8 @@ function contents(root, path, head, admin, missing) {
   return {
     protectedFiles: [...state.files].slice(0, previewLimit),
     protectedFileCount: state.files.size,
+    recoveryCount: state.recoveryCount,
     bytes: digest(state.entries),
-    index: digest(readFileSync(join(admin, 'index'))),
   };
 }
 
@@ -323,7 +367,9 @@ function adminDirectory(common, path) {
     .map((name) => join(base, name))
     .filter((dir) => readFileSync(join(dir, 'gitdir'), 'utf8').trimEnd() === join(path, '.git'));
   requireThat(matches.length === 1, 'Missing or ambiguous worktree registration.');
-  return matches[0];
+  const [admin] = matches;
+  requireThat(realpathSync(admin) === admin && commonDir(admin) === common, 'Worktree repository changed.');
+  return admin;
 }
 
 function verifyLocation(path, admin, common) {
@@ -366,11 +412,17 @@ function registration(root, path, branch, missing) {
   );
   if (missing) requireMissing(row, path);
   else verifyLocation(path, admin, common);
-  const identity = digest([identifier(common), identifier(admin), missing ? path : identifier(path), branch]);
-  return { admin, identity, head: row.HEAD };
+  const directories = [identifier(common), identifier(admin)];
+  const identity = digest([...directories, missing ? path : identifier(path), branch]);
+  const index = digest(readFileSync(join(admin, 'index')));
+  const registrationDigest = digest([directories, path, branch, row.HEAD, index]);
+  return { admin, identity, registrationDigest, index, head: row.HEAD };
 }
 
 function requireMissing(row, path) {
+  let parent = dirname(path);
+  while (!stat(parent)) parent = dirname(parent);
+  requireThat(realpathSync(parent) === parent, 'Worktree parent path changed.');
   requireThat(!stat(path) && 'prunable' in row, 'The checkout is no longer missing.');
 }
 
@@ -380,41 +432,74 @@ function protection(root, head, branch, { protectedFiles, protectedFileCount }) 
   return inspectRefs(root, [{ revision: head, remote: true }]).reason;
 }
 
-function inspect(root, checkout, branch, missing) {
+function inspect(root, checkout, branch, missing, rewind) {
   try {
     const path = missing ? resolve(checkout) : realpathSync(checkout);
     requireThat(!stat(checkout)?.isSymbolicLink(), 'Worktree path is a symbolic link.');
-    const { admin, identity, head } = registration(root, path, branch, missing);
-    const data = contents(root, path, head, admin, missing);
+    const { admin, identity, registrationDigest, index, head } = registration(root, path, branch, missing);
+    const data = contents(root, path, head, admin, missing, rewind);
     const reason = protection(root, head, branch, data);
     return {
       identity,
+      registrationDigest,
       head,
       branch,
       missing,
+      ...(rewind && { rewind: true, recoveryCount: data.recoveryCount }),
       protectedFiles: data.protectedFiles,
       protectedFileCount: data.protectedFileCount,
       reason,
-      digest: digest([identity, head, data]),
+      digest: digest([identity, head, { ...data, index }]),
     };
   } catch (error) {
     return { branch, missing, protectedFiles: [], reason: 'Cannot safely remove ' + checkout + ': ' + error.message };
   }
 }
 
-export function inspectCheckout(root, path, branch) {
-  return inspect(root, path, branch, false);
+export function inspectCheckout(root, path, branch, rewind = false) {
+  return inspect(root, path, branch, false, rewind);
 }
 
 export function inspectRegistration(root, path, branch) {
   return inspect(root, path, branch, true);
 }
 
-export function removeCheckout(root, path, snapshot) {
-  requireThat(snapshot?.digest, 'Review this checkout again.');
-  requireThat(!snapshot.reason, snapshot.reason);
-  const current = inspect(root, path, snapshot.branch, snapshot.missing);
+function revalidate(root, path, snapshot, rewind) {
+  const current = inspect(root, path, snapshot.branch, snapshot.missing, rewind);
   requireThat(!current.reason, current.reason);
   requireThat(current.digest === snapshot.digest, 'The checkout changed after review.');
-  git(root, 'worktree', 'remove', '--', path);
+}
+
+export function prepareRecovery(root, path, snapshot) {
+  const directory = beginRecovery(root, path);
+  revalidate(root, path, snapshot, { copy: directory });
+  return directory;
+}
+
+function removalReview(snapshot, directory) {
+  if (!snapshot.recoveryCount) return snapshot.rewind;
+  requireThat(directory, 'Missing recovery copy. Review this checkout again.');
+  return { verify: directory };
+}
+
+export function removeCheckout(root, path, snapshot, { checkRefs, directory } = {}) {
+  requireThat(snapshot?.digest, 'Review this checkout again.');
+  requireThat(!snapshot.reason, snapshot.reason);
+  revalidate(root, path, snapshot, removalReview(snapshot, directory));
+  checkRefs?.();
+  const canonical = snapshot.missing ? resolve(path) : realpathSync(path);
+  unregisterCheckout(root, canonical, snapshot);
+}
+
+function unregisterCheckout(root, canonical, snapshot) {
+  const current = registration(root, canonical, snapshot.branch, snapshot.missing);
+  requireThat(
+    current.identity === snapshot.identity && current.registrationDigest === snapshot.registrationDigest,
+    'Worktree registration changed.'
+  );
+  git(root, 'worktree', 'remove', '--', canonical);
+  requireThat(
+    !stat(canonical) && !registrations(root).some((row) => row.worktree === canonical),
+    'Worktree removal was not confirmed.'
+  );
 }

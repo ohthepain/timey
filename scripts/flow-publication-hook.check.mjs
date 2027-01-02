@@ -184,3 +184,27 @@ test('Publish stops if the remote branch changes after a local Fallow rejection'
   await assert.rejects(f.publish('dev'), /remote issue branch changed/);
   assert.deepEqual(f.commands, ['push']);
 });
+
+test('Publish reconciles the remote after each failed worktree setup and keeps the same commit', async (t) => {
+  const f = divergentHistory(t);
+  const execute = f.options.execute;
+  const binary = join(f.git('rev-parse', '--show-toplevel'), '.issues', 'fixture-audit');
+  const message = "could not create a temporary worktree for base ref '" + f.inherited + "'";
+  writeFileSync(
+    binary,
+    '#!/usr/bin/env node\nconsole.log(' +
+      JSON.stringify(JSON.stringify({ error: true, message, exit_code: 2 })) +
+      ');process.exitCode=2;\n',
+    { mode: 0o755 }
+  );
+  let pushes = 0;
+  f.options.execute = (input) => {
+    if (input.args[0] === 'push' && ++pushes <= 2)
+      input.environment = { ...input.environment, TIMEY_FALLOW_COMMAND: binary };
+    return execute(input);
+  };
+  await f.publish();
+  assert.deepEqual(f.commands, ['push', 'ls-remote', 'push', 'ls-remote', 'push']);
+  assert.equal(f.remote.git('rev-parse', 'refs/heads/issue'), f.candidate);
+  assert.equal(f.audit().revision, f.candidate);
+});

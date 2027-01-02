@@ -1,3 +1,4 @@
+import { claimWaitReason } from './boss-run-queue.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { sameOwner } from './stores/coordination.mjs';
@@ -21,6 +22,9 @@ const labels = {
   'run-capacity': 'Waiting for Run capacity',
   'merge-capacity': 'Waiting for Merge capacity',
   restart: 'Waiting for restart',
+  'waiting-repair': 'Waiting for repair',
+  'branch-update': 'Branch update required',
+  'retry-work': 'Retry Work',
   merging: 'Merging',
   confirmation: 'Confirming merge',
   running: 'Running',
@@ -41,7 +45,8 @@ const labels = {
   blocked: 'Blocked',
 };
 
-function currentBlock(flow, row) {
+export function currentBlock(flow, row, recovery) {
+  if (recovery?.block) return recovery.block;
   if (row.activeBlock) return flow.blocks.find((b) => b.id === row.activeBlock.id);
   return flow.blocks.filter(latestCurrentAttempt).reduce((last, block) => {
     if (!last || latestCurrentAttempt(block).startedAt >= latestCurrentAttempt(last).startedAt) return block;
@@ -88,13 +93,19 @@ function wait(code, detail, id, queues, position, startedAt) {
 function dependencyId(value) {
   return value?.id ?? value;
 }
-function runWait({ run, queues }) {
-  const { dependencies, reason, waitStartedAt } = run;
-  if (dependencies === null) return { code: 'unconfirmed', detail: reason };
+export function dependencyPhase({ dependencies, reason }, queues = {}) {
   if (/restart or deployment required|restart factory|waiting for factory update/i.test(reason))
     return { code: 'restart', detail: reason };
   if (dependencies) return wait('dependency', reason, dependencyId(dependencies[0]), queues);
-  return wait('run-capacity', reason, null, queues, queues.positions.get(run.issueId), waitStartedAt);
+}
+function runWait({ run, queues }) {
+  const { dependencies, reason, waitStartedAt } = run;
+  if (reason === claimWaitReason) return { code: 'waiting', detail: reason };
+  if (dependencies === null) return { code: 'unconfirmed', detail: reason };
+  return (
+    dependencyPhase(run, queues) ??
+    wait('run-capacity', reason, null, queues, queues.positions.get(run.issueId), waitStartedAt)
+  );
 }
 
 function mergeWait({ merge, slot = {}, entry, queues, issue }) {
@@ -160,9 +171,10 @@ function observedPhase(phase, claim, active = {}, attempt) {
   return { code, startedAt, detail, pendingChecks, pr, trackingIssueId };
 }
 
-function idleActivity(ctx) {
+function idleActivity(ctx, retrying) {
   const { run = {} } = ctx;
   if (run.state === 'queued') return runWait(ctx);
+  if (retrying) return { code: 'retrying' };
   return admissionWait(run, ctx.handoff) ?? terminalActivity(ctx);
 }
 function admissionWait(run, handoff) {
@@ -170,8 +182,11 @@ function admissionWait(run, handoff) {
     return { code: 'waiting', detail: 'Run slot granted. Waiting for the block to start.' };
   if (handoff) return { code: 'waiting', detail: handoff.reason || 'Waiting for the next route step.' };
 }
-function terminalActivity({ attempt = {}, row, integrated, implemented, claim }) {
-  if (attempt.factoryBlocker) return { code: 'restart', detail: attempt.factoryBlocker.reason };
+function factoryWait(attempt, recovery) {
+  return recovery?.phase ?? { code: 'restart', detail: attempt.factoryBlocker.reason };
+}
+function terminalActivity({ attempt = {}, row, integrated, implemented, claim, recovery }) {
+  if (attempt.factoryBlocker) return factoryWait(attempt, recovery);
   const code = terminalCode(attempt);
   if (code) return { code };
   if (integrated) return { code: 'integrated' };
@@ -214,16 +229,15 @@ function pauseState(row) {
 }
 function plannedActivity(ctx, retrying) {
   if (ctx.row.activeBlock && ctx.attempt) return liveActivity(ctx);
-  if (retrying) return { code: 'retrying' };
-  return idleActivity(ctx);
+  return idleActivity(ctx, retrying);
 }
 
 function activityOwner(queues, issue, active) {
   return queues.claims.get(issue.id) ?? active?.storeOwner;
 }
 export function issueActivity(ctx) {
-  const { row, flow, queues, issue } = ctx;
-  const block = currentBlock(flow, row);
+  const { row, flow, queues, issue, recovery } = ctx;
+  const block = currentBlock(flow, row, recovery);
   const attempt = block && latestCurrentAttempt(block);
   const claim = activityOwner(queues, issue, ctx.active);
   const state = { ...ctx, claim, attempt };

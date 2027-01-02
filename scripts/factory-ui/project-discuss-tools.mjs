@@ -244,7 +244,7 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issues_list: {
       description:
-        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. The open list includes folder names and githubRepository for GitHub-backed folders. No issue transcripts or ongoing progress are imported.',
+        'Query open, closed or archived issue metadata, or one issue control snapshot, when asked or required by a requested command. The open list includes folder names and githubRepository for GitHub-backed folders. Use acceptance for Fixed eligibility. Block statuses are raw history. A delivered issue needs no Merge retry. Use activeBlockers for current blockers. No issue transcripts or ongoing progress are imported.',
       schema: z
         .object({ location: z.enum(['open', 'closed', 'archive']).default('open'), issueId: id.optional() })
         .strict(),
@@ -369,7 +369,7 @@ export function createProjectDiscussTools(service, options = {}) {
     },
     issue_control: {
       description:
-        'Invoke an existing issue control when explicitly requested. To start or resume an issue’s planned route, query issues_list for its revision and use action play; the center-column control is labeled Start or Resume and runs the Request block before continuing the saved route through its existing guards. Use action start only for a specifically selected runnable non-Request block, with its blockId from issues_list. Never start the Request block directly. An explicit start approves only that issue once admitted. Later approval, verification and ownership guards apply. Returns a command receipt; use the issue page for later progress. Never duplicate issue execution in this chat.',
+        'Invoke an existing issue control when explicitly requested. To start or resume an issue’s planned route, query issues_list for its revision and use action play; the center-column control is labeled Start or Resume and runs the Request block before continuing the saved route through its existing guards. Use action start only for a specifically selected runnable non-Request block, with its blockId from issues_list. Never start the Request block directly. An accepted explicit start approves only that issue immediately, even when queued. Later approval, verification and ownership guards apply. Returns a command receipt; use the issue page for later progress. Never duplicate issue execution in this chat.',
       schema: z
         .object({
           action: z.enum(['play', 'pause', 'start', 'continue', 'stop', 'rename-issue', 'approve-issue']),
@@ -381,7 +381,13 @@ export function createProjectDiscussTools(service, options = {}) {
         })
         .strict(),
       path: '/api/flow-action',
-      run: async (input) => receipt(await flows().action(input, { manual: !options.remote }), input.action),
+      run: async (input) => {
+        options.beforeIssueControl?.(input);
+        return receipt(
+          await flows().action(input, { manual: !options.remote, initialPlay: options.initialPlay }),
+          input.action
+        );
+      },
     },
     issue_archive: {
       description:

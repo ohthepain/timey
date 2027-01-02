@@ -1,0 +1,187 @@
+[data-skill-inspector] {
+  --skill-highlight: light-dark(#17636c, #83cfc9);
+  margin-bottom: 22px;
+  overflow-wrap: anywhere;
+}
+[data-skill-part='tools'],
+[data-skill-part='row'] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+[data-skill-part='tools'] input {
+  min-width: 0;
+  flex: 1 1 210px;
+  padding: 9px 12px;
+}
+[data-skill-inspector] > [data-skill-part='tools'] {
+  margin-bottom: 7px;
+}
+[data-skill-part='grid'] {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
+  column-gap: 16px;
+}
+[data-skill-part='collection'],
+[data-skill-part='caption'],
+[data-skill-part='details'] {
+  border: 1px solid var(--line);
+  padding: 14px;
+  text-align: left;
+}
+[data-skill-part='caption'],
+[data-skill-part='collection'] {
+  grid-column: 1;
+  border-bottom: none;
+}
+[data-skill-part='caption'] {
+  border-radius: 10px 10px 0 0;
+  background: light-dark(#fafbfc, #292a30);
+}
+[data-skill-part='collection'] {
+  display: grid;
+  justify-content: stretch;
+  width: 100%;
+  background: none;
+  color: inherit;
+  gap: 4px;
+  line-height: 1.45;
+}
+[data-skill-part='collection']:last-of-type {
+  border-bottom: 1px solid var(--line);
+  border-radius: 0 0 10px 10px;
+}
+[data-skill-part='collection']:hover,
+[data-skill-inspector] [aria-pressed='true'] {
+  color: var(--skill-highlight);
+  background: light-dark(#f2f8f9, #193639);
+}
+[data-skill-part='collection'][aria-pressed='true'] {
+  box-shadow: inset 3px 0 var(--skill-highlight);
+}
+[data-skill-part='details'] {
+  max-height: 56dvh;
+  overflow-y: auto;
+  grid-column: 2;
+  grid-row: 1/-1;
+  align-self: start;
+  border-radius: 10px;
+  min-width: 0;
+}
+[data-skill-part='details'] h3 {
+  margin: 0 auto 0 0;
+  font-size: 17px;
+}
+[data-skill-part='row'] {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+  justify-content: space-between;
+}
+[data-skill-part='row'] > :first-child {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+[data-skill-part='row'] [data-status] {
+  display: inline-block;
+  margin-left: 8px;
+  background: #eff1f5;
+  color: #485466;
+  border-radius: 20px;
+  padding: 1px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-skill-part='row'] [data-status='Customized'] {
+  background: #dbeeed;
+  color: #11575a;
+}
+[data-skill-part='row'] [data-status='User'] {
+  background: #eeeaff;
+  color: #594181;
+}
+[data-skill-part='dialog'] h2 {
+  font-size: 18px;
+  margin-bottom: 12px;
+}
+[data-skill-part='dialog'] [role='alert'] {
+  margin-top: 12px;
+  color: light-dark(#9f371b, #dfa99e);
+}
+[data-skill-part='results'] section,
+[data-skill-part='effects'] section {
+  margin-top: 16px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+[data-skill-part='dialog'] ul {
+  padding-left: 18px;
+  margin: 6px 0 0;
+}
+[data-skill-part='effects'],
+[data-skill-part='panes'] {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 14px;
+}
+[data-skill-part='effects'] section:last-child {
+  border-color: var(--skill-highlight);
+}
+dialog[data-skill-editor] {
+  width: min(980px, 94vw);
+}
+[data-skill-part='panes'] {
+  margin-top: 12px;
+}
+[data-skill-part='panes'] textarea,
+[data-skill-part='panes'] [data-original],
+[data-skill-part='panes'] article {
+  overflow: auto;
+  height: 50dvh;
+  max-height: none;
+  padding: 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+[data-skill-part='panes'] textarea,
+[data-skill-part='panes'] [data-original] {
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+}
+[data-skill-part='panes'] [data-original] {
+  background: light-dark(#fafbfc, #292a30);
+  height: calc(50dvh - 28px);
+}
+@media (max-width: 760px) {
+  [data-skill-part='grid'] {
+    display: block;
+  }
+  [data-skill-part='caption'] {
+    display: block;
+  }
+  [data-skill-part='details'] {
+    border-radius: 0;
+    padding: 12px;
+    background: light-dark(#fafbfc, #212329);
+  }
+  [data-skill-part='panes'],
+  [data-skill-part='effects'] {
+    display: block;
+  }
+  [data-skill-part='panes'] [data-original] {
+    height: 18dvh;
+    margin-bottom: 8px;
+  }
+  [data-skill-part='panes'] textarea {
+    height: 35dvh;
+  }
+  dialog[data-skill-part='dialog'] {
+    padding: 16px;
+  }
+}

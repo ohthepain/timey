@@ -14,6 +14,7 @@ import {
   requireSavedOperatorConnection,
 } from './openai-operator.mjs';
 import { chatContext, contextUsage } from './chat-context.mjs';
+import { chatMatch } from './chat-match.mjs';
 import { answerBoss, bossMessages, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
@@ -27,14 +28,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { digest, readJson, requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
-import { createProjectDiscussProvider } from './project-discuss-provider.mjs';
+import { createProjectDiscussProvider, reopenedContextWarning } from './project-discuss-provider.mjs';
 import {
-  currentNoteRecommendation,
   deleteAndAdvance,
   discussionRecommendations,
   executeNoteRecommendation,
   isProjectDiscussionSuggestion,
 } from './discuss-recommendations.mjs';
+import { noteIssueUrl, typedConversion, conversionSnapshot, convertNote } from './note-conversion.mjs';
 import { LocalNotes } from './local-notes.mjs';
 import { agentRecovery, recoverAgentSession } from './agent-recovery.mjs';
 import { retainReportConversation } from './report-conversation.mjs';
@@ -234,13 +235,35 @@ function failedCodexTurn({ settings = {}, terminalStatus, chatActivity = [] } = 
   );
 }
 
+function retryRoots(messages) {
+  const roots = new Map();
+  for (const { id, retryOf } of messages) {
+    if (retryOf) roots.set(id, roots.get(retryOf) ?? retryOf);
+  }
+  return roots;
+}
+
+function retriedAfterRejection(messages, messageId) {
+  const roots = retryRoots(messages);
+  const root = roots.get(messageId) ?? messageId;
+  return (
+    messages.some((m) => m.replyTo === root && m.attachRejected) &&
+    messages.some((m) => roots.get(m.replyTo) === root && !m.attachRejected)
+  );
+}
+
+function alreadyRan(messages, messageId) {
+  const reply = messages.find((m) => m.replyTo === messageId);
+  return failedCodexTurn(reply) || retriedAfterRejection(messages, messageId);
+}
+
 function retryMessage(session, messageId) {
   const selected = session.messages.find((m) => m.id === messageId);
   const original = selected?.role === 'assistant' ? session.messages.find((m) => m.id === selected.replyTo) : selected;
   requireThat(original?.role === 'user', 'Choose the message to retry.');
-  const reply = session.messages.find((m) => m.replyTo === original.id);
+
   requireThat(
-    !failedCodexTurn(reply),
+    !alreadyRan(session.messages, original.id),
     'Codex already ran this message. Review any changes and send a new message instead of repeating it.'
   );
   return original;
@@ -380,17 +403,21 @@ function currentChat({ inputs, ...chat }, flows) {
   return chat;
 }
 
+function chatTitle(session) {
+  return session.noteContext ? noteDiscussionTitle(session.noteContext.text) : session.title;
+}
+
 function recentChat(session) {
   const kind = chatKind(session);
   if (session.closedAt || !['issue', 'note', 'fixer', 'project'].includes(kind)) return null;
-  const { id, title, updatedAt, ownership = {} } = session;
+  const { id, updatedAt, ownership = {} } = session;
   return {
     id,
     updatedAt,
     kind,
     inputs: pendingInputs(session),
     owner: ownership.issueId,
-    title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
+    title: chatTitle(session),
   };
 }
 
@@ -427,10 +454,14 @@ function conversationDirectory(entry) {
   return entry.isDirectory() && idPattern.test(entry.name);
 }
 
-async function collectChatIndex(discuss, index) {
+async function chatDirectories(discuss) {
   const entries = (await readdir(discuss.directory, { withFileTypes: true }).catch(ignoreMissingConversation)) ?? [];
+  return entries.filter(conversationDirectory);
+}
+
+async function collectChatIndex(discuss, index) {
   const summaries = new Map();
-  for (const entry of entries.filter(conversationDirectory)) {
+  for (const entry of await chatDirectories(discuss)) {
     const path = discuss.file(entry.name);
     const summary = await chatSummary(path, index.summaries.get(path));
     if (summary) summaries.set(path, summary);
@@ -579,7 +610,11 @@ function publicEvent(event) {
 function exposeAssistant(message) {
   message.needsInput ??= requestsAnswer(message);
   message.identity ??= assistantIdentity(message.settings);
-  message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
+  message.text = visibleReply(message.text);
+}
+
+function visibleReply(text) {
+  return text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
 
 function exposeChatProgress(message) {
@@ -670,6 +705,87 @@ function migrateNightThread(session) {
     { threadId: session.threadId, at: stamp(), summary: 'Night Run planning tools were added.' },
   ];
   Object.assign(session, { threadId: null, turnId: null, startup: null });
+}
+
+function matchesOwner(saved, current) {
+  return !saved || saved === current;
+}
+
+function searchableChat(session, projectId) {
+  const operatorId = designActor();
+  if (!matchesOwner(session.creator, operatorId)) return false;
+  return [session, ...session.messages].every(({ executionConnection: connection }) => {
+    return matchesOwner(connection?.projectId, projectId) && matchesOwner(connection?.operatorId, operatorId);
+  });
+}
+
+function savedChatMessage({ id, role, text = '', attachments = [] }) {
+  return {
+    id,
+    role,
+    text: role === 'assistant' ? visibleReply(text) : text,
+    attachments: attachments.map(({ name }) => ({ name })),
+  };
+}
+
+function matchingExcerpt(text, match) {
+  const start = Math.max(0, match.start - 48);
+  const end = match.end + 64;
+  return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+
+function canReopen(session) {
+  return Boolean(session.closedAt) && projectTab(session);
+}
+
+function projectTab(session) {
+  return !session.ownership && !session.noteContext && !session.fixerAssignmentId && session.id !== projectDiscussionId;
+}
+
+function searchHit({ id, title, closed, reopenable, messages }, query) {
+  const { text, id: messageId } = messages.findLast(({ text }) => text.toLowerCase().includes(query)) ?? {
+    text: title,
+  };
+  const match = chatMatch(text, query);
+  if (!match) return;
+  return { id, title, closed, reopenable, excerpt: matchingExcerpt(text, match), messageId };
+}
+
+async function readSearchChat(discuss, name, projectId) {
+  const body = await readFile(discuss.file(name), 'utf8').catch(ignoreMissingConversation);
+  if (!body) return;
+  const session = JSON.parse(body);
+  if (session.id !== name || !searchableChat(session, projectId)) return;
+  return {
+    id: name,
+    title: chatTitle(session),
+    closed: Boolean(session.closedAt),
+    reopenable: canReopen(session),
+    messages: session.messages.map(savedChatMessage),
+  };
+}
+
+export async function searchChats(discuss, params) {
+  const selected = params.get('conversation');
+  const { projectId } = readStoreConfig(discuss.service.root);
+  const directories = await chatDirectories(discuss);
+  if (selected !== null) {
+    const entry = directories.find(({ name }) => name === selected);
+    const chat = entry && (await readSearchChat(discuss, selected, projectId));
+    requireThat(chat, 'Chat unavailable.');
+    return chat;
+  }
+  return matchingChats(discuss, directories, projectId, params.get('q')?.trim().toLowerCase());
+}
+
+async function matchingChats(discuss, directories, projectId, query) {
+  const results = [];
+  if (!query) return results;
+  for (const { name } of directories) {
+    const chat = await readSearchChat(discuss, name, projectId);
+    if (chat) results.push(searchHit(chat, query));
+  }
+  return results.filter(Boolean);
 }
 
 export function discussChatIndex(discuss) {
@@ -831,7 +947,7 @@ export class ProjectDiscuss {
     };
   }
   presentation(session) {
-    const title = session.noteContext ? noteDiscussionTitle(session.noteContext.text) : session.title;
+    const title = chatTitle(session);
     return {
       title,
       canDeleteAndAdvance: Boolean(deleteAndAdvance(this.service.root, session)),
@@ -854,12 +970,14 @@ export class ProjectDiscuss {
     const result = { ...copy(session), ...this.presentation(session) };
     Object.assign(result, this.designView(result));
     result.designSkills = designSuggestions(this.service.root, session);
+    result.contextWarning = reopenedContextWarning(this.service.root, session);
     delete result.executionConnection;
     delete result.threadId;
     delete result.contextPath;
     delete result.startup;
     delete result.turnId;
     delete result.toolReceipts;
+    delete result.noteConversion;
     exposeNightPlan(result.nightPlan);
     const expose = (message) => {
       if (message.role === 'assistant') exposeAssistant(message);
@@ -909,7 +1027,7 @@ export class ProjectDiscuss {
         recommendation,
       };
     }
-    return { ...input, recommendation: undefined };
+    return { ...input, recommendation: typedConversion(session, input.text) };
   }
   readOwned(id, ownership) {
     const session = this.read(id);
@@ -970,7 +1088,7 @@ export class ProjectDiscuss {
       status: 'queued',
       ...reportMessageContext(input),
       ...editorMessageContext(session, input),
-      recommendation: input.recommendation,
+      recommendation: conversionSnapshot(this.service.root, session, input.recommendation),
       createdAt: stamp(),
     };
   }
@@ -1000,8 +1118,8 @@ export class ProjectDiscuss {
           status: 'completed',
           createdAt: stamp(),
           text:
-            'Created [the new issue](/?issue=' +
-            encodeURIComponent(note.issueId) +
+            'Created [the new issue](' +
+            noteIssueUrl(this.service.root, note.issueId) +
             '). We can continue discussing it here.',
           localNoteId: note.id,
         });
@@ -1147,6 +1265,12 @@ export class ProjectDiscuss {
   createDesign(id, input) {
     this.designs.create(id, input);
   }
+  requireThreadContext(session, operation) {
+    if (['send', 'resume', 'retry'].includes(operation)) {
+      const warning = reopenedContextWarning(this.service.root, session);
+      requireThat(!warning, warning);
+    }
+  }
   authorizeDesignAction(session, operation) {
     const operator = openAiOperator.getStore();
     const connection = session.executionConnection;
@@ -1208,6 +1332,23 @@ export class ProjectDiscuss {
     else await promisify(execFile)('/usr/bin/open', [path]);
     return resultView(input.conversationId || undefined);
   }
+  closeTab(session, returnTo, resultView) {
+    requireThat(session.id !== projectDiscussionId, 'Project Discussion is pinned.');
+    this.closeConversation(session);
+    return resultView(returnTo ? checkedId(returnTo) : undefined);
+  }
+  reopen(id, ownership) {
+    const session = this.readOwned(id, ownership);
+    const { projectId } = readStoreConfig(this.service.root);
+    requireThat(session.id === id && projectTab(session) && searchableChat(session, projectId), 'Chat unavailable.');
+    this.authorizeDesignAction(session, 'reopen');
+    if (session.closedAt) {
+      delete session.closedAt;
+      session.reopenedAt = stamp();
+      this.save(session);
+    }
+    return this.coordinationView(this.view(id));
+  }
   async action(input, context = {}) {
     const ownership = context.ownership;
     const resultView = (id) => this.coordinationView(this.view(id, ownership));
@@ -1218,16 +1359,15 @@ export class ProjectDiscuss {
     if (operation === 'open-skill-extension') return this.openExtension(input, resultView);
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
+    if (operation === 'reopen') return this.reopen(id, ownership);
     const session = this.readOpenOwned(id, ownership);
     this.authorizeDesignAction(session, operation);
+    this.requireThreadContext(session, operation);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
     if (operation === 'design') return this.designAction(session, input, context);
     if (operation === 'delete-note') this.deleteNote(session, id, input);
-    else if (operation === 'close') {
-      requireThat(id !== projectDiscussionId, 'Project Discussion is pinned.');
-      this.closeConversation(session);
-      return resultView(input.returnTo ? checkedId(input.returnTo) : undefined);
-    } else if (operation === 'settings')
+    else if (operation === 'close') return this.closeTab(session, input.returnTo, resultView);
+    else if (operation === 'settings')
       this.change(id, (s) => {
         s.settings = this.settings(input.settings, s.settings);
       });
@@ -1267,23 +1407,23 @@ export class ProjectDiscuss {
       });
     } else if (operation === 'retry') {
       requireThat(!this.active.has(id), 'Stop the active response before retrying.');
+      const clientId = checkedId(input.clientId || randomUUID());
+      if (containsMessage(session, clientId)) return resultView(id);
       const original = retryMessage(session, input.messageId);
       if (agentRecovery(this.service.root, session.threadId))
         recoverAgentSession(this.service.root, session.threadId, input.confirmedAgentRecovery);
-      const clientId = checkedId(input.clientId || randomUUID());
-      if (!containsMessage(session, clientId))
-        this.change(id, (s) => {
-          for (const m of s.messages) if (m.status === 'running') m.status = 'interrupted';
-          s.queue.unshift({
-            ...copy(original),
-            id: clientId,
-            retryOf: original.id,
-            status: 'queued',
-            createdAt: stamp(),
-          });
-          s.activeMessageId = null;
-          s.paused = false;
+      this.change(id, (s) => {
+        for (const m of s.messages) if (m.status === 'running') m.status = 'interrupted';
+        s.queue.unshift({
+          ...copy(original),
+          id: clientId,
+          retryOf: original.id,
+          status: 'queued',
+          createdAt: stamp(),
         });
+        s.activeMessageId = null;
+        s.paused = false;
+      });
       this.dispatch(id);
     } else if (operation === 'stop') {
       this.change(id, (s) => {
@@ -1459,47 +1599,24 @@ export class ProjectDiscuss {
       session.noteNavigation = { id: selected.id, messageId: message.id };
     });
   }
-  prepareNoteIssue(id, message, input) {
-    if (!isNoteCreation(message)) return input;
-    this.requireUnconvertedNote(id, message);
-    return { ...input, requestId: message.recommendation.noteId };
-  }
-  requireUnconvertedNote(id, message) {
-    this.active.get(id).controller.signal.throwIfAborted();
-    const session = this.read(id);
-    requireThat(!session.closedAt, 'This project conversation is closed.');
-    const { source } = currentNoteRecommendation(this.service.root, message, session.noteContext);
-    requireThat(!source.issueId, 'The note is already linked to an issue.');
-  }
-  async noteIssueCreated(id, message, issueId, visit) {
-    if (!isNoteCreation(message)) return;
-    const { noteContext } = this.read(id);
-    const { notes, basis, source } = currentNoteRecommendation(this.service.root, message, noteContext, false);
-    requireThat(!source.issueId, 'The note is already linked to an issue.');
-    notes.link(source.id, issueId, basis);
-    await this.prepareNote(notes.get(source.id));
-    this.active.get(id).controller.signal.throwIfAborted();
-    requireThat(!this.read(id).closedAt, 'This project conversation is closed.');
-    await executeNoteRecommendation(this.service.root, message, visit, noteContext, issueId);
-  }
-  runTurn(id, message, context) {
+  async runTurn(id, message, context) {
     const visit = (note, beforeNavigate) => this.visitNote(id, message, note, beforeNavigate);
-    return executeNoteRecommendation(this.service.root, message, visit, this.read(id).noteContext).then((outcome) => {
-      if (outcome) return outcome;
-      if (isNoteCreation(message)) this.requireUnconvertedNote(id, message);
-      const session = this.read(id);
-      requireSavedOperatorConnection(this.service, session.executionConnection);
-      return this.provider(id).turn(session, message, {
+    const session = this.read(id);
+    const outcome = await executeNoteRecommendation(this.service.root, message, visit, session.noteContext);
+    if (outcome) return outcome;
+    requireSavedOperatorConnection(this.service, session.executionConnection);
+    const turn = (controls) =>
+      this.provider(id).turn(session, message, {
         ...context,
+        ...controls,
         nightPlanScope: (input) => this.nightPlanScope(id, input),
         nightPlanPropose: (input) => this.nightPlanPropose(id, input),
-        prepareIssueCreation: (input) => this.prepareNoteIssue(id, message, input),
-        issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId, visit),
         retainPrototypeFiles: (paths) => this.retainPrototypeFiles(session, paths),
         confirmIssueDeletion: (proposal) => this.confirmIssueDecision(id, 'factory/issueDeletion', proposal, context),
         confirmIssueClosure: (preview) => this.confirmIssueDecision(id, 'factory/issueClosure', preview, context),
       });
-    });
+    if (isNoteCreation(message)) return convertNote(this, id, message, context, visit, turn);
+    return turn();
   }
   applyDesignReply(id, message, result) {
     if (result.discard && message.ids.length) {

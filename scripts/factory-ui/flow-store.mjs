@@ -160,6 +160,9 @@ function badgeAttempt(attempt) {
     endedAt,
     summary,
     recoveredPublication: attempt.recoveredPublication,
+    operationalBlocker: attempt.operationalBlocker,
+    postgresReason: attempt.postgresReason,
+    confirmationFailure: attempt.confirmationFailure,
     ...(result?.sharedDelivery?.members?.length > 1 && { sharedMember: true }),
     result: { humanInput, pr: result?.pr, mergeConfirmation: Boolean(mergeConfirmation) },
   };
@@ -201,6 +204,11 @@ function listFlow(flow) {
   return {
     version,
     issueId,
+    revision: flow.revision,
+    routeStarted: flow.blocks.some(({ attempts }) =>
+      reopen ? attempts.some(({ reopenId }) => reopenId === reopen.id) : attempts.length > 0
+    ),
+    routeLocked: Boolean(flow.discarding || (flow.closing && !flow.closing.complete) || flow.bossBatchKilled),
     routeType,
     target,
     destination,

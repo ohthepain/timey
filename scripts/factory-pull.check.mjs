@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { git } from './factory-ui/common.mjs';
@@ -116,4 +116,26 @@ test('Codex conflict resolution validates before commit and protected push waits
   assert.equal(git(remote, 'show', 'HEAD:notes'), 'base');
   assert.equal(git(remote, 'ls-tree', 'HEAD', 'draft'), '');
   check();
+});
+
+test('pull merge hook can read installed workspace dependencies', async (t) => {
+  const { checkout, other, pull } = fixture(t);
+  commit(checkout, '.gitignore', '.issues/\nnode_modules/\n');
+  commit(checkout, 'pnpm-workspace.yaml', 'packages:\n  - packages/app\n');
+  commit(checkout, 'pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
+  mkdirSync(join(checkout, 'node_modules'));
+  mkdirSync(join(checkout, 'packages/app/node_modules'), { recursive: true });
+  commit(checkout, 'packages/app/package.json', '{}');
+  writeFileSync(join(checkout, 'packages/app/node_modules/installed'), 'ok');
+  const hook = join(checkout, '.git/hooks/pre-commit');
+  writeFileSync(
+    hook,
+    '#!/bin/sh\ntest -d node_modules && test -f packages/app/node_modules/installed || { echo "workspace dependencies missing" >&2; exit 1; }\n'
+  );
+  chmodSync(hook, 0o755);
+  git(checkout, 'config', 'core.hooksPath', join(checkout, '.git/hooks'));
+  commit(other, 'notes', 'upstream\n');
+  git(other, 'push');
+  await pull();
+  assert.equal(readFileSync(join(checkout, 'notes'), 'utf8'), 'upstream\n');
 });

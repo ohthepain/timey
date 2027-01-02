@@ -34,8 +34,13 @@ issue still gets the same 30-second fill window when the slot opens after cutoff
 
 The repository and destination share one deadline. Arrivals, polls, retries,
 a change of leader and restarts keep it while the queue remains nonempty.
-An empty queue cancels it. Issues arriving after expiry wait for the next
-group. A limit of one, mandatory solo publication (including individual
+An empty queue cancels it. Issues queued exactly at the deadline remain
+eligible. Later arrivals wait for the next group. Delivery history distinguishes
+late arrivals, earlier queue barriers, the configured issue limit and the
+transaction limit. Queued Run tickets require extra checks in the claim
+transaction, so a group can reach that limit with fewer issues than configured.
+
+A limit of one, mandatory solo publication (including individual
 approval), existing PRs and resumed groups skip the wait.
 
 When confirmed Work advances to automatic Publish, its Run request saves
@@ -52,6 +57,26 @@ the result. After publication, every member must allow the shared PR to
 advance. Resume each paused issue separately. Start stopped issues explicitly.
 Factory can record the result of a write it already issued while the group waits.
 
+Boss saves the selected commits, tested tree, PR head and destination revision
+before requesting a shared merge. It requests a direct merge without bypass
+and saves GitHub's request UUID for read-only polling. Queue enrollment still
+requires a verified merge. A timeout, expired request or unchanged open PR
+leaves the destination reserved. Inspect the original PR and the outstanding
+write in Boss. A retry cannot discover a missing UUID.
+
+A paused shared PR keeps its members and their separate playback decisions.
+Boss fences the writer and checks the original PR's author, head, draft state,
+auto-merge and queue enrollment before releasing the destination. Missing or
+conflicting evidence keeps admission on hold. Resume joins behind existing
+waiters. Factory repeats its checks against the current destination and
+requires matching approval. Repair pushes require the expected remote head
+and a descendant commit.
+
+If Factory loses confirmation of a member’s blocked Publish result, it checks
+the saved result against the original claim, attempt, Flow revision, paused
+group and playback decisions. Confirmation releases the claim and keeps the
+group paused. Resume from the lead issue when ready.
+
 When Factory restarts after Publish, Boss checks the saved Play decision and
 attempt before queuing Merge. The usual approvals and dependencies still apply.
 A failed read leaves the decision pending for the next recovery pass.
@@ -64,6 +89,12 @@ resume that issue after restoring access. Resume retries a timed-out GitHub
 branch lookup even when the lead has no linked PR number. A failed lookup
 blocks publication until Factory can check for an existing PR.
 
+If a follower loses confirmation while the shared PR is paused, the original
+runner compares the uncertain copy with the saved blocked Publish result.
+It can confirm that result only while the original claim and flow revision
+still match. Confirmation leaves the follower blocked and preserves Pause
+and Stop. It does not push a branch or create a PR.
+
 If Publish fails after selection, resume the lead issue. Factory checks the
 original group and admits a fresh Publish attempt for each follower whose
 confirmed finish released its claim. Boss also checks for interrupted uploads
@@ -72,9 +103,24 @@ another owner blocks the group. Review the named issue before retrying the
 lead. Factory checks an existing PR against the saved assembly before recording
 the result for every member.
 
-Before uploading the assembly checkpoint, Factory records the assembly commit
-and tree. After an interruption, the lead checkout must match that assembly
-or the selected lead Work. If neither matches, preserve unrelated commits
+Before each clean shared Publish merge, Boss records the starting commit and
+tree, the incoming revision and the expected result tree. If storage fails
+after Git advances the branch, Retry and restart can recognize the exact
+ordered parents and tree or a verified fast-forward. Factory also accepts
+the starting point, the selected lead Work or a saved assembly. The assembly
+checkpoint replaces the merge record before upload.
+
+A paused member can recover a blocked Publish result before a PR exists.
+The saved and running workspaces and destinations must match exactly. An
+absent PR destination on both sides is valid at this stage. Restoring a
+completed publication still requires a saved destination.
+
+For older interruptions without a saved merge step, Factory can recover a
+clean lead branch after a store outage. The destination must match the
+original Publish message and the blocked attempt’s update log. Every later
+merge must follow the selected members in order. Factory recomputes each
+merge tree from its parents before saving the recovered step. If no record
+matches, preserve unrelated commits
 on a separate branch and restore the selected Work before retrying Publish.
 
 Boss records each selected Work commit and tree. Factory assembles the group
@@ -94,7 +140,12 @@ In **Boss**, open **PR delivery history** to compare the selected issues with
 the final members. Boss saves the limit and queue decision with the group.
 It also checks open issues for completed Work on the same repository and
 destination at selection and before Publish. These reads are separate from
-the queue transaction. An issue first seen before Publish counts as a later
+the queue transaction. Boss saves the selection observations in the same
+write that creates the group, even when the requesting issue cannot join.
+If two runners compete, only the winning write supplies those observations.
+Later polls and Publish leave missing selection evidence unknown.
+
+An issue first seen before Publish counts as a later
 completion only when its recorded Work time establishes that. Registration
 after selection alone says nothing about when Work finished.
 
@@ -148,7 +199,11 @@ destination, head, parents and tree before intervening. A verified receipt
 allows a disconnected lead to replay its checks without a second merge.
 
 When Boss saves a shared receipt, it automatically retries members
-blocked at Merge by that lead's pause. It also checks members whose first
+blocked at Merge by that lead's pause. It also retries a member whose Merge
+timed out waiting for a database connection. Boss
+checks the saved store failure, the member's attempt and the archived delivery
+before replaying checks. The timeout alone cannot confirm delivery.
+Boss also checks members whose first
 Merge never started because Publish lost confirmation. The original runner
 compares its pending result with the completed publication and the archived
 member attempt. Only an exact match with the original claim permits finishing
@@ -163,11 +218,21 @@ A failed check leaves those errors open and blocks only that member. Stops, othe
 approvals still need separate action. Recovery never merges the PR again
 or closes an issue.
 
+After delivery, Queue counts confirmations for open members only. Closing
+or archiving a member leaves the original delivery record intact. Once every
+remaining member confirms Merge, the group leaves Queue. Each issue can wait
+for independent review or closure without holding a restart.
+
 Single-run, Sequential and Stacked Masters publish their own PR to the configured
 destination. On every target, Merge waits for the Boss delivery slot and
 the PR must pass the destination's required checks. A Stacked Master still
 assembles its children on the stack branch first. Masters with a saved Boss
 contribution or deferred batch continue through that batch delivery path.
+
+When the first delivery request queues, Merge timing records one
+`boss-delivery-slot-wait` interval across all polls. It ends as `granted` before
+Merge resumes Run capacity, or as `stopped` if cancellation or restart interrupts
+the wait. Immediate admission adds no delivery wait.
 
 The Coordination store records the owner by repository, branch, issue, attempt
 and runner. A Run checkpoint frees capacity while the same Merge keeps its
@@ -575,6 +640,26 @@ If the fetch fails or the PR moves, check branch access and retry Merge.
 If the histories differ, compare both branches and reconcile the changes
 before retrying the same PR.
 
+### Shared PR verification and timing
+
+For ordinary shared PRs, including a pushed repair, Merge starts the Boss
+startup check, browser scenarios and outstanding member commands while
+GitHub checks the published head. The local worker pool also runs focused
+and compatibility checks. Factory credits the two smoke scenarios only for
+a successful matching Factory browser smoke job and verification step.
+A fixture, selector set or CI partition change requires separate evidence.
+
+Before merging, Factory checks the commit, tree, destination, local logs,
+browser results, affected preflight and GitHub coverage receipt. A complete
+plan replaces the second suite run. Missing or changed proof falls back to
+verification. Protected batch and stack verification keep their own gates.
+
+Measure the 30-second goal from the required GitHub test passing to GitHub
+recording the merge. PRs #669 and #671 supply repaired and ordinary timing
+fixtures. Factory stages evidence during verification, releases the Boss
+turn before reporting the result, and drains staged uploads before confirming
+the attempt. A slow upload must not reserve the next merge turn.
+
 ### Focused browser evidence
 
 Merge fetches the destination and resolves any conflicts before it pushes a
@@ -633,6 +718,14 @@ functionality, check **Require Factory restart after merge**. Keep these issues
 in separate deliveries. Work waits for the contribution on the destination
 and a clean Factory startup revision containing the delivery commit. An unknown
 revision or a restart on older code leaves Work blocked.
+
+For a direct merge without a Factory receipt, Factory looks for the saved
+standalone Work commit in the destination history and checks that its changes
+remain. Later insertions can coexist with those changes. Archiving the issue
+does not prove delivery. If Factory cannot verify the changes, check the
+destination and any required restart yourself. To release the wait after
+verification, open **Annotations** on the dependent issue and select **Clear**
+on the matching **Depends on** entry. This removes the requirement.
 
 In Night Run, put the prerequisite first. When the dependency needs a restart,
 the run waits at that issue. A verified **Restart server** or **Auto-restart**
@@ -698,8 +791,20 @@ current target into the clean saved stack, commit any conflict resolution, and
 retry Work. Factory checks that the local stack still contains the retained
 remote stack and the current target. It preserves the original base and runs
 the full suite against the new target. Other changes require reconciliation.
-Factory attempts
-repair before detachment and records the reason on the Master. Detached reports
+A focused verification outage preserves the child, its dependents and completed
+integrations. Factory retries temporary verification failures up to three times
+on the same revision and base. A Fallow worktree setup error records the base,
+temporary directory and Git metadata access, visible locks and free space.
+Factory leaves existing locks and worktrees alone.
+
+For a failed assembled check, Boss and Stacked Master require matching evidence
+before blaming a contribution. Factory repeats the original failure, compares
+all eligible removals with their dependents, restores the original failure and
+repeats the only passing removal. A missing result, a different failure or
+multiple passing removals leaves membership unchanged. The decision records the
+tested revisions before membership changes. Run
+`pnpm run test:factory:boss-attribution` and
+`pnpm run test:factory:stack-attribution` for the disposable Git cases. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
 any changed candidate. Each declared evidence file can be up to 25 MB. Keep

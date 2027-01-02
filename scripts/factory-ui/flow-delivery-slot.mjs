@@ -1,4 +1,6 @@
 import { DeliveryRestart } from './delivery-playback.mjs';
+import { withPostgresAttempt } from './stores/postgres-context.mjs';
+import { requireDeliveryAuthority } from './delivery-authority.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { deliveryDispatch, playbackCurrent } from './route-playback.mjs';
 import { protectDeliveryWrites } from './delivery-dispatch.mjs';
@@ -23,7 +25,7 @@ import {
   deliveryManifest,
   sharedReceipt,
 } from './shared-delivery.mjs';
-import { setDeliveryDraft } from './delivery-draft.mjs';
+import { reviewPausedSlot, setDeliveryDraft } from './delivery-draft.mjs';
 
 function notifyInbox(service) {
   service.flowChanges?.notify('inbox');
@@ -113,30 +115,41 @@ export async function checkReadyDelivery(service, ticket) {
 }
 
 async function acquire(boss, ctx, request, notify) {
-  const { signal, waitAtCheckpoint, onPhase = () => {} } = ctx;
+  const { signal, waitAtCheckpoint = (_reason, wait) => wait() } = ctx;
   const ready = () => {
     signal.throwIfAborted();
     return boss.pollDelivery(request);
   };
   let poll = await ready();
   if (poll.admitted) return;
+  const { reason, finish } = startDeliveryWait(ctx, notify);
+  const wait = async (checkRestart = () => {}) => {
+    do {
+      checkRestart();
+      await delay(poll.retryMs, undefined, { signal });
+      checkRestart();
+      poll = await ready();
+    } while (!poll.admitted);
+    finish?.({ status: 'granted' });
+  };
+  try {
+    await waitAtCheckpoint(reason, wait);
+  } finally {
+    if (!poll.admitted) finish?.({ status: 'stopped' });
+  }
+}
+
+function startDeliveryWait(ctx, notify) {
   const reason = 'Waiting for a Boss merge slot before ' + (ctx.block.kind === 'publish' ? 'Publish PR.' : 'Merge.');
-  onPhase('merge-capacity');
+  const finish = ctx.mergeTiming?.begin('boss-delivery-slot-wait');
+  ctx.onPhase?.('merge-capacity');
   ctx.onProgress(reason + '\n', true);
   notify();
-  const wait = async (checkRestart) => {
-    while (!poll.admitted) {
-      checkRestart?.();
-      await delay(poll.retryMs, undefined, { signal });
-      checkRestart?.();
-      poll = await ready();
-    }
-  };
-  if (waitAtCheckpoint) await waitAtCheckpoint(reason, wait);
-  else await wait();
+  return { reason, finish };
 }
 
 export async function withDeliverySlot(service, ctx, workspace, options, execute) {
+  requireDeliveryAuthority(service, ctx, workspace);
   if (!ordinaryDelivery(ctx)) return execute(options);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   let publication;
@@ -263,10 +276,14 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
   const release = {};
   let group;
   try {
-    await acquire(boss, ctx, request, notify);
+    await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-wait', () =>
+      acquire(boss, ctx, request, notify)
+    );
     ctx.signal.throwIfAborted();
     notify();
-    group = await awaitGroup(boss, request, ctx);
+    group = await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-wait', () =>
+      awaitGroup(boss, request, ctx)
+    );
     request.groupId = group.id;
     await restoreSelectedFollowers(service, ctx, boss, request, group);
     const execution = {
@@ -279,7 +296,7 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
         await boss.checkQueuedMembers(selected);
         await checkDeliveryMembers(service, selected);
       },
-      restoreAssembly: () => restoreAssembly(service.projectStores, workspace, group),
+      restoreAssembly: (shared) => restoreAssembly(service.projectStores, workspace, shared, ctx),
     };
     const outcome = await executeGroup(service, ctx, workspace, execution, execute, boss, request, group);
     release.blocked = outcome.status === 'blocked';
@@ -293,9 +310,21 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
     delete request.groupId;
     return runDelivery(service, ctx, workspace, options, execute, boss, request);
   } finally {
-    if (!retain) await boss.releaseDelivery(request.attempt, release);
+    if (!retain)
+      await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-release', () =>
+        pauseSlot(boss, request, group, options.provider, ctx, release)
+      );
     notify();
   }
+}
+
+async function pauseSlot(boss, request, group = {}, provider, ctx, release) {
+  if (request.claim) await boss.pauseDelivery(request, release);
+  else await boss.releaseDelivery(request.attempt, release);
+  if (group.leader === request.issueId && group.pr)
+    await reviewPausedSlot(boss, group.id, provider).catch((error) =>
+      ctx.onProgress('Boss retained admission. ' + error.message + '\n')
+    );
 }
 
 function recoveryReceipt(input, provider) {
@@ -336,15 +365,33 @@ function readyGroup(group, request) {
   return [group.leader === request.issueId, request.merging ? group.receipt : group.pr].some(Boolean);
 }
 
-async function awaitGroup(boss, request, ctx) {
+async function pollGroup(boss, request, signal, group) {
+  do {
+    await delay(500, undefined, { signal });
+    if (!group) await boss.requestDelivery(request);
+    group = await boss.deliveryGroup(request);
+  } while (!readyGroup(group, request));
+  return group;
+}
+
+async function measureReceiptWait(timing, poll) {
+  const finish = timing.begin('shared-receipt-wait');
+  try {
+    const ready = await poll();
+    finish({ status: ready.receipt ? 'receipt-available' : 'became-leader' });
+    return ready;
+  } catch (error) {
+    finish({ status: error.name === 'AbortError' ? 'cancelled' : 'failed' });
+    throw error;
+  }
+}
+
+export async function awaitGroup(boss, request, ctx) {
   let group = await boss.deliveryGroup(request);
   if (readyGroup(group, request)) return group;
   const wait = async () => {
-    do {
-      await delay(500, undefined, { signal: ctx.signal });
-      if (!group) await boss.requestDelivery(request);
-      group = await boss.deliveryGroup(request);
-    } while (!readyGroup(group, request));
+    const poll = () => pollGroup(boss, request, ctx.signal, group);
+    group = request.merging && ctx.mergeTiming ? await measureReceiptWait(ctx.mergeTiming, poll) : await poll();
   };
   if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint('Waiting for the shared pull request.', wait);
   else await wait();
@@ -402,6 +449,11 @@ function publicationRetry(service, ctx, group, shared) {
   };
 }
 
+function retainMergeIdentity(result, receipt) {
+  result.tree ??= receipt.tree;
+  result.delivered ??= receipt.delivered;
+}
+
 async function leadDelivery(service, ctx, workspace, options, execute, boss, request, group) {
   const update = async (patch) => {
     await boss.updateDelivery(request, patch);
@@ -417,8 +469,13 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
   };
   const retry = publicationRetry(service, ctx, group, shared);
   const dispatch = await deliveryDispatch(ctx, group, request, boss, retry);
-  const protectedOptions = protectDeliveryWrites(options, dispatch);
-  await options.restoreAssembly();
+  const protectedOptions = protectDeliveryWrites(options, (write, operation) =>
+    dispatch(() => {
+      requireDeliveryAuthority(service, ctx, workspace);
+      return write();
+    }, operation)
+  );
+  await options.restoreAssembly(shared);
   const outcome = await runWithDraftGuard(protectedOptions, workspace, execute, shared).finally(() =>
     recordVerification(ctx, shared)
   );
@@ -427,6 +484,7 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
   result.sharedDelivery = deliveryManifest(group);
   if ([request.merging, result.revision].every(Boolean)) {
     const receipt = await sharedReceipt(options.provider, workspace, group, result);
+    retainMergeIdentity(result, receipt);
     await update({ receipt, activity: 'Delivered', failingChecks: [] });
   } else if ([result.pr, !request.merging].every(Boolean))
     await boss.updateDelivery(request, { pr: result, activity: 'Checking PR', beforePublish: visible });
@@ -434,7 +492,7 @@ async function leadDelivery(service, ctx, workspace, options, execute, boss, req
 }
 
 async function changeDraft({ group, update }, options, workspace, draft) {
-  if (draft) await update({ draft: 'pending', activity: 'Pausing for repair' });
+  await update({ draftIntent: draft, draft: 'pending', activity: draft ? 'Pausing for repair' : 'Resuming checks' });
   await setDeliveryDraft(
     options.provider,
     { ...workspace, deliveryHead: group.pr.head },
@@ -442,7 +500,7 @@ async function changeDraft({ group, update }, options, workspace, draft) {
     draft,
     options.deliverySlot
   );
-  await update({ draft, activity: draft ? 'Repair paused' : 'Resuming checks' });
+  await update({ draftIntent: null, draft, activity: draft ? 'Repair paused' : 'Resuming checks' });
 }
 
 async function runWithDraftGuard(options, workspace, execute, shared) {
@@ -463,7 +521,7 @@ function exhausted(error) {
 }
 
 async function reconcileDraft(shared, options, workspace) {
-  if (shared.group.draft === 'pending') await changeDraft(shared, options, workspace, true);
+  requireThat(shared.group.draft !== 'pending', 'Reconcile the previous draft change before continuing.');
   if (shared.group.draft) await changeDraft(shared, options, workspace, false);
 }
 

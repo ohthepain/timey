@@ -1,4 +1,11 @@
-import { inspectCheckout, inspectRefs, removeCheckout, deleteLocalRef, withCleanupLock } from './cleanup-safety.mjs';
+import {
+  prepareRecovery,
+  inspectCheckout,
+  inspectRefs,
+  removeCheckout,
+  deleteLocalRef,
+  withCleanupLock,
+} from './cleanup-safety.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { ownsReservedBranch } from './issue-branch.mjs';
 import { randomUUID } from 'node:crypto';
@@ -484,7 +491,7 @@ export async function planDiscard(flows, issue, flow, owner) {
   );
   const resources = await reviewOwned(flows, flow, owned, local, attached, live);
   for (const resource of resources) {
-    if (resource.registered) resource.snapshot = inspectCheckout(root, resource.checkout, resource.branch);
+    if (resource.registered) resource.snapshot = inspectCheckout(root, resource.checkout, resource.branch, true);
   }
   return {
     id: randomUUID(),
@@ -522,11 +529,17 @@ function protectedFileLines(snapshot) {
 function branchAction(preserve, keepBranch) {
   return preserve || keepBranch ? 'Keep' : 'Delete';
 }
+function describeCheckout(lines, checkout, snapshot = {}, preserve) {
+  lines.push((preserve ? 'Keep' : 'Remove') + ' checkout ' + checkout);
+  if (!preserve && snapshot.recoveryCount)
+    lines.push('Keep ' + snapshot.recoveryCount + ' files under .issues/rewind-recovery/' + basename(checkout) + '-*');
+}
+
 function describeResource(resource, preserve) {
   const { branch, checkout, registered, snapshot, local, keepBranch } = resource;
   const action = branchAction(preserve, keepBranch);
   const lines = [];
-  if (registered) lines.push((preserve ? 'Keep' : 'Remove') + ' checkout ' + checkout);
+  if (registered) describeCheckout(lines, checkout, snapshot, preserve);
   if (local) lines.push(action + ' local ' + heads + branch + ' at ' + local);
   describeRemote(lines, resource, action);
   return lines.concat(protectedFileLines(snapshot));
@@ -667,7 +680,7 @@ function confirmLocalPlan(root, plan) {
   confirmRetention(root, plan);
   for (const resource of plan.resources) {
     if (!currentWorkspace(root, resource).registered) continue;
-    const current = inspectCheckout(root, resource.checkout, resource.branch);
+    const current = inspectCheckout(root, resource.checkout, resource.branch, true);
     requireThat(current.digest === resource.snapshot.digest, 'The worktree changed after review.');
   }
 }
@@ -675,11 +688,26 @@ function confirmLocalPlan(root, plan) {
 function deleteDiscardedBranch(root, resource, revision) {
   if (!resource.keepBranch) deleteLocalRef(root, resource.branch, revision);
 }
-function deleteLocals(root, plan, ordered) {
+function prepareCopies(root, ordered) {
+  const copies = new Map();
+  for (const { checkout, snapshot = {} } of ordered) {
+    if (snapshot.recoveryCount && existsSync(checkout)) copies.set(checkout, prepareRecovery(root, checkout, snapshot));
+  }
+  return copies;
+}
+
+function deleteLocals(root, plan, ordered, copies) {
   for (const resource of ordered) {
     confirmLocalPlan(root, plan);
     const current = currentWorkspace(root, resource);
-    if (current.registered) removeCheckout(root, resource.checkout, resource.snapshot);
+    if (current.registered)
+      removeCheckout(root, resource.checkout, resource.snapshot, {
+        directory: copies.get(resource.checkout),
+        checkRefs() {
+          confirmRetention(root, plan);
+          requireThat(currentWorkspace(root, resource).registered, 'The checkout changed after review.');
+        },
+      });
     if (current.local) deleteDiscardedBranch(root, resource, current.local);
   }
 }
@@ -730,11 +758,12 @@ async function applyDiscard(flows, issue, flow, plan, { owner, preserve, guard =
   }
   const blocked = reviewBlockers(plan);
   requireThat(!blocked, blocked);
+  const copies = prepareCopies(root, ordered);
   await deleteRemotes(flows, flow, plan, ordered, live, recheck);
   const removed = discardBranches(plan.resources);
   requireThat(!(await remoteHeads(flows, plan.remote, removed)).size, 'Remote branch deletion was not confirmed.');
   await recheck();
-  deleteLocals(root, plan, ordered);
+  deleteLocals(root, plan, ordered, copies);
 }
 
 function clearConversationFlow(root, issueId) {

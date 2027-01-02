@@ -34,6 +34,18 @@ project, then uses the same guarded capture operation as the UI. It creates an
 idle issue in the folder's inherited Issue and Artifact stores. Continue the issue
 from its returned server link; creation starts no clarification or implementation.
 
+In a local note discussion, type “create issue” to use the agreed scope.
+You can also type “create and start issue, delete note, next note”. Omit
+Start, deletion or navigation to skip that step. Use “previous note” to go
+back. A request to create a separate issue stays independent of the note.
+
+Factory links the issue before starting its planned route. Deletion and
+navigation wait for admission or a saved route ticket waiting for Run
+capacity. Later approvals stay on the issue. If a step fails, review the
+linked issue and use Retry on the original message. Factory checks the
+saved capture, run and destination before finishing outstanding steps.
+If the note or destination changed, review the current notes first.
+
 During a restart drain, use New issue, Save draft as issue in Discuss, or
 Create issue in a note discussion. Review and edit the wording before saving.
 Note conversion starts from the original text and keeps the note linked.
@@ -283,3 +295,36 @@ after the candidate passes required checks. It records GitHub's stale merge
 response, branch refresh, new checks and final merge parents. A stopped or
 interrupted run can leave disposable resources on GitHub. Its attempt evidence
 links to the originating investigation. Each run requires its own approval.
+
+## Review delivery and acceptance
+
+Select Resolved issues and choose **Close** or **Close with retro(s)**.
+Confirm the list to close without acceptance. Attached issues close with
+their master. Outstanding checks remain outstanding. The individual Close
+menu also defaults to **Closed without acceptance**.
+
+To record a result as Fixed, choose **Review acceptance** on open or
+Resolved issues. Factory checks retained delivery and proof. A paused
+issue can become Resolved without completing its earlier blocks. Integration
+into a Boss branch still needs a final delivery to the target.
+
+Review the reports marked **Stay open**. Select a master to include its
+attached reports. A child selection alone gives no permission to close the
+master. **Close all ready** rechecks the reviewed selection and closes eligible
+issues independently. Changes to membership require a fresh review. Retro
+and Cleanup keep their own requirements.
+
+If Merge did not save a delivery receipt, Close checks the issue’s retained
+Merge results for the exact focused command and candidate. A passing result
+counts only when the delivered tree matches and Factory verifies the result
+and log against their saved digests.
+
+Close never launches verification. Restore missing evidence first. If proof
+is still missing, choose **Review acceptance** on the issue and review the listed commands and
+candidate before approving those checks separately. Review the result again
+before accepting. Required human observations still apply.
+
+If an approved Close check fails, open **View log** to inspect the failure.
+**Review again** reads the saved result without running the check.
+**Retry failed checks** runs only the listed failures on the displayed delivery.
+After a retry, **Previous Close failures** links to the earlier logs.

@@ -1,10 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { hasNodePaths, verifyNodePaths } from './node-spec-paths.mjs';
+import { localProofRequired } from './verification-plan.mjs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mjs';
+import { githubNodePass, retainGithubPass } from './github-test-coverage.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
-import { digest, git, requireThat } from './common.mjs';
+import { cleanEnvironment, digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { collectNodeResults } from './focused-node-reuse.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 
 export const authBrowserCommand = ([tool, mode, script]) =>
@@ -46,6 +51,25 @@ export function focusedBrowserPasses({ command = [], caseResults = [], commandEx
 
 export const focusedEnvironment = { node: process.version, platform: process.platform, arch: process.arch };
 
+export function focusedContext(checkout) {
+  const temporaryRoot = tmpdir();
+  const context = { ...focusedEnvironment, checkout, temporaryRoot, inherited: replayEnvironment(process.env) };
+  try {
+    const resolvedCheckout = realpathSync.native(checkout);
+    const resolvedTemporaryRoot = realpathSync.native(temporaryRoot);
+    const env = cleanEnvironment();
+    env.TMPDIR = resolvedTemporaryRoot;
+    const fingerprint = digest(JSON.stringify([focusedEnvironment, resolvedCheckout, Object.entries(env).sort()]));
+    return { ...context, resolvedCheckout, resolvedTemporaryRoot, fingerprint };
+  } catch {
+    return context;
+  }
+}
+
+export function replayContext(ctx, checkout) {
+  return { ...focusedContext(checkout), issueId: ctx.issue?.id, attemptId: ctx.attempt?.id, claim: ctx.deliveryClaim };
+}
+
 export function focusedReplayKey({ command, environment, timeoutMs }) {
   return JSON.stringify([command, replayEnvironment(environment), timeoutMs]);
 }
@@ -76,7 +100,7 @@ export async function* replayFocusedCommands(
   candidate,
   plans,
   execute,
-  { repair, timing, target, readPasses = observedFocusedPasses, offset = 0 }
+  { repair, timing, target, githubCoverage, replayBrowser, readPasses = observedFocusedPasses, offset = 0 }
 ) {
   const { repairAttemptId } = repair ?? {};
   for (const [index, records] of plans.entries()) {
@@ -86,19 +110,34 @@ export async function* replayFocusedCommands(
     const outputFolder = join(folder, `focused-${offset + index + 1}-files`);
     const selectedCases = selectedNames(records);
     const runner = replayRunner(checkout, command, record, outputFolder);
+    const nodeResults = collectNodeResults(runner, record, log);
     const identity = {
+      environment: replayContext(ctx, checkout),
       revision: candidate.head,
       tree: candidate.tree,
       target,
       repairAttemptId,
       command,
     };
+    const nested = hasNodePaths(command, selectedCases);
+    const pass = githubNodePass(
+      githubCoverage,
+      { ...candidate, target },
+      { ...record, expectedCases: selectedCases },
+      [nested, localProofRequired(repair)].some(Boolean)
+    );
+    const runFocused = () =>
+      record.focusedBrowserRepair ? replayBrowser(record, log) : focusedExit(ctx, checkout, runner, log, execute);
     const verification = await timing.measure(
       'focused-command',
       identity,
       async () => {
-        const commandExit = await focusedExit(ctx, checkout, runner, log, execute);
-        const observed = readPasses(focusedOutput(log) ?? '');
+        if (pass) {
+          retainGithubPass(ctx, log, pass);
+          return { commandExit: 0, exit: 0, observed: new Set(selectedCases) };
+        }
+        const commandExit = await runFocused();
+        const observed = replayPasses(log, readPasses, selectedCases, nested);
         const exit = commandExit === 0 ? checkFocusedResult(log, selectedCases, observed) : commandExit;
         return { commandExit, exit, observed };
       },
@@ -110,6 +149,7 @@ export async function* replayFocusedCommands(
     const result = {
       command,
       replayKey: focusedReplayKey(record),
+      nodeResults: nodeResults?.(commandExit),
       selectedCases,
       caseResults: selectedCases.map((name) => ({ name, passed: observed.has(name) })),
       runner,
@@ -117,16 +157,28 @@ export async function* replayFocusedCommands(
       comparisonTarget: target,
       commandExit,
       repairAttemptId,
-      environment: { ...focusedEnvironment, kind: 'local' },
+      environment: replaySource(pass),
       exit,
       log: focusedLog(log, output),
       ...focusedTestEvidence(outputFolder),
+      context: identity.environment,
     };
     const path = join(folder, `focused-${offset + index + 1}.json`);
     const serialized = JSON.stringify(result, null, 2) + '\n';
     writeFileSync(path, serialized, { mode: 0o600 });
     yield { ...result, record: { path, sha256: digest(serialized), label: 'Focused Merge replay result' } };
   }
+}
+
+function replayPasses(log, readPasses, selectedCases, nested) {
+  const report = focusedOutput(log) ?? '';
+  const observed = readPasses(report);
+  if (nested) verifyNodePaths(report, selectedCases, observed);
+  return observed;
+}
+
+function replaySource(pass) {
+  return pass ? { kind: 'github', github: pass } : { ...focusedEnvironment, kind: 'local' };
 }
 
 function selectedNames(records) {

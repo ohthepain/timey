@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   unlinkSync,
@@ -376,14 +377,22 @@ function rollbackGeneration(applied) {
   }
 }
 
+function needsReplacement({ path, body, previous }) {
+  if (body === null || !previous?.equals(Buffer.from(body))) return true;
+  const stat = lstatSync(path);
+  return [!stat.isFile(), stat.nlink !== 1, (stat.mode & 0o777) !== 0o600].some(Boolean);
+}
+
 function applyGeneration(root, changes) {
   const directory = join(root, '.issues/store-runtime/snapshot-stage-' + randomUUID());
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const prepared = changes.map((change, index) => ({
-    ...change,
-    staged: join(directory, String(index)),
-    previous: existsSync(change.path) ? readFileSync(change.path) : null,
-  }));
+  const prepared = changes
+    .map((change, index) => ({
+      ...change,
+      staged: join(directory, String(index)),
+      previous: existsSync(change.path) ? readFileSync(change.path) : null,
+    }))
+    .filter(needsReplacement);
   const applied = [];
   try {
     for (const change of prepared) if (change.body !== null) writeFileSync(change.staged, change.body, { mode: 0o600 });

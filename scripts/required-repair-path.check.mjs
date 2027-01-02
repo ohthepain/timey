@@ -93,12 +93,15 @@ function retryHistory(t, transform) {
     (text) =>
       text +
       `
-function watch(emitter, ready) {
+function watch(emitter, ready, enabled) {
   if (ready) {
     observe();
   }
   channel('errors').on('message', () => {
     report();
+  });
+  enabled && emitter.on('error', () => {
+    logError();
   });
 }`
   );
@@ -107,6 +110,7 @@ function watch(emitter, ready) {
     text
       .replace('    observe();', '    observe();\n    retry(\n      emitter,\n      ready\n    );')
       .replace('    report();', '    report();\n    retryError();')
+      .replace('    logError();', '    logError();\n    retryConnection();')
   );
   const repair = advanceRepair(state, git, tree);
   assert.equal(repair.check.conclusion, 'SUCCESS');
@@ -121,6 +125,15 @@ for (const [label, transform] of [
   ['multiline retry guard', (text) => text.replace('    retry(\n', '    false &&\n    retry(\n')],
   ['callback options', (text) => text.replace('retryError();\n  });', 'retryError();\n  }, { once: true });')],
   ['callback event', (text) => text.replace(".on('message'", ".on('ready'")],
+  ['registration condition to false', (text) => text.replace('enabled && emitter', 'false && emitter')],
+  ['registration operator', (text) => text.replace('enabled && emitter', 'enabled || emitter')],
+  [
+    'registration operand position',
+    (text) =>
+      text
+        .replace('enabled && emitter', 'emitter')
+        .replace('retryConnection();\n  });', 'retryConnection();\n  }) && enabled;'),
+  ],
   ['receiver channel', (text) => text.replace("channel('errors')", "channel('status')")],
 ]) {
   test('Fixed rejects green CI after changing only the ' + label, async (t) => {
@@ -132,6 +145,10 @@ for (const [label, transform] of [
 for (const [label, transform] of [
   ['on the unchanged errors channel', null],
   ['with an unrelated callback edit', (text) => text.replace('    report();', '    reportMore();')],
+  [
+    'with an unrelated edit inside the conditional callback',
+    (text) => text.replace('    logError();', '    logDetails();'),
+  ],
   ['with an unrelated edit', (text) => text.replace('    observe();', '    observeMore();')],
 ]) {
   test('Fixed accepts the multiline retry and error callback ' + label, async (t) => {

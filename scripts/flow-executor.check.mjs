@@ -23,7 +23,7 @@ import {
   retainCloseDeliveryRecord,
   retainProofAttachments,
 } from './factory-ui/close-delivery-record.mjs';
-import { observedFocusedPasses } from './factory-ui/flow-failed-test-replay.mjs';
+import { observedFocusedPasses, pushTestReplays } from './factory-ui/flow-failed-test-replay.mjs';
 import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test as nodeTest } from 'node:test';
@@ -1187,6 +1187,8 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
           'factory_s3_diagnostics',
           'factory_investigation_artifacts',
           'factory_test_runtime',
+          'factory_aws_diagnostics',
+          'factory_benchmark_runtime',
           'factory_fallow_runtime',
         ]
       );
@@ -1260,6 +1262,8 @@ void test('Investigate reads linked report evidence and S3 counters without a sa
           'factory_s3_diagnostics',
           'factory_investigation_artifacts',
           'factory_test_runtime',
+          'factory_aws_diagnostics',
+          'factory_benchmark_runtime',
           'factory_fallow_runtime',
         ]
       );
@@ -1832,7 +1836,9 @@ export function mergeFixture(
           if (outputPath) return writeFileSync(outputPath, output);
           return output;
         }
-        return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       },
       async findIssueBranchPR(branch) {
         const result = await onLookup?.(pullRequest(branch));
@@ -1885,6 +1891,67 @@ export function mergeFixture(
       publishedHead = head;
     },
   };
+}
+
+for (const change of ['alias', 'environment', 'candidate', 'unchanged upstream tree']) {
+  test('Work and Merge compare focused evidence after a change of ' + change, async (t) => {
+    const calls = [];
+    const f = mergeFixture(t, {
+      browser: async (input) => {
+        calls.push([input.command, ...input.args]);
+        return executeCommand(input);
+      },
+    });
+    const command = ['node', '--test', 'scripts/example.check.mjs'];
+    const original = process.env.TMPDIR;
+    t.after(() => {
+      if (original === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = original;
+    });
+    const alias = join(f.root, '.issues/temp');
+    fs.symlinkSync(tmpdir(), alias, 'dir');
+    f.connection.turn = async (_, checkout) => {
+      mkdirSync(join(checkout, 'scripts'));
+      writeFileSync(join(checkout, command[2]), "import test from 'node:test'; test('example', () => {});");
+      f.git('-C', checkout, 'add', 'scripts');
+      f.git('-C', checkout, 'commit', '-qm', 'Register example');
+      const proof = '.issues/example.log';
+      mkdirSync(join(checkout, '.issues'), { recursive: true });
+      const output = execFileSync('node', command.slice(1), {
+        cwd: checkout,
+        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+        encoding: 'utf8',
+      });
+      assert.match(output, /example/);
+      writeFileSync(join(checkout, proof), output);
+      const manifest = { tutorialRequirements, focusedTests: [command], files: { proof } };
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    };
+    const { result, artifacts } = await f.run('work');
+    assert.equal(result.focusedContext.resolvedTemporaryRoot, realpathSync(tmpdir()));
+    f.flow.blocks.push({
+      id: 'work',
+      kind: 'work',
+      attempts: [{ id: 'example', status: 'completed', result, artifacts }],
+    });
+    f.publishHead(result.head);
+    if (change === 'candidate') f.advanceTarget();
+    if (change === 'unchanged upstream tree')
+      f.git('commit', '--allow-empty', '-qm', 'Advance target without changing inputs');
+    process.env.TMPDIR = change === 'environment' ? join(f.root, '.issues') : alias;
+    const merged = await f.run('merge');
+    const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
+    const [work] = receipt.workProof.attempts;
+    assert.deepEqual(work.focusedContext, result.focusedContext);
+    assert.deepEqual(calls, ['alias', 'unchanged upstream tree'].includes(change) ? [] : [command]);
+    if (calls.length) {
+      const [replay] = receipt.focusedReplays;
+      const { context } = JSON.parse(readFileSync(replay.record.path));
+      assert.equal(context.temporaryRoot, tmpdir());
+      assert.equal(context.resolvedTemporaryRoot, realpathSync(tmpdir()));
+      assert.equal(replay.exit, 0);
+    }
+  });
 }
 
 test('Work and Merge retain both named authentication fixtures on the candidate tree', async (t) => {
@@ -2070,7 +2137,7 @@ function recoveryGitHub(args, head, check) {
   }
   if (args[1] === 'download' || args[1] === 'rerun') throw Error('Unavailable for this original job.');
   if (args[1] === 'view') return 'The original Verify job failed.';
-  return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+  return JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } });
 }
 
 function committedParser(f) {
@@ -4263,7 +4330,7 @@ test('Ordinary Work, Publish and Merge follow number_2 despite a legacy dev targ
     onLookup: (pr) => (published ? pr : null),
     github: ([, endpoint]) =>
       endpoint === 'graphql'
-        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
         : target + '\t' + f.git('rev-parse', target),
     respond(prompt, cwd) {
       assert.equal(JSON.parse(prompt).destinationRevision, base);
@@ -5094,6 +5161,144 @@ test('Merge blocks on the actual phase of a saved Work checkpoint replay', async
   }
 });
 
+for (const grouped of [false, true]) {
+  test(
+    'Merge focused browser repair shares ' + (grouped ? 'grouped' : 'single') + ' proof with compatibility',
+    async (t) => {
+      const command = ['node', 'scripts/flow-browser.mjs', '--local-notes', ...(grouped ? ['--project-discuss'] : [])];
+      const notes = 'Local notes capture and handoff preserve flow';
+      const discuss = 'Project Discuss retains independent conversations, settings and explicit controls';
+      const events = [];
+      let repaired = false;
+      const f = mergeFixture(t, {
+        onPush(apply) {
+          events.push('push');
+          apply();
+        },
+        async verifyWork() {
+          if (repaired) events.push('audit');
+          return { evidence: [] };
+        },
+        async browser(input) {
+          const flags = input.args.slice(1);
+          events.push(flags.join(' '));
+          const scenarios = [];
+          if (flags.includes('--project-discuss')) scenarios.push({ name: discuss, passed: true });
+          if (flags.includes('--local-notes'))
+            scenarios.push({ name: notes, passed: repaired, error: repaired ? undefined : 'Missing issue' });
+          writeBrowserEvidenceFixture(input, { ...identity(), scenarios });
+          writeFileSync(input.log, scenarios.map((s) => 'PASS browser scenario: ' + s.name).join('\n') + '\n');
+        },
+      });
+      await f.run('understand');
+      const { checkout } = f.flow.workspace;
+      const git = (...args) => f.git('-C', checkout, ...args);
+      const identity = () => ({ head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') });
+      const registry = 'scripts/browser-scenario-policy.mjs';
+      const manifest = '.github/pr-repair-tests/flow-local-notes.json';
+      for (const path of [registry, manifest]) mkdirSync(dirname(join(checkout, path)), { recursive: true });
+      writeFileSync(
+        join(checkout, registry),
+        `const flowBrowserScenarioNames = { '--local-notes': '${notes}', '--project-discuss': '${discuss}' };`
+      );
+      const record = JSON.parse(readFileSync(new URL('../' + manifest, import.meta.url), 'utf8'));
+      writeFileSync(join(checkout, manifest), JSON.stringify({ ...record, command }));
+      git('add', registry, manifest);
+      git('commit', '-qm', 'Register the focused check and its compatibility requirement');
+      f.flow.blocks.push({
+        id: 'work',
+        kind: 'work',
+        attempts: [{ id: 'work-575', status: 'completed', result: { ...identity(), focusedTests: [command] } }],
+      });
+      f.publishHead(identity().head);
+      const turn = f.connection.turn.bind(f.connection);
+      f.connection.turn = async (...args) => {
+        assert.equal(repaired, false, JSON.stringify(events));
+        writeFileSync(join(checkout, 'source.txt'), 'Repair local notes');
+        git('commit', '-qam', 'Repair local notes');
+        repaired = true;
+        events.push('repair');
+        return turn(...args);
+      };
+      const merged = await f.run('merge');
+      assert.deepEqual(events, [
+        command.slice(2).join(' '),
+        'repair',
+        '--local-notes',
+        'push',
+        'audit',
+        ...(grouped ? ['--local-notes --project-discuss'] : []),
+      ]);
+      const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path));
+      const report = JSON.parse(readFileSync(receipt.compatibility.path));
+      assert.equal(report.checks[0].log, receipt.browser.log.path);
+    }
+  );
+}
+
+test('Merge selects only the failed scenario and named Node test before a repair push', (t) => {
+  const { root } = fixture(t);
+  const policy = {
+    scenarioFlag: (name) => (name === 'Inbox status' ? '--inbox-status' : undefined),
+    isSelector: (flag) => flag === '--inbox-status',
+    isCiPart: (flag) => flag === '--ci-part=1a',
+  };
+  const saved = (command, output) => {
+    const path = join(root, '.issues', digest(output) + '.log');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, output);
+    return { command, log: { path, sha256: digest(output) }, expectedCases: ['Earlier', 'Inbox status'] };
+  };
+  const checks = [
+    saved(
+      ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--earlier', '--inbox-status'],
+      'PASS browser scenario: Earlier\nFAIL Inbox status\n'
+    ),
+    saved(
+      ['node', '--test', 'scripts/inbox.check.mjs'],
+      '✔ Earlier\ntest at scripts/inbox.check.mjs:2:1\n✖ Inbox status (1ms)\n'
+    ),
+  ];
+  const structured = { ...checks[0], name: 'focused-browser', failedScenarios: ['Inbox status'], log: undefined };
+  const [browser] = pushTestReplays(root, [structured], policy, root);
+  assert.deepEqual(browser.command, ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--inbox-status']);
+  assert.equal(browser.focusedBrowserRepair, true);
+  assert.deepEqual(pushTestReplays(root, [{ ...structured, failedScenarios: [] }], policy, root), []);
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  writeFileSync(join(root, 'scripts/inbox.check.mjs'), '');
+  execFileSync('git', ['add', 'scripts/inbox.check.mjs'], { cwd: root });
+  const raw = { name: 'github-job', log: checks[1].log };
+  const explicit = { ...checks[1], environment: { CI: 'true' }, timeoutMs: 1200000 };
+  assert.equal(pushTestReplays(root, [raw], policy, root).length, 1);
+  const unique = pushTestReplays(root, [raw, explicit, checks[1]], policy, root);
+  assert.deepEqual(
+    unique.map((row) => row.timeoutMs),
+    [1200000, undefined]
+  );
+  const selected = pushTestReplays(root, checks, policy, root);
+  assert.equal(selected[0].focusedBrowserRepair, true);
+  const whole = { command: checks[1].command };
+  const other = { command: ['node', '--test', 'scripts/other.check.mjs'] };
+  const separate = { ...whole, timeoutMs: 90000 };
+  const merged = pushTestReplays(root, [whole, other, ...checks, separate], policy, root);
+  assert.deepEqual(
+    merged.map((row) => row.command),
+    [...selected.map((row) => row.command), other.command, whole.command]
+  );
+  assert.equal(merged.at(-1).timeoutMs, 90000);
+  assert.deepEqual(
+    selected.map((row) => row.command),
+    [
+      ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--inbox-status'],
+      ['node', '--test', '--test-name-pattern=^Inbox status$', 'scripts/inbox.check.mjs'],
+    ]
+  );
+  assert.deepEqual(
+    selected.map((row) => row.expectedCases),
+    [['Inbox status'], ['Inbox status']]
+  );
+});
+
 test('Merge gates the candidate push on a saved repair check and then waits for required GitHub CI', async (t) => {
   const { inspectReadiness } = await import('./factory-ui/strategy-readiness.mjs');
   const manifest = '.github/pr-repair-tests/flow-controls-store-outage.json';
@@ -5104,22 +5309,32 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   let waiting = true;
   let boss;
   const f = mergeFixture(t, {
+    async verifyWork() {
+      if (repaired) {
+        assert.equal(waiting, false, 'Wait for green GitHub checks before collecting missing evidence');
+        assert.equal(f.observations[0].operation, 'push');
+      }
+      return { evidence: [] };
+    },
     async browser({ command, args, cwd, log }) {
       await assertBossOwns(boss, f.issue.id);
       assert.deepEqual(
         [command, ...args],
-        [
-          ...record.command.slice(0, 2),
-          '--test-reporter=tap',
-          '--test-reporter-destination=stdout',
-          ...record.command.slice(2),
-        ]
+        repaired
+          ? record.command
+          : [
+              ...record.command.slice(0, 2),
+              '--test-reporter=tap',
+              '--test-reporter-destination=stdout',
+              ...record.command.slice(2),
+            ]
       );
       assert.deepEqual(f.observations, []);
       if (!repaired) firstReport = join(dirname(dirname(log)), 'preflight.json');
       candidates.push(f.git('-C', cwd, 'rev-parse', 'HEAD'));
-      writeFileSync(log, repaired ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');
-      if (!repaired) throw Object.assign(Error('The focused check failed.'), { exitCode: 1 });
+      const passed = candidates.length === 3;
+      writeFileSync(log, passed ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');
+      if (!passed) throw Object.assign(Error('The focused check failed.'), { exitCode: 1 });
     },
     onReady(pr, branch, head, settings) {
       assert.equal(head, candidates.at(-1));
@@ -5144,11 +5359,14 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       };
       return inspectReadiness(provider, pr, branch, head, undefined, settings?.waitForChecks);
     },
-    async onWait() {
+    async onWait(_advance, interval) {
       await assertBossOwns(boss, f.issue.id);
       assert.equal(f.observations[0].operation, 'push');
       assert.ok(f.observations.every(({ operation }) => operation !== 'merge'));
-      if (f.observations.some(({ operation }) => operation === 'ready')) waiting = false;
+      if (f.observations.some(({ operation }) => operation === 'ready')) {
+        assert.ok(interval <= 1500, 'Final test poll delay was ' + interval);
+        waiting = false;
+      }
     },
   });
   mkdirSync(dirname(join(f.root, manifest)), { recursive: true });
@@ -5177,7 +5395,7 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       [[record.command, false]]
     );
     assert.deepEqual(f.observations, []);
-    commit('source.txt', 'Repaired combined candidate.\n');
+    commit('source.txt', 'Repair attempt ' + candidates.length + '\n');
     repaired = true;
     return turn(...args);
   };
@@ -5187,16 +5405,16 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   assert.deepEqual(delivered.queue, []);
   const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
   const report = JSON.parse(readFileSync(receipt.compatibility.path, 'utf8'));
-  assert.equal(candidates.length, 2);
-  assert.notEqual(candidates[0], candidates[1]);
-  assert.equal(report.candidate.head, candidates[1]);
+  assert.equal(candidates.length, 3);
+  assert.equal(new Set(candidates).size, 3);
+  assert.equal(report.candidate.head, candidates[2]);
   assert.equal(report.candidate.tree, receipt.candidate.tree);
   assert.equal(report.target, f.git('rev-parse', 'dev'));
   assert.deepEqual(
     report.checks.map(({ command, passed }) => [command, passed]),
     [[record.command, true]]
   );
-  assert.ok(f.observations.every(({ head }) => head === candidates[1]));
+  assert.ok(f.observations.every(({ head }) => head === candidates[2]));
   assert.ok(
     f.observations.findIndex(({ operation }) => operation === 'push') <
       f.observations.findIndex(({ operation }) => operation === 'ready')
@@ -5312,6 +5530,88 @@ for (const [failed, healthy] of [
   });
 }
 
+for (const source of ['current', 'stale', 'pending']) {
+  test('Merge combines local failures with ' + source + ' GitHub evidence', async (t) => {
+    const url = 'https://github.com/test/fixture/actions/runs/77/job/89';
+    const name = 'Non-browser tests 11';
+    let revision;
+    const f = mergeFixture(t, {
+      async verifyWork() {
+        throw localCheckpointFailure(f.root, 'affected-compatibility', 'Six restart checks failed');
+      },
+      onReady() {
+        if (source === 'pending') throw Object.assign(Error('Still running'), { code: 'STRATEGY_PENDING' });
+        throw Object.assign(Error('Failed checks: ' + name), {
+          code: 'ci-failure',
+          earlyVerificationFailure: true,
+          githubChecks: [{ name, detailsUrl: url }],
+        });
+      },
+      async github(args) {
+        switch (args[1]) {
+          case 'graphql':
+            return JSON.stringify({
+              data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+            });
+          case 'repos/test/fixture/actions/runs/77':
+            return JSON.stringify({ head_sha: source === 'stale' ? 'other' : revision, run_attempt: 1 });
+          case 'repos/test/fixture/actions/jobs/89':
+            return JSON.stringify({
+              id: 89,
+              run_id: 77,
+              run_attempt: 1,
+              name,
+              head_sha: revision,
+              status: 'completed',
+              conclusion: 'failure',
+            });
+          case 'download':
+            const folder = args[args.indexOf('--dir') + 1];
+            writeFileSync(join(folder, 'factory.log'), 'Boss lost PR response failed');
+            writeFileSync(
+              join(folder, 'factory-summary.json'),
+              JSON.stringify({
+                checks: [
+                  { name: 'factory', passed: false, log: 'factory.log' },
+                  { name: 'format', passed: true },
+                ],
+              })
+            );
+            return '';
+          case 'repos/test/fixture/actions/jobs/89/logs':
+            return 'TypeError: provider.credentials.session is not a function';
+          default:
+            assert.fail(args.join(' '));
+        }
+      },
+    });
+    await f.run('understand');
+    revision = f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD');
+    const requests = [];
+    f.connection.turn = async (_thread, _checkout, prompt) => {
+      requests.push(JSON.parse(prompt));
+      throw Error('Captured combined request');
+    };
+    await assert.rejects(f.run('merge'), /Captured combined request/);
+    assert.equal(requests.length, 1);
+    const [request] = requests;
+    assert.deepEqual(
+      request.failedChecks.map((check) => check.name),
+      source === 'current' ? ['affected-compatibility', 'factory'] : ['affected-compatibility']
+    );
+    assert.match(request.failure, /Six restart checks failed/);
+    assert.equal(request.ciRuns?.length ?? 0, source === 'current' ? 1 : 0);
+    assert.equal(
+      request.evidence.some((file) => readFileSync(file.path, 'utf8').includes('provider.credentials.session')),
+      source === 'current'
+    );
+    assert.deepEqual(
+      f.observations.map((entry) => entry.operation),
+      ['ready']
+    );
+  });
+}
+
 test('Merge repairs a failed local Fallow audit against the fetched destination before pushing', async (t) => {
   const audited = [];
   const f = mergeFixture(t, {
@@ -5344,6 +5644,11 @@ test('Merge repairs a failed local Fallow audit against the fetched destination 
 
   assert.equal(result.result.revision, 'actual-merge');
   assert.equal(audited.length, 2);
+  const timing = result.evidence.find(({ key }) => key === 'mergeTiming');
+  const { intervals } = JSON.parse(readFileSync(timing.path, 'utf8'));
+  const fallback = intervals.find((row) => row.phase === 'repair-verification-fallback');
+  assert.equal(fallback.revision, audited[1]);
+  assert.match(fallback.reason, /no supported failed test selector|no failed checks retained/);
   assert.notEqual(audited[0], audited[1]);
   assert.deepEqual(
     f.observations.filter(({ operation }) => operation === 'push').map(({ head }) => head),
@@ -6739,7 +7044,10 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
         ]);
     },
     async github(args) {
-      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (args[1] === 'graphql')
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       if (args[0] === 'api')
         return JSON.stringify({ head_sha: f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD') });
       assert.equal(args[1], 'download');
@@ -6922,7 +7230,10 @@ for (const retainOutput of [true, false]) {
         }
       },
       async github(args) {
-        if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        if (args[1] === 'graphql')
+          return JSON.stringify({
+            data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+          });
         if (args[0] === 'api') {
           const runId = args[1].split('/').at(-1);
           if (runId === '78' && outage) throw Object.assign(Error('TLS handshake timeout'), { transient: true });
@@ -7076,7 +7387,9 @@ for (const retrieval of ['job API', 'run fallback']) {
       async github(args) {
         switch (args[1]) {
           case 'graphql':
-            return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+            return JSON.stringify({
+              data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+            });
           case 'repos/test/fixture/actions/runs/77':
             return JSON.stringify({ head_sha: revision, run_attempt: job.run_attempt });
           case 'repos/test/fixture/actions/jobs/89':
@@ -7335,7 +7648,9 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
           return '';
         }
         if (args[1] === 'view') return 'Fixture CI assertion failed.';
-        return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        return JSON.stringify({
+          data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+        });
       },
     });
     await f.run('understand');
@@ -7649,10 +7964,14 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
           assert.equal(resumed.resumedFrom.attemptId, original.attemptId);
         }
       } else {
-        assert.equal(result.result.revision, 'actual-merge');
+        if (failure === 'temporary') {
+          assert.equal(result.status, 'blocked');
+          assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+          assert.match(result.summary, /may still land/);
+        } else assert.equal(result.result.revision, 'actual-merge');
         assert.deepEqual(state.delays, [1000]);
       }
-      assert.equal(state.writes, failure === 'temporary' ? 2 : 1);
+      assert.equal(state.writes, 1);
       assert.ok(state.observations > 0);
       t.diagnostic(
         `${state.writes} write attempts, ${state.observations} remote observations, backoff ${state.delays.join('/')} ms.`
@@ -8014,7 +8333,8 @@ test('Merge bounds unsuccessful merge requests and reports the last GitHub error
   assert.equal(result.status, 'blocked');
   assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
   assert.match(result.summary, /HTTP 502 merge gateway unavailable/);
-  assert.equal(requests, 4);
+  assert.match(result.summary, /may still land/);
+  assert.equal(requests, 1);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
 });
 
@@ -8290,7 +8610,9 @@ test('Preserved master verifies the combined tree before one publication', async
   const f = mergeFixture(t, {
     onLookup: (pr) => (publications ? pr : null),
     github: ([, endpoint]) =>
-      endpoint === 'graphql' ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev\t' + base,
+      endpoint === 'graphql'
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
+        : 'dev\t' + base,
     respond(prompt, cwd) {
       const { subIssues, workComparisonBase } = JSON.parse(prompt);
       assert.equal(workComparisonBase, base);
@@ -8379,7 +8701,7 @@ test('Publish resolves a conflict in the owning conversation and Merge checks th
     onLookup: (pr) => (publications.length ? pr : null),
     github: ([, endpoint]) =>
       endpoint === 'graphql'
-        ? JSON.stringify({ data: { repository: { pullRequest: {} } } })
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
         : 'dev\t' + f.git('rev-parse', 'dev'),
     respond(prompt, cwd) {
       if (prompt.includes('Resolve only these conflicted paths')) {

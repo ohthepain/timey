@@ -1,5 +1,5 @@
 import { refreshProgress, updateProgress } from './delivery-progress.mjs';
-import { checkRegistration, holdMember } from './delivery-playback.mjs';
+import { checkRegistration, holdMember, pauseGroup } from './delivery-playback.mjs';
 import { selectionRecord, noteRegistration, observeSelection, recordPublication } from './delivery-explanation.mjs';
 import {
   checkOwner,
@@ -74,6 +74,7 @@ function queueEntry(target, { issueId: issue, attempt, publishedAt, batchFinal }
 }
 
 function updateQueueEntry(target, entry, attempt, publishedAt) {
+  if (target.writes[entry.attempt]) return entry;
   if (entry.state === 'paused') {
     assertStoreState(!entry.retired?.includes(attempt), 'BOSS_NOT_OWNER', 'The previous Merge attempt has stopped.');
     Object.assign(entry, { attempt, state: 'waiting' });
@@ -577,6 +578,11 @@ export async function assignmentFor(boss, attempt) {
 export function deferBatchContributions(boss, attempt, issue, decision) {
   return boss.update((target) => {
     const batch = requireDeferrableBatch(target, attempt, issue);
+    assertStoreState(
+      inputDigest([batch.tip, batch.included]) === decision.membership,
+      'BOSS_BATCH_CHANGED',
+      'The batch changed during failure isolation.'
+    );
     (batch.rebuilds ??= []).push(decision);
     batch.deferrals ??= {};
     for (const id of decision.excluded) deferContribution(batch, id, decision);
@@ -749,7 +755,9 @@ function auditContext(read, scope, capacity, event) {
   const previous = read?.value ?? emptyTarget(scope);
   validateTarget(previous, scope);
   const issue = previous.queue.find((item) => item.attempt === event?.attempt)?.issue;
-  return { previous, before: snapshot(previous), audit: { capacity, issue, ...event } };
+  const { deliveryGroups = {} } = previous;
+  const priorGroupIds = new Set(Object.keys(deliveryGroups));
+  return { previous, priorGroupIds, before: snapshot(previous), audit: { capacity, issue, ...event } };
 }
 
 function checkedResult(result) {
@@ -807,9 +815,30 @@ function normalizeLegacyHolders(target, entries) {
   }
 }
 
+function restorePublication({ deliveryGroups = {}, deliveries, owner, hold, incident, writes }, entry, now) {
+  const group = deliveryGroups[entry.groupId];
+  if (
+    [
+      group?.publicationPending,
+      !group?.pr,
+      !owner,
+      !hold,
+      !incident,
+      !Object.keys(writes).length,
+      !deliveries.some((row) => row.state === 'held'),
+    ].every(Boolean)
+  ) {
+    entry.state = 'held';
+    group.resumedAt = now;
+    group.retries++;
+  }
+}
+
 function reserveDelivery(target, request, now) {
   const entry = deliveryEntry(target, request, now);
   if (entry.state === 'member') return true;
+
+  restorePublication(target, entry, now);
   if (entry.state === 'held') return resumeHolder(target, entry, now);
   return deliveryOpen(target, now) && admitDelivery(target, entry, now);
 }
@@ -874,16 +903,27 @@ function deliveryEntry(
     entries.push(entry);
   }
   requireSettledMerge(target, entry, attempt);
+  handoffDelivery(entry, attempt, runner);
+  requeuePublished(target, entry, now);
   adoptTicket(target, entry, candidate);
-  handoffDelivery(entry, attempt);
   resumeReservation(entry);
-
   Object.assign(entry, { attempt, blockId, title, runner, claim, playbackGeneration });
   if (candidate) {
     registerCandidate(entry, candidate, solo);
     noteRegistration(target, entry, soloReason);
   }
   return entry;
+}
+
+function requeuePublished({ deliveryGroups = {}, deliveries }, entry, now) {
+  const group = deliveryGroups[entry.groupId];
+  if (![entry.state === 'paused', group?.pr].every(Boolean)) return;
+  assertStoreState(!group.slotReview, 'BOSS_UNCERTAIN_MERGE', group.slotReview);
+  if (entry.restart) return;
+  entry.queuedAt = now;
+  entry.requeuedAt = now;
+  deliveries.splice(deliveries.indexOf(entry), 1);
+  deliveries.push(entry);
 }
 
 function requireSettledMerge({ deliveryGroups = {}, holder }, entry, attempt) {
@@ -917,9 +957,13 @@ function resumeReservation(entry) {
   if (entry.restart) entry.state = 'waiting';
 }
 
-function handoffDelivery(entry, attempt) {
-  if (entry.retired?.includes(attempt))
-    throw storeFailure('BOSS_NOT_OWNER', 'The previous delivery attempt has stopped.');
+function handoffDelivery(entry, attempt, runner) {
+  assertStoreState(
+    ![entry.attempt === attempt, entry.runner, entry.runner !== runner].every(Boolean),
+    'BOSS_NOT_OWNER',
+    'Delivery runner changed.'
+  );
+  assertStoreState(!entry.retired?.includes(attempt), 'BOSS_NOT_OWNER', 'The previous delivery attempt has stopped.');
   if ([entry.attempt, entry.attempt !== attempt].every(Boolean)) (entry.retired ??= []).push(entry.attempt);
 }
 
@@ -970,11 +1014,11 @@ function admitGroup(target, waiting, entry, now) {
   if (waiting[0].ticketId) return false;
   const { maxIssuesPerPr = 5, fillDeadline = Infinity } = target;
   const limit = Math.min(maxIssuesPerPr, claimLimit);
-  const members = readyMembers(waiting, limit, fillDeadline);
+  const { members, capacityReached } = readySelection(waiting, maxIssuesPerPr, fillDeadline);
   if (members.length < limit && Date.parse(now) < fillDeadline) return false;
   members.forEach((member) => delete member.restart);
   waiting[0].state = 'held';
-  selectGroup(target, members, now);
+  selectGroup(target, members, now, capacityReached);
   return members.includes(entry);
 }
 
@@ -1001,11 +1045,11 @@ function waitingMembers(target) {
   const { maxIssuesPerPr = 5, fillDeadline } = target;
   const waiting = waitingDeliveries(target);
   if (!batchable(waiting[0])) return [];
-  return readyMembers(waiting, Math.min(maxIssuesPerPr, claimLimit), fillDeadline);
+  return readyMembers(waiting, maxIssuesPerPr, fillDeadline);
 }
 
 function retimeDelivery(entry, order) {
-  return entry.state === 'waiting' && !entry.restart && order.has(entry.issue);
+  return entry.state === 'waiting' && !entry.restart && !entry.requeuedAt && order.has(entry.issue);
 }
 
 export function orderDeliveryEntries(entries, tickets) {
@@ -1018,18 +1062,23 @@ export function orderDeliveryEntries(entries, tickets) {
 }
 
 export function readyMembers(waiting, limit, deadline = Infinity) {
-  const group = [waiting[0]];
+  return readySelection(waiting, limit, deadline).members;
+}
+
+function readySelection(waiting, limit, deadline) {
+  const members = [waiting[0]];
   // A queued member fences the Run queue plus its claim, flow and catalog entry.
   let remaining = claimLimit * 2 - 2 - Number(waiting.some((item) => item.ticketId));
   for (const entry of waiting.slice(1, limit)) {
+    if ([!batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
     remaining -= 2 + 2 * Number(Boolean(entry.ticketId));
-    if ([remaining < 0, !batchable(entry), Date.parse(entry.queuedAt) > deadline].some(Boolean)) break;
-    group.push(entry);
+    if (remaining < 0) return { members, capacityReached: true };
+    members.push(entry);
   }
-  return group;
+  return { members, capacityReached: false };
 }
 
-function selectGroup(target, waiting, now) {
+function selectGroup(target, waiting, now, capacityReached = false) {
   if (!waiting[0].candidate) return;
   const id = randomUUID();
   const first = waiting[0];
@@ -1047,7 +1096,7 @@ function selectGroup(target, waiting, now) {
     selected,
     members: selected.map((item) => item.issue),
     admittedAt: now,
-    selection: selectionRecord(target, first, selected, claimLimit),
+    selection: selectionRecord(target, first, selected, capacityReached),
     retries: 0,
     repairs: 0,
   };
@@ -1061,20 +1110,16 @@ function groupFor({ deliveries = [], deliveryGroups = {} } = {}, request) {
   return { ...group, state: leader.state === 'paused' ? 'paused' : entry.state };
 }
 
-function pauseGroup(group, entry) {
-  if (!['held', 'waiting'].includes(entry.state) || group.draft === 'pending') return;
-  (entry.retired ??= []).push(entry.attempt);
-  entry.state = 'paused';
-}
-
 function reserveRestart(entry) {
   entry.restart ??= ['held', 'active'].includes(entry.state) ? 'holder' : 'waiting';
   entry.state = 'paused';
   entry.retired = [...new Set([...(entry.retired ?? []), entry.attempt])];
 }
 
-function releaseReservation(target, attempt, { restart, blocked } = {}) {
-  const entry = target.deliveries?.find((item) => item.attempt === attempt);
+function releaseReservation(target, attempt, runner, { restart, blocked } = {}) {
+  const entry = target.deliveries?.find(
+    (item) => item.attempt === attempt && [undefined, item.runner].includes(runner)
+  );
   if (!entry) return;
   if (pendingState(entry) === 'recovering') return;
   if ([restart, ['held', 'waiting'].includes(entry.state)].every(Boolean)) return reserveRestart(entry);
@@ -1105,13 +1150,17 @@ function deliveryMetrics(group, now) {
   };
 }
 
-function ownsGroup(entry, request, target) {
-  return deliveryOwned(entry, request.attempt, target) && (!request.groupId || entry.groupId === request.groupId);
+function ownsGroup(entry, request, target, runner) {
+  return [
+    deliveryOwned(entry, request.attempt, target),
+    entry?.runner === runner,
+    [undefined, entry?.groupId].includes(request.groupId),
+  ].every(Boolean);
 }
 
-function recordDelivery(target, request, patch, now) {
+function recordDelivery(target, request, patch, now, runner) {
   const entry = target.deliveries?.find((item) => item.issue === request.issueId);
-  assertStoreState(ownsGroup(entry, request, target), 'BOSS_NOT_OWNER', 'Delivery group ownership changed.');
+  assertStoreState(ownsGroup(entry, request, target, runner), 'BOSS_NOT_OWNER', 'Delivery group ownership changed.');
   const group = target.deliveryGroups[entry.groupId];
   if (patch.members) requireMembership(group, patch);
   if (patch.pr) {
@@ -1132,6 +1181,7 @@ function requireMembership(group, patch) {
 
 function confirmPublication(group, pr, now) {
   assertStoreState(!group.pr || pr.pr === group.pr.pr, 'BOSS_MEMBERSHIP', 'Resume the original shared pull request.');
+  delete group.publicationPending;
   group.publishedAt ??= now;
 }
 
@@ -1140,10 +1190,11 @@ function applyDeliveryUpdate(group, patch) {
     'pr',
     'publicationPending',
     'draft',
+    'draftIntent',
     'pendingAssembly',
     'assembly',
     'assemblyRepairs',
-    'pendingAssembly',
+    'assemblyStep',
     'members',
     'conflicts',
     'activity',
@@ -1206,11 +1257,11 @@ export class BossDelivery {
     const failure = coordinationFailure(this.store);
     assertStoreState(!failure, 'BOSS_COORDINATION', 'Merge coordination ' + failure + '. Delivery suspended.');
     const { read, runs, expected, capacity } = await this.updateBasis(checkRuns);
-    const { previous, before, audit } = auditContext(read, this.scope, capacity, event);
+    const { previous, priorGroupIds, before, audit } = auditContext(read, this.scope, capacity, event);
     const mutation = await this.authorizeClaim(previous, audit, expected, change);
     const { target, result, changed, revision } = changeTarget(read, this.scope, mutation, this.store, runs);
     if (![changed, audit.always].some(Boolean)) return result;
-    await observeSelection(this, target, audit.request, result);
+    await observeSelection(this, target, priorGroupIds);
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if ([event, before.warnings.length].some(Boolean))
       effects.push(
@@ -1417,10 +1468,15 @@ export class BossDelivery {
   }
 
   updateDelivery(request, patch) {
-    return this.update((target) => recordDelivery(target, request, patch, this.store.now()), undefined, false, {
-      ...this.deliveryEvent(request),
-      recordDelivery: true,
-    });
+    return this.update(
+      (target) => recordDelivery(target, request, patch, this.store.now(), this.store.runnerId),
+      undefined,
+      false,
+      {
+        ...this.deliveryEvent(request),
+        recordDelivery: true,
+      }
+    );
   }
 
   async regroupEntry(request) {
@@ -1441,9 +1497,9 @@ export class BossDelivery {
     return this.update((target) => holdMember(target, issueId));
   }
 
-  pauseDelivery(request) {
+  pauseDelivery(request, options) {
     return this.update(
-      (target) => releaseReservation(target, request.attempt),
+      (target) => releaseReservation(target, request.attempt, this.store.runnerId, options),
       undefined,
       false,
       this.deliveryEvent(request)
@@ -1495,7 +1551,7 @@ export class BossDelivery {
     const { value: target } = read ?? {};
     const entry = target?.deliveries?.find((item) => item.issue === issueId);
     assertStoreState(
-      ownsGroup(entry, request, target),
+      ownsGroup(entry, request, target, this.store.runnerId),
       'BOSS_NOT_OWNER',
       'Publication was suspended or lost its merge slot.'
     );
@@ -1521,7 +1577,7 @@ export class BossDelivery {
   }
 
   releaseDelivery(attempt, options) {
-    return this.update((target) => releaseReservation(target, attempt, options));
+    return this.update((target) => releaseReservation(target, attempt, this.store.runnerId, options));
   }
 
   enable({ batching = false } = {}) {
@@ -1729,8 +1785,17 @@ export class BossDelivery {
       requireGrant(target, attempt, identity);
       if (selection) {
         const group = target.deliveryGroups[selection.sharedDelivery.id] ?? {};
+        const { pr = {} } = group;
         assertStoreState(
-          [group.leader === target.owner.issue, group.pr?.pr === identity.pr, !group.mergeIntent].every(Boolean),
+          [
+            group.leader === target.owner.issue,
+            pr.pr === identity.pr,
+            pr.head === identity.head,
+            pr.url === identity.url,
+            group.branch === identity.branch,
+            isDeepStrictEqual(group.members, selection.sharedDelivery.members),
+            !group.mergeIntent,
+          ].every(Boolean),
           'BOSS_STALE_GRANT',
           'Shared merge selection changed.'
         );
@@ -1741,6 +1806,28 @@ export class BossDelivery {
     });
   }
 
+  saveMergeRequest(attempt, identity, data) {
+    return this.update(
+      (target) => {
+        const group = pendingMerge(target, attempt);
+        assertStoreState(
+          [
+            group,
+            originalOwner(target, attempt),
+            target.owner?.runner === this.store.runnerId,
+            isDeepStrictEqual(target.writes[attempt], identity),
+          ].every(Boolean),
+          'BOSS_NOT_OWNER',
+          'Merge request ownership changed.'
+        );
+        Object.assign(group.mergeIntent, data);
+      },
+      undefined,
+      false,
+      { attempt, path: 'merge-request', always: true }
+    );
+  }
+
   beginUpdate(attempt, details) {
     return this.protectedChange(attempt, 'update', details, (target) => {
       target.writes[attempt] = JSON.parse(JSON.stringify(details));
@@ -1749,7 +1836,7 @@ export class BossDelivery {
     });
   }
 
-  endUpdate(attempt) {
+  endUpdate(attempt, confirmed = true) {
     return this.update(
       (target) => {
         assertStoreState(
@@ -1757,11 +1844,12 @@ export class BossDelivery {
           'BOSS_NOT_OWNER',
           'PR update ownership changed.'
         );
+        if (confirmed) recordRepairHead(target, attempt);
         delete target.writes[attempt];
       },
       undefined,
       false,
-      { attempt, path: 'update-confirmed' }
+      { attempt, path: 'update-confirmed', always: true }
     );
   }
 
@@ -1781,7 +1869,7 @@ export class BossDelivery {
       },
       undefined,
       false,
-      { attempt, path: 'rejected', details: identity }
+      { attempt, path: 'rejected', details: identity, always: true }
     );
   }
 
@@ -1794,7 +1882,7 @@ export class BossDelivery {
       },
       undefined,
       false,
-      { attempt, path: paused ? 'pause' : 'release', details: result }
+      { attempt, path: paused ? 'pause' : 'release', details: result, always: true }
     );
   }
 
@@ -1817,6 +1905,7 @@ export class BossDelivery {
           'BOSS_UNCERTAIN_MERGE',
           'The outstanding write changed during reconciliation.'
         );
+        if (write) recordRepairHead(current, attempt);
         finishAttempt(current, attempt, { paused: outcome !== 'merged', result }, this.store.now());
       },
       undefined,
@@ -1835,6 +1924,7 @@ export async function saveSharedObservation(boss, read, group, claim, observatio
   if (isDeepStrictEqual(observation, { recovery: group.recovery })) return;
   const before = snapshot(target);
   const { attempt } = group.mergeIntent;
+  const { receipt = group.mergeIntent } = observation;
   const checks = [{ key: 'claims/' + group.leader, revision: readRevision(claim) }];
   const effects = [];
   if (observation.receipt) {
@@ -1847,22 +1937,63 @@ export async function saveSharedObservation(boss, read, group, claim, observatio
     archiveReceipt({ recordDelivery: true }, group, checks, effects);
     refreshBossWaits(target, now);
     refreshFillDeadline(target, now);
-  } else group.recovery = observation.recovery;
+  } else retainObservation(target, group, observation, boss.store.now());
   effects.push(
     history(boss, target, before, {
       attempt,
       path: 'shared-recovery',
       issue: group.leader,
-      details: observation.receipt ?? group.mergeIntent,
+      details: receipt,
     })
   );
   return boss.save(revision, target, checks, effects);
 }
 
+function retainObservation(target, group, observation, now) {
+  const { attempt } = group.mergeIntent;
+  if (observation.failed) {
+    finishAttempt(target, attempt, { paused: true }, now);
+    delete group.mergeIntent;
+    delete group.recovery;
+    group.activity = 'GitHub merge failed. Review the PR before retrying.';
+    releaseReservation(target, attempt);
+  } else {
+    group.recovery = observation.recovery;
+    if (group.recovery.status === 'enqueued') group.mergeIntent.status = 'enqueued';
+  }
+}
 function unreconciledWrite(target, attempt, result) {
   const write = target.writes[attempt];
   if (!write) return false;
   return [write.operation, !result?.revision, target.owner.write !== inputDigest(write)].some(Boolean);
+}
+
+function recordRepairHead(target, attempt) {
+  const write = target.writes[attempt];
+  const { deliveries = [], deliveryGroups = {} } = target;
+  const lead = deliveries.find((row) => row.attempt === attempt) ?? {};
+  const group = deliveryGroups[lead.groupId];
+  if ([!group?.pr, write.operation !== 'Git push'].some(Boolean)) return;
+  assertStoreState(
+    [
+      group.leader === lead.issue,
+      group.pr.pr === write.pr,
+      lead.candidate.branch === write.branch,
+      group.pr.head === write.before,
+    ].every(Boolean),
+    'BOSS_STALE_GRANT',
+    'The shared repair head changed.'
+  );
+  group.pr.head = write.head;
+}
+
+export async function confirmRepairPush(boss, read, attempt) {
+  const target = read.value;
+  const entry = target.queue.find((row) => row.attempt === attempt);
+  recordRepairHead(target, attempt);
+  finishAttempt(target, attempt, { paused: true }, boss.store.now());
+  releaseReservation(target, attempt);
+  await boss.save(read.revision, target, [{ key: 'claims/' + entry.issue, revision: null }]);
 }
 
 function validUpdate(target, attempt) {
@@ -1872,7 +2003,8 @@ function validUpdate(target, attempt) {
 
 function canFinish(target, attempt, runner) {
   if (target.owner?.attempt === attempt) return target.owner.runner === runner;
-  return !target.writes[attempt];
+  const entry = target.queue.find((item) => item.attempt === attempt);
+  return [!target.writes[attempt], [undefined, runner].includes(entry?.runner)].every(Boolean);
 }
 
 function reserveMergeRestart(target, attempt, restart) {
@@ -2036,4 +2168,13 @@ function pendingAssignment(batch, issueId) {
     !batch.sealedAt,
     batch.workReservations?.[issueId] || batch.manualAssignments?.includes(issueId),
   ].every(Boolean);
+}
+
+export async function releaseDisconnected(boss, entry, claim) {
+  const read = await boss.store.get(boss.key);
+  const current = read.value.deliveries?.find((item) => item.issue === entry.issue);
+  if (!isDeepStrictEqual(current, entry)) return;
+  releaseReservation(read.value, entry.attempt);
+  if ([isDeepStrictEqual(current, entry), current.groupId].every(Boolean)) return;
+  return boss.save(read.revision, read.value, [{ key: 'claims/' + entry.issue, revision: readRevision(claim) }]);
 }

@@ -15,6 +15,7 @@ const controls = [
   runner,
   'scripts/verify-ci-suites.mjs',
   'scripts/verify-scope.mjs',
+  'scripts/verify-work-sharing.mjs',
   'scripts/verify-work-merge.mjs',
   'scripts/browser-scenario-policy.mjs',
   'scripts/audit-result.mjs',

@@ -40,6 +40,21 @@ function withdraw(entry, issueId, group = {}) {
   return true;
 }
 
+export function pauseGroup(group, entry) {
+  if ([!['held', 'waiting'].includes(entry.state), [!group.pr, group.draft === 'pending'].every(Boolean)].some(Boolean))
+    return;
+  if ([group.pr, group.members.length > 1].every(Boolean))
+    group.slotReview = 'Check the original PR, draft, auto-merge and merge queue before releasing admission.';
+  (entry.retired ??= []).push(entry.attempt);
+  entry.state = 'paused';
+}
+
+function pausePublished(target, group, issue) {
+  if ([!group.members.includes(issue), target.owner].some(Boolean)) return;
+  const lead = target.deliveries.find((row) => row.issue === group.leader);
+  if (lead?.blockId === 'publish') pauseGroup(group, lead);
+}
+
 export function holdMember(target, issueId) {
   const { deliveries = [], deliveryGroups = {} } = target;
   const entry = deliveries.find((row) => row.issue === issueId);
@@ -50,7 +65,12 @@ export function holdMember(target, issueId) {
     withdraw(entry, issueId);
     return;
   }
-  if ([group.pr, group.publicationPending, group.receipt, !group.members.includes(issueId)].some(Boolean)) return;
+  return holdSelection(target, group, issueId);
+}
+
+function holdSelection(target, group, issueId) {
+  if (group.pr) return pausePublished(target, group, issueId);
+  if ([group.publicationPending, group.receipt, !group.members.includes(issueId)].some(Boolean)) return;
   target.deliveries = target.deliveries.filter((row) => row.groupId !== group.id || withdraw(row, issueId, group));
   delete target.deliveryGroups[group.id];
 }

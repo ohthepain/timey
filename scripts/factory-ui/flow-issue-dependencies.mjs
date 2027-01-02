@@ -8,7 +8,7 @@ import { childRequestBody } from './flow-group-scope.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { stackedMaster } from './stacked-master.mjs';
-import { contributionDelivered, issueContribution } from './flow-issue-contribution.mjs';
+import { contributionProblem, issueContribution } from './flow-issue-contribution.mjs';
 
 const activeDependency = ({ type, cleared }) => type === 'dependency' && !cleared;
 const typed = (id) => [id, 'typed'];
@@ -50,6 +50,13 @@ function versionWait(identity, version) {
 
 function dependencySummary(reasons, dependencies) {
   return reasons.size ? { reason: [...reasons].join(' '), dependencies } : null;
+}
+
+function reconcileDelivery(reason) {
+  return (
+    reason +
+    ' Verify the destination and any required restart before using Annotations → Clear to remove the dependency.'
+  );
 }
 
 class FlowIssueDependencies {
@@ -132,13 +139,21 @@ class FlowIssueDependencies {
     return this.typedBlocker(issue, kind, flow, targetRevision);
   }
 
-  typedBlocker(issue, kind, flow, targetRevision) {
-    const contribution = issueContribution(this.flows, issue);
+  async typedBlocker(issue, kind, flow, targetRevision) {
+    const contribution = await issueContribution(this.flows, issue, flow, targetRevision);
     const { root, runtimeIdentity } = this.flows.service;
-    if (!contributionDelivered(root, flow, contribution, targetRevision)) return this.pendingReason(issue);
-    return kind === 'restart'
-      ? this.restartBlocker(runtimeIdentity, contribution.deliveryRevision ?? contribution.revision, issue)
-      : null;
+    if (!contribution) return this.unconfirmedDelivery(issue);
+    const problem = await contributionProblem(root, flow, contribution, targetRevision);
+    if (problem) return reconcileDelivery(problem);
+    if (kind !== 'restart') return null;
+    const { deliveryRevision = contribution.revision } = contribution;
+    return this.restartBlocker(runtimeIdentity, deliveryRevision, issue);
+  }
+
+  unconfirmedDelivery(issue) {
+    return issue.closed
+      ? reconcileDelivery('No confirmed delivery or matching Work commit on the destination.')
+      : this.pendingReason(issue);
   }
 
   restartBlocker(runtimeIdentity, revision, issue) {
@@ -261,7 +276,7 @@ export async function scheduleDeliveryRestart(flows, issue) {
   const graph = flowIssueDependencies(flows);
   graph.schedule = true;
   for (const dependent of await restartDependents(flows, issue)) {
-    graph.typedBlocker(issue, 'restart', flows.read(dependent));
+    await graph.typedBlocker(issue, 'restart', flows.read(dependent));
   }
 }
 

@@ -1,6 +1,15 @@
 import { isFactoryCredentialName } from './factory-ui/project-env.mjs';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const webOnlyEnvironment = [
@@ -20,8 +29,10 @@ const pythonLock = [
   'try:',
   '    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
   'except BlockingIOError:',
+  '    print("Factory runner lock held. Stop the other task before retrying.", file=sys.stderr)',
   '    sys.exit(2)',
   'os.set_inheritable(fd, True)',
+  'os.environ["FACTORY_RUNNER_FD"] = str(fd)',
   'os.execvp(command, [command, *sys.argv[3:]])',
 ].join('\n');
 
@@ -40,12 +51,40 @@ export function factoryEnvironment(env) {
   next.FACTORY_BIND_HOST = env.FACTORY_BIND_HOST || '0.0.0.0';
   if (next.FACTORY_OPENAI_API_KEY === 'replace-me') delete next.FACTORY_OPENAI_API_KEY;
   next.FACTORY_HOSTED = '1';
+  next.FACTORY_LOCK_PATH = env.FACTORY_LOCK_PATH || '/var/factory/workspace/.factory-runner.lock';
   next.FACTORY_WORKSPACE = env.FACTORY_WORKSPACE || '/var/factory/workspace/project';
   next.HOME = env.FACTORY_HOME || '/home/factory';
   return next;
 }
 
-const linuxLock = ['exec 9>"$1" || exit 2', 'flock -n 9 || exit 2', 'shift', 'exec "$@"'].join('\n');
+const linuxLock = [
+  'exec 9>>"$1" || exit 2',
+  'flock -n 9 || { echo "Cannot acquire Factory runner lock. Check for another task before retrying." >&2; exit 2; }',
+  'export FACTORY_RUNNER_FD=9',
+  'shift',
+  'exec "$@"',
+].join('\n');
+
+export function requireRunnerLock(root) {
+  try {
+    const fd = Number(process.env.FACTORY_RUNNER_FD);
+    if (!Number.isSafeInteger(fd) || fd < 3) throw Error('Missing inherited descriptor.');
+    if (realpathSync(root) !== realpathSync(process.env.FACTORY_WORKSPACE)) throw Error('Workspace mismatch.');
+    const file = lstatSync(process.env.FACTORY_LOCK_PATH, { bigint: true });
+    const held = fstatSync(fd, { bigint: true });
+    if (!file.isFile() || held.dev !== file.dev || held.ino !== file.ino) throw Error('Lock file mismatch.');
+    const options = { stdio: ['ignore', 'ignore', 'ignore', fd] };
+    const result =
+      process.platform === 'linux'
+        ? spawnSync('flock', ['-n', '3'], options)
+        : spawnSync('python3', ['-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)'], options);
+    if (result.status !== 0) throw Error('Exclusive lock unavailable.');
+  } catch (error) {
+    throw Error(
+      'Cannot verify Factory runner lock. Check the workspace and restart through the supervisor. ' + error.message
+    );
+  }
+}
 
 export function lockCommand(platform = process.platform) {
   if (platform === 'linux') {

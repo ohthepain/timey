@@ -1,3 +1,4 @@
+import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join, basename } from 'node:path';
@@ -26,7 +27,7 @@ async function checkpoint(service, id, checkout) {
   };
 }
 
-async function restoredDelivery(service) {
+async function restoredDelivery(service, observe = () => {}) {
   const { root, flows } = service;
   writeFileSync(join(root, '.gitignore'), '/.issues/\n');
   git(root, 'config', 'user.name', 'Fixture');
@@ -47,6 +48,7 @@ async function restoredDelivery(service) {
   const { original } = state;
   extend({ state, source: { git: git.bind(null, root) } }, 29);
   advanceRepair(state, git.bind(null, root), '104e0d4e2');
+  observe(state);
   flows.deliveryOptions = options;
   writeFileSync(join(root, '.issues/git-settings.json'), JSON.stringify(options.provider.config));
   const id = delivery.issueId;
@@ -168,3 +170,141 @@ async function closeInBrowser({ browser, server, service }, id) {
     '20261228T041244257-639427968954edfa'
   );
 }
+
+test('Discuss distinguishes #497 delivery from failed checks, verified repair and a changed target', async (t) => {
+  const { service, executions } = await flowChromeFixture(t);
+  const { flows } = service;
+  let state;
+  const flow = await restoredDelivery(service, (value) => {
+    state = value;
+  });
+  const id = flow.issueId;
+  const tools = createProjectDiscussTools(service);
+  async function check(expected) {
+    for (const input of [{}, { issueId: id }]) {
+      const row = (await tools.invoke('issues_list', input)).issues.find((row) => row.id === id);
+      assert.equal(row.delivered, true);
+      assert.equal(row.historicalAttempt.status, 'blocked');
+      assert.deepEqual(row.activeBlockers, []);
+      assert.equal(row.acceptance.state, expected, row.acceptance.reason);
+      if (input.issueId) assert.equal(row.blocks.find((b) => b.kind === 'merge').status, 'blocked');
+    }
+  }
+  await check('review');
+  const target = state.target;
+  state.target = state.original.pr.merge_commit_sha;
+  const review = () => flows.reviewAcceptance(id, false);
+  const accept = () => flows.manualClosureArtifact(id, flow.revision);
+  const failed = await review();
+  assert.equal(failed.repairReview?.original.run, 52029559071, failed.acceptance.reason);
+  assert.match(failed.acceptance.reason, /No later merged PR|Failed checks/);
+  await check('blocked');
+  await assert.rejects(accept);
+  state.target = target;
+  const verified = await review();
+  assert.equal(verified.repairReview?.matched, 17, verified.acceptance.reason);
+  await check('ready');
+  state.target = state.original.pr.merge_commit_sha;
+  await assert.rejects(accept);
+  await check('blocked');
+  const changed = await review();
+  assert.equal(changed.repairReview.stale, true);
+  assert.equal(changed.repairReview.original.run, 52029559071);
+  await check('blocked');
+  assert.deepEqual(executions, []);
+  assert.equal(flows.selected(id).closed, false);
+});
+
+test('A target change during repair review requires fresh coverage before Fixed', async (t) => {
+  const { browser, server, service } = await flowChromeFixture(t);
+  const { flows } = service;
+  let state;
+  const { issueId } = await restoredDelivery(service, (fixture) => {
+    state = fixture;
+  });
+  const current = state.target;
+  state.target = state.repair.pr.merge_commit_sha;
+  const previous = await flows.reviewAcceptance(issueId, false);
+  assert.equal(previous.acceptance.state, 'ready', previous.acceptance.reason);
+  const tools = createProjectDiscussTools(service);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  await page.goto('http://127.0.0.1:' + server.address().port + '/?issue=' + issueId);
+  const screen = page.locator('body');
+  const control = page.locator('[data-review-acceptance]');
+  const dialog = page.getByRole('dialog', { name: /^Close / });
+  const fixed = dialog.locator('#closure-reason option[value="fixed"]');
+  await page.locator('#acceptance-label').getByText('Ready to accept').waitFor();
+
+  async function review(label, available) {
+    await control.click();
+    await fixed.waitFor({ state: 'attached' });
+    assert.equal(await dialog.locator('strong').first().innerText(), label, await dialog.innerText());
+    assert.equal(await fixed.evaluate((option) => option.disabled), !available);
+    await page.locator('#acceptance-label').getByText(label, { exact: true }).waitFor();
+    const { issues } = await tools.invoke('issues_list', { issueId });
+    const { acceptance } = issues.find((row) => row.id === issueId);
+    assert.equal(acceptance.label, label);
+    return acceptance;
+  }
+
+  const { provider } = flows.deliveryOptions;
+  const read = provider.gh;
+  provider.gh = async (args) => {
+    const response = await read(args);
+    if (args[1] === 'graphql') {
+      state.target = current;
+      provider.gh = read;
+    }
+    return response;
+  };
+  const cancel = dialog.locator('#cancel-issue-closure');
+  const tutorial = await captureTutorial(
+    'Factory',
+    [
+      {
+        screen,
+        control,
+        instruction: 'Open the acceptance review for the repaired delivery.',
+        expected: 'If the target changes during review, Close shows Review required and disables Fixed.',
+        async act() {
+          const interrupted = await review('Review required', false);
+          assert.match(interrupted.reason, /Target changed while reviewing repairs/);
+          assert.match(await dialog.innerText(), /Previous review only/);
+        },
+      },
+      {
+        screen,
+        control: cancel,
+        instruction: 'Cancel Close to return to the issue.',
+        expected: 'The banner prompts you to review acceptance again.',
+        async act() {
+          await cancel.click();
+          await dialog.waitFor({ state: 'hidden' });
+          assert.equal(await control.innerText(), 'Review acceptance');
+        },
+      },
+      {
+        screen,
+        control,
+        instruction: 'Review acceptance again once the target is stable.',
+        expected: 'Verified coverage restores Ready to accept and makes Fixed available.',
+        async act() {
+          await review('Ready to accept', true);
+          assert.match(await dialog.innerText(), /Current target verified on PR #/);
+          assert.equal(await dialog.locator('#closure-reason').inputValue(), 'fixed');
+        },
+      },
+    ],
+    '20261231T211153939-9edfba5fc80471b3'
+  );
+  await cancel.click();
+  state.target = state.original.pr.merge_commit_sha;
+  const failed = await review('Acceptance blocked', false);
+  assert.match(failed.reason, /No later merged PR|Failed checks/);
+  mkdirSync('.issues/evidence', { recursive: true });
+  const command = ['node', '--test', 'scripts/checkpoint-repair-browser.check.mjs'];
+  writeFileSync(
+    '.issues/evidence/target-review.json',
+    JSON.stringify({ walkthroughs: [{ ...tutorial, command }], failed: failed.reason })
+  );
+});

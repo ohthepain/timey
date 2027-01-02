@@ -51,7 +51,7 @@ export function registerFlowDeliveryChecks(part) {
   for (let i = part; i < cases.length; i += 2) nodeTest(...cases[i]);
 }
 
-function fixture(t, { sourceChange = true } = {}) {
+function fixture(t, { sourceChange = true, existingBranch = false } = {}) {
   const f = deliveryFixture(t, { sourceChange });
   const root = f.queue.root;
   const service = new FactoryUI(root);
@@ -157,7 +157,13 @@ function fixture(t, { sourceChange = true } = {}) {
     provider,
     async execute(input) {
       calls.push('push');
-      assert.deepEqual(input.args, ['push', 'origin', `${f.input.revision}:refs/heads/${workspace.branch}`]);
+      const ref = 'refs/heads/' + workspace.branch;
+      assert.deepEqual(input.args, [
+        'push',
+        'origin',
+        f.input.revision + ':' + ref,
+        '--force-with-lease=' + ref + ':' + (existingBranch ? f.input.base : ''),
+      ]);
       writeFileSync(input.log, 'Fixture publication output.\n');
     },
   };
@@ -641,8 +647,9 @@ test('Close keeps earlier Folder Chat replays outstanding until the delivered tr
     return flowClosureArtifact(f.service, f.ctx, f.workspace, f.folder, f.options);
   };
   const manifest = () => JSON.parse(readFileSync(join(f.folder, 'merged-delivery.json')));
-  await artifact(firstReceipt);
-  const pending = manifest();
+  const refusal = await artifact(firstReceipt).catch((error) => error);
+  assert.deepEqual(refusal.missingChecks.commands, [command]);
+  const pending = refusal.pendingProof;
   assert.deepEqual(pending.delivered, delivered);
   assert.equal(pending.browser, undefined);
   assert.equal(pending.workProof.attempts[0].status, 'different-tree');
@@ -2085,15 +2092,21 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
       return output;
     },
   });
-  const closing = decideIssueAndCleanup(f.service, input);
-  await Promise.race([started.promise, closing]);
+  const plan = await flows.manualClosureArtifact(id, input.flowRevision).catch((error) => error.missingChecks);
+  assert.deepEqual(plan.commands, [bossWorkCommands[1], bossBrowserCommand]);
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /Missing delivered proof/);
+  assert.deepEqual(calls, []);
+  const approve = () => flows.manualClosureArtifact(id, input.flowRevision, { checkApproval: plan.token });
+  const running = approve();
+  await Promise.race([started.promise, running]);
   try {
     assert.ok([...f.service.issueStorageTasks].some(({ issueId }) => issueId === id));
-    await assert.rejects(decideIssueAndCleanup(f.service, input), /Delivered proof is already being checked/);
+    await assert.rejects(approve(), /Delivered proof is already being checked/);
   } finally {
     finish.resolve();
-    await closing;
+    await running;
   }
+  await decideIssueAndCleanup(f.service, input);
   await flows.closureTasks.get(id);
   const [closed] = readQueue(f.root, { location: 'closed', issueId: id }).issues;
   assert.equal(closed.closure.reason, 'fixed');
@@ -2109,7 +2122,7 @@ test('Boss individual Fixed replays only missing checks and retains proof on the
   assert.equal(digest(readFileSync(batch.path)), batch.sha256);
   const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
   const record = JSON.parse(readFileSync(evidence.path, 'utf8'));
-  assert.equal(record.verificationRerun, true);
+  assert.equal(record.verificationRerun, false);
   const [, focused, browser] = record.featureProof.current.checks;
   assert.equal(focused.status, 'passed');
   assert.equal(browser.status, 'passed');
@@ -2128,8 +2141,9 @@ test('Boss individual Fixed keeps the issue open when a replay only loads the te
     proof: 'missing',
     replay: bossCloseReplayExecutor(calls, `✔ ${bossWorkCommands[1][2]}\n`),
   });
-  const { f, input } = fixture;
-  await assert.rejects(decideIssueAndCleanup(f.service, input), /flow-delivery\.check\.mjs \(failed\)/);
+  const { flows, id, input } = fixture;
+  const plan = await flows.manualClosureArtifact(id, input.flowRevision).catch((error) => error.missingChecks);
+  await assert.rejects(flows.manualClosureArtifact(id, input.flowRevision, { checkApproval: plan.token }), /failed/i);
   assert.equal(calls.length, 1);
   await assertBossIssueRemainsOpen(fixture);
 });
@@ -2693,7 +2707,7 @@ test('Close uses the merged PR receipt when local verification evidence is unava
   assert.equal(readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues[0].state, 'closed');
 });
 
-test('publication uses a confirmed exact-head non-force push and the mandatory App publication method', async (t) => {
+test('publication uses a confirmed exact-head create-only push and the mandatory App publication method', async (t) => {
   const f = fixture(t);
   f.ctx.flow.destination = { branch: 'release' };
   const preview = await f.preview();
@@ -2712,14 +2726,14 @@ test('publication uses a confirmed exact-head non-force push and the mandatory A
 
 for (const replacement of ['candidate', 'other-head', 'changed-title', 'stale-head'])
   void test('publication waits only for its own pushed head: ' + replacement, async (t) => {
-    const f = fixture(t);
+    const f = fixture(t, { existingBranch: true });
     const pr = {
       number: 17,
       state: 'open',
       draft: false,
       title: f.ctx.issue.title,
       user: { login: 'factory[bot]' },
-      head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: 'old-head' },
+      head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: f.input.base },
       base: { ref: 'dev', repo: { full_name: 'test/fixture' } },
     };
     let pushed = false;
@@ -2734,7 +2748,9 @@ for (const replacement of ['candidate', 'other-head', 'changed-title', 'stale-he
       };
     };
     f.provider.gh = async (args) =>
-      args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: {} } } }) : 'dev';
+      args.includes('graphql')
+        ? JSON.stringify({ data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } } })
+        : 'dev';
     const execute = f.options.execute;
     f.options.execute = async (input) => {
       await execute(input);
@@ -3046,7 +3062,7 @@ test('publication preserves a personally authored PR without pushing its branch'
 });
 
 test('repeat publication retries only the outstanding title, preserves the GitHub description, and can be up to date', async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { existingBranch: true });
   const pr = {
     number: 17,
     html_url: 'https://example.invalid/pr/17',
@@ -3054,7 +3070,7 @@ test('repeat publication retries only the outstanding title, preserves the GitHu
     title: 'Old title',
     body: 'Hand-edited on GitHub',
     user: { login: 'factory[bot]' },
-    head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: 'old-commit' },
+    head: { ref: f.workspace.branch, repo: { full_name: 'test/fixture' }, sha: f.input.base },
     base: { ref: 'dev', repo: { full_name: 'test/fixture' } },
   };
   f.provider.findIssueBranchPR = async () => pr;
@@ -3062,7 +3078,10 @@ test('repeat publication retries only the outstanding title, preserves the GitHu
   let titleFails = true;
   f.provider.gh = async (args) => {
     if (args.includes('--paginate')) return 'dev';
-    if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+    if (args.includes('graphql'))
+      return JSON.stringify({
+        data: { repository: { pullRequest: { autoMergeRequest: null, mergeQueueEntry: null } } },
+      });
     assert.ok(args.includes('PATCH'));
     assert.deepEqual(args.slice(-2), ['-f', 'title=' + f.ctx.issue.title]);
     if (titleFails) throw Error('GitHub title update failed.');
@@ -3424,17 +3443,66 @@ async function tutorialRetro(f, issue = f.ctx.issue) {
   return delivery;
 }
 
+for (const editsUI of [false, true]) {
+  test('Daily Boss contribution ' + (editsUI ? 'edits' : 'inherits') + ' another issue’s UI file', async (t) => {
+    const f = fixture(t);
+    const { git, root } = f.source;
+    const ui = 'src/sibling.tsx';
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, ui), 'export const label = "Sibling";');
+    git('add', ui);
+    const sibling = git('commit-tree', git('write-tree'), '-p', f.workspace.base, '-m', 'Earlier UI contribution');
+    const own = 'startup.mjs';
+    writeFileSync(join(root, own), 'export const startup = true;');
+    if (editsUI) writeFileSync(join(root, ui), 'export const label = "Updated";');
+    git('add', own, ui);
+    const tree = git('write-tree');
+    const head = git('commit-tree', tree, '-p', sibling, '-m', 'Issue after batch refresh');
+    const merge = git('commit-tree', tree, '-p', sibling, '-p', head, '-m', 'Integrate issue');
+    const delivered = git('commit-tree', tree, '-p', merge, '-m', 'Deliver batch');
+    batchClosureFixture(f, head, delivered, { commit: merge, tree, parents: [merge] });
+    const inspect = f.provider.inspectExternalDelivery;
+    f.provider.inspectExternalDelivery = async (...args) => ({ ...(await inspect(...args)), files: [ui, own] });
+    const directory = join(f.root, '.issues/tutorial-reviews');
+    if (editsUI) {
+      await assert.rejects(f.close(), /Reassess Daily tutorials/);
+      const scope = JSON.parse(readFileSync(join(directory, readdirSync(directory)[0])));
+      assert.deepEqual(scope.changedFiles, [ui, own]);
+      return;
+    }
+    await f.close();
+    const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+    const delivery = await tutorialRetro(f, issue);
+    const manifest = JSON.parse(readFileSync(delivery.manifest.path));
+    assert.deepEqual(manifest.changedFiles, [own]);
+    assert.equal(existsSync(directory), false);
+  });
+}
+
 test('Daily Close and Retro retain a justified exemption with browser checks and interface files', async (t) => {
   const { f, id, result } = tutorialDelivery(t);
   result.focusedTests = [['node', '--test', 'scripts/restart-pull-browser.check.mjs']];
   result.tutorialRequirements = [{ id, command: null, reason: 'The startup writer migrates settings automatically.' }];
+  await assert.rejects(f.close(), /restart-pull-browser/);
+  assert.ok(readQueue(f.root).issues.some((issue) => issue.id === id));
+  const candidate = { commit: result.head, tree: result.tree };
+  const log = retainBossCloseFile(f, 'passed.log', 'Observed passing browser check');
+  const deliveryReceipt = retainBossCloseFile(f, 'daily-receipt.json', {
+    candidate,
+    delivered: candidate,
+    focusedReplays: [{ candidate, command: result.focusedTests[0], exit: 0, log }],
+  });
+  f.ctx.flow.blocks.push({
+    kind: 'merge',
+    attempts: [{ status: 'completed', result: { pr: 17, head: result.head, revision: result.head, deliveryReceipt } }],
+  });
   await f.close();
   const issue = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
   assert.equal(issue.state, 'closed');
   const delivery = await tutorialRetro(f, issue);
   assert.deepEqual(delivery.tutorialRequirements, result.tutorialRequirements);
   const record = JSON.parse(readFileSync(delivery.manifest.path));
-  assert.equal(record.featureProof.current.status, 'outstanding');
+  assert.equal(record.featureProof.current.status, 'passed');
   assert.deepEqual(record.featureProof.current.checks[0].command, result.focusedTests[0]);
 });
 
@@ -3498,3 +3566,105 @@ for (const grouped of [false, true]) {
     }
   );
 }
+
+async function sharedHostedClose(t) {
+  const f = fixture(t);
+  f.edit((metadata) => {
+    metadata.title = 'Review shared delivery';
+    metadata.request_type = 'feature';
+  });
+  const id = f.ctx.issue.id;
+  const head = f.input.revision;
+  const tree = f.source.git('rev-parse', 'HEAD^{tree}');
+  const candidate = { commit: head, tree };
+  const checkout = join(realpathSync(f.root), '.issues', 'issue-work', id);
+  f.workspace.branch = 'codex/shared-hosted';
+  f.queue.git('fetch', f.source.root, head);
+  f.queue.git('worktree', 'add', '-b', f.workspace.branch, checkout, head);
+  const check = 'Observe a real GitHub Boss failure after delivery.';
+  const hosted = { check, status: 'missing', attemptId: 'work', head, tree };
+  const keep = (name, data) => {
+    const path = join(f.folder, name);
+    writeFileSync(path, JSON.stringify(data));
+    return { path, sha256: digest(readFileSync(path)), label: name };
+  };
+  const file = keep('work.json', { observations: ['fixture'] });
+  const workProof = {
+    attempts: [{ attemptId: 'work', head, tree, focusedTests: [], file, status: 'retained' }],
+    hostedProof: [hosted],
+  };
+  const deliveryReceipt = keep('delivery.json', { candidate, delivered: candidate, workProof });
+  const merged = {
+    pr: 17,
+    head,
+    revision: head,
+    branch: 'dev',
+    mergedAt: new Date().toISOString(),
+    deliveryReceipt,
+    sharedDelivery: {
+      members: [id, 'other'],
+      leader: id,
+      selected: [{ issue: id, candidate: { ...candidate, branch: f.workspace.branch, checks: [] } }],
+    },
+  };
+  githubClosureFixture(f, [{ ...failedCheck, conclusion: 'SUCCESS', isRequired: true }], merged);
+  f.queue.git('update-ref', 'refs/heads/dev', 'HEAD');
+  const flows = createIssueFlows(f.service, { deliveryOptions: f.options });
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  flow.target = { branch: 'dev', remote: 'origin' };
+  flow.resolvedBranch = 'dev';
+  flow.workspace = { ...f.workspace, checkout };
+  flow.blocks.find((b) => b.kind === 'request').data.fields = { type: 'feature' };
+  flow.blocks
+    .find((b) => b.kind === 'work')
+    .attempts.push({
+      id: 'work',
+      status: 'completed',
+      result: { head, tree, focusedTests: [], hostedProof: [check] },
+      artifacts: { files: { proof: file } },
+    });
+  flow.blocks.find((b) => b.kind === 'merge').attempts.push({ id: 'merge', status: 'completed', result: merged });
+  const saved = await flows.store.save(flow, flow.revision);
+  const input = {
+    kind: 'close',
+    issueId: id,
+    state: issue.state,
+    resolution: 'fixed',
+    flowRevision: saved.revision,
+    basis: decisionBasis(readQueue(f.root), issue),
+  };
+  return { f, id, flows, input, hosted };
+}
+
+test('shared PR Close retains a manual hosted proof exception in history', async (t) => {
+  const { f, id, flows, input, hosted } = await sharedHostedClose(t);
+  const { acceptance } = await flows.reviewAcceptance(id, false);
+  assert.ok(acceptance.hostedBasis, acceptance.reason);
+  const reason = 'No real failure occurred after delivery.';
+  await decideIssueAndCleanup(f.service, { ...input, hostedProofException: acceptance.hostedBasis, reason });
+  await flows.closureTasks.get(id);
+  await flows.active.get(id)?.task;
+  const closed = flows.selected(id);
+  assert.equal(closed.closure.reason, 'fixed');
+  const close = flows
+    .read(closed)
+    .blocks.find((b) => b.kind === 'close')
+    .attempts.at(-1);
+  assert.deepEqual(close.result.groupProof.proofDecision, { resolution: 'fixed', reason, outstandingHosted: [hosted] });
+  assert.deepEqual(close.result.groupProof.featureProof.outstandingHosted, [hosted]);
+  const manifest = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
+  assert.deepEqual(
+    JSON.parse(readFileSync(manifest.path)).childProof.proofDecision,
+    close.result.groupProof.proofDecision
+  );
+});
+
+test('shared PR Close rejects Fixed without an explicit hosted proof exception', async (t) => {
+  const { f, id, flows, input } = await sharedHostedClose(t);
+  await assert.rejects(
+    decideIssueAndCleanup(f.service, { ...input, reason: 'No live failure.', closeWithUnresolvedProof: true }),
+    /explicitly accept/
+  );
+  assert.equal(flows.selected(id).closed, false);
+});

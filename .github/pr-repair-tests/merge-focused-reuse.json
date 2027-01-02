@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Merge reuses grouped Node results and retains the failing case",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^overlapping files run once|^a partial failure retains",
+    "scripts/merge-focused-reuse.check.mjs"
+  ],
+  "expectedTests": [
+    "overlapping files run once and the remaining compatibility file runs independently",
+    "a partial failure retains the grouped assertion and blocks only at the failing file"
+  ],
+  "source": {
+    "attemptId": "0459fc67-6bcb-4f55-85d5-cb26cdf15b95",
+    "checkout": "3da57400f7f6c26782668288e44012aab3779992",
+    "tree": "aec272e80b498be3f2385f61676a206140822c1d"
+  }
+}

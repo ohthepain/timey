@@ -64,7 +64,7 @@ export function receiptBrowserReplays({
   bossChecks = [],
   featureProof,
 } = {}) {
-  const prior = receiptRepairs(featureProof).flatMap(repairReplays);
+  const prior = repairRoundReplays(receiptRepairs(featureProof));
   const replays = [...prior, browser, ...browserReplays, ...orderedBrowserReplays, ...focusedReplays, ...bossChecks];
   const unique = new Map();
   for (const replay of replays.filter(Boolean).filter(isBrowserReplay)) {
@@ -72,6 +72,10 @@ export function receiptBrowserReplays({
     if (!unique.has(key)) unique.set(key, replay);
   }
   return [...unique.values()];
+}
+
+export function repairRoundReplays(repairs = []) {
+  return repairs.flatMap(repairReplays);
 }
 
 function repairReplays({ replays = [], repairOrigin }) {
@@ -135,6 +139,14 @@ function replayProof(read, replay, delivered) {
     recoveredFrom: replay.recoveredFrom,
     ...replayOrigin(replay),
   };
+}
+
+export function deliveryRepairs({ featureProof }, repairs = []) {
+  return [...repairs, ...receiptRepairs(featureProof)];
+}
+
+export function focusedCommandReplays(repairs, commands = []) {
+  return [...repairRoundReplays(repairs), ...commands].filter((replay) => !isBrowserReplay(replay));
 }
 
 function isBrowserReplay(replay) {
@@ -444,7 +456,8 @@ function isFinalReplay(owner, delivered, replay, status) {
 }
 
 function receiptBrowserScope({ fullSuite }, { results, scope }) {
-  return scope ?? (fullSuite && results ? 'boss-batch' : undefined);
+  if (scope != null || !results) return scope;
+  return fullSuite ? 'boss-batch' : 'issue';
 }
 
 function distinctReplays(read, record, receipt, delivered) {

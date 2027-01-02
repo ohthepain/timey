@@ -11,7 +11,7 @@ import { inboxRowSelector, revealInboxRow, removeBrowserIssue, writeBrowserIssue
 
 const fixtures = [
   { name: 'work', status: 'implemented', label: 'Implemented', completedWork: true },
-  { name: 'run', status: 'waiting-run', label: 'Waiting for Run capacity' },
+  { name: 'run', status: 'waiting-run', label: 'Waiting for Run capacity', linkDetail: 'Backlog' },
   { name: 'merge', status: 'waiting-merge', label: 'Waiting for Merge capacity' },
   {
     name: 'implemented-merge',
@@ -104,8 +104,10 @@ async function checkSelection(page, fixture, service) {
   const queueTile = page.locator(`#factory-queue-strip [data-queue-issue="${fixture.id}"]`);
   const queued = ['run', 'merge', 'implemented-merge'].includes(fixture.name);
   assert.equal(await queueTile.count(), Number(queued));
-  assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
-  assert.equal(await row.getAttribute('href'), '?issue=' + service.flows.selected(fixture.id).issueNumber);
+  const { issueNumber } = service.flows.selected(fixture.id);
+  const linkName = [`#${issueNumber} - ${fixture.title}`, fixture.linkDetail].filter(Boolean).join(' ');
+  assert.match(await row.ariaSnapshot(), new RegExp(`link "${linkName}"`));
+  assert.equal(await row.getAttribute('href'), '?issue=' + issueNumber);
   await checkHoverAndFocus(page, row, fixture);
   await page.keyboard.press('Enter');
   await page.locator('#issue-title').getByText(fixture.title).waitFor();
@@ -177,7 +179,12 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
       mergedAt: '2026-12-04T09:10:00.000Z',
     });
     await batchBoss.finish(finalAttempt);
-    const delivered = { ...fixtures.at(-1), status: 'delivered', label: 'Delivered' };
+    const delivered = {
+      ...fixtures.at(-1),
+      status: 'delivered',
+      label: 'Delivered',
+      linkDetail: 'Acceptance not checked',
+    };
     await page.clock.fastForward(60_000);
     observed.liveDelivery = await checkPair(page, delivered);
     assert.notEqual(observed.liveDelivery.shape, observed.boss.shape);

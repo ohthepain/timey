@@ -441,10 +441,10 @@ export class IssuePromptScheduler {
     if (!found) return;
     this.recordReceipt(id, entry, thread, found);
   }
-  reconcileDevice(id, entry) {
+  async reconcileDevice(id, entry) {
     const { threadId } = entry.attempt;
-    const turn = recoverDeviceTurn(
-      this.service.root,
+    const turn = await recoverDeviceTurn(
+      this.service,
       threadId,
       entry.executionConnection,
       this.reconcileCwd(id),

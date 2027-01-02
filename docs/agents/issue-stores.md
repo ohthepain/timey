@@ -64,8 +64,13 @@ need the same database lock before checking out a connection. Reads can use the
 other connections while a write waits for the lock.
 
 For a file record store, the runner queues its writes to the same store directory
-before taking the filesystem lock. The lock still coordinates writers in other
-processes.
+before taking the filesystem lock. A per-store SQLite transaction protects
+creation of `write.lock` and its owner marker. A paused writer keeps the
+transaction. If it exits before writing the marker, the next writer can take
+the transaction and remove the empty directory. Populated locks still require
+evidence that the recorded local process exited or its PID was reused.
+Stop older runners before upgrading a shared directory because they do not
+take the transaction.
 
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
@@ -78,6 +83,20 @@ Under **Diagnostics → Shared stores**, pool wait timeouts and successful waits
 of at least 250 ms include the operation and time spent acquiring the
 connection. Diagnostics also show the failure category and the pool counts
 at the time of the observation.
+
+Factory also saves local evidence in
+`.issues/factory-ui/flow-evidence/<attemptId>/postgres-incidents.json`.
+Background operations use `_background`. Each file keeps the latest eight incidents
+and counts older ones. Merge retains its separate failure file.
+
+At 250 ms a pending checkout saves the last 30 seconds of pool counts, event-loop
+delay and up to 512 recent events. Match the waiting operation to its outcome by
+`waitId`. Each holder has its own checkout ID, backend PID, age and release time.
+A separate connection checks transaction ages, wait events and blocking PIDs.
+A missing backend, restricted access or an unavailable observer leaves the local
+timeline intact. A late callback can record an elapsed wait after it ends.
+Acquisition failures always trigger capture. SQL, record keys and values stay
+out of the incident file.
 
 If another process locks the local SQLite diagnostics, Factory continues serving
 database requests and may skip diagnostic entries until the lock clears.

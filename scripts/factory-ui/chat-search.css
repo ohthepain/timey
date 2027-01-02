@@ -1,0 +1,28 @@
+.search-results [data-search-chat] {
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.4;
+}
+.modal.chat-search-preview {
+  width: min(720px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.chat-search-history {
+  max-height: 60dvh;
+  overflow: auto;
+  line-height: 1.5;
+}
+.chat-search-history article {
+  border-top: 1px solid var(--line);
+  padding: 12px 4px;
+}
+.chat-search-history p {
+  white-space: pre-wrap;
+  margin: 4px 0;
+}
+[data-closed-chat-result] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}

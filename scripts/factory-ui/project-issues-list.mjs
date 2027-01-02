@@ -5,7 +5,8 @@ import { digest } from './common.mjs';
 import { issueDecisionSettings } from './data.mjs';
 import { readImplementationOrder } from './implementation-order.mjs';
 import { readIssueFolders } from './issue-folders.mjs';
-import { groupMaster } from './issue-group.mjs';
+import { issueHasActiveWork } from './issue-cleanup.mjs';
+import { groupChildren, groupMaster } from './issue-group.mjs';
 import { queueIssueNumbers } from './issue-numbers.mjs';
 import { strategyDisplay } from './issue-strategy.mjs';
 import { lifecycleView } from './lifecycle-store.mjs';
@@ -68,6 +69,7 @@ function listIssueRow(service, issue, { lifecycle, closedState, sort, masters, r
     title,
     issueNumber,
     state,
+    reportBasis: issue.reportBasis,
     stage: lifecycle.find((stage) => stage.state === state)?.name ?? state,
     strategy: { status: strategyDisplay(service, service.lifecycleRuns[id], issue).status },
     folderId,
@@ -89,6 +91,37 @@ export function projectIssueReportMatches(issues, search) {
   };
 }
 
+function startableRoute(issue, row, flow) {
+  const emptyGroup = issue.issue_group && !groupChildren(issue).length;
+  return ![row.masterId, flow.routeStarted, flow.bossBatch, emptyGroup, issue.github_issue?.state === 'closed'].some(
+    Boolean
+  );
+}
+
+function unavailable(workflow, issue, flow) {
+  const playing = ['playing', 'waiting'].includes(workflow.autoplay.get(issue.id)?.mode);
+  if ([flow.routeLocked, workflow.discards.has(issue.id), playing].some(Boolean)) return true;
+  return issueHasActiveWork(workflow.service, issue.id, flow);
+}
+
+function listActions(workflow, issue, row, flow) {
+  if (unavailable(workflow, issue, flow)) return [];
+  const pending = issue.state === 'needs-approval';
+  const actions = pending ? ['approve-issue'] : [];
+  if (startableRoute(issue, row, flow)) actions.push('play');
+  return actions;
+}
+
+function projectActions(workflow) {
+  const { service } = workflow;
+  const editable = service.reviewMode !== 'preview' && (service.serverControl?.phase() ?? 'idle') === 'idle';
+  return (issue, row, flow = { revision: 0, blocks: [] }, resolved) => {
+    const busy = ![undefined, 'approval'].includes(row.activity?.code);
+    const disabled = [!editable, busy, resolved, issue.closed, issue.location !== 'open'].some(Boolean);
+    return { actions: disabled ? [] : listActions(workflow, issue, row, flow), revision: flow.revision };
+  };
+}
+
 export function projectIssuesList(service, workflow, { search, sortByHumanInput }) {
   const { root } = service;
   const sharedQueueWarning = workflow.refreshSharedQueue();
@@ -98,7 +131,10 @@ export function projectIssuesList(service, workflow, { search, sortByHumanInput 
   const open = issues.filter(({ location }) => location === 'open');
   const closed = issues.filter(({ location }) => location === 'closed');
   const priorities = readPriorities(readFileSync(join(root, '.issues/triage-labels.md'), 'utf8'));
-  for (const issue of issues) issue.priorityInfo = priorityView(issue, priorities);
+  for (const issue of issues) {
+    issue.priorityInfo = priorityView(issue, priorities);
+    if (issue.state === 'needs-approval') issue.reportBasis = digest(issue.content);
+  }
   const { folders } = readIssueFolders(root, issues);
   const implementationOrder = readImplementationOrder(root, open);
   const implementationOrderBasis = digest(
@@ -121,6 +157,7 @@ export function projectIssuesList(service, workflow, { search, sortByHumanInput 
       issues: issues.map((issue) => listIssueRow(service, issue, { lifecycle, closedState, sort, masters, ranks })),
       ...projectIssueReportMatches(issues, search),
     },
-    issues
+    issues,
+    projectActions(workflow)
   );
 }

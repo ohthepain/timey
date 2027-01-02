@@ -19,6 +19,7 @@ const timingFileLimit = 16 * 1024 * 1024;
 const timingPhases = new Set([
   'boss-slot-request',
   'boss-slot-wait',
+  'boss-delivery-slot-wait',
   'boss-slot-state',
   'boss-slot-granted',
   'boss-slot-release',

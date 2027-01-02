@@ -223,10 +223,9 @@ async function requireExistingProof({ page, proof, proofText, id, flows }) {
   const dialog = page.getByRole('dialog', { name: /^Close / });
   for (const error of [/evidence.*(?:missing|unavailable)/i, /required manual check.*actual observation/i]) {
     await page.locator('#close-with-reason').click();
-    await dialog.locator('#closure-reason').selectOption('fixed');
-    await dialog.getByRole('button', { name: 'Close issue', exact: true }).click();
-    await dialog.waitFor({ state: 'hidden' });
-    await page.locator('#error-message').filter({ hasText: error }).waitFor();
+    await dialog.getByText(error).first().waitFor();
+    await dialog.locator('option[value=fixed]:disabled').waitFor({ state: 'attached' });
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.equal(flows.selected(id).closed, false);
     writeFileSync(proof, proofText);
     await page.reload();
@@ -403,12 +402,12 @@ async function closeDirectly({ page, flows, poll }, id, reason) {
 }
 
 async function checkRecoveredDelivery(page, url, record = false) {
-  for (const [kind, description] of [
-    ['publish', 'GitHub confirms PR #91 was published.'],
-    ['merge', 'Merged externally. GitHub confirms PR #91 merged into dev.'],
+  for (const [kind, description, hasText] of [
+    ['publish', 'GitHub confirms PR #91 was published.', /^completed$/],
+    ['merge', 'Merged externally. GitHub confirms PR #91 merged into dev.', /^Delivered$/],
   ]) {
     const card = page.locator('[data-node="' + kind + '"]');
-    await card.locator('.block-status').getByText('completed', { exact: true }).waitFor();
+    await card.locator('.block-status').filter({ hasText }).waitFor();
     const act = async () => {
       await card.click();
       const details = page.locator('#inspector-body');

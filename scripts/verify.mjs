@@ -7,7 +7,8 @@ import {
 } from './verify-preflight.mjs';
 import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
-import { runVerificationProcess } from './verify-process.mjs';
+import { shareWorkCheck } from './verify-work-sharing.mjs';
+import { runVerificationProcess, recoverInterruptedCheck } from './verify-process.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
   bossBrowserChecks,
@@ -96,6 +97,7 @@ const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_RETRO_CANDIDATE;
 delete isolatedEnv.TIMEY_MERGE_PREFLIGHT;
+delete isolatedEnv.TIMEY_MERGE_GITHUB;
 delete isolatedEnv.TIMEY_MERGE_AFFECTED_FINGERPRINT;
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 delete isolatedEnv.TIMEY_FACTORY_TEST_CONCURRENCY;
@@ -211,6 +213,8 @@ function recordCheck(name, command, result, runner) {
     cwd: snapshot,
     log,
     ...evidence,
+    shared: result.shared,
+    interrupted: result.interrupted,
     pid: result.pid,
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
@@ -322,10 +326,64 @@ function matchingPreflight(command) {
   }
 }
 
+let github;
+function verifiedGithubTests() {
+  if ([ciSuite, workMerge, pushing, staged, step, auditOnly].some(Boolean)) return;
+  return readGithubReceipt(githubReference());
+}
+function githubReference() {
+  const index = args.indexOf('--github-coverage');
+  return index >= 0 ? args[index + 1] : sourceEnv.TIMEY_MERGE_GITHUB;
+}
+function readGithubReceipt(reference) {
+  if (!reference) return;
+  try {
+    const { path, sha256 } = JSON.parse(reference);
+    const { head, tree, target, suites, run, attempt, repository, number, repairPlan } = JSON.parse(
+      verifiedFile(path, sha256)
+    );
+    if ([head === report.revision, tree === report.snapshot_tree, target === report.base].every(Boolean))
+      return { reference, suites, repairPlan, source: { head, tree, target, run, attempt, repository, number } };
+  } catch {
+    return;
+  }
+}
+
+function recordGithubSuite(name, command, job) {
+  const startedAt = new Date().toISOString();
+  const log = join(reportDir, stamp + '-' + name + '.log');
+  const reusedFrom = { ...github.source, job };
+  writeReport(log, JSON.stringify(reusedFrom, null, 2));
+  const timing = { name, startedAt, finishedAt: new Date().toISOString(), passed: true };
+  report.phases.push(timing);
+  report.checks.push({ ...timing, command, exit: 0, log, reusedFrom });
+  console.log('REUSE GitHub ' + job.name + ' for ' + name + ' from run ' + github.source.run);
+}
+
+function preparedMergeReference() {
+  const index = args.indexOf('--local-coverage');
+  if ([workChecks, !workMerge, !ciSuite, index >= 0].every(Boolean)) return args[index + 1];
+}
+
+function affectedCoverage() {
+  const refs = [];
+  const local = preparedMergeReference();
+  if (github?.repairPlan) refs.push('--github-coverage', github.reference);
+  if (local) refs.push('--local-coverage', local);
+  return refs;
+}
+
+function affectedArguments(base) {
+  const refs = affectedCoverage();
+  const script = refs.length ? join(import.meta.dirname, 'pr-repair-tests.mjs') : 'scripts/pr-repair-tests.mjs';
+  return [script, '--affected', '--base', base, ...refs];
+}
+
 async function runAffected(base) {
-  const args = ['scripts/pr-repair-tests.mjs', '--affected', '--base', base];
+  const args = affectedArguments(base);
   const prior = matchingPreflight([process.execPath, ...args]);
-  const environment = prior ? { TIMEY_MERGE_AFFECTED_FINGERPRINT: prior.fingerprint } : affectedEnvironment();
+  const environment = affectedEnvironment();
+  if (prior) environment.TIMEY_MERGE_AFFECTED_FINGERPRINT = prior.fingerprint;
   const { check, output } = await run('affected-compatibility', process.execPath, args, { environment });
   if (workChecks) check.outputHash = hash(output);
   if ([prior, /^REUSE PR repair: /m.test(output)].every(Boolean)) {
@@ -335,7 +393,7 @@ async function runAffected(base) {
 }
 
 function affectedEnvironment() {
-  if (!workChecks) return {};
+  if (!workChecks && !github) return {};
   return {
     TIMEY_RETRO_CANDIDATE: JSON.stringify({
       phase: workMerge ? 'work' : 'merge',
@@ -383,19 +441,22 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
   report.phases.push(phase);
   console.log(`START ${name}: ${[command, ...commandArgs].join(' ')}`);
   const runnerArgs = browserFixtureArgs(commandArgs, environment);
-  const result = await runVerificationProcess(
-    command,
-    runnerArgs,
-    {
-      cwd: snapshot,
-      signal: cancellation.signal,
-      streamOutput: name !== 'fallow',
-      timeoutMs,
-      encoding: 'utf8',
-      env: { ...verificationEnvironment(name), ...environment },
-    },
-    join(reportDir, `${stamp}-${name}.log`)
-  );
+  const env = { ...verificationEnvironment(name), ...environment };
+  const execute = () =>
+    runVerificationProcess(
+      command,
+      runnerArgs,
+      {
+        cwd: snapshot,
+        signal: cancellation.signal,
+        streamOutput: name !== 'fallow',
+        timeoutMs,
+        encoding: 'utf8',
+        env,
+      },
+      join(reportDir, `${stamp}-${name}.log`)
+    );
+  const result = await executeCheck(name, runnerArgs, env, execute);
   const { check, output } = recordCheck(name, [command, ...commandArgs], result, {
     environment: replayEnvironment({ ...isolatedEnv, ...environment }),
     runnerCommand: [command, ...runnerArgs],
@@ -413,6 +474,69 @@ async function run(name, command, commandArgs, { expectedCases, environment = {}
     );
   throwIfCancelled(result.error);
   return { check, output };
+}
+
+function unchangedVerification() {
+  return [
+    git(snapshot, 'rev-parse', 'HEAD').trim() === report.revision,
+    git(snapshot, 'write-tree').trim() === report.snapshot_tree,
+    !git(snapshot, 'diff', '--name-only'),
+    !git(snapshot, 'ls-files', '--others', '--exclude-standard'),
+    git(root, 'rev-parse', 'HEAD').trim() === report.revision,
+  ].every(Boolean);
+}
+
+function retainInterruption(first) {
+  const path = join(reportDir, stamp + '-interrupted-affected.log');
+  const bytes = [first.stdout, first.stderr, first.error].join('\n');
+  writeReport(path, bytes);
+  console.log(
+    'Retrying affected compatibility once after a ' +
+      Math.round(first.longestGapMs / 1000) +
+      's heartbeat gap. Previous output: ' +
+      path
+  );
+  return {
+    path,
+    sha256: hash(bytes),
+    startedAt: first.startedAt,
+    finishedAt: first.finishedAt,
+    gapMs: first.longestGapMs,
+  };
+}
+
+async function executeCheck(name, runnerArgs, env, execute) {
+  const first = await dispatchCheck(name, runnerArgs, env, execute);
+  if (name !== 'affected-compatibility') return first;
+  return recoverInterruptedCheck(first, {
+    signal: cancellation.signal,
+    timeoutMs,
+    unchanged: unchangedVerification,
+    retain: retainInterruption,
+    retry: execute,
+  });
+}
+
+async function dispatchCheck(name, runnerArgs, env, execute) {
+  if (name !== 'affected-compatibility' || !workChecks || firstFailure) return execute();
+  const environment = { ...env };
+  delete environment.TIMEY_FACTORY_LOCAL_RESULTS;
+  const inputs = {
+    head,
+    base: report.base,
+    tree: report.snapshot_tree,
+    args,
+    runnerArgs,
+    timeoutMs,
+    cpuCount,
+    node: process.version,
+    executable: process.execPath,
+    verifier: import.meta.url,
+    environment: Object.entries(environment).sort(),
+  };
+  return shareWorkCheck(reportDir, inputs, cancellation.signal, execute, () =>
+    console.log('Sharing this affected compatibility run with another Work verifier.')
+  );
 }
 
 function exportSource() {
@@ -516,11 +640,20 @@ async function runWorkMergeChecks() {
   await runParallelChecks(checks);
 }
 
+function parallelFactory(commands) {
+  if (factoryWorkerLimit && commands[0]?.[0] === 'factory') return commands.shift();
+}
+
 async function runDeliveryChecks() {
   mkdirSync(testResultOutput, { recursive: true });
-  const commands = verificationCommands();
+  const commands = verificationCommands().filter(([name, ...command]) => {
+    const job = github?.suites?.[name];
+    if (!job) return true;
+    recordGithubSuite(name, command, job);
+    return false;
+  });
   const browsers = runStackBrowserParts();
-  const factory = factoryWorkerLimit ? commands.shift() : undefined;
+  const factory = parallelFactory(commands);
   if (factory) {
     const [name, command, ...args] = factory;
     const environment = { TIMEY_FACTORY_TEST_CONCURRENCY: String(factoryWorkerLimit) };
@@ -663,6 +796,7 @@ try {
     if (existsSync(join(root, workspace, 'node_modules'))) exportDependencies(workspace);
   if (!pushing) git(snapshot, 'add', '--all');
   report.snapshot_tree = git(snapshot, 'write-tree').trim();
+  github = verifiedGithubTests();
   report.changed_files = git(snapshot, 'diff', '--cached', '--name-only', '-z', base).split('\0').filter(Boolean);
   git(snapshot, 'cat-file', '-e', base + '^{commit}');
   git(snapshot, 'cat-file', '-e', report.snapshot_tree + '^{tree}');

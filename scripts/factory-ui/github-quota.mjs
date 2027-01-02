@@ -152,6 +152,13 @@ async function observe(ctx, response, error) {
 function trackRetry(ctx, error) {
   if (Object.isExtensible(error)) error.retry = ctx.retry;
 }
+
+function releaseProbe(ctx, lease, failed = false) {
+  if (!lease) return;
+  const next = failed ? { retry: lease.retry, retryAt: ctx.now() + 60000 } : { retry: 0 };
+  return change(ctx.store, ctx.key, (state) => (state?.probe === lease.probe ? next : undefined));
+}
+
 async function execute(ctx, send) {
   const lease = await admission(ctx);
   let response;
@@ -160,12 +167,13 @@ async function execute(ctx, send) {
   } catch (error) {
     trackRetry(ctx, error);
     account(ctx, 'failed', githubFailureDetails(error));
+    await releaseProbe(ctx, lease, true);
     throw error;
   }
   const { pages = [response] } = response;
   trackRetry(ctx, response.error);
   for (const page of pages) await observe(ctx, page, response.error);
-  if (lease) await change(ctx.store, ctx.key, (state) => (state?.probe === lease.probe ? { retry: 0 } : undefined));
+  await releaseProbe(ctx, lease);
   return response;
 }
 

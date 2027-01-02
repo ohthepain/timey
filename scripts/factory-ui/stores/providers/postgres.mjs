@@ -1,3 +1,4 @@
+import { withPostgresRecords } from '../postgres-context.mjs';
 import { createFactoryPool, withPostgresOperation } from '../postgres-connection.mjs';
 import { checkExpected, verifyReceipt, retireReceipt, storeError } from './records.mjs';
 import {
@@ -145,7 +146,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
        JOIN factory.store_records AS r
          ON r.project_id=$1 AND r.store_id=$2
          AND r.key ~>=~ namespaces.prefix AND r.key ~<~ (left(namespaces.prefix, -1) || '0')
-       ORDER BY r.key USING ~<~`,
+       ORDER BY r.key`,
       [...scope, prefixes]
     );
     return rows.map((row) => ({ prefix: row.prefix, record: record(row) }));
@@ -333,9 +334,14 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         })
       );
     },
-    get: (key) => withPostgresOperation('Read Factory store record', () => get(pool, key)),
-    getMany: (keys) => withPostgresOperation('Read Factory store records', () => getMany(pool, keys)),
-    list: (prefix) => withPostgresOperation('List Factory store records', () => list(pool, prefix)),
+    get: (key) =>
+      withPostgresRecords([key], () => withPostgresOperation('Read Factory store record', () => get(pool, key))),
+    getMany: (keys) =>
+      withPostgresRecords(keys, () => withPostgresOperation('Read Factory store records', () => getMany(pool, keys))),
+    list: (prefix) =>
+      withPostgresRecords([prefix], () =>
+        withPostgresOperation('List Factory store records', () => list(pool, prefix))
+      ),
     async bossMessageVersion() {
       const { rows } = await query(
         'Check Boss inbox revision',
@@ -394,7 +400,10 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       );
     },
     commit(request) {
-      return writeOperation('Commit Factory store records', request);
+      return withPostgresRecords(
+        (request.writes ?? []).map(({ key }) => key),
+        () => writeOperation('Commit Factory store records', request)
+      );
     },
     close() {
       closing ??= writeTail.then(() => pool.end());

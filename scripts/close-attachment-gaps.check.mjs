@@ -74,12 +74,21 @@ test('Close replay merges a fresh missing reference with the same archived gap',
   assert.deepEqual(JSON.parse(JSON.stringify(refreshed.gaps)), [gap]);
 });
 
-for (const scenario of ['valid', 'same name beside proof', 'missing', 'digest-mismatch', 'outside']) {
+for (const scenario of [
+  'valid',
+  'same name beside proof',
+  'missing with same name',
+  'digest fallback',
+  'digest-mismatch',
+  'outside',
+]) {
   test(`Close and Retro archive embedded browser output: ${scenario}`, async (t) => {
     const close = { id: 'close-attempt', evidence: [] };
     const candidate = { revision: 'browser', tree: 'browser-tree' };
     const expected = [];
     const reasons = [];
+    let missingScreen;
+    let unrelated;
     const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
       const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
       const checkout = join(root, 'checkout');
@@ -99,8 +108,15 @@ for (const scenario of ['valid', 'same name beside proof', 'missing', 'digest-mi
         log: { path: 'runner.log', sha256: log.sha256 },
         attachmentIndex: { path: 'browser-attachments.json', sha256: index.sha256 },
       };
-      if (scenario === 'same name beside proof') retroFile(join(checkout, 'screen.png'), 'unrelated');
-      if (scenario === 'missing') {
+      const besideProof = join(checkout, 'screen.png');
+      if (scenario === 'same name beside proof' || scenario === 'missing with same name')
+        unrelated = retroFile(besideProof, 'unrelated');
+      if (scenario === 'digest fallback') {
+        ordered.screenshot = { path: 'screen.png', sha256: screen.sha256 };
+        expected.push(retroFile(besideProof, readFileSync(screen.path, 'utf8')));
+        rmSync(screen.path);
+      } else if (scenario === 'missing with same name') {
+        missingScreen = screen.path;
         rmSync(screen.path);
         reasons.push('missing');
       } else if (scenario === 'outside') {
@@ -119,14 +135,24 @@ for (const scenario of ['valid', 'same name beside proof', 'missing', 'digest-mi
     });
     const { manifest, archive, attachmentGaps } = sections('closeDelivery');
     const saved = JSON.parse(readFileSync(manifest.path));
-    for (const gaps of [saved.gaps, attachmentGaps])
+    if (unrelated) {
+      for (const files of [saved.attachments, archive])
+        assert.ok(
+          !files.some((item) => item.source === unrelated.path || item.sha256 === unrelated.sha256),
+          'unrelated screenshot retained'
+        );
+    }
+    for (const gaps of [saved.gaps, attachmentGaps]) {
       assert.deepEqual(
         gaps.map((gap) => gap.reason),
         reasons
       );
+      if (missingScreen) assert.equal(gaps[0].source, missingScreen);
+    }
     for (const { path, sha256 } of expected) {
       const copy = saved.attachments.find((item) => item.source === path);
       assert.ok(copy, path);
+      assert.equal(copy.sha256, sha256);
       assert.equal(copy.revision, candidate.revision);
       assert.equal(copy.tree, candidate.tree);
       assert.equal(digest(readFileSync(join(dirname(close.evidence.at(-1).path), copy.path))), sha256);

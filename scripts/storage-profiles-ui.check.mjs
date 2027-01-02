@@ -352,28 +352,15 @@ test('an invalid inherited profile blocks creation while keeping storage setting
   assert.equal(select.disabled, true);
 });
 
-test('saving project profiles invalidates the selected issue storage choices before reloading', () => {
-  const source = readFileSync(new URL('./factory-ui/flow-ui.js', import.meta.url), 'utf8');
-  const start = source.indexOf('  const projectSettingsUI =');
-  const end = source.indexOf('\n  });', start);
-  assert.ok(start >= 0 && end > start);
+test('saving project profiles invalidates the selected issue storage choices before reloading', (t) => {
+  const { window } = browser(t);
+  const ui = window.createIssueStoreUI({});
   const state = { storeSelection: 'selected-issue' };
   const reloads = [];
-  const settings = new Function(
-    'window',
-    'composerDock',
-    'json',
-    'state',
-    'load',
-    source.slice(start, end + '\n  });'.length) + '\nreturn projectSettingsUI;'
-  )(
-    { createProjectSettingsUI: (options) => options },
-    { moveTo() {} },
-    async () => {},
-    state,
-    (force) => reloads.push({ force, cachedIssue: state.storeSelection })
-  );
-  settings.changed();
+  const changed = ui.createProfileReload(state, (force) => {
+    reloads.push({ force, cachedIssue: state.storeSelection });
+  });
+  changed();
   assert.deepEqual(reloads, [{ force: true, cachedIssue: null }]);
 });
 

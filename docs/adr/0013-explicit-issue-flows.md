@@ -185,7 +185,13 @@ turns. Local Git queries have short timeouts. PR reads run separately and retain
 freshness and failures. An externally merged PR is an observation, not acceptance.
 Factory suggests Update Branch when the cached upstream of Starting point
 contains commits missing from the issue branch. Start and Resume run that
-prerequisite before Work. If a local merge is pending after Work,
+prerequisite before Work in ordinary playback. For Work blocked by a Factory
+defect, the issue list and Flow header distinguish a pending repair, a required
+restart, and a stale issue branch. When they show **Branch update required**,
+Resume and Retry direct the operator to choose **Update Branch**, then **Retry**
+on Work. The original attempt retains its diagnostic and evidence.
+
+If a local merge is pending after Work,
 Resume inserts Update Branch immediately before the pending Publish PR or
 Merge block. The update takes that block’s lane and prerequisites. Only that
 block changes its dependencies to wait for the update. Completed blocks keep
@@ -411,10 +417,22 @@ refresh, or close while the route is running. Start or Resume waits for any curr
 block, then starts the next incomplete block in route order. Dotted blocks on the
 saved route are included. A dependency must be complete before its successor starts.
 
+Start and Resume authorize the current saved route, including routes without
+Publish. After a rebuild, Resume replaces the previous route’s playback decision.
+A worker with the old decision cannot start another block.
+
 Pause lets the active block finish. Stop interrupts it and pauses the issue.
 **Rewind** appears beside **Resume** on a paused issue. Before confirmation,
 Factory lists local and remote refs, revisions, checkouts, affected PRs and any
 protected work. It rechecks the plan before closing a PR or removing resources.
+Rewind compares direct skill links with the commit and index by type and link
+text without resolving their targets. It copies unrecorded checkout history
+under `.issues/` and receipt-free installs under `node_modules/` and
+`src/server/auth-runtime/node_modules/` to a private directory under the main
+repository's `.issues/rewind-recovery/`. The confirmation shows the location.
+Recover files there by their original relative paths. Factory checks the copies,
+checkout contents and refs before removal. A failed attempt can leave a partial
+copy alongside the intact checkout.
 Grouping with Preserve keeps the original checkout and branch after verifying
 the recovery copy. For a confirmed destructive Rewind,
 Factory stops active work and checks that it has stopped. It removes the run's

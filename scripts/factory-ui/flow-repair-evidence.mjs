@@ -5,6 +5,7 @@ import {
   proofJson,
   readProofAttachment,
   receiptBrowserSources,
+  repairRoundReplays,
   receiptBrowserReplays,
   retainedBrowserReplay,
 } from './delivery-proof-revisions.mjs';
@@ -14,6 +15,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { recoveredMergeReplays } from './recovered-merge-replays.mjs';
 import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
@@ -87,10 +89,96 @@ export function previousRepairRevisions(root, attempts) {
     .flatMap((attempt) => attemptRepairRevisions(root, attempt));
 }
 
+function interruptedReport(root, folder, attempt, label, name) {
+  const file = attempt.evidence?.findLast((item) => item.label === label);
+  if (file) return readEvidence(root, file) ?? {};
+  return localAttemptReport(folder, attempt, name);
+}
+
+function localAttemptReport(folder, attempt, name) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(attempt.id)) return;
+  const path = join(realpathSync(dirname(folder)), attempt.id, name);
+  if (!existsSync(path)) return;
+  requireThat(realpathSync(path) === path, 'Unexpected repair report path.');
+  return JSON.parse(readFileSync(path));
+}
+
+function failedMember(interval, before) {
+  return [
+    interval.status === 'failed',
+    interval.phase === 'focused-command',
+    interval.revision === before.commit,
+    interval.tree === before.tree,
+    interval.target === before.comparisonTarget,
+    interval.replay?.log?.label === 'Focused Boss check output',
+  ].every(Boolean);
+}
+
+function recoverMemberChecks(timing, attempt, failure) {
+  if (timing?.attemptId !== attempt.id) return [];
+  const checks = timing.intervals.filter((item) => failedMember(item, failure.revision)).map((item) => item.replay);
+  const logs = new Set(failure.evidence.map((file) => file.sha256));
+  if (!checks.some((check) => logs.has(check.log.sha256))) return [];
+  return checks.map(({ command, log, exit }) => ({ command, log, exit, name: command.join(' ') }));
+}
+
+function needsMemberLogs(checks, failure) {
+  return !checks.length && failure.message.startsWith('Shared PR check failed:');
+}
+
+function interruptedRevision(root, folder, attempt, report) {
+  if (report.attemptId !== attempt.id) return;
+  const round = report.attempts.at(-1);
+  const [repair] = repairRevision(attempt.id, round);
+  if (!repair) return;
+  if (needsMemberLogs(repair.pushChecks, round.failure)) {
+    const timing = interruptedReport(root, folder, attempt, 'Merge timing', 'merge-timing.json');
+    repair.pushChecks = recoverMemberChecks(timing, attempt, round.failure);
+  }
+  return repair;
+}
+
+function canResumeRepair(attempt) {
+  return !attempt.invalidatedAt && ['uncertain', 'blocked', 'failed', 'stopped'].includes(attempt.status);
+}
+
+function latestInterruptedRepair(root, folder, attempts) {
+  for (const attempt of attempts.toReversed()) {
+    if (!canResumeRepair(attempt)) return;
+    const report = interruptedReport(root, folder, attempt, 'Merge repair index', 'repair-index.json');
+    if (report) return interruptedRevision(root, folder, attempt, report);
+  }
+}
+
+export function restartRepair(root, folder, attempts) {
+  try {
+    return latestInterruptedRepair(root, folder, attempts);
+  } catch {
+    // An incomplete report cannot narrow verification.
+  }
+}
+
 function repairHistory(root, attempt) {
   const file = repairIndexes([attempt]).at(-1);
   const history = readEvidence(root, file);
   return { file, rounds: history && history.attemptId === attempt.id ? history.attempts : [] };
+}
+
+function budgetRounds(root, folder, attempt) {
+  if (!attempt.id) return [];
+  const history = interruptedReport(root, folder, attempt, 'Merge repair index', 'repair-index.json');
+  if (history?.attemptId !== attempt.id) return [];
+  return history.attempts.filter((row) => row.failure.repairKey && !row.interrupted && !row.diagnosisOnly);
+}
+export function previousRepairBudgets(root, attempts = [], folder) {
+  const result = new Map();
+  for (const attempt of attempts.filter((entry) => !entry.invalidatedAt)) {
+    for (const { failure } of budgetRounds(root, folder, attempt)) {
+      const trees = result.get(failure.repairKey) ?? [];
+      result.set(failure.repairKey, [...trees, failure.revision.tree]);
+    }
+  }
+  return result;
 }
 
 function attemptRepairRevisions(root, attempt) {
@@ -101,6 +189,10 @@ function attemptRepairRevisions(root, attempt) {
       browserFixture: repairRoundBrowserFixture(root, attempt.id, repair),
     }))
   );
+}
+
+function pushChecks(failure) {
+  return failure.skipFocusedReplay ? failure.checks : repairReplayChecks(failure);
 }
 
 function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
@@ -114,6 +206,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       evidence: [file].filter(Boolean),
       before: failure.revision,
       failedChecks: repairReplayChecks(failure),
+      pushChecks: pushChecks(failure),
       candidate: repairedRevision,
       browserProof,
       replays,
@@ -162,8 +255,12 @@ function cleanLegacyFixture(data, commit, tree) {
   ].every(Boolean);
 }
 
-function repairReplayChecks({ skipFocusedReplay, checks }) {
-  return skipFocusedReplay ? [] : checks;
+function repairReplayChecks({ skipFocusedReplay, checks = [], evidence = [] }) {
+  if (skipFocusedReplay) return [];
+  const jobs = evidence
+    .filter(({ label }) => label?.startsWith('Failed GitHub job output'))
+    .map((log) => ({ name: 'github-job', log }));
+  return [...checks, ...jobs];
 }
 
 export function pausedMergeRepair(root, attempts = [], head) {
@@ -273,10 +370,10 @@ export function receiptFeatureProof(
   root,
   receipt,
   { head, tree },
-  { delivered, workProof, repairs, boss, includeChildRequirements = true, closeReplays = [] } = {}
+  { issueId, flow, delivered, workProof, repairs, boss, includeChildRequirements = true, closeReplays = [] } = {}
 ) {
   const candidate = { commit: head, tree };
-  const data = matchingFeatureReceipt(root, receipt, candidate);
+  const data = matchingFeatureReceipt(root, receipt, candidate, { issueId, flow, delivered, boss });
   const proof = receiptWorkProof(workProof, data.workProof, boss);
   const summary = deliveryFeatureProof(
     root,
@@ -337,7 +434,9 @@ function orderedWork({ openBrowserReplays = [], attempts = [] }) {
   return [...openBrowserReplays, ...attempts.flatMap(({ orderedBrowserReplay }) => orderedBrowserReplay ?? [])];
 }
 
-function matchingFeatureReceipt(root, receipt, { commit, tree }) {
+function matchingFeatureReceipt(root, receipt, { commit, tree }, { issueId, flow, delivered, boss }) {
+  if ([!receipt, !boss, flow].every(Boolean))
+    return { focusedReplays: recoveredMergeReplays(root, issueId, flow, { head: commit, tree }, delivered) };
   const data = readEvidence(root, receipt);
   return receiptMatches(data?.candidate, commit, tree) ? data : {};
 }
@@ -346,7 +445,7 @@ function recordedFeatureRepairs(data, repairs) {
   return data.featureProof?.repairs ?? repairs;
 }
 
-export function deliveryFeatureProof(root, receipt, repairs = [], boss) {
+export function deliveryFeatureProof(root, receipt, repairs = recordedFeatureRepairs(receipt, []), boss) {
   const { workProof, candidate, delivered = candidate } = receipt;
   if (!workProof) return;
   const commands = workFocusedCommands(workProof.attempts);
@@ -376,7 +475,7 @@ export function deliveryFeatureProof(root, receipt, repairs = [], boss) {
     commands,
     retainedWork,
     outstandingHosted,
-    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser).filter(
+    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser, repairs).filter(
       ({ command }) => !boss || !checkedByBoss(current, command)
     ),
     ...timeline,
@@ -390,7 +489,7 @@ function checkedByBoss({ checks }, command) {
 
 function deliveredBossChecks(root, candidate, { workProof, commands, replays }, boss, repairs) {
   const sources = [
-    ...repairs.flatMap(({ replays = [] }) => replays),
+    ...repairRoundReplays(repairs),
     ...orderedWork(workProof),
     ...replays,
     ...receiptReplays(boss.receipt).filter((record) => batchReplaySource(boss.receipt, candidate, record)),
@@ -439,11 +538,9 @@ function bossFocusedCheck(root, command, replays, work, policy) {
       const { head, commit = head, tree } = replay.candidate;
       return { command, replay, status: bossReplayStatus(root, { commit, tree }, replay, command, policy) };
     });
-  const passed = matching.findLast(({ status }) => status === 'passed');
   return (
-    passed ??
-    passingFocusedWork(command, work) ??
-    matching.findLast(({ status }) => status === 'failed') ?? { command, status: 'missing' }
+    matching.findLast(({ status }) => status === 'passed' || status === 'failed') ??
+    passingFocusedWork(command, work) ?? { command, status: 'missing' }
   );
 }
 
@@ -524,11 +621,11 @@ function needsFeatureProof({
   );
 }
 
-function featureBrowserGaps(root, receipt, delivered, requirements) {
+function featureBrowserGaps(root, receipt, delivered, requirements, repairs) {
   const { commit: head, tree } = deliveryReplayCandidate(receipt.candidate, delivered);
   const verification = receiptVerificationCandidate(receipt);
   const verificationCommit = tree === verification.tree ? verification.commit : undefined;
-  return requestedBrowserVerdicts(root, receipt, { head, tree, verificationCommit }, requirements).filter(
+  return requestedBrowserVerdicts(root, receipt, { head, tree, verificationCommit }, requirements, repairs).filter(
     ({ status }) => status !== 'satisfied'
   );
 }
@@ -541,7 +638,7 @@ function outstandingHostedChecks(workProof) {
 }
 
 function featureTimeline(root, { candidate, fullSuite, repairBrowserProof }, delivered, repairs, replay) {
-  const replays = [...repairs.flatMap(({ replays = [] }) => replays), ...replay.replays];
+  const replays = [...repairRoundReplays(repairs), ...replay.replays];
   return {
     repairs: repairs.map((repair) => ({
       ...repair,
@@ -620,13 +717,16 @@ function passingBrowserCheck(checks) {
 
 function featureStatus(checks) {
   if (!checks.length) return { status: 'not-required' };
-  const missing = checks.filter(({ status }) => status !== 'passed');
-  if (!missing.length) return { status: 'passed' };
-  const names = missing.map(({ command }) => command.join(' '));
-  return {
-    status: 'outstanding',
-    reason: 'No retained passing replay on the delivered tree for ' + names.join(', ') + '.',
-  };
+  const reasons = [
+    replayReason(checks, 'failed', 'Failed on the delivered tree'),
+    replayReason(checks, 'missing', 'Missing replay on the delivered tree'),
+  ].filter(Boolean);
+  return reasons.length ? { status: 'outstanding', reason: reasons.join(' ') } : { status: 'passed' };
+}
+
+function replayReason(checks, verdict, label) {
+  const names = checks.filter(({ status }) => status === verdict).map(({ command }) => command.join(' '));
+  if (names.length) return label + ' · ' + names.join(', ') + '.';
 }
 
 function focusedCheck(root, candidate, replays, repair, command, work) {
@@ -925,6 +1025,7 @@ export function createMergeRepairRecorder(folder, attemptId, log) {
         startedAt: new Date().toISOString(),
         failure: {
           message: error.message,
+          repairKey: error.repairKey,
           revision,
           ciRuns: error.githubRuns ?? [],
           ciFailure: error.ciFailure,
@@ -941,6 +1042,8 @@ export function createMergeRepairRecorder(folder, attemptId, log) {
         conversation: record.conversation,
         finish(outcome) {
           record.finishedAt = new Date().toISOString();
+          record.interrupted = repairInterrupted(outcome);
+          record.diagnosisOnly = outcome.diagnosisOnly;
           record.failure.evidence = outcome.failureEvidence;
           record.failure.checks = outcome.failedChecks;
           record.failure.handoff = outcome.failureHandoff;

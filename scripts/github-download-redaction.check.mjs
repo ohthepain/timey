@@ -77,10 +77,15 @@ test('activity redacts signed values split across command output updates', () =>
   assert.match(run.output[0].text, /logs\.example\.test.*TLS handshake timeout/);
 });
 
-test('activity and both repair copies preserve JSON around escaped signed queries', (t) => {
+test('activity and both repair copies preserve JSON around signed queries with escapes and apostrophes', (t) => {
   const root = mkdtempSync(resolve('.issues/download-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","error":"TLS handshake timeout"}`;
+  const leading = String.raw`\u002Bstart`;
+  const middle = String.raw`fixture\u002Bremaining\/suffix`;
+  const embedded = "fixturePrefix'privateSuffix";
+  const initial = "'privateLeading";
+  const multiline = String.raw`Get 'https://logs.example.test/job?sig=fixtureMultiline'\nTLS handshake timeout`;
+  const diagnostic = String.raw`{"url":"https://logs.example.test/job?part=2\u0026sig=fixtureOne\u0026X-Amz-Signature=fixtureTwo\u0026access_token=fixtureThree\u0026page=4","retry":"https://logs.example.test/job\u003Fsig\u003DfixtureFour","escaped":"https://logs.example.test/job?sig=${leading}\u0026page=5\u0026token=${middle}\u0026page=6","signed":"https://logs.example.test/job?sig=${embedded}&page=4&token=${initial}","message":"Get 'https://logs.example.test/job?sig=fixtureQuoted': TLS handshake timeout","multiline":"${multiline}","error":"TLS handshake timeout"}`;
   const run = {};
   recordActivity(run, {
     method: 'item/completed',
@@ -97,7 +102,13 @@ test('activity and both repair copies preserve JSON around escaped signed querie
     retained: readFileSync(repair.copies[0].path, 'utf8'),
   })) {
     t.diagnostic(label + ' ' + text);
-    assert.equal(text, diagnostic.replace(/fixture\w+/g, '[redacted]'), label);
+    const expected = diagnostic
+      .replace(embedded, '[redacted]')
+      .replace(initial, '[redacted]')
+      .replace(leading, '[redacted]')
+      .replace(middle, '[redacted]')
+      .replace(/fixture\w+/g, '[redacted]');
+    assert.equal(text, expected, label);
     assert.equal(JSON.parse(text).error, 'TLS handshake timeout', label);
   }
 });

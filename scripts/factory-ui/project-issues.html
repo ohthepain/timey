@@ -244,117 +244,202 @@
             ['archive', 'open'].includes(projectIssueMode)
           );
         }
+        const issueActions = { 'approve-issue': 'Approve', play: 'Start' };
+        let acting = false;
+        let actionFeedback = '';
+
+        function actionButtons(issues, bulk = false) {
+          if (projectIssueMode !== 'open') return '';
+          return Object.entries(issueActions)
+            .map(([action, label]) => {
+              const count = issues.filter((issue) => issue.actions?.includes(action)).length;
+              if (!count) return '';
+              return `<button type="button" data-issue-action="${action}" ${acting ? 'disabled' : ''}>${label}${bulk ? ' selected (' + count + ')' : ''}</button>`;
+            })
+            .join('');
+        }
+
+        async function runIssueAction(button) {
+          if (acting) return;
+          const action = button.dataset.issueAction;
+          const id = button.closest('[data-issue-row]')?.dataset.issueRow;
+          const issues = id ? data.issues.filter((issue) => issue.id === id) : selectedProjectIssues();
+          const targets = issues.filter((issue) => issue.actions?.includes(action));
+          acting = true;
+          actionFeedback = '';
+          render();
+          const errors = [];
+          try {
+            for (const issue of targets) {
+              try {
+                await request('flow-action', {
+                  action,
+                  issueId: issue.id,
+                  revision: issue.revision,
+                  reportBasis: issue.reportBasis,
+                });
+              } catch (error) {
+                errors.push(issue.title + ' (' + error.message + ')');
+              }
+            }
+            refreshRequest?.abort();
+            refreshRequest = undefined;
+            await refresh();
+          } finally {
+            acting = false;
+            const label = action === 'play' ? 'Start accepted for' : 'Approved';
+            const summary = `${label} ${targets.length - errors.length} of ${targets.length}.`;
+            actionFeedback = [summary, ...errors].join(' ');
+            render();
+          }
+        }
+
         function projectIssueSelectionAction() {
           const count = `<span>${selectedProjectIssueIds.size} selected</span>`;
           if (projectIssueMode === 'resolved' && selectedResolvedIssues().length)
-            return `<div class="toolbar">${count}<button type="button" data-close-resolved="plain">Close</button><button type="button" data-close-resolved="retro">Close with retro(s)</button></div>`;
+            return `<div class="toolbar">${count}<button type="button" data-close-resolved="plain">Close</button><button type="button" data-close-resolved="retro">Close with retro(s)</button><button type="button" data-close-resolved="review">Review acceptance</button></div>`;
           if (closedProjectIssueSelection())
             return `<div class="toolbar">${count}<button type="button" class="primary" data-archive-project-issues ${projectIssueArchive.saving ? 'disabled' : ''}>${projectIssueArchive.saving ? 'Archiving…' : 'Archive selected'}</button></div>`;
           if (canDeleteSelection())
-            return `<div class="toolbar">${count}<button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
+            return `<div class="toolbar">${count}${actionButtons(selectedProjectIssues(), true)}<button type="button" data-close-resolved="review">Review acceptance</button><button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
           return '';
         }
-        async function previewResolvedClosure(issue) {
-          try {
-            const view = await request('flow?view=selected&issue=' + encodeURIComponent(issue.id));
-            const preview = view.closurePreview;
-            if (!preview?.resolved) throw Error('This issue is no longer available to close as Fixed.');
-            return { issue, preview, flowRevision: view.flow.revision, master: view.grouping?.master };
-          } catch (error) {
-            return { issue, error: error.message };
-          }
+        function acceptanceLink(issueId, title) {
+          const issue = data.issues.find((item) => item.id === issueId);
+          const number = issue?.issueNumber ? '#' + issue.issueNumber + ' ' : '';
+          return `<a href="/?issue=${encodeURIComponent(issueId)}" target="_top">${esc(number + (title || issue?.title || issueId))}</a>`;
         }
-        function closureChildren({ preview }) {
-          return (preview?.subIssues || []).filter(({ removed }) => !removed);
+        function reportRow({ issueId, title, masterId, withoutAcceptance, acceptance, sources = [] }, closing) {
+          const owner = masterId ? ' · Master ' + acceptanceLink(masterId) : '';
+          if (withoutAcceptance)
+            return (
+              '<li><strong>' +
+              (masterId ? 'Close with master' : 'Close') +
+              '</strong> · ' +
+              acceptanceLink(issueId, title) +
+              owner +
+              '</li>'
+            );
+          const result = closing.has(issueId) ? (masterId ? 'Fixed by master' : 'Close as Fixed') : 'Stay open';
+          const evidence = sources.length ? '<br>' + esc(sources.join(' · ')) : '';
+          return `<li><strong>${result}</strong> · ${acceptanceLink(issueId, title)}${owner}<br>${esc(acceptance.label)} · ${esc(acceptance.reason)}${evidence}
+          ${closing.has(issueId) ? '' : ' · ' + acceptanceLink(masterId || issueId, acceptance.action)}</li>`;
         }
-        function closureIssueLink({ id, title }) {
-          return `<a href="/?issue=${encodeURIComponent(id)}" target="_top">${esc(title || id)}</a>`;
-        }
-        function closureRows(entries) {
-          return `<ul>${entries
-            .map((entry) => {
-              const children = closureChildren(entry);
-              return `<li>${closureIssueLink(entry.issue)}${entry.error ? `: ${esc(entry.error)}` : ''}${
-                children.length
-                  ? `<ul>${children.map((child) => `<li>${closureIssueLink(child)}</li>`).join('')}</ul>`
-                  : ''
-              }</li>`;
-            })
-            .join('')}</ul>`;
-        }
-        async function reviewResolvedClosure(runClosureRetro) {
-          const issues = selectedResolvedIssues();
+        let activeReview;
+        async function reviewResolvedClosure(choice) {
+          const runClosureRetro = choice === 'retro';
+          const withoutAcceptance = choice !== 'review';
+          const issues = projectIssueMode === 'resolved' ? selectedResolvedIssues() : selectedProjectIssues();
           const dialog = $('close-resolved-issues');
           const status = $('close-resolved-status');
           const details = $('close-resolved-details');
           const dismiss = $('close-resolved-dismiss');
           const confirm = $('close-resolved-confirm');
-          const label = runClosureRetro ? 'Close with retro(s)' : 'Close';
+          const review = (activeReview = new AbortController());
+          dialog.oncancel = (event) => {
+            if (dismiss.disabled) event.preventDefault();
+          };
+          dialog.onclose = () => review.abort();
           dismiss.textContent = 'Cancel';
-          dismiss.disabled = true;
-          confirm.textContent = label;
+          dismiss.disabled = false;
+          confirm.textContent = runClosureRetro
+            ? 'Close with retro(s)'
+            : withoutAcceptance
+              ? 'Close selected'
+              : 'Close all ready';
           confirm.disabled = true;
           confirm.hidden = false;
-          status.textContent = 'Checking the selected issues…';
+          status.textContent = withoutAcceptance
+            ? 'Preparing selected issues…'
+            : 'Recovering delivery and checking existing proof…';
           details.textContent = '';
           dialog.showModal();
-          const previews = await Promise.all(issues.map(previewResolvedClosure));
-          const covered = new Set(previews.flatMap(closureChildren).map(({ id }) => id));
-          const entries = previews
-            .filter(({ issue }) => !covered.has(issue.id))
-            .map((entry) => (entry.master ? { ...entry, error: 'Close this issue through its master issue.' } : entry));
-          const ready = entries.filter(({ error }) => !error);
-          status.textContent = runClosureRetro
-            ? 'Run Retro for each issue closed as Fixed. Attached issues are listed under their master.'
-            : 'Close as Fixed without Retro. Attached issues are listed under their master.';
-          details.innerHTML = closureRows(entries);
-          dismiss.disabled = false;
-          confirm.disabled = ready.length === 0;
-          confirm.onclick = () => void closeResolvedIssues(entries, runClosureRetro);
-          dismiss.focus();
+          try {
+            const { reports, decisions } = await request(
+              'acceptance-preview',
+              { issueIds: issues.map((issue) => issue.id), withoutAcceptance },
+              { signal: review.signal }
+            );
+            if (!dialog.open || activeReview !== review) return;
+            const ready = decisions.filter((entry) => entry.ready);
+            const closing = new Set(ready.flatMap(({ issueId, childIds }) => [issueId, ...childIds]));
+            const mode = runClosureRetro
+              ? 'Close without acceptance and run Retro.'
+              : withoutAcceptance
+                ? 'Close without acceptance.'
+                : 'Close as Fixed without Retro.';
+            status.textContent =
+              mode + ' ' + closing.size + ' of ' + reports.length + ' reports will close. No tests will run.';
+            details.innerHTML = '<ul>' + reports.map((report) => reportRow(report, closing)).join('') + '</ul>';
+            confirm.disabled = ready.length === 0;
+            confirm.onclick = () =>
+              void closeResolvedIssues(
+                ready,
+                runClosureRetro,
+                withoutAcceptance,
+                reports.filter((row) => !closing.has(row.issueId))
+              );
+            void refresh();
+          } catch (error) {
+            if (!review.signal.aborted && activeReview === review) status.textContent = error.message;
+          }
         }
-        async function closeResolvedIssue({ issue, preview, flowRevision }, runClosureRetro) {
-          const { issueId, state, basis } = preview;
-          const result = await request('issue-decision', {
-            issueId,
-            state,
-            basis,
-            flowRevision,
-            kind: 'close',
-            resolution: 'fixed',
-            runClosureRetro,
-          });
-          selectedProjectIssueIds.delete(issue.id);
-          for (const { id } of closureChildren({ preview })) selectedProjectIssueIds.delete(id);
-          if (result.publication?.status === 'review') return 'Saved locally. The queue PR is awaiting merge.';
-          if (result.publication?.status === 'failed')
-            return 'Saved locally. Shared report publication needs attention.';
-          return runClosureRetro ? 'Closed with Retro.' : 'Closed.';
-        }
-        async function closeResolvedIssues(entries, runClosureRetro) {
+        async function closeResolvedIssues(decisions, runClosureRetro, withoutAcceptance, remaining) {
           const dismiss = $('close-resolved-dismiss');
           const confirm = $('close-resolved-confirm');
           const status = $('close-resolved-status');
           const details = $('close-resolved-details');
           dismiss.disabled = true;
+          confirm.disabled = true;
           confirm.hidden = true;
-          details.innerHTML = closureRows(entries.filter(({ error }) => error));
-          for (const entry of entries.filter(({ error }) => !error)) {
-            status.textContent = `Closing ${entry.issue.title || entry.issue.id}…`;
-            let result;
-            try {
-              result = await closeResolvedIssue(entry, runClosureRetro);
-            } catch (error) {
-              result = error.message;
-            }
-            details.insertAdjacentHTML('beforeend', `<p>${closureIssueLink(entry.issue)} · ${esc(result)}</p>`);
+          status.textContent = withoutAcceptance
+            ? 'Closing selected issues…'
+            : 'Rechecking proof and closing eligible issues…';
+          try {
+            const { results } = await request('acceptance-close', { decisions, runClosureRetro, withoutAcceptance });
+            const closed = runClosureRetro ? 'Closed with Retro.' : 'Closed.';
+            details.innerHTML = results
+              .map(({ issueId, closed: done, childIds = [], reason, publication }) => {
+                if (done) {
+                  selectedProjectIssueIds.delete(issueId);
+                  for (const child of childIds) selectedProjectIssueIds.delete(child);
+                }
+                const pending =
+                  publication?.status === 'review'
+                    ? 'The queue PR is awaiting merge.'
+                    : publication?.status === 'failed'
+                      ? 'Shared report publication needs attention.'
+                      : '';
+                const children = done
+                  ? childIds
+                      .map(
+                        (id) =>
+                          '<li>' +
+                          acceptanceLink(id) +
+                          (withoutAcceptance ? ' · Closed with master' : ' · Fixed by master') +
+                          '</li>'
+                      )
+                      .join('')
+                  : '';
+                return `<p>${acceptanceLink(issueId)} · ${done ? closed : 'Remains open.'} ${esc(reason)} ${pending}</p>${children ? '<ul>' + children + '</ul>' : ''}`;
+              })
+              .join('');
+            if (remaining.length)
+              details.insertAdjacentHTML(
+                'beforeend',
+                '<ul>' + remaining.map((row) => reportRow(row, new Set())).join('') + '</ul>'
+              );
+            details.scrollTop = 0;
+            status.textContent = 'Closure requests finished.';
+          } catch (error) {
+            status.textContent = 'Review current results before retrying. ' + error.message;
+          } finally {
+            dismiss.textContent = 'Dismiss';
+            dismiss.disabled = false;
+            dismiss.focus();
+            await refresh();
+            render();
           }
-          status.textContent = 'Closure requests finished.';
-          dismiss.textContent = 'Dismiss';
-          dismiss.disabled = false;
-          dismiss.focus();
-          await refresh();
-          render();
         }
         async function reviewSelectedIssueDeletion() {
           const issues = selectedProjectIssues();
@@ -506,6 +591,7 @@
           if (projectIssueMode === 'archive') return 'Archived';
           if (closedIssueState(issue.state)) return 'Closed';
           if (issue.status === 'resolved') return 'Resolved';
+          if (issue.actions?.includes('play')) return issue.state === 'backlog' ? 'Backlog' : issue.stage;
           return [issue.strategy?.status, issue.stage, 'queued'].find(Boolean);
         }
         function projectIssueModeControls() {
@@ -523,6 +609,7 @@
               localStorage.setItem('factory.project-issues.mode', projectIssueMode);
               selectedProjectIssueIds.clear();
               projectIssueArchive.feedback = '';
+              actionFeedback = '';
               render();
               if (projectIssueMode === 'archive') void refresh();
             };
@@ -538,9 +625,12 @@
         }
         function bindProjectIssueSelection() {
           bindProjectIssueModes();
+          document.querySelectorAll('[data-issue-action]').forEach((button) => {
+            button.onclick = () => void runIssueAction(button);
+          });
           bindProjectIssueArchive();
           document.querySelectorAll('[data-close-resolved]').forEach((button) => {
-            button.onclick = () => void reviewResolvedClosure(button.dataset.closeResolved === 'retro');
+            button.onclick = () => void reviewResolvedClosure(button.dataset.closeResolved);
           });
           const deleteButton = document.querySelector('[data-delete-project-issues]');
           if (deleteButton) deleteButton.onclick = () => void reviewSelectedIssueDeletion();
@@ -764,13 +854,12 @@
         function bindProjectIssueResizer() {
           const separator = document.querySelector('[data-project-issue-resizer]');
           const workspace = separator?.closest('.issue-workspace');
-          if (!separator || !workspace || separator.dataset.bound) return;
-          separator.dataset.bound = 'true';
+          if (!separator || !workspace) return;
           const currentWidth = () =>
             Number.parseFloat(
               getComputedStyle(document.documentElement).getPropertyValue('--project-issue-detail-width')
             ) || 335;
-          separator.addEventListener('pointerdown', (event) => {
+          separator.onpointerdown = (event) => {
             event.preventDefault();
             separator.setPointerCapture(event.pointerId);
             const resize = (pointerEvent) =>
@@ -787,8 +876,8 @@
             separator.addEventListener('pointermove', resize);
             separator.addEventListener('pointerup', finish, { once: true });
             separator.addEventListener('pointercancel', finish, { once: true });
-          });
-          separator.addEventListener('keydown', (event) => {
+          };
+          separator.onkeydown = (event) => {
             const width = currentWidth();
             const next = { ArrowLeft: width + 16, ArrowRight: width - 16, Home: 280, End: workspace.clientWidth - 320 }[
               event.key
@@ -796,7 +885,7 @@
             if (next === undefined) return;
             event.preventDefault();
             setProjectIssueDetailWidth(workspace, separator, next);
-          });
+          };
         }
         const removedLifecycleRoles = new Set([
           'ready-for-grilling',
@@ -970,6 +1059,19 @@
           }
         }
 
+        function acceptanceSummary(item) {
+          if (item.acceptance) {
+            const { label, reason, action } = item.acceptance;
+            return `<small data-acceptance>${esc(label)} · ${esc(reason)} · ${esc(action)}</small>`;
+          }
+          return '';
+        }
+        function issueSummary(item) {
+          return (
+            (activitySummary(item.activity) || esc(issueSidebarStatus(item))) +
+            (item.status === 'resolved' && item.activity ? ' · Resolved' : '')
+          );
+        }
         function issueRow({ item, subIssue }) {
           const id = esc(item.id);
           const title = esc(item.title || 'Untitled issue');
@@ -977,12 +1079,13 @@
           const selection = `<input type="checkbox" class="project-issue-select" data-select-issue="${id}" aria-label="Select #${number} ${title}" ${selectedProjectIssueIds.has(item.id) ? 'checked' : ''}>`;
           const draggable =
             !['archive', 'resolved'].includes(projectIssueMode) && queueFilters.sort === 'implementationOrder';
-          return `<div class="issue-sidebar-item has-selector" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
+          return `<div class="issue-sidebar-item has-selector" data-view-key="issue-${id}" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>${window.issueGroupUI.sourceIcon('factory')} #${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
-        <small id="issue-sidebar-status-${id}">${activitySummary(item.activity) || esc(issueSidebarStatus(item))}${item.status === 'resolved' && item.activity ? ' · Resolved' : ''}</small>
+        <small id="issue-sidebar-status-${id}">${issueSummary(item)}</small>${acceptanceSummary(item)}
       </a>
+      <div class="toolbar">${actionButtons([item])}</div>
     </div>`;
         }
 
@@ -1020,8 +1123,8 @@
               ? `<button type="button" class="project-issue-select-all-row" data-select-resolved>${allSelected ? 'Clear selection' : 'Select all'}</button>`
               : `<label class="project-issue-select-all-row"><input type="checkbox" data-select-visible-issues ${allSelected ? 'checked' : ''}>Select all</label>`;
           return `<aside class="issue-sidebar" aria-label="Issues"><div class="issue-sidebar-heading"><h2>Issues</h2>${queueRefreshButton()}</div>
-      ${projectIssueModeControls()}${projectIssueSelectionAction()}${projectIssueArchive.feedback ? `<p role="status">${esc(projectIssueArchive.feedback)}</p>` : ''}
-      <div class="issue-sidebar-controls"><form id="queue-search" class="queue-search" role="search">
+      ${projectIssueModeControls()}${projectIssueSelectionAction()}${actionFeedback ? `<p role="status">${esc(actionFeedback)}</p>` : ''}${projectIssueArchive.feedback ? `<p role="status">${esc(projectIssueArchive.feedback)}</p>` : ''}
+      <div class="issue-sidebar-controls" data-view-key="filters"><form id="queue-search" class="queue-search" role="search">
         <input id="search" type="search" aria-label="Search issues" placeholder="Search issues" value="${esc(queueFilters.search)}">
       </form><div class="toolbar">${queueSortUI.controls(queueFilters)}</div>
       ${window.issueGroupUI.badgeControls(queueFilters.badge, queueFilters.attentionFirst)}
@@ -1079,8 +1182,7 @@
           window.timeyView.render(
             $('app'),
             `<div class="issue-workspace${hasDetail ? ' has-project-issue-detail' : ''}">${issueSidebar()}${detail}</div>`,
-            'project-issues',
-            true
+            'project-issues'
           );
           bindQueueFilters();
           bindImplementationOrder();

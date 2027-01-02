@@ -458,3 +458,514 @@ test('CI applies the saved filter and requires cases from every stacked entry fi
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /Expected Node cases did not pass: delivery 2/);
 });
+
+function githubFixture(t, prepare) {
+  const { root, git } = gitFixture(t, 'github-coverage-');
+  for (const path of [
+    '.github/workflows/test.yml',
+    '.github/actions/verify-suite/action.yml',
+    'scripts/verify.mjs',
+    'scripts/verify-ci-suites.mjs',
+    'scripts/ci-test-result-reporter.mjs',
+    'scripts/verify-merge-checks.mjs',
+    'scripts/node-test-reporter-options.mjs',
+    'scripts/browser-scenario-policy.mjs',
+    'scripts/pr-repair-case-reporter.mjs',
+    'scripts/retro-replay.mjs',
+    'scripts/flow-integration-tests.json',
+    'scripts/verify-test-results.mjs',
+    'scripts/pr-repair-tests.mjs',
+    'package.json',
+  ]) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), readFileSync(new URL('../' + path, import.meta.url)));
+  }
+  git('add', '.');
+  git('commit', '-qm', 'Base');
+  const target = git('rev-parse', 'HEAD');
+  const tests = ['covered', 'remaining'].map((name) => {
+    writeFileSync(join(root, name + '.check.mjs'), "import {test} from 'node:test';test('" + name + "',()=>{});");
+    return {
+      name,
+      command: ['node', '--test', '--test-name-pattern=^' + name + '$', name + '.check.mjs'],
+      expectedTests: [name],
+    };
+  });
+  prepare?.(root, tests);
+  plan(root, tests);
+  git('add', '.');
+  git('commit', '-qm', 'Tests');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const config = { repository: 'org/timey', target: 'number_2' };
+  const run = {
+    event: 'pull_request',
+    path: '.github/workflows/test.yml',
+    head_sha: head,
+    repository: { full_name: config.repository },
+    id: 13,
+    run_attempt: 2,
+    pull_requests: [{ number: 651, head: { sha: head }, base: { sha: target, ref: config.target } }],
+  };
+  const job = {
+    name: 'PR repairs 0',
+    id: 41,
+    head_sha: head,
+    run_id: 13,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'success',
+    steps: [{ name: 'Previously failing PR tests first', conclusion: 'success' }],
+  };
+  const jobs = [job, { ...job, id: 42, name: 'PR repairs 1', conclusion: 'failure' }];
+  const provider = {
+    config,
+    gh: async ([, path]) =>
+      JSON.stringify(path.includes('/attempts/') ? { jobs, total_count: jobs.length } : { workflow_runs: [run] }),
+  };
+  const candidate = { head, tree, target };
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  return { candidate, tests, root, run, job, jobs, provider, ctx };
+}
+
+async function githubProof({ candidate, root, provider, ctx }, prepared) {
+  const { githubTestCoverage } = await import('./factory-ui/github-test-coverage.mjs');
+  return githubTestCoverage(ctx, provider, 651, root, root, candidate, 0, prepared);
+}
+
+function affectedOutput({ root, candidate: { head, tree, target } }, file) {
+  const result = spawnSync(
+    process.execPath,
+    [runner, '--affected', '--base', target, '--github-coverage', JSON.stringify(file)],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TIMEY_RETRO_CANDIDATE: JSON.stringify({ phase: 'merge', commit: head, tree }) },
+    }
+  );
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  return result.stdout;
+}
+
+function stackedFixture(t, change) {
+  return githubFixture(t, (root, tests) => {
+    const master = 'scripts/flow-stacked-master.check.mjs';
+    const parts = [1, 2, 3].map((part) => 'scripts/flow-replay-stacked-' + part + '.check.mjs');
+    for (const path of [master, ...parts]) {
+      if (path !== change) writeFileSync(join(root, path), readFileSync(new URL('../' + path, import.meta.url)));
+    }
+    const stacked = JSON.parse(
+      readFileSync(new URL('../.github/pr-repair-tests/stacked-night-run-detachment.json', import.meta.url))
+    );
+    if (change === 'master') writeFileSync(join(root, master), 'changed');
+    if (change === 'reporter') stacked.command.splice(2, 0, '--test-reporter=tap');
+    if (change === 'unnamed') {
+      delete stacked.expectedTests;
+      stacked.command = ['node', '--test', master];
+    }
+    tests[0] = stacked;
+  });
+}
+
+void test('Merge reuses named stacked cases from a matching passing repair shard', async (t) => {
+  const fixture = stackedFixture(t);
+  const proof = await githubProof(fixture);
+  const output = affectedOutput(fixture, proof.file);
+  assert.ok(output.includes('REUSE GitHub job 41: ' + fixture.tests[0].name));
+  assert.match(output, /PASS PR repair: remaining/);
+});
+
+for (const change of ['master', 'scripts/flow-replay-stacked-2.check.mjs', 'reporter', 'unnamed']) {
+  void test('Merge keeps stacked repairs local for ' + change, async (t) => {
+    const fixture = stackedFixture(t, change);
+    fixture.jobs[1].conclusion = 'success';
+    const proof = await githubProof(fixture);
+    const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+    assert.equal(githubPass(proof, fixture.candidate, fixture.tests[0]), undefined);
+    assert.ok(githubPass(proof, fixture.candidate, fixture.tests[1]));
+  });
+}
+
+void test('Merge runs only the repairs outside passing GitHub shards and falls back on damaged evidence', async (t) => {
+  const fixture = githubFixture(t);
+  const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+  const proof = await githubProof(fixture);
+  const { candidate, tests } = fixture;
+  assert.equal(githubPass(proof, candidate, tests[0]).job.id, 41);
+  for (const change of [
+    { expectedTests: ['another'] },
+    { environment: { CI: 'true' } },
+    { timeoutMs: 240000 },
+    { command: ['node', '--test', 'other.mjs'] },
+  ]) {
+    assert.equal(githubPass(proof, candidate, { ...tests[0], ...change }), undefined);
+  }
+  for (const key of ['tree', 'head', 'target'])
+    assert.equal(githubPass(proof, { ...candidate, [key]: 'changed' }, tests[0]), undefined);
+  const output = affectedOutput(fixture, proof.file);
+  assert.match(output, /REUSE GitHub job 41: covered/);
+  assert.doesNotMatch(output, /RUN PR repair: covered/);
+  assert.match(output, /PASS PR repair: remaining/);
+  writeFileSync(proof.file.path, '{}');
+  assert.match(affectedOutput(fixture, proof.file), /PASS PR repair: covered/);
+});
+
+void test('Merge rechecks the GitHub attempt and digest before reusing prepared evidence', async (t) => {
+  const fixture = githubFixture(t);
+  const proof = await githubProof(fixture);
+  assert.equal(proof.source.readyForPreflight, false);
+  assert.equal(await githubProof(fixture, proof), proof);
+  writeFileSync(proof.file.path, 'changed');
+  assert.notEqual(await githubProof(fixture, proof), proof);
+  fixture.run.run_attempt++;
+  assert.equal(await githubProof(fixture, proof), undefined);
+});
+
+void test('Merge rejects unrelated runs, stale attempts, skipped steps and unavailable GitHub results', async (t) => {
+  const fixture = githubFixture(t);
+  for (const change of [{ event: 'push' }, { head_sha: 'old' }, { pull_requests: [] }, { path: 'other.yml' }]) {
+    const run = { ...fixture.run };
+    Object.assign(fixture.run, change);
+    assert.equal(await githubProof(fixture), undefined);
+    Object.assign(fixture.run, run);
+  }
+  for (const change of [
+    { run_attempt: 1 },
+    { head_sha: 'old' },
+    { run_id: 15 },
+    { conclusion: 'skipped' },
+    { steps: [] },
+  ]) {
+    const job = { ...fixture.job };
+    Object.assign(fixture.job, change);
+    assert.equal(await githubProof(fixture), undefined);
+    Object.assign(fixture.job, job);
+  }
+  fixture.provider.gh = async () => {
+    throw Error('offline');
+  };
+  assert.equal(await githubProof(fixture), undefined);
+});
+
+void test('Merge requires all Factory shards but can reuse a separately passing app suite', async (t) => {
+  const fixture = githubFixture(t);
+  const { ciSuites, factorySuiteIds } = await import('./verify-ci-suites.mjs');
+  for (const id of [...factorySuiteIds, 'non-browser-app', 'early']) {
+    fixture.jobs.push({
+      ...fixture.job,
+      id: fixture.jobs.length + 50,
+      name: ciSuites[id].name,
+      steps: [{ name: 'Run ./.github/actions/verify-suite', conclusion: 'success' }],
+    });
+  }
+  const suites = async () => JSON.parse(readFileSync((await githubProof(fixture)).file.path)).suites;
+  assert.equal((await suites()).factory.shards.length, factorySuiteIds.length);
+  fixture.jobs[1].conclusion = 'success';
+  assert.equal((await githubProof(fixture)).source.readyForPreflight, true);
+  fixture.jobs[2].conclusion = 'cancelled';
+  const partial = await suites();
+  assert.equal(partial.factory, undefined);
+  assert.equal(partial.tests.name, ciSuites['non-browser-app'].name);
+  assert.equal(partial.typecheck.name, ciSuites.early.name);
+});
+
+void test('Merge credits only individually reported Factory cases from the matching attempt', async (t) => {
+  const fixture = githubFixture(t);
+  const { ciSuites, factorySuiteIds } = await import('./verify-ci-suites.mjs');
+  const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+  for (const id of factorySuiteIds)
+    fixture.jobs.push({
+      ...fixture.job,
+      id: fixture.jobs.length + 50,
+      name: ciSuites[id].name,
+      steps: [{ name: 'Run ./.github/actions/verify-suite', conclusion: 'success' }],
+    });
+  const original = fixture.provider.gh;
+  const suite = 'scripts/factory-restart.check.mjs';
+  const tests = ['one', 'two', 'duplicate', 'duplicate', 'failed'].map((name, i) => ({
+    id: suite + ':' + (i + 1) + ':1:' + name,
+    suite,
+    name,
+    status: name === 'failed' ? 'failed' : 'passed',
+  }));
+  fixture.provider.gh = async (args) => {
+    if (args[0] !== 'run') return original(args);
+    const root = args.at(-1);
+    for (const [i, id] of factorySuiteIds.entries()) {
+      const dir = join(root, 'factory-test-results-' + id + '-' + id + '-attempt-2');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'factory-test-results.json'),
+        JSON.stringify({ version: 1, configuration: ciSuites[id].name, tests: i === 0 ? tests : [] })
+      );
+    }
+  };
+  const proof = await githubProof(fixture);
+  const command = ['node', '--test', '--test-name-pattern=^(?:one|two)$', suite];
+  const check = (changes = {}) =>
+    githubPass(proof, fixture.candidate, { command, expectedCases: ['one', 'two'], ...changes });
+  assert.equal(check()?.cases.length, 2);
+  for (const name of ['missing', 'duplicate', 'failed'])
+    assert.equal(check({ expectedCases: ['one', name] }), undefined);
+  assert.equal(check({ environment: { NODE_OPTIONS: '--no-warnings' } }), undefined);
+  assert.equal(check({ timeoutMs: 90000 }), undefined);
+  assert.equal(
+    githubPass(proof, { ...fixture.candidate, target: 'moved' }, { command, expectedCases: ['one'] }),
+    undefined
+  );
+  fixture.provider.gh = original;
+  assert.equal((await githubProof(fixture)).cases.length, 0);
+});
+
+test('pending GitHub verification reserves repair shards and Factory files while local browser work proceeds', async (t) => {
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { root, candidate, tests } = githubFixture(t);
+  const local = localCheckSelector(root, candidate.target);
+  assert.deepEqual(tests.filter(local), []);
+  const factory = 'scripts/factory-refresh.check.mjs';
+  assert.equal(local({ command: ['node', '--test', factory] }), false);
+  assert.equal(local({ command: ['node', '--test', '--test-name-pattern=^example$', factory] }), false);
+  assert.equal(local({ command: ['node', '--test', factory, 'scripts/flow-browser-attribution.check.mjs'] }), true);
+  assert.equal(local({ command: ['node', 'scripts/flow-browser.mjs', '--sidebar-markdown'] }), true);
+  assert.equal(local({ command: ['node', 'scripts/verify.mjs', '--ci-suite', 'early'] }), false);
+});
+
+test('a changed stacked runner runs locally during CI and the affected audit validates its exact receipt', async (t) => {
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { runMergeCompatibility } = await import('./factory-ui/flow-compatibility.mjs');
+  const { digest } = await import('./factory-ui/common.mjs');
+  const { root, candidate, ctx } = stackedFixture(t, 'master');
+  const { head, tree, target } = candidate;
+  const localOnly = localCheckSelector(root, target);
+  assert.equal(localOnly.affected.length, 1);
+  const [test] = localOnly.affected;
+  assert.ok(test.estimatedSeconds >= test.expectedCases.length * 20);
+  const dir = join(root, '.issues', 'prepared');
+  const preparedChecks = new Map();
+  const evidence = await runMergeCompatibility(
+    ctx,
+    { checkout: root, localOnly, preparedChecks },
+    dir,
+    head,
+    { head, target },
+    async ({ log }) => {
+      writeFileSync(log, test.expectedCases.map((name, i) => 'ok ' + (i + 1) + ' - ' + name).join('\n') + '\n');
+      return 0;
+    }
+  );
+  const file = evidence.find((item) => item.key === 'compatibility');
+  const verify = (ref) =>
+    spawnSync(process.execPath, [runner, '--affected', '--base', target, '--local-coverage', JSON.stringify(ref)], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TIMEY_RETRO_CANDIDATE: JSON.stringify({ phase: 'merge', commit: head, tree }) },
+    });
+  const passed = verify(file);
+  assert.equal(passed.status, 0, passed.stderr + passed.stdout);
+  assert.ok(passed.stdout.includes('REUSE local Merge check: ' + test.name));
+  assert.match(passed.stdout, /PASS PR repair: remaining/);
+  const report = JSON.parse(readFileSync(file.path));
+  for (const patch of [
+    { target: head },
+    { candidate: { head: target, tree } },
+    { candidate: { head, tree: head } },
+    ...[
+      { exit: 1 },
+      { environment: { CI: 'false' } },
+      { environment: test.environment?.CI === 'true' ? {} : { CI: 'true' } },
+      { expectedCases: ['other'] },
+      { timeoutMs: 123456 },
+    ].map((change) => ({ checks: [{ ...report.checks[0], ...change }] })),
+  ]) {
+    const bytes = JSON.stringify({ ...report, ...patch });
+    writeFileSync(file.path, bytes);
+    assert.notEqual(verify({ path: file.path, sha256: digest(bytes) }).status, 0, JSON.stringify(patch));
+  }
+  writeFileSync(file.path, JSON.stringify(report));
+  writeFileSync(report.checks[0].log, 'damaged');
+  assert.notEqual(verify({ path: file.path, sha256: digest(readFileSync(file.path)) }).status, 0);
+});
+
+function sharedRun(t, number) {
+  const fixture = githubFixture(t, (root) => writeFileSync(join(root, '.gitignore'), '.issues/\n'));
+  fixture.run.pull_requests[0].number = number;
+  fixture.jobs[1].conclusion = 'success';
+  return fixture;
+}
+
+async function successfulSharedCoverage(fixture, number) {
+  const { ciSuites, factorySuiteIds } = await import('./verify-ci-suites.mjs');
+  const { githubTestCoverage } = await import('./factory-ui/github-test-coverage.mjs');
+  const { ctx, provider, root, candidate, jobs, job } = fixture;
+  for (const id of [...factorySuiteIds, 'non-browser-app', 'early', 'flow-browser-smoke']) {
+    jobs.push({
+      ...job,
+      id: jobs.length + 50,
+      name: ciSuites[id].name,
+      steps: [{ name: 'Run ./.github/actions/verify-suite', conclusion: 'success' }],
+    });
+  }
+  return githubTestCoverage(ctx, provider, number, root, root, candidate, 0);
+}
+
+async function prepareSharedRun(fixture) {
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { runMergeCompatibility } = await import('./factory-ui/flow-compatibility.mjs');
+  const { prepareSharedChecks } = await import('./factory-ui/shared-verification.mjs');
+  const { flowBrowserScenarioNames } = await import('./browser-scenario-policy.mjs');
+  const { root, ctx, candidate } = fixture;
+  const localOnly = localCheckSelector(root, candidate.target);
+  const preparation = {
+    checks: new Map(),
+    ...prepareSharedChecks(fileURLToPath(new URL('../', import.meta.url)), candidate, localOnly),
+  };
+  const observed = [];
+  const execute = async ({ args, log, environment }) => {
+    const output = environment.TIMEY_FLOW_BROWSER_OUTPUT;
+    if (!output) {
+      writeFileSync(log, 'ok 1 - ' + preparation.shared[0].name + '\n');
+      return;
+    }
+    const names = args.map((arg) => flowBrowserScenarioNames[arg]).filter(Boolean);
+    observed.push(...names);
+    writeFileSync(log, names.join('\n'));
+    mkdirSync(output, { recursive: true });
+    writeFileSync(
+      join(output, 'results.json'),
+      JSON.stringify({
+        candidate: { revision: candidate.head, tree: candidate.tree, clean: true },
+        results: names.map((name) => ({ name, passed: true })),
+        files: [],
+      })
+    );
+  };
+  await runMergeCompatibility(
+    ctx,
+    { checkout: root, localOnly, preparedChecks: preparation.checks },
+    join(root, '.issues', 'prepared'),
+    candidate.head,
+    { ...candidate, shared: true },
+    execute
+  );
+  assert.equal(observed.length, 10);
+  assert.equal(new Set(observed).size, observed.length);
+  return preparation;
+}
+
+async function replayMemberWindow(fixture, incident) {
+  const { replayBossContributions } = await import('./factory-ui/boss-batch-proof.mjs');
+  const { verificationPlan } = await import('./factory-ui/verification-plan.mjs');
+  const { localCheckSelector } = await import('./factory-ui/github-test-coverage.mjs');
+  const { ctx, root, candidate } = fixture;
+  const command = ['node', '--test', 'scripts/' + incident.member + '.check.mjs'];
+  const hosted = ['node', '--test', 'scripts/factory-refresh.check.mjs'];
+  const contributions = [{ requirements: [{ command: hosted }, { command }] }];
+  const workspace = { checkout: root, verificationPlan: verificationPlan(candidate) };
+  const pending = { ...workspace, localOnly: localCheckSelector(root, candidate.target) };
+  let calls = 0;
+  const execute = async ({ log }) => {
+    calls++;
+    writeFileSync(log, 'ok 1 - member test passed\n');
+    return 'ok 1 - member test passed\n';
+  };
+  const run = (ws) =>
+    replayBossContributions(ctx, ws, join(root, '.issues', 'members'), candidate, contributions, execute, undefined, {
+      target: candidate.target,
+    });
+  const [{ check }] = await run(pending);
+  assert.equal(calls, 1);
+  assert.deepEqual(check.command, command);
+  const preparedMembers = new Map([[JSON.stringify(command), { check, target: candidate.target }]]);
+  const [first, second] = await run({ ...workspace, preparedMembers });
+  assert.notEqual(first.check.log.path, second.check.log.path);
+  assert.equal(calls, 2);
+  writeFileSync(check.log.path, 'stale');
+  await run({ ...workspace, preparedMembers });
+  assert.equal(calls, 4);
+}
+
+// Recorded seconds from local preparation to green, then readiness and final GitHub gates.
+// Budget even a serial local schedule, including the post-repair focused commands.
+for (const incident of [
+  {
+    number: 669,
+    repaired: true,
+    member: 'rebuilt-playback',
+    ci: 238,
+    compatibility: 112,
+    startup: 15,
+    browser: 65,
+    members: 34,
+    ready: 14,
+    gate: 10,
+  },
+  {
+    number: 671,
+    repaired: false,
+    member: 'delivery-progress',
+    ci: 222,
+    compatibility: 4,
+    startup: 19,
+    browser: 74,
+    members: 13,
+    ready: 11,
+    gate: 10,
+  },
+]) {
+  test(
+    'shared PR #' +
+      incident.number +
+      ' reuses the full plan within 30s of green' +
+      (incident.repaired ? ' after repair' : ''),
+    async (t) => {
+      const { sharedProof } = await import('./factory-ui/shared-verification.mjs');
+      const { githubPass } = await import('./factory-ui/github-test-coverage.mjs');
+      const { flowBrowserSmokeArgs } = await import('./browser-scenario-policy.mjs');
+      const fixture = sharedRun(t, incident.number);
+      const { candidate } = fixture;
+      const preparation = await prepareSharedRun(fixture);
+      await replayMemberWindow(fixture, incident);
+      const coverage = await successfulSharedCoverage(fixture, incident.number);
+      const proof = sharedProof(candidate, preparation, coverage);
+      assert.ok(proof);
+      const early = incident.compatibility + incident.startup + incident.browser + incident.members;
+      const lag = Math.max(0, early - incident.ci) + incident.ready + incident.gate;
+      t.diagnostic('Recorded critical path with early checks overlaps CI, modeled green-to-merge ' + lag + 's');
+      assert.ok(lag <= 30);
+      assert.equal(proof.checks.filter((check) => check.job).length, 2);
+      for (const flag of flowBrowserSmokeArgs.slice(1)) {
+        const command = ['node', flowBrowserSmokeArgs[0], flag];
+        assert.ok(githubPass(coverage, candidate, { command }));
+        assert.equal(
+          githubPass(coverage, candidate, { command, environment: { TIMEY_FLOW_BROWSER_CLASSIC_SCROLLBAR: '1' } }),
+          undefined
+        );
+      }
+      for (const key of ['head', 'tree', 'target'])
+        assert.equal(sharedProof({ ...candidate, [key]: 'changed' }, preparation, coverage), undefined);
+      if (incident.repaired) {
+        const previous = { ...candidate, head: 'previous' };
+        assert.equal(sharedProof(candidate, { ...preparation, candidate: previous }, coverage), undefined);
+        assert.equal(sharedProof(candidate, preparation, { ...coverage, source: previous }), undefined);
+      }
+      fixture.jobs.at(-1).conclusion = 'cancelled';
+      const { githubTestCoverage } = await import('./factory-ui/github-test-coverage.mjs');
+      const partial = await githubTestCoverage(
+        fixture.ctx,
+        fixture.provider,
+        incident.number,
+        fixture.root,
+        fixture.root,
+        candidate,
+        0
+      );
+      assert.equal(sharedProof(candidate, preparation, partial), undefined);
+      const browser = [...preparation.checks.values()].find((check) => check.results);
+      const saved = browser.scenarios.pop();
+      assert.equal(sharedProof(candidate, preparation, coverage), undefined);
+      browser.scenarios.push(saved);
+      writeFileSync(browser.log, 'changed');
+      assert.equal(sharedProof(candidate, preparation, coverage), undefined);
+    }
+  );
+}

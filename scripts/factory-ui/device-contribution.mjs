@@ -107,22 +107,22 @@ export function acceptDeviceContribution(
   writable,
   schema
 ) {
-  requireDeliveryBase(checkout, base, head);
+  const current = requireDeliveryBase(checkout, base, head, writable);
   const result = workerSchema(schema)
     ? retainedClassic(checkout, id, classic, output)
     : retainedOutput(checkout, id, files, replays, output);
-  if (head !== base) {
+  if (current !== head) importBundle(checkout, id, base, head, bundle);
+  return result;
+}
+function requireDeliveryBase(checkout, base, head, writable) {
+  const current = git(checkout, 'rev-parse', 'HEAD');
+  requireThat(oid.test(head) && [base, head].includes(current), 'The hosted checkout changed before delivery.');
+  if (head !== base)
     requireThat(
       writable && !git(checkout, 'status', '--porcelain'),
       'Device delivery requires a clean claimed checkout.'
     );
-    importBundle(checkout, id, base, head, bundle);
-  }
-  return result;
-}
-function requireDeliveryBase(checkout, base, head) {
-  const current = git(checkout, 'rev-parse', 'HEAD');
-  requireThat(oid.test(head) && [base, head].includes(current), 'The hosted checkout changed before delivery.');
+  return current;
 }
 function retainedOutput(checkout, id, files, replays, output) {
   const manifest = modelManifest(output);

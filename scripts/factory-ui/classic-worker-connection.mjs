@@ -18,7 +18,7 @@ export function classicWorkerProfile(service, binding = {}) {
 function createClient(service, run, profile) {
   const options = { root: service.root, profile, onEvent: (event) => service.store.event(event) };
   if (profile.machine === 'local')
-    return new DeviceTurnConnection({ ...options, issueId: run.issueId ?? run.actionId, work: true });
+    return new DeviceTurnConnection({ service, ...options, issueId: run.issueId ?? run.actionId, work: true });
   return new CodexConnection({ ...options, mcpTools: () => service.workerTools() });
 }
 
@@ -56,7 +56,13 @@ export async function attachClassicDevice(service, run, cwd, sandbox, threadId) 
 export async function resumeClassicWorker(service, run) {
   const { codex } = service;
   if (!codex.device) return codex.resume(run.threadId, run.checkout);
-  const old = recoverDeviceTurn(service.root, run.threadId, run.executionConnection, run.checkout, run.deviceAttemptId);
+  const old = await recoverDeviceTurn(
+    service,
+    run.threadId,
+    run.executionConnection,
+    run.checkout,
+    run.deviceAttemptId
+  );
   requireThat(old.status !== 'uncertain', 'Reconcile the original device turn before continuing.');
   return attachClassicDevice(service, run, run.checkout, 'workspace-write', run.threadId);
 }

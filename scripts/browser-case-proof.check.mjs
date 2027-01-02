@@ -161,3 +161,51 @@ test('a declared command and recordings alone cannot prove a named run', (t) => 
   attempt.walkthroughs = [{ command: replay.command }];
   assert.equal(verdicts(request)[0].status, 'unresolved');
 });
+
+for (const [scenario, target] of [
+  ['repaired commit', candidate],
+  ['same-tree merge', delivered],
+]) {
+  test('Close credits the repair-only command and exact browser case on the ' + scenario, (t) => {
+    const { root, receipt, replay } = fixture(t);
+    receipt.focusedReplays = [];
+    receipt.delivered = target;
+    const proof = deliveryFeatureProof(root, receipt, [{ candidate, replays: [replay] }]);
+    assert.equal(proof.current.checks[0].status, 'passed');
+    assert.deepEqual(
+      proof.outstandingBrowser.map(({ status }) => status),
+      []
+    );
+  });
+}
+
+for (const [reason, change] of Object.entries({
+  'different tree': { candidate: { ...candidate, tree: 'other' } },
+  'unverified commit': { candidate: { ...candidate, commit: 'other' } },
+  'altered digest': { sha256: digest('altered') },
+  'missing exact name': { output: '✔ ' + name + ' extra (1ms)' },
+  'failed case': { output: '✖ ' + name + ' (1ms)' },
+})) {
+  test('Close rejects repair-only browser evidence for ' + reason, (t) => {
+    const { root, receipt, replay } = fixture(t, change.output);
+    receipt.focusedReplays = [];
+    if (change.candidate) replay.candidate = change.candidate;
+    if (change.sha256) replay.log.sha256 = change.sha256;
+    const proof = deliveryFeatureProof(root, receipt, [{ candidate, replays: [replay] }]);
+    assert.equal(proof.outstandingBrowser[0].status, 'unresolved');
+  });
+}
+
+test('Boss Close finds the named case in the saved repair timeline', (t) => {
+  const { root, receipt, replay } = fixture(t);
+  receipt.focusedReplays = [];
+  receipt.featureProof = { repairs: [{ candidate, replays: [replay] }] };
+  const child = { id: 'settings', ...bossContributionProof(receipt) };
+  const proof = bossContributionClosureProof(root, child, receipt, {
+    head: candidate.commit,
+    tree: candidate.tree,
+  });
+  const named = proof.requirements.find(({ source }) => source === 'requested-browser');
+  assert.equal(named.status, 'satisfied');
+  assert.equal(proof.outstandingProof, null);
+});

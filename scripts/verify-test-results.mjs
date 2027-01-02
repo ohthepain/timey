@@ -112,3 +112,13 @@ export function publishLocalFailures({ file, dir, snapshot, browserRuns }) {
     results.push(...flowResults(path, shard).map((test) => ({ ...test, name: 'Browser scenario ' + test.name })));
   writeFileSync(file, JSON.stringify(results.filter(({ status }) => status === 'failed')) + '\n');
 }
+
+// Use the same identity in the CI planner, the exported audit checkout and Merge.
+export function repairIdentity({ command, expectedTests, expectedCases, environment, timeoutMs }) {
+  return JSON.stringify([
+    command,
+    expectedTests ?? expectedCases ?? [],
+    replayEnvironment(environment),
+    timeoutMs ?? 120000,
+  ]);
+}

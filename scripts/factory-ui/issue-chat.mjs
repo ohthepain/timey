@@ -484,6 +484,7 @@ class IssueChats {
     const profile = requireSavedOperatorConnection(this.service, input.executionConnection);
     return profile?.machine === 'local'
       ? new DeviceTurnConnection({
+          service: this.service,
           root: this.service.root,
           profile,
           issueId,

@@ -22,7 +22,10 @@ The sidebar editor moves the active draft into the floating window and retains
 its original issue through navigation. The store keeps that origin separately
 from the issue link created by a later handoff.
 `local-note-routes.mjs` joins notes to project discussion and existing issue
-creation. `ProjectDiscuss.prepareNote` records quiet context and a draft;
+creation. `note-conversion.mjs` saves typed and recommended conversion steps
+in the source discussion. `note-start.mjs` checks planned route admission
+against the saved run or Run capacity ticket.
+`ProjectDiscuss.prepareNote` records quiet context and a draft;
 `project-discuss-provider.mjs` passes that context on a later user turn.
 `scripts/local-note.mjs`, project chat tools and the bundled `local-note` skill
 share the store. See the [local notes design](../plans/local-notes.md).
@@ -45,7 +48,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
-returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
+returns capacity at worker checkpoints. A refresh or grant error on one ticket
+does not stop dispatch of later tickets. After prerequisites clear, a conflicting
+claim keeps the request queued until the owner releases it. The
+[Start recovery check](../../scripts/boss-start-recovery.check.mjs) exercises
+periodic dispatch across a restart without resubmission.
+
+Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
 write markers against its exclusive owner. The same store transaction saves the
 redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
@@ -71,11 +80,17 @@ after outstanding writes clear. It preserves a shared selection while any
 member survives. Once all catalog entries confirm deletion, the same transaction
 removes the reservations and saves their history under `boss/retired-deliveries/`
 without issuing a merge receipt.
-`shared-delivery.mjs` assembles selected Work commits and verifies the landed
+`shared-delivery.mjs` records each planned destination and member merge in Boss,
+checks interrupted merges against their parents and tree, and verifies the landed
 merge against the group manifest. `shared-merge-observation.mjs` reconciles
 interrupted writes. `shared-delivery-recovery.mjs` checks each issue against
 the archive. `shared-member-publication.mjs` confirms interrupted member
-Publish attempts against that archive and the original claim. `shared-queue.mjs` projects those groups into Queue and
+Publish attempts against that archive and the original claim. For blocked members
+it checks the saved result, paused group, flow revision and playback decisions
+before releasing the claim. For older checkpoints without owners it also verifies
+the original runner, consecutive blocked and uncertain checkpoints and absence
+of dispatch. Confirmation leaves the group paused and never republishes.
+`shared-queue.mjs` projects those groups into Queue and
 `shared-delivery-resume.mjs` guards lead actions. `assembly-repair.mjs` isolates each conflict
 and uses the guarded attempts in `flow-update-branch.mjs`. See [Shared PR delivery](issue-delivery.md#shared-pr-delivery).
 
@@ -103,7 +118,13 @@ in the same transaction as Resume. Pause and Stop supersede that generation.
 `flow-run-capacity.mjs` checks the saved route and candidate on the original runner.
 It pauses idle playback when neither a reservation nor a continuation remains.
 `boss-run-queue.mjs` consumes the handoff when it creates the next Run request.
-Reads only display the wait. The Boss checkpoint also checks unfinished closures
+Reads only display the wait.
+
+When Request reclassifies a delivery issue as an investigation, `flow-service.mjs`
+keeps the delivery blocks through handoff validation. It then rebuilds the route
+from the completed Request and binds playback to the investigation.
+
+The Boss checkpoint also checks unfinished closures
 on that runner. `flow-service.mjs` resumes the saved closure and Cleanup generation
 and checks restart dependencies after release.
 
@@ -124,7 +145,7 @@ The default Flow page opens **Project home** when no issue or folder is selected
 `scripts/factory-ui/project-home.mjs` composes project statistics, investigations,
 and Automate me behind the authenticated project-home routes in `http.mjs`.
 `project-home-ui.js` owns the home page, create-only investigation dialog, and
-Automate me page and dialog. The Home cards open Reports, Tests, Automate me and Metrics
+Automate me page and dialog. The Home cards open investigation management, Reports, Tests, Automate me and Metrics
 using the existing projectTab URLs. Reports links back to Home. Close on Tests,
 Metrics and Automate me returns to the previous workspace or Home for a direct link. `project-investigations.mjs` owns reusable inquiry settings
 and runs. `flow-ui.js` renders the ordinary investigation workspace;
@@ -925,6 +946,13 @@ continues the saved strategy in the owning chat so target conflicts stay with th
 work. `factory-strategy.check.mjs` covers handoff, merge boundaries, preservation,
 failures, explicit starts and missing review capabilities.
 
+`delivery-recovery.mjs` classifies failed checks and Git hook reports, journals
+infrastructure retries against the head, tree and comparison base, and compares
+removal trials. `delivery-attribution.mjs` matches the verification reports to
+each trial. Boss and Stacked Master keep their own ownership and membership writes.
+`import-operations.mjs` validates reviewed project commands and supplies the
+worker instructions. `timey-work-instructions.mjs` holds the Timey Work rules.
+
 `strategy-repair.mjs` owns the active run's bounded repair ledger and infrastructure
 retries; `strategy-target.mjs` fetches/merges the configured target and preserves
 conflicts for the owner. `strategy-readiness.mjs` classifies PR blockers, observes
@@ -1153,6 +1181,10 @@ conversation and draft with the last dictation to keep a standalone “go” as
 text on restart.
 `skills.mjs` retains invocation policy and discovers installed
 `factory/system/skills` as Factory skills alongside `user/skills` wrappers.
+`skill-inspector.js` renders Settings → Skills. `skill-source.mjs` reads local or
+GitHub sources. `skill-collections.mjs` records membership and original Markdown
+in `user/skill-collections.json`. Imported and standalone skills run from
+`user/skills`. Overrides of external originals live in `user/skill-overrides`.
 `design-skills.mjs` resolves design metadata and project overrides for Discuss,
 the app bridge and Settings. `ChatSuggestions.tsx` uses this catalogue to collect
 inputs and submit slash commands. See [Design skills](../plans/project-discuss.md#design-skills).
@@ -1187,7 +1219,8 @@ user-facing copy and its linked `report-design.md` for a self-contained editoria
 HTML document. Internal issue records and machine-readable outputs keep their
 existing formats. The Generate report block delegates copy and layout to the
 selected skill.
-`project-reports-ui.js` owns the Reports library and full-width reader. It links
+`project-reports-ui.js` owns the Reports library and full-width reader. It updates the Reports header badge and Home attention links from the same creator-specific list.
+`investigation-reports.mjs` stores an unread marker beside each new publication using the creator key saved at issue capture. The reader acknowledges the publication after rendering it. The reader links
 issues created by the selected run using provenance from saved issue records.
 Complete HTML reports render in a script-disabled iframe with isolated styles and a
 restrictive resource policy. Evidence links resolve to verified retained copies;
@@ -1370,6 +1403,17 @@ labels and comments. Depends on and Retains for review use this index. A
 Requires Factory version annotation attaches to a dependency and updates the
 same target index entry. `runtime.mjs` checks the required tag or commit
 against the executing Factory's startup revision.
+
+`flow-issue-contribution.mjs` matches a shared receipt’s selected member to
+its completed Work commit and tree. It checks that the destination contains
+the delivery and reapplies only that member’s changes. On a conflict, it
+compares removed base lines and later edits to the member’s additions in the
+affected files. For replaced call statements, it parses the replacement and
+checks for a call to the same callee. Comments and string literals cannot
+supply that evidence. Route recovery tests verify runtime behavior.
+`flow-issue-dependencies.mjs` uses the delivery revision for restart checks
+and evaluates version requirements separately before queue admission.
+
 `issue-annotation-references.mjs` defines the source and target key layout and
 resolves holder names. Issue views batch reads for their displayed IDs.
 `stores/deletion.mjs` checks incoming references under the deletion seal,
@@ -1395,6 +1439,19 @@ discussions retain their separate evidence-reading capability. Failed Request
 attempts retain bounded stage, transport, and item-count diagnostics without
 prompts or provider text. `flow-executor.mjs` runs model blocks in their own
 Codex conversations and uses the protected operation adapters for delivery.
+For paired work, `device-attempts.mjs` stores the signed event stream separately
+from the active flow. Lease renewal restores contact. `device-authority.mjs`
+checks the pairing, checkout, saved attempt, claim revision and playback before
+`device-turn.mjs` dispatches tools or applies a contribution. The per-issue
+`device-effects/` record prevents claim, flow and playback changes during
+application. A replacement may resume that effect only for the same assignment
+after the original process has exited. `paired-work-recovery.mjs` matches the
+original turn receipt before Work verification. Late bundles remain in the
+assignment journal. The paired client keeps new journals and Git worktrees in
+the Factory state directory outside the import. `delivery-authority.mjs` checks
+the Git common directory so linked checkouts also defer to the hosted service.
+Independent installations retain their own delivery authority.
+
 Each Work attempt reuses the checkout prepared for dependency setup when it
 starts the model, including the first attempt after discarding work or reopening.
 Command file artifacts select the latest evidence entry with the declared key.
@@ -1407,6 +1464,11 @@ the index, and checks commit reachability after planned ref deletions. It
 serializes cleanup through the common Git directory. Each review reports the
 total number of protected files and unpublished commits with up to five examples
 of each. The review digest covers the full inventory.
+`issue-cleanup.mjs` checks both the saved checkout and its Git registration.
+If the directory disappears, Cleanup uses the Admin registration checks and
+matches the saved repository, registration, path, branch, revision and index
+before retrying. It confirms both the path and registration are gone. Removing
+a stale registration leaves the local branch in place.
 
 `cleanup-dependencies.mjs` records files and internal relative links created
 in new dependency directories by a successful Factory frozen install.
@@ -1427,6 +1489,10 @@ transaction.
 `project-local-branch-cleanup.mjs` owns the Admin preview and conditional local
 ref deletion. It uses `project-branch-resources.mjs` to inspect Git worktrees and
 Factory issue references in open and unarchived closed reports.
+`local-branch-reservations.mjs` registers temporary worktrees without populating
+files so Git excludes ordinary competing checkouts. Cleanup rechecks ownership
+after Git prepares the reviewed ref transaction and holds the reservations
+through commit or abort.
 `project-archive-deletion.mjs` owns the Admin archive deletion preview and batch.
 It binds deletion to the archived report contents and uses the same local branch
 cleanup for explicitly selected branches associated with the deleted reports.
@@ -1484,6 +1550,10 @@ and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
 records the merged PR receipt and the candidate tree alongside Work proof.
+`verification-plan.mjs` schedules independent compatibility and shared PR
+checks and matches local Work, repair and browser evidence. `github-test-coverage.mjs`
+binds individual Factory case reports to passing shards of the same run attempt.
+See the [shared verification plan](verification.md#shared-verification-plan).
 `flow-factory-blocker.mjs` recognizes an explicit `factoryBug` diagnosis in
 Investigate and in Work or Merge on a bug issue. It retains the blocked attempt, evidence, and
 originating runner. `boss-restart.mjs` saves the recovery operation and Boss
@@ -1503,7 +1573,11 @@ Continue through the existing guarded operation.
 The project Issues tab uses `factory-ui/project-issues.html` for the issue list,
 bulk editing, and archival. The visible panel polls `/api/project-issues`.
 `factory-ui/project-issues-list.mjs` projects list rows and matches report text
-on the server. `http.mjs` redirects legacy browser links
+on the server. Rows and selection controls share the same eligible actions and
+flow revision. Approve leaves a proposal idle. Start sends `play` for the planned
+route. Admission grants approval even when the route waits for capacity.
+The list reconciles the search control in place as report matches arrive.
+`http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
 the failed command’s output and its matching verification report for Progress.
 It checks the pending merge for unresolved files. The full log retains earlier
@@ -1528,6 +1602,13 @@ to inspect, preview and save project Markdown through the same catalogs.
 A definition extension adds prompt text and inherits the route unless its YAML
 supplies `blocks`, which replaces the whole route. Duplicate creates a user file
 without sharing the source extension. Reset removes the selected extension after confirmation.
+Select a route block to inspect its instructions. Back restores the definition and filters.
+New flow starts with Request. Duplicate copies the effective system or customized route.
+The Bug, Feature and Investigation selectors update `user/flow/extensions/defaults.md`
+for new issues. Unspecified types inherit the bundled defaults.
+Edit `user/flow/overrides/block-inspector.md` from Blocks to rename inspector tabs.
+Discuss opens the shared Markdown editor. Closing it returns the draft to Settings.
+Saving checks the Flow schema and original file revision before writing.
 An optional `skill` on a block entry becomes that block’s explicit skill.
 `factory-ui/flow-builder.mjs` runs one optional prompt or skill in a temporary
 discussion to produce the block list. The controller applies the list or

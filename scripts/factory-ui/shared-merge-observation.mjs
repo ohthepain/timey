@@ -1,3 +1,4 @@
+import { readMergeResult } from './shared-merge-api.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { saveSharedObservation } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
@@ -28,12 +29,38 @@ function verifyIntent(group, scope, provider) {
   );
 }
 
+async function observeOpen(provider, intent, pr, branch) {
+  requireThat(
+    [
+      pr.state === 'open',
+      pr.head.sha === intent.head,
+      pr.head.ref === branch,
+      pr.base.ref === intent.branch,
+      pr.html_url === intent.url,
+    ].every(Boolean),
+    'Check the original shared PR head and destination.'
+  );
+  return requestStatus(provider, intent);
+}
+
+async function requestStatus(provider, intent) {
+  let { status = 'unknown' } = intent;
+  if ([intent.uuid, status !== 'enqueued'].every(Boolean)) {
+    const result = await readMergeResult(provider, intent);
+    if (result.status === 'failed') return { failed: true };
+    status = result.status === 'merged' ? 'confirming' : result.status;
+  }
+  return {
+    recovery: { status, reason: 'Awaiting verified integration of the original PR. Check GitHub before retrying.' },
+  };
+}
+
 async function observeReceipt(group, scope, provider, workspace) {
   verifyIntent(group, scope, provider);
   const intent = group.mergeIntent;
   const branch = group.selected.find((row) => row.issue === group.leader).candidate.branch;
   const pr = await lookupFlowPR(provider, branch, intent.pr);
-  requireThat(pr?.merged === true, 'GitHub has not confirmed this merge. Inspect the original PR.');
+  if (!pr?.merged) return observeOpen(provider, intent, pr, branch);
   requireThat(
     [
       pr.state === 'closed',
@@ -81,18 +108,16 @@ async function observe(group, scope, source, workspace, write = {}) {
   }
 }
 
+function idleClaim(claim, attempt, localIdle) {
+  if (!claim) return null;
+  if (claim.value.attemptId !== attempt || localIdle) return claim;
+}
+
 async function inactiveClaim(boss, group, active) {
   const claim = await boss.store.get('claims/' + group.leader);
   const attempt = group.mergeIntent.attempt;
-  if (!active) return claim ? undefined : null;
-  const running = active({ issue: group.leader, attempt });
-  return idleOwner(claim, running, boss.store.runnerId, attempt);
-}
-
-function idleOwner(claim, running, runner, attempt) {
-  if (running) return;
-  if (!claim) return null;
-  if ([claim.value.runnerId === runner, claim.value.attemptId === attempt].every(Boolean)) return claim;
+  if (active?.({ issue: group.leader, attempt })) return;
+  return idleClaim(claim, attempt, active && claim?.value.runnerId === boss.store.runnerId);
 }
 
 export function legacyIntent(target, group) {

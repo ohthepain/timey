@@ -1,11 +1,6 @@
 import { requireThat } from './common.mjs';
 
-const deploymentPaths = new Set([
-  '/api/deployment-drain',
-  '/api/deployment-prepare',
-  '/api/deployment-cancel',
-  '/api/server-restart',
-]);
+const deploymentPaths = new Set(['/api/deployment-drain', '/api/deployment-prepare', '/api/deployment-cancel']);
 
 export function hostedSettings(env = process.env) {
   const origin = env.FACTORY_PUBLIC_ORIGIN || '';

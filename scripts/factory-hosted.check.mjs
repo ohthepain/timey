@@ -57,7 +57,7 @@ test('public Factory routes require an operator and keep deployment on loopback'
     port: 4317,
     hosted,
   });
-  assert.equal(restart.status, 403);
+  assert.equal(restart.ok, true);
   const local = admitFactoryRequest({
     method: 'GET',
     url: '/',
@@ -82,6 +82,7 @@ test('the hosted page rejects anonymous users, a foreign host, and a bad origin'
   );
   const service = new FactoryUI(root);
   t.after(() => service.close());
+  service.hosted = true;
   const server = createFactoryServer(service, { restart: () => Promise.resolve(), hosted });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   t.after(() => new Promise((done) => server.close(done)));
@@ -139,6 +140,16 @@ test('the hosted page rejects anonymous users, a foreign host, and a bad origin'
   assert.equal(rejected.status, 400);
   const body = await rejected.json();
   assert.match(body.error, /factory page/);
+  const action = {
+    method: 'POST',
+    identity: 'operator-1',
+    origin: hosted.origin,
+    cookie: page.headers['set-cookie'][0].split(';')[0],
+  };
+  assert.equal((await ask('/api/deployment-drain', action)).status, 403);
+  assert.equal((await ask('/api/server-restart', { ...action, identity: null })).status, 401);
+  const restart = await ask('/api/server-restart', action);
+  assert.equal((await restart.json()).restartPhase, 'draining');
 });
 
 test('Run Capacity and Git settings work before the legacy issue queue is configured', async (t) => {
@@ -171,10 +182,11 @@ test('Run Capacity and Git settings work before the legacy issue queue is config
     });
 
   const before = await settings();
-  assert.equal(before.status, 200, await before.clone().text());
-  assert.deepEqual(await before.json(), { runCapacity: { limit: null } });
+  const beforeBody = await before.text();
+  assert.equal(before.status, 200, beforeBody);
+  assert.deepEqual(JSON.parse(beforeBody), { runCapacity: { limit: null } });
   const capacity = await save({ action: 'save-run-capacity', limit: 3 });
-  assert.equal(capacity.status, 200, await capacity.clone().text());
+  assert.equal(capacity.status, 200, await capacity.text());
   assert.deepEqual(await (await settings()).json(), { runCapacity: { limit: 3 } });
 
   const current = await (await fetch(origin + '/api/project-settings', { headers: { cookie } })).json();
@@ -184,8 +196,9 @@ test('Run Capacity and Git settings work before the legacy issue queue is config
     provider: 'github',
     repository: 'fixture/timey',
   });
-  assert.equal(saved.status, 200, await saved.clone().text());
-  const { git: connection } = await saved.json();
+  const savedBody = await saved.text();
+  assert.equal(saved.status, 200, savedBody);
+  const { git: connection } = JSON.parse(savedBody);
   assert.equal(connection.provider, 'github');
   assert.equal(connection.repository, 'fixture/timey');
   assert.equal(connection.remote, 'origin');
@@ -197,7 +210,7 @@ test('Run Capacity and Git settings work before the legacy issue queue is config
   });
 });
 
-test('hosted restart asks for an operator deployment instead of replacing the process', (t) => {
+test('hosted restart drains before replacing Factory', (t) => {
   const { root, git } = gitFixture(t, 'factory-hosted-restart-');
   mkdirSync(join(root, '.issues'), { recursive: true });
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
@@ -213,12 +226,10 @@ test('hosted restart asks for an operator deployment instead of replacing the pr
   t.after(() => control.close());
   const status = control.request();
   assert.equal(replaced, false);
-  assert.equal(status.deployment, 'operator');
-  assert.equal(status.restartPhase, 'deployment');
-  assert.equal(
-    readFileSync(join(root, '.issues/factory-ui/operator-deployment.json'), 'utf8').includes('requestedAt'),
-    true
-  );
+  assert.equal(status.deployment, undefined);
+  assert.equal(status.restartPhase, 'draining');
+  assert.throws(() => control.allowNewBlock(), /paused/);
+  assert.throws(() => control.pauseForDeployment(), /restart/);
 });
 
 test('image revision keeps ancestor and tag comparisons', (t) => {
@@ -348,6 +359,16 @@ test('the workspace lock rejects a second holder and releases when the owner sto
   if (process.platform !== 'linux' && spawnSync('flock', ['--version'], { stdio: 'ignore' }).status === 0) {
     await assertExclusiveLock(t, 'linux');
   }
+});
+
+test('an unexpected clean Factory exit still fails the container', async () => {
+  const child = { command: process.execPath, env: process.env };
+  const running = supervise({
+    web: { ...child, name: 'web', args: ['-e', 'setInterval(()=>{},1000)'] },
+    factory: { ...child, name: 'factory', args: ['-e', 'process.exit(0)'] },
+  });
+  assert.equal(await running.done, 1);
+  assert.equal(running.children[0].signalCode, 'SIGTERM');
 });
 
 test('either process exiting fails the container, while a provider error does not', { timeout: 10_000 }, async (t) => {

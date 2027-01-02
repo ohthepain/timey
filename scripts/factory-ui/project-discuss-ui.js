@@ -283,7 +283,10 @@
       timer = setTimeout(() => void saveDraft(), 450);
     }
     function selectConversation(id) {
-      if (id !== selectedId) openingScroll = true;
+      if (id !== selectedId) {
+        openingScroll = true;
+        if (selectedId) view.write('discuss-note-navigation:' + selectedId, null);
+      }
       selectedId = id;
     }
     function acceptConversation(id) {
@@ -440,8 +443,13 @@
         error(failure.message);
       }
     }
+    function rememberNoteNavigation(name, { messageId, clientId = messageId }) {
+      if (!session()?.noteContext || !['send', 'retry', 'edit-queued'].includes(name)) return;
+      view.write('discuss-note-navigation:' + selectedId, clientId);
+    }
     function action(name, fields = {}) {
       if (!canAct()) return Promise.resolve(null);
+      rememberNoteNavigation(name, fields);
       if (name !== 'create') loading = null;
       return enqueueAction(name, fields);
     }
@@ -485,13 +493,14 @@
       if (node.innerHTML !== html) node.innerHTML = html;
       if (entries.some((entry) => entry.value === selected)) node.value = selected;
     }
+    function attachmentImage(file, url) {
+      if (file.url) return /^image\//.test(file.mime) ? url : '';
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(file.mime)) return '';
+      return 'data:' + file.mime + ';base64,' + file.data;
+    }
     function attachmentHtml(file, remove = false) {
       const url = safeLink(file.url || '');
-      const imageUrl = file.url
-        ? url
-        : /^image\/(png|jpeg|gif|webp)$/.test(file.mime) && file.data
-          ? 'data:' + file.mime + ';base64,' + file.data
-          : '';
+      const imageUrl = attachmentImage(file, url);
       const image = imageUrl ? `<img src="${escape(imageUrl)}" alt="${escape(file.name)}">` : '';
       return `<span class="discuss-attachment">${image}${file.url ? `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(file.name)}</a>` : escape(file.name)}${remove ? `<button type="button" data-discuss-remove-file="${escape(file.id || file.name)}" aria-label="Remove ${escape(file.name)}">×</button>` : ''}</span>`;
     }
@@ -594,7 +603,10 @@
         : '<div class="discuss-empty"><h2>What would you like to work on?</h2><p>Ask about the codebase, choose a skill with /, or request a project action.</p></div>';
     }
     function renderContext(current) {
-      const { id, contextRevision, contextUsage } = current ?? {};
+      const { contextWarning = '', id, contextRevision, contextUsage } = current ?? {};
+      const warning = byId('discuss-context-warning');
+      view.text(warning, contextWarning);
+      warning.hidden = !contextWarning;
       updateContext(id, contextRevision, contextUsage);
     }
     function render() {
@@ -749,7 +761,6 @@
         await Promise.allSettled([draftSave, settingsSave]);
         if (selectedId !== conversationId) return;
         const clientId = crypto.randomUUID();
-        view.write('discuss-note-navigation:' + conversationId, clientId);
         const selected = settings();
         if (id === 'context-catch-up') {
           selected.skills = ['catch-up'];
@@ -979,15 +990,10 @@
     }
     function sendDraft({ text, attachments, editId, settings, suggestionId }) {
       const clientId = editId || crypto.randomUUID();
-      rememberNoteCommand(text, settings.skills, clientId);
       const fields = { text, settings, attachments };
       return editId
         ? action('edit-queued', { ...fields, messageId: editId })
         : action('send', { ...fields, clientId, suggestionId });
-    }
-    function rememberNoteCommand(text, skills, clientId) {
-      if (text.trim() === '/dnextnote' || skills.includes('dnextnote'))
-        view.write('discuss-note-navigation:' + selectedId, clientId);
     }
     function finishSubmission(submitted) {
       if (draftRevision === submitted.revision && draft.value === submitted.draft) {
@@ -1228,7 +1234,7 @@
       return Promise.allSettled([draftSave, settingsSave]);
     }
 
-    async function openConversation(id) {
+    async function openConversation(id, messageId) {
       flush();
       selectConversation(id);
       available = false;
@@ -1238,6 +1244,13 @@
       updateUrl();
       dock?.changed(composer);
       await refresh(true);
+      if (messageId !== undefined && session()?.id === id) focusSearchMatch(messageId);
+    }
+    function focusSearchMatch(messageId) {
+      if (!visible) return;
+      byId('discuss-conversation-tabs').querySelector('[aria-selected="true"]')?.focus();
+      const match = log.querySelector(`[data-discuss-message="${CSS.escape(messageId)}"]`);
+      if (match) chatScroll.reveal(match);
     }
 
     function setVisible(value) {
@@ -1387,6 +1400,10 @@
     log.addEventListener('scroll', scrolled, { passive: true });
     log.addEventListener('wheel', wheel, { passive: true });
     return {
+      reveal(message) {
+        following = false;
+        message.scrollIntoView({ block: 'center' });
+      },
       open() {
         following = true;
         followLatest();

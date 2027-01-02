@@ -83,7 +83,8 @@ export const flowBrowserScenarioNames = {
   '--boss-auto-restart': 'Factory keeps pending merges quiet and shows blocked restart recovery',
   '--project-settings-initialize': 'Project settings explain missing configuration and initialize it only on request',
   '--workspace-open': 'Opening the workspace starts no work and loads no skills',
-  '--sidebar-markdown': 'The sidebar browses system Markdown and saves project Markdown on disk',
+  '--sidebar-markdown':
+    'The sidebar hides Flow folders while Markdown opens directly and project files remain editable',
   '--ai-providers': 'Factory provider settings save enablement and quota warnings',
   '--native-agents': 'Native Flow approvals and questions retain their exact attempt',
   '--stores': 'Storage profiles preserve explicit destinations and perform checked moves without workspace updates',

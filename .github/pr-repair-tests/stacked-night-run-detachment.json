@@ -12,8 +12,12 @@
     "Typed Night Run dependencies wait after stack detachment until independent delivery"
   ],
   "source": {
-    "attemptId": "1bb9fcb9-8224-4815-8ecf-20db1bb3442b",
-    "checkout": "6291fa8a016539a03ba6d831705f6b97f0a33d18",
-    "tree": "a5a2f4b1ade609695cb9d1af274411d9b691b69f"
+    "runId": "53136036604",
+    "jobId": "164542971607",
+    "checkout": "257d95edafe866d142c3b31a52e9023839a49bf3",
+    "tree": "590388d5e5a8c6e145e9c239fe3288de8edadd5c"
+  },
+  "environment": {
+    "CI": "true"
   }
 }

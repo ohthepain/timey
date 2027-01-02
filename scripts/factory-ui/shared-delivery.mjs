@@ -1,6 +1,6 @@
 import { repairAssembly } from './assembly-repair.mjs';
 import { expired } from './github-ownership.mjs';
-import { git, requireThat } from './common.mjs';
+import { digest, git, requireThat } from './common.mjs';
 import { latestCurrentAttempt, blockDefinitionId, deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
 import { includesCommit, commitIdentity, mergedIdentity } from './flow-merge-identity.mjs';
 import { createSourceCheckpoint, importDeliveryCheckpoint } from './stores/source-checkpoints.mjs';
@@ -86,19 +86,117 @@ function workHead(work) {
   return work && latestCurrentAttempt(work)?.result?.head;
 }
 
-function conflict(checkout, commit) {
+function previewMerge(checkout, head, commit) {
   try {
-    git(checkout, 'merge-tree', '--write-tree', 'HEAD', commit);
+    return { tree: git(checkout, 'merge-tree', '--write-tree', head, commit).split('\n')[0] };
   } catch (error) {
     if (error.status !== 1) throw error;
-    return (
-      'Resolve assembly conflicts before retrying Publish. ' +
-      String(error.stdout)
-        .split('\n')
-        .filter((line) => line.startsWith('CONFLICT'))
-        .join(' ')
-    );
+    return {
+      reason:
+        'Resolve assembly conflicts before retrying Publish. ' +
+        String(error.stdout)
+          .split('\n')
+          .filter((line) => line.startsWith('CONFLICT'))
+          .join(' '),
+    };
   }
+}
+
+export function publicationMessage(ctx, workspace, head, target) {
+  const { remote, branch } = deliveryTarget(ctx.flow);
+  const identity = [ctx.issue.id, ctx.block.id, workspace.branch, head, remote, branch, target];
+  return 'Merge ' + remote + '/' + branch + ' for Publish PR ' + digest(JSON.stringify(identity));
+}
+
+function interruptedUpdate(attempt, line) {
+  return [
+    !attempt.invalidatedAt,
+    attempt.status === 'blocked',
+    attempt.operationalBlocker === 'STORE_UNAVAILABLE',
+    attempt.output?.split('\n').includes(line),
+  ].every(Boolean);
+}
+
+function destinationMatches(ctx, workspace, group, merge) {
+  const [head, target] = merge.parents;
+  const line = 'Updating the issue branch from ' + group.branch + ' at ' + target + '.';
+  return [
+    group.leader === ctx.issue.id,
+    deliveryTarget(ctx.flow).branch === group.branch,
+    ctx.block.attempts.some((attempt) => interruptedUpdate(attempt, line)),
+    git(workspace.checkout, 'show', '-s', '--format=%s', merge.commit) ===
+      publicationMessage(ctx, workspace, head, target),
+  ].every(Boolean);
+}
+
+function legacyMerges(workspace, group, head) {
+  const chain = [];
+  const lead = group.selected[0].candidate;
+  while (head.commit !== lead.commit) {
+    if ([head.parents.length !== 2, chain.length >= group.selected.length].some(Boolean)) return [];
+    chain.unshift(head);
+    head = commitIdentity(workspace, head.parents[0]);
+  }
+  return head.tree === lead.tree ? chain : [];
+}
+
+function selectedParent(workspace, group, merge, index) {
+  const { issue, candidate } = group.selected[index];
+  return [
+    group.members.includes(issue),
+    candidate.commit === merge.parents[1],
+    commitIdentity(workspace, candidate.commit).tree === candidate.tree,
+  ].every(Boolean);
+}
+
+function verifiedStep(workspace, merge) {
+  const [commit, target] = merge.parents;
+  const { tree } = previewMerge(workspace.checkout, commit, target);
+  if (tree !== merge.tree) return;
+  return { commit, tree: commitIdentity(workspace, commit).tree, target, resultTree: tree };
+}
+
+function legacyStep(workspace, group, head, ctx) {
+  if ([!ctx, group.assemblyStep, group.assembly, group.pendingAssembly].some(Boolean)) return;
+  const chain = legacyMerges(workspace, group, head);
+  if (!chain.length) return;
+  if (!destinationMatches(ctx, workspace, group, chain[0])) return;
+  return verifiedPrefix(workspace, group, chain);
+}
+
+function verifiedPrefix(workspace, group, chain) {
+  if (!chain.slice(1).every((merge, i) => selectedParent(workspace, group, merge, i + 1))) return;
+  const steps = chain.map((merge) => verifiedStep(workspace, merge));
+  if (steps.every(Boolean)) return steps.at(-1);
+}
+
+function plannedResult(workspace, step, head) {
+  if (head.commit === step.target && includesCommit(workspace, step.target, step.commit))
+    return { commit: step.target, tree: step.resultTree };
+  if (head.parents.join(' ') === step.commit + ' ' + step.target) return { commit: head.commit, tree: step.resultTree };
+}
+
+function expectedHead(workspace, group, head) {
+  const assembly = group.pendingAssembly ?? group.assembly;
+  const step = group.assemblyStep;
+  return [group.selected[0].candidate, assembly, step, step && plannedResult(workspace, step, head)]
+    .filter(Boolean)
+    .some(({ commit, tree }) => commit === head.commit && tree === head.tree);
+}
+
+export async function planDestinationMerge(workspace, shared, revision, pending) {
+  if ([!shared, pending].some(Boolean)) return;
+  if (shared.group.selected.length > 1 && !shared.group.pr) await planAssemblyMerge(workspace, shared, revision);
+}
+
+async function planAssemblyMerge(workspace, shared, target, result) {
+  const head = commitIdentity(workspace, 'HEAD');
+  const preview = result ?? previewMerge(workspace.checkout, head.commit, target);
+  if (preview.reason || shared.group.pr) return preview.reason;
+  requirePublishHead(workspace, shared.group);
+  const assemblyStep = { commit: head.commit, tree: head.tree, target, resultTree: preview.tree };
+  await shared.update({ assemblyStep, pendingAssembly: null });
+  requireUnchangedAssembly(workspace, head.commit);
 }
 
 async function restoreMember(stores, workspace, { issue, candidate }) {
@@ -239,6 +337,7 @@ async function adoptRepair(context, previous) {
   ctx.signal.throwIfAborted();
   requireSelectedCommits(workspace, { selected, members }, record.result.commit);
   requireUnchangedAssembly(workspace, record.head);
+  await planAssemblyMerge(workspace, options.shared, record.result.commit, record.result);
   git(workspace.checkout, 'merge', '--ff-only', '--no-overwrite-ignore', record.result.commit);
 }
 
@@ -247,7 +346,7 @@ function requireUnchangedAssembly({ checkout, branch }, head) {
     git(checkout, 'branch', '--show-current') === branch &&
       git(checkout, 'rev-parse', 'HEAD') === head &&
       !git(checkout, 'status', '--porcelain'),
-    'Assembly changed during repair.'
+    'Assembly changed during Publish.'
   );
 }
 
@@ -276,7 +375,7 @@ async function assembleMember(context, group, item) {
   if (item.issue !== group.leader) await restoreMember(stores, workspace, item);
   if (includesCommit(workspace, 'HEAD', commit)) return;
   requireThat(item.issue !== group.leader, 'Restore the selected leader commit before publishing.');
-  const reason = conflict(workspace.checkout, commit);
+  const reason = await planAssemblyMerge(workspace, context.options.shared, commit);
   if (reason) {
     requireThat(!group.pr, reason);
     return tryRepair(context, reason);
@@ -288,7 +387,7 @@ async function saveAssembly(stores, workspace, ctx, options, members, conflicts)
   const { group, update } = options.shared;
   if (group.pr) return;
   const { commit, tree } = commitIdentity(workspace, 'HEAD');
-  if (stores.issueArtifacts) await update({ pendingAssembly: { commit, tree } });
+  if (stores.issueArtifacts) await update({ assemblyStep: null, pendingAssembly: { commit, tree } });
   const checkpoint =
     stores.issueArtifacts &&
     (await createSourceCheckpoint({
@@ -312,20 +411,22 @@ async function saveAssembly(stores, workspace, ctx, options, members, conflicts)
     members,
     conflicts,
     pendingAssembly: null,
+    assemblyStep: null,
     assembly: { commit, tree, checkpoint },
     activity: 'Publishing',
   });
 }
 
-export function requirePublishHead(workspace, group) {
-  if (group.pr || group.selected.length === 1) return;
+export function requirePublishHead(workspace, group, ctx) {
+  if ([group.pr, group.selected.length === 1].some(Boolean)) return;
   const selected = group.selected[0].candidate;
-  const assembly = group.pendingAssembly ?? group.assembly;
   const head = commitIdentity(workspace, 'HEAD');
+  const expected = expectedHead(workspace, group, head);
+  const recovered = expected ? undefined : legacyStep(workspace, group, head, ctx);
   requireThat(
     [
       git(workspace.checkout, 'branch', '--show-current') === selected.branch,
-      [selected, assembly].filter(Boolean).some(({ commit, tree }) => commit === head.commit && tree === head.tree),
+      [expected, recovered].some(Boolean),
     ].every(Boolean),
     'Restore the selected Work commit ' +
       selected.commit +
@@ -333,10 +434,21 @@ export function requirePublishHead(workspace, group) {
       selected.branch +
       ' before retrying shared Publish.'
   );
+  if (recovered) return recoveredHead(workspace, head.commit, recovered);
 }
 
-export async function restoreAssembly(stores, workspace, group) {
-  requirePublishHead(workspace, group);
+function recoveredHead(workspace, head, assemblyStep) {
+  requireUnchangedAssembly(workspace, head);
+  return { head, assemblyStep };
+}
+
+export async function restoreAssembly(stores, workspace, shared, ctx) {
+  const { group } = shared;
+  const recovery = requirePublishHead(workspace, group, ctx);
+  if (recovery) {
+    await shared.update({ assemblyStep: recovery.assemblyStep });
+    requireUnchangedAssembly(workspace, recovery.head);
+  }
   if (group.assembly && !group.pendingAssembly) await restoreSavedAssembly(stores, workspace, group);
 }
 

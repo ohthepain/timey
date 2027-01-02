@@ -134,7 +134,16 @@ function commandExit(signal, error) {
   return error.exitCode;
 }
 
-export async function runFocusedBrowser(ctx, workspace, folder, candidate, [command, ...args], execute, record = {}) {
+export async function runFocusedBrowser(ctx, workspace, folder, candidate, command, execute, record = {}) {
+  const run = () => executeBrowser(ctx, workspace, folder, candidate, command, execute, record);
+  if (record.ordered) return run();
+  if (!workspace.verificationPlan?.matches({ ...candidate, target: workspace.verificationTarget })) return run();
+  const result = await workspace.verificationPlan.browser({ ...record, command }, run);
+  if (result.reusedFrom) ctx.onProgress('Reusing verified browser results for ' + command.join(' ') + '\n', true);
+  return result;
+}
+
+async function executeBrowser(ctx, workspace, folder, candidate, [command, ...args], execute, record) {
   const log = join(folder, 'focused-browser.log');
   const output = join(workspace.checkout, '.issues/evidence', 'flow-browser-' + randomUUID());
   const environment = replayEnvironment(record.environment);
@@ -165,6 +174,7 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
     command: [command, ...args],
     runnerCommand: [command, ...runnerArgs],
     runnerEnvironment: environment,
+    timeoutMs: record.timeoutMs,
     environment: { ...focusedEnvironment, kind: 'browser-fixture', runner: browser.runner },
     exit,
     log: existsSync(log) ? retainedFile(log, 'Focused browser command output') : undefined,
@@ -325,12 +335,13 @@ export async function runCandidateBrowser(
   folder,
   candidate,
   execute,
-  { command, root, ordered, exact }
+  { command, root, ordered, exact, timeoutMs }
 ) {
   const matching = ordered.find(
     (check) => check.candidate.head === candidate.head && sameCommand(check.command, command)
   );
-  const result = matching ?? (await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute));
+  const result =
+    matching ?? (await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute, { timeoutMs }));
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   return withBrowserCoverage(ctx, root, result, policy, exact);
 }

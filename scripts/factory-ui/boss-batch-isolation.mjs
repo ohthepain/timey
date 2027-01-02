@@ -2,7 +2,8 @@ import { temporaryCleanup } from './temporary-checkout.mjs';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { git, requireThat } from './common.mjs';
-import { verificationFailureKey } from './flow-repair-evidence.mjs';
+import { attributionEvidence } from './delivery-attribution.mjs';
+import { confirmAttribution, failureKind } from './delivery-recovery.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 
 const treeOf = (checkout, commit) => git(checkout, 'rev-parse', commit + '^{tree}');
@@ -96,13 +97,6 @@ function exactProbeReport(path, { head, tree, target }) {
   }
 }
 
-function matchingFailure(error, candidate, signature) {
-  const { verificationFailure: { summaries = [] } = {} } = error;
-  if (!summaries.length) return false;
-  if (!summaries.every((path) => exactProbeReport(path, candidate))) return false;
-  return verificationFailureKey(error) === signature;
-}
-
 function passingCheck({ passed, skipped, command }) {
   return passed === true && !skipped && command?.[0] !== 'skipped';
 }
@@ -133,13 +127,12 @@ async function observeProbe(checkout, folder, candidate, { verify, signal, autho
     return failedProbe(checkout, candidate, failure, error);
   }
   signal.throwIfAborted();
-  return passingProbe(checkout, candidate, failure.checks, evidence);
-}
-
-function passingProbe(checkout, candidate, checks, evidence) {
-  if (cleanProbe(checkout, candidate.head) && passedBatchChecks(evidence, candidate, checks))
-    return { status: 'passed', evidence };
-  return { status: 'unknown', diagnostic: 'Missing passing results for the same checks on the probe tree.', evidence };
+  const proof = attributionEvidence(candidate, evidence) ?? {};
+  const passed = [cleanProbe(checkout, candidate.head), proof.coverage === failure.coverage, !proof.signature].every(
+    Boolean
+  );
+  if (passed) return { status: 'passed', evidence };
+  return { status: 'unknown', diagnostic: 'Missing equivalent passing results on the probe tree.', evidence };
 }
 
 function probeInterrupted(error) {
@@ -148,7 +141,13 @@ function probeInterrupted(error) {
 
 function failedProbe(checkout, candidate, failure, error) {
   if (probeInterrupted(error)) throw error;
-  const reproduced = cleanProbe(checkout, candidate.head) && matchingFailure(error, candidate, failure.signature);
+  const proof = attributionEvidence(candidate, error.evidence) ?? {};
+  const reproduced = [
+    cleanProbe(checkout, candidate.head),
+    failureKind(error) === 'source',
+    proof.coverage === failure.coverage,
+    proof.signature === failure.signature,
+  ].every(Boolean);
   return { status: reproduced ? 'failed' : 'unknown', diagnostic: error.message, evidence: error.evidence };
 }
 
@@ -201,18 +200,22 @@ async function verifyProbe(context, candidate, name) {
   }
 }
 
-async function removalProbe(context, issue, { revision }, number) {
+async function removalProbe(context, entries, issue, number) {
   const {
     workspace: { checkout },
     failure,
+    prerequisites,
   } = context;
-  const { tree, diagnostic } = reverseContribution(checkout, failure.head, revision);
-  if (!tree) return { issue, revision, status: 'unknown', diagnostic };
-  if (tree === failure.tree)
-    return { issue, revision, status: 'unknown', diagnostic: 'Removing this contribution did not change the tree.' };
-  const head = comparisonCommit(checkout, tree, failure.head, 'Test Boss batch without ' + issue);
-  const candidate = { head, tree, target: failure.target };
-  return { issue, revision, ...(await verifyProbe(context, candidate, 'probe-' + number)) };
+  const excluded = excludedContributions(entries, issue, prerequisites);
+  let head = failure.head;
+  for (const [id, { revision }] of entries.toReversed()) {
+    if (!excluded.includes(id)) continue;
+    const { tree, diagnostic } = reverseContribution(checkout, head, revision);
+    if (![tree, tree !== treeOf(checkout, head)].every(Boolean)) return { issue, status: 'unknown', diagnostic };
+    head = comparisonCommit(checkout, tree, head, 'Test Boss batch without ' + id);
+  }
+  const candidate = { head, tree: treeOf(checkout, head), target: failure.target };
+  return { issue, excluded, ...(await verifyProbe(context, candidate, 'probe-' + number)) };
 }
 
 function excludedContributions(entries, culprit, prerequisites) {
@@ -240,19 +243,15 @@ function replayContributions(checkout, tree, retained) {
   return { tree };
 }
 
-async function measureIsolation(context, entries) {
+async function measureIsolation(context, entries, probes) {
   const { head, tree, target } = context.failure;
-  const baseline = await verifyProbe(context, { head, tree, target }, 'baseline');
-  const probes = [baseline];
-  if (baseline.status === 'failed') {
-    for (const [issue, entry] of entries) probes.push(await removalProbe(context, issue, entry, probes.length));
-  }
-  return probes;
-}
-
-function uniquelyPassingRemoval(probes) {
-  const passed = probes.filter(({ status }) => status === 'passed');
-  if (passed.length === 1 && !probes.some(({ status }) => status === 'unknown')) return passed[0].issue;
+  return confirmAttribution({
+    issues: entries.map(([issue]) => issue),
+    signal: context.signal,
+    probes,
+    baseline: () => verifyProbe(context, { head, tree, target }, 'baseline-' + probes.length),
+    removal: (issue) => removalProbe(context, entries, issue, probes.length),
+  });
 }
 
 function orderedContributions(checkout, batch, head) {
@@ -281,24 +280,31 @@ export async function isolateBatchFailure(context) {
     signal,
   } = context;
   requireThat(
-    base === failure.target && treeOf(checkout, failure.head) === failure.tree,
+    [base === failure.target, treeOf(checkout, failure.head) === failure.tree].every(Boolean),
     'The failed batch candidate changed.'
   );
   const entries = orderedContributions(checkout, batch, failure.head);
-  const probes = await measureIsolation(context, entries);
-  const culprit = uniquelyPassingRemoval(probes);
+  const probes = [];
+  const culprit = await measureIsolation(context, entries, probes);
   if (!culprit) return { probes };
-  const excluded = excludedContributions(entries, culprit, prerequisites ?? new Map());
+  const excluded = excludedContributions(entries, culprit, prerequisites);
   await authorize();
   signal.throwIfAborted();
-  return {
-    culprit,
-    excluded,
-    probes,
-    ...rebuildBatch(
-      checkout,
-      failure,
-      entries.filter(([issue]) => !excluded.includes(issue))
-    ),
-  };
+  return verifyRebuild(context, entries, culprit, excluded, probes);
+}
+async function verifyRebuild(context, entries, culprit, excluded, probes) {
+  const {
+    workspace: { checkout, base },
+    failure,
+  } = context;
+  const retained = entries.filter(([issue]) => !excluded.includes(issue));
+  const { rebuilt, diagnostic } = rebuildBatch(checkout, failure, retained);
+  if (!rebuilt) return { probes, diagnostic };
+  const tree = treeOf(checkout, rebuilt);
+  if (tree !== probes.at(-1).candidate.tree)
+    return { probes, diagnostic: 'Rebuilt batch differs from the verified removal.' };
+  const recheck = await verifyProbe(context, { head: rebuilt, tree, target: base }, 'rebuilt');
+  probes.push(recheck);
+  if (recheck.status !== 'passed') return { probes };
+  return { culprit, excluded, probes, rebuilt };
 }

@@ -109,11 +109,13 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     save([...queue, { ...merge, phase: 'pending' }]);
   }
 
+  const installedRevision = () => (service.hosted ? runtime.revision : checkoutHead(identity));
+
   function drainState() {
     return {
       phase: 'draining',
       previousPid: process.pid,
-      replacementRevision: checkoutHead(identity),
+      replacementRevision: installedRevision(),
       reason: null,
       playbacks: service.flows?.restartPlaybacks?.() ?? [],
     };
@@ -154,7 +156,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     poll();
   }
 
-  function requestUser(pull = updateEnabled()) {
+  function requestUser(pull = updateEnabled(), fast = false) {
     const current = active() ?? {};
     if (current.phase === 'restarting') return;
     if (current.source === 'user') return retryUser(current);
@@ -163,6 +165,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
       source: 'user',
       branch: identity.branch,
       pull,
+      fast,
       ...drainState(),
     };
     save([...queue.map((entry) => yieldToManualRestart(entry, current)), request]);
@@ -282,7 +285,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function revisionForRestart(request) {
-    if (['user', 'update'].includes(request.source)) return checkoutHead(identity);
+    if (['user', 'update'].includes(request.source)) return installedRevision();
     const revision = pulledRevision(identity, request);
     requireThat(revision, 'Pull the confirmed merge into the Factory checkout before retrying.');
     requireThat(
@@ -399,9 +402,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
   }
 
   function replacementMatches(request) {
-    const head = ['user', 'update'].includes(request.source)
-      ? checkoutHead(identity)
-      : pulledRevision(identity, request);
+    const head = ['user', 'update'].includes(request.source) ? installedRevision() : pulledRevision(identity, request);
     const { replacementRevision } = request;
     return [
       replacementRevision === identity.revision,

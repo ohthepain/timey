@@ -235,3 +235,89 @@ test('Queue follows a shared PR from provisional selection through recovery', as
     JSON.stringify({ frames: run.frames, walkthroughs: [{ ...tutorial, command }] })
   );
 });
+
+test('delivered groups release issues for independent review after a sibling is archived', async () => {
+  const { flows, queues, target, group, attempts, pr } = fixture(['lead', 'open', 'archived']);
+  target.deliveries = [];
+  target.deliveryArchive = { [inputDigest(['lead', 'lead'])]: group.id };
+  queues.headerFlows.delete('archived');
+  const rows = ['lead', 'open'].map((id) => ({ id, status: 'merged' }));
+  const done = { status: 'completed', result: pr };
+  attempts('lead').push(done);
+  attempts('open').push({ status: 'failed', summary: 'Verification failed' });
+  const [pending] = await sharedQueue(flows, queues, rows);
+  assert.deepEqual(pending.members, ['lead', 'open']);
+  assert.equal(pending.status, 'Merged · 1/2 confirmed · Merge failed');
+  assert.equal(pending.affected, 'open');
+  attempts('open').push(done);
+  assert.deepEqual(await sharedQueue(flows, queues, rows), []);
+  queues.headerFlows.set('archived', { blocks: [] });
+  rows.push({ id: 'archived', status: 'closed' });
+  assert.deepEqual(await sharedQueue(flows, queues, rows), []);
+});
+
+const recoveredGroups = [
+  {
+    number: 666,
+    lead: '689',
+    member: '682',
+    published: 'b5ea801a',
+    head: '126898c2',
+    revision: '3d740dc7',
+    mergedAt: '2026-12-31T22:20:32Z',
+  },
+  {
+    number: 667,
+    lead: '690',
+    member: '692',
+    published: '24b48955',
+    head: '24b48955',
+    revision: '20c3c3bc',
+    mergedAt: '2026-12-31T22:41:08Z',
+  },
+];
+
+function recoveredGroup({ number, lead, member, published, head, revision, mergedAt }) {
+  const { flows, queues, target, group, attempts } = fixture([lead, member]);
+  target.deliveries = [];
+  target.deliveryArchive = { [inputDigest([lead, lead])]: group.id };
+  const publication = {
+    pr: number,
+    url: 'https://github.com/example/demo/pull/' + number,
+    head: published,
+    sharedDelivery: deliveryManifest(group),
+  };
+  for (const flow of queues.headerFlows.values()) flow.blocks[0].attempts[0].result = publication;
+  const delivery = { ...publication, head, revision, mergedAt };
+  const leadFlow = queues.headerFlows.get(lead);
+  const blocked = { status: 'blocked', summary: 'GitHub merge pending. Check the original PR in Boss.' };
+  attempts(lead).push({ ...blocked });
+  attempts(member).push({ status: 'completed', result: delivery });
+  const rows = [lead, member].map((id) => ({ id, status: 'resolved', delivered: true }));
+  const queue = () => sharedQueue(flows, queues, rows);
+  return { leadFlow, queue, delivery, blocked };
+}
+
+for (const example of recoveredGroups) {
+  test('PR #' + example.number + ' clears automatically after the blocked lead delivery is recovered', async () => {
+    const { leadFlow, queue, delivery, blocked } = recoveredGroup(example);
+    const [before] = await queue();
+    assert.equal(before.status, 'Merged · 1/2 confirmed · Merge blocked');
+    assert.equal(before.affected, example.lead);
+    leadFlow.merged = structuredClone(delivery);
+    assert.deepEqual(await queue(), []);
+    assert.deepEqual(await queue(), []);
+    assert.deepEqual(leadFlow.blocks[1].attempts, [blocked]);
+    for (const change of [
+      { pr: 999 },
+      { url: 'other' },
+      { revision: null },
+      { mergedAt: null },
+      { sharedDelivery: { ...delivery.sharedDelivery, id: 'other' } },
+      { sharedDelivery: { ...delivery.sharedDelivery, selected: [] } },
+    ]) {
+      leadFlow.merged = { ...delivery, ...change };
+      assert.deepEqual(await queue(), [before]);
+    }
+  });
+}

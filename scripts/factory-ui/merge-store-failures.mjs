@@ -1,3 +1,4 @@
+import { withPostgresAttempt } from './stores/postgres-context.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -85,7 +86,7 @@ export function observeMergeStore(root, attemptId, phase, run, identity = {}) {
     },
     async () => {
       try {
-        return await run();
+        return await withPostgresAttempt(attemptId, 'merge', phase, run);
       } catch (error) {
         recordMergePostgresFailure(error);
         throw error;
@@ -96,7 +97,9 @@ export function observeMergeStore(root, attemptId, phase, run, identity = {}) {
 
 export function mergeStoreContext(fields, run) {
   const context = capture.getStore();
-  return context ? capture.run({ ...context, ...fields }, run) : run();
+  if (!context) return run();
+  const observe = fields.phase ? () => withPostgresAttempt(context.attemptId, 'merge', fields.phase, run) : run;
+  return capture.run({ ...context, ...fields }, observe);
 }
 
 async function matchCommit(coordination, operationId) {
@@ -124,11 +127,14 @@ async function matchReceipt(coordination, record) {
 export async function mergeStoreFailures(root, coordination, attemptId, operationId) {
   if (typeof attemptId !== 'string' || !/^[\w-]{1,200}$/.test(attemptId)) throw Error('Choose a Merge attempt ID.');
   const saved = readFailures(failurePath(root, attemptId));
-  const records = saved.failures.filter(
+  const matching = saved.failures.filter((record) => record?.attemptId === attemptId);
+  const excluded = saved.failures.length - matching.length;
+  const records = matching.filter(
     (record) => !operationId || [record.operationId, record.receiptId].includes(operationId)
   );
   return {
     ...saved,
+    ...(excluded && { excluded }),
     failures: await Promise.all(
       records.map(async (record) => ({
         ...record,

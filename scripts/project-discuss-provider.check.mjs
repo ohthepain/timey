@@ -657,6 +657,14 @@ function missingProjectThread(t, probe = 'thread not loaded: old-thread') {
   return f;
 }
 
+test('reopened Project Chat keeps the original thread when its hosted rollout is missing', async (t) => {
+  const f = missingProjectThread(t);
+  f.session.reopenedAt = new Date().toISOString();
+  await assert.rejects(f.provider.turn(f.session, f.message, f.context), /original agent thread is unavailable/);
+  assert.equal(f.session.threadId, 'old-thread');
+  assert.ok(!f.calls.some(({ method }) => ['thread/start', 'provider/turn'].includes(method)));
+});
+
 test('hosted Project Chat carries recent history into a replacement thread and sends the request once', async (t) => {
   const f = missingProjectThread(t);
   await f.provider.turn(f.session, f.message, f.context);

@@ -36,6 +36,7 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
+import { mergeStoreFailures } from './merge-store-failures.mjs';
 import { confirmedMergeOutcome, withMergeOutcome } from './flow-merge-timing.mjs';
 import {
   closeDeliveryReference,
@@ -80,6 +81,7 @@ async function retroHistory(service, { issue, flow, signal }) {
   const mergeAttempts = await Promise.all(
     uniqueAttempts([...attempts.filter(isMergeEvidenceAttempt), ...contributions]).map(async (attempt) => ({
       ...attempt,
+      storeFailures: await retroStoreFailures(service, attempt.id),
       confirmedOutcome: await confirmedMergeOutcome(
         service.projectStores,
         attempt.contribution?.issueId ?? issue.id,
@@ -256,11 +258,28 @@ function exportRepairEvidence(root, directory, sources) {
   return [...turns.values()].map((entries, index) => exportRepair(root, directory, entries, index + 1));
 }
 
+async function retroStoreFailures(service, attemptId) {
+  try {
+    const report = await mergeStoreFailures(service.root, service.projectStores?.coordination, attemptId);
+    if (report.failures.length) return report;
+    return { unavailable: 'No retained PostgreSQL failure records match this Merge attempt.' };
+  } catch {
+    return { unavailable: 'Could not read the PostgreSQL failure records for this Merge attempt.' };
+  }
+}
+
 function exportMergeTimings(root, directory, attempts) {
   return attempts.map((attempt, index) => ({
     attemptId: attempt.id,
     contribution: attempt.contribution,
     timing: exportMergeTiming(root, directory, attempt, `merge-timing-${index + 1}.json`),
+    storeFailures: attempt.storeFailures.unavailable
+      ? attempt.storeFailures
+      : writeDiscussionEvidence(
+          directory,
+          `merge-store-failures-${index + 1}.json`,
+          JSON.stringify(redactValue(attempt.storeFailures), null, 2)
+        ),
   }));
 }
 
@@ -748,11 +767,12 @@ function closeReplayExport(replay, proof) {
 }
 
 function matchingCloseReplay(replay, proof) {
-  return closeReplayExport(replay, proof) ?? archivedBatchReplay(proof);
+  return closeReplayExport(replay, proof) ?? archivedCloseReplay(proof);
 }
 
-function archivedBatchReplay({ items }) {
-  const row = items.find(({ scope, finalCandidate }) => finalCandidate && scope === 'boss-batch');
+function archivedCloseReplay({ items }) {
+  const final = items.filter(({ finalCandidate }) => finalCandidate);
+  const row = final.find(({ scope }) => scope === 'boss-batch') ?? final.find(({ scope }) => scope === 'issue');
   if (!row) return;
   const {
     source: { commit: head, tree },
@@ -1038,7 +1058,7 @@ export async function runRetro(service, ctx, create = createDiscussionRuntime) {
         [
           ctx.definition.prompt,
           'Use the issue report, timeline, attempts, and linked Codex turns as evidence. Preserve order within each thread. Use recorded repair attempt and turn IDs to link repairs before using timestamps for other events. State missing history and unclear ordering.',
-          'The evidence index links to the report, timeline, attempts, linked Codex turns, Boss batch contribution receipts, revision-specific Close delivery evidence, repair command logs, merge repair revisions, Merge timing intervals and unknown gaps, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
+          'The evidence index links to the report, timeline, attempts, linked Codex turns, Boss batch contribution receipts, revision-specific Close delivery evidence, repair command logs, merge repair revisions, Merge timing intervals and unknown gaps, per-attempt PostgreSQL failures and coordination receipt matches, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
           'Write the summary for the source issue report. Use plain language and short Markdown paragraphs or bullets to explain what happened, what problems you found, and why they mattered. The report adds the heading and any follow-up links. Classify each follow-up as investigation for an open question, bug for a defect, or feature for an improvement. An empty recommendation list is valid. Do not claim model descriptions prove actual checks, merge or acceptance.',
         ].join('\n\n')
       );

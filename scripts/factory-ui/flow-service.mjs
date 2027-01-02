@@ -1,4 +1,15 @@
 import { DeliveryRestart } from './delivery-playback.mjs';
+import { factoryUser } from './developer-session.mjs';
+import { reconcileDelivery } from './reconcile-delivery.mjs';
+import {
+  acceptanceBasis,
+  acceptanceStatus,
+  assessClosure,
+  hostedProofDecision,
+  deliveryFacts,
+  watchEvidence,
+  reviewFailure,
+} from './acceptance.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { readProjectGitSettings } from './project-git-settings.mjs';
 import { deliveryTargetKey } from './boss-ready-delivery.mjs';
@@ -16,7 +27,7 @@ import {
 } from './route-playback.mjs';
 import { guardSharedResume } from './shared-delivery-resume.mjs';
 import { sharedQueue } from './shared-queue.mjs';
-import { routeDecision, retireRoute } from './route-handoff.mjs';
+import { currentRoute, routeDecision, retireRoute } from './route-handoff.mjs';
 import { blockedPublish, recoverPublishLead, publishRetry, sharedPublish } from './shared-publish-admission.mjs';
 import { timingBranch } from './boss-repair-destination.mjs';
 import { groupingClaim } from './group-reservation.mjs';
@@ -31,6 +42,8 @@ import {
 import { startGroupCapture } from './group-recovery.mjs';
 import {
   issueActivity,
+  currentBlock,
+  dependencyPhase,
   executionStatus,
   activityContext,
   trackChildren,
@@ -46,6 +59,7 @@ import {
 } from './openai-operator.mjs';
 import { agentModel } from './agent-models.mjs';
 import { finishInputWait } from './project-work-intervals.mjs';
+import { withPostgresAttempt } from './stores/postgres-context.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
@@ -66,7 +80,7 @@ import {
   prepareMissingBatchWorkspace,
   publishBatchIssue,
 } from './boss-batch-flow.mjs';
-import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
+import { factoryRestartRequest, recordFactoryBlocker, workRepair } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
@@ -99,7 +113,7 @@ import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { assertStoreState, sameOwner, inputDigest } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
-import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
+import { prepareAttemptCommit, releaseIssueArtifact, stageMergeEvidence } from './stores/flow-evidence.mjs';
 import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
@@ -119,7 +133,6 @@ import {
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { FileReadCache, fileGeneration } from './file-read-cache.mjs';
 import {
-  individualBossContribution,
   isKilledBossBatch,
   mergedDelivery,
   mergedIssueMessage,
@@ -129,6 +142,7 @@ import {
 } from './merged-issue.mjs';
 import { startBackgroundAction } from './server-action-inventory.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
+import { includesCommit } from './flow-merge-identity.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { confirmedMergeOutcome, mergeTiming, withMergeOutcome } from './flow-merge-timing.mjs';
 import { mergeTimingReport } from './merge-timing-ui.mjs';
@@ -562,7 +576,7 @@ function isCommandLog({ path, label, key }) {
 }
 
 function retainExecutionFailure(current, error) {
-  Object.assign(current, recordedDecision(error));
+  Object.assign(current, recordedDecision(error), conditionalField('postgresReason', error.postgresReason));
   const { humanInput, liveProofRequirements, input } = error;
   if (error.publicationReceipt) current.publicationReceipt = error.publicationReceipt;
   if (error.bossTargetBlocked) current.bossTargetBlocked = true;
@@ -649,6 +663,11 @@ function investigationSessions(owner, issueId) {
     : savedInvestigationSessions(owner.service.root, issueId);
   return sessions.filter((entry) => entry.issueId === issueId);
 }
+function pendingInvestigationRebuild(flow, handoff) {
+  if (!handoff || flow.routeType === 'investigation') return false;
+  const request = requestBlock(flow);
+  return request?.id === handoff.blockId && request?.data.fields?.type === 'investigation';
+}
 function adoptIdleInvestigation(owner, issue, flow, catalog) {
   if (!isInvestigation(issue, flow) || owner.active.has(issue.id)) return;
   adoptInvestigationFlow(
@@ -694,6 +713,28 @@ function blockPauseResult(block, attempt) {
   if (attempt.status === 'stopped') return block.label + ' paused. Resume to continue from saved progress.';
   if (attempt.status === 'completed') return block.label + ' finished before pausing.';
   return attempt.summary || 'Check the saved attempt before resuming.';
+}
+
+class BlockRestart extends Error {}
+
+function confirmedRestart(signal, error) {
+  return (
+    !error.uncertain &&
+    (error instanceof DeliveryRestart ||
+      error instanceof BlockRestart ||
+      (signal.reason instanceof BlockRestart && error.terminalStatus === 'interrupted'))
+  );
+}
+
+function restartableTurn(flows, issueId, active) {
+  const playback = flows.autoplay.get(issueId);
+  return [
+    active.restartRoute,
+    active.restartRoute === playback,
+    playback?.mode === 'playing',
+    !active.confirmingMerge,
+    !active.controller.signal.aborted,
+  ].every(Boolean);
 }
 
 function checkDeliveryRestart(flows, issueId, block, attempt, route) {
@@ -841,11 +882,27 @@ function coversTargetUpdate(block, id) {
   );
 }
 
-function requireBranchUpdate(flow, block) {
-  const pending = flow.blocks.find(
+const branchUpdateGuidance = 'Use Update Branch, then Retry Work.';
+
+function retryAfterUpdate(flow, attempt, observed, repair, workspace) {
+  const manual = flow.retiredBlocks?.findLast((entry) => entry.operation === 'manual-update');
+  const update = manual && latestCurrentAttempt(manual);
+  if (update?.endedAt > attempt.endedAt && update.status !== 'completed')
+    return { code: 'blocked', detail: update.summary };
+  if (observed.startingBranchBehind !== 0)
+    return { code: 'unconfirmed', detail: observed.error || 'Cannot confirm the issue branch is up to date.' };
+  if (repair.revision && !includesCommit(workspace, observed.head, repair.revision))
+    return { code: 'blocked', detail: 'The issue branch still lacks the Factory repair ' + repair.revision + '.' };
+  if (repair.revision || update?.endedAt > attempt.endedAt) return { code: 'retry-work' };
+}
+
+function pendingBranchUpdate(flow, block) {
+  return flow.blocks.find(
     (parent) => parent.kind === 'update-branch' && block.after.includes(parent.id) && !completedBlock(parent)
   );
-  requireThat(!pending, 'Complete Update Branch successfully before running this block.');
+}
+function requireBranchUpdate(flow, block) {
+  requireThat(!pendingBranchUpdate(flow, block), 'Complete Update Branch successfully before running this block.');
 }
 
 function listRepoFiles(root) {
@@ -1065,6 +1122,7 @@ function readyDecision(block, flow) {
 }
 
 class IssueFlows {
+  acceptanceReviews = new Map();
   constructor(service, options) {
     this.service = service;
     const config = join(service.root, 'factory.config.json');
@@ -1233,6 +1291,7 @@ class IssueFlows {
     flow.folder ||= fallback;
     const settings = this.issueSettings(issue, flow, resolveFolder);
     flow.resolvedBranch = settings.values.branch;
+    if (pendingInvestigationRebuild(flow, this.pendingRoutes.get(issue.id))) return flow;
     if (typeof issue.run_retro === 'boolean') requestBlock(flow).data.runRetro = issue.run_retro;
     setRetroBlock(flow, catalog);
     if (isInvestigation(issue, flow) && !flow.closing && !issue.closed) {
@@ -1439,11 +1498,25 @@ class IssueFlows {
   }
   async listIssueResolved(issue, flow, settings) {
     if (!flow) return this.issueDelivered(issue, { blocks: [] });
-    if (flow.bossContribution && !mergedDelivery(flow)) {
+    if (!mergedDelivery(flow) && (flow.bossContribution || flow.destination?.pr || flow.routeStarted)) {
       const { catalog, folders, resolveFolder } = settings;
-      return this.issueResolved(issue, this.read(issue, catalog, folders, resolveFolder));
+      const original = this.read(issue, catalog, folders, resolveFolder);
+      return this.issueResolved(issue, await this.localDelivery(issue, original, settings.cache));
     }
     return this.issueResolved(issue, flow);
+  }
+  async localDelivery(issue, flow, cache) {
+    try {
+      return await reconcileDelivery(this, issue, flow, cache);
+    } catch (error) {
+      this.rememberDeliveryFailure(issue, flow, error);
+      return flow;
+    }
+  }
+  rememberDeliveryFailure(issue, flow, error) {
+    const acceptance = reviewFailure(error);
+    this.acceptanceReviews.set(issue.id, { basis: acceptanceBasis(issue, flow), current: () => true, acceptance });
+    return { acceptance, resolved: false, flowRevision: flow.revision };
   }
   issueDelivered(issue, flow, bossBatch) {
     const merge = mergedDelivery(flow);
@@ -1527,7 +1600,41 @@ class IssueFlows {
     if (this.service.reviewMode !== 'preview')
       return bossBatchMembershipView(target, batch, flow, issues, { ...queues, bossBatches: this.bossBatches });
   }
-  projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
+  async workRecoveryActivity(issue, flow, block, environment, queues) {
+    if (!block || !isWorkBlock(block)) return;
+    const attempt = latestCurrentAttempt(block);
+    if (!attempt?.factoryBlocker) return;
+    const dependency = await issueDependencyWait(this, issue, flow);
+    if (dependency) return dependencyPhase(dependency, queues);
+    const repair = await workRepair(this.service, issue.id, block.id, attempt);
+    if (repair.wait) return repair.wait;
+    const workspace = flowWorkspace(this.service, flow);
+    if (flow.bossContribution || !workspace) return;
+    const pending = pendingBranchUpdate(flow, block);
+    const observed = environment ?? (!pending && (await this.observer.observe(flow)));
+    if (pending || shouldSuggestTargetUpdate(flow, observed))
+      return { code: 'branch-update', detail: branchUpdateGuidance };
+    return retryAfterUpdate(flow, attempt, observed, repair, workspace);
+  }
+  async projectedRecovery(issue, flow, row, environment, queues) {
+    const current = currentBlock(flow, row);
+    const candidate =
+      current?.kind === 'update-branch' && completedBlock(current) ? updateConsumer(issue, flow) : current;
+    if (!candidate || !latestCurrentAttempt(candidate)?.factoryBlocker) return;
+    const saved = environment ? flow : this.read(issue);
+    const block = saved.blocks.find(({ id }) => id === candidate.id);
+    if (!block || latestCurrentAttempt(block)?.id !== latestCurrentAttempt(candidate).id) return;
+    const phase = await this.workRecoveryActivity(issue, saved, block, environment, queues);
+    if (phase) return { block, phase };
+  }
+  async projectExecution(
+    row,
+    issue,
+    flow,
+    queues,
+    contribution = this.viewBossContribution(flow, queues),
+    environment
+  ) {
     const remote = queues.remote?.get(issue.id);
     if (remote && remote.revision >= (flow.revision ?? 0)) {
       flow = remote;
@@ -1535,13 +1642,20 @@ class IssueFlows {
       Object.assign(row, this.activityFields(issue, flow, queues.claims.get(issue.id)));
     }
     const delivered = this.issueDelivered(issue, flow, contribution);
+    Object.assign(row, deliveryFacts(flow, delivered));
+    if (!issue.closed && (delivered || this.acceptanceReviews.has(issue.id)))
+      row.acceptance = acceptanceStatus(issue, flow, row.historicalAttempt, this.acceptanceReviews.get(issue.id));
     if (!issue.closed && delivered && this.service.reviewMode !== 'preview') row.status = 'resolved';
     if (row.disconnected && !delivered) row.status = 'need-input';
     const run = queues.runRequests.get(issue.id);
     if (run?.state === 'queued') row.runWait = { reason: run.reason, dependencies: run.dependencies };
     const integrated = contribution?.status === 'Integrated' || Boolean(mergedDelivery(flow)?.batch);
     const implemented = integrated || completedWork(issue, flow);
+    const recovery = await this.projectedRecovery(issue, flow, row, environment, queues).catch((error) => ({
+      phase: { code: 'unconfirmed', detail: redactValue(error.message) },
+    }));
     row.activity = issueActivity({
+      recovery,
       issue,
       row,
       flow,
@@ -1590,15 +1704,17 @@ class IssueFlows {
       if (!issue) continue;
       const flow = readFlow(issue) ?? { issueId: issue.id, target: {}, blocks: [] };
       const display = { ...row, ...this.activityFields(issue, flow, queues.claims.get(issue.id)) };
-      this.projectExecution(display, issue, flow, queues);
+      await this.projectExecution(display, issue, flow, queues);
       row.activity = display.activity;
+      const { delivered, historicalAttempt, activeBlockers, acceptance } = display;
+      Object.assign(row, { delivered, historicalAttempt, activeBlockers, acceptance });
     }
     trackChildren(rows, issues);
   }
   async requireResolved(id) {
     requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
   }
-  async badgedList(result, rows = this.issues()) {
+  async badgedList(result, rows = this.issues(), projectActions) {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
@@ -1609,6 +1725,7 @@ class IssueFlows {
     const listed = new Map(
       result.issues.map((row) => [row.id, this.store.readForIssueList(issueById.get(row.id) ?? row, target)])
     );
+    const cache = new Map();
     await this.activityRows(result.issues, rows, (issue) => listed.get(issue.id));
     return {
       ...result,
@@ -1622,6 +1739,7 @@ class IssueFlows {
             this.service.reviewMode !== 'preview' &&
             issue.state !== 'needs-approval' &&
             (await this.listIssueResolved(issue, flow, {
+              cache,
               catalog,
               folders: assignableFolders,
               resolveFolder: folders.resolve,
@@ -1629,6 +1747,7 @@ class IssueFlows {
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
+            ...projectActions?.(issue, row, flow, resolved),
             githubUrl: githubWorkflowLink(issue)?.url,
             ...(resolved && { status: 'resolved' }),
             badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
@@ -1684,28 +1803,30 @@ class IssueFlows {
     return issueAnnotations(this.service).view(ids);
   }
 
-  indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
+  async indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     const target = queues.mergeTargets.get(bossBatchTarget);
     const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
     const progress = readProgress(this.service.root);
     queues.headerFlows = new Map();
-    return visibleIssues.map((issue) => {
-      const flow = issue.id === id ? observedFlow : readFlow(issue);
-      queues.headerFlows.set(issue.id, flow);
-      const row = this.indexIssue(issue, flow, {
-        issues,
-        resolveFolder,
-        badgeIndex,
-        claim: claims.get(issue.id),
-        progress,
-      });
-      const batch = queues.headerBatches.get(issue.id);
-      if (batch) row.queueBatch = batch;
-      row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
-      this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
-      if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
-      return row;
-    });
+    return Promise.all(
+      visibleIssues.map(async (issue) => {
+        const flow = issue.id === id ? observedFlow : readFlow(issue);
+        queues.headerFlows.set(issue.id, flow);
+        const row = this.indexIssue(issue, flow, {
+          issues,
+          resolveFolder,
+          badgeIndex,
+          claim: claims.get(issue.id),
+          progress,
+        });
+        const batch = queues.headerBatches.get(issue.id);
+        if (batch) row.queueBatch = batch;
+        row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
+        this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
+        if (issue.id !== id) await this.projectExecution(row, issue, flow, queues);
+        return row;
+      })
+    );
   }
 
   batchMembershipRow(issue, flow, row, target, queues) {
@@ -1887,7 +2008,7 @@ class IssueFlows {
       issues
     );
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
-    const index = this.indexRows(visibleIssues, {
+    const index = await this.indexRows(visibleIssues, {
       id,
       observedFlow,
       readFlow: readIndexFlow,
@@ -1961,8 +2082,8 @@ class IssueFlows {
       resolved,
       ownership,
     });
-    this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
-    const masterRun = this.observeIssueProgress({
+    await this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch, environment);
+    const masterRun = await this.observeIssueProgress({
       issue,
       flow,
       issues,
@@ -2006,6 +2127,10 @@ class IssueFlows {
         status: selectedRow.status,
         executionStatus: selectedRow.executionStatus,
         activity: selectedRow.activity,
+        delivered: selectedRow.delivered,
+        acceptance: selectedRow.acceptance,
+        historicalAttempt: selectedRow.historicalAttempt,
+        activeBlockers: selectedRow.activeBlockers,
         disconnected: selectedRow.disconnected,
         isMaster: selectedRow.isMaster,
         ...(await groupingVisibility(this.service, id, savedFlow, ownership)),
@@ -2146,7 +2271,7 @@ class IssueFlows {
     }
     return grouping;
   }
-  observeIssueProgress({
+  async observeIssueProgress({
     issue,
     flow,
     issues,
@@ -2157,7 +2282,9 @@ class IssueFlows {
     observedFlow,
     displayInputs,
   }) {
-    const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    const masterRun = requestOnly
+      ? undefined
+      : await this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
     if (displayInputs) return masterRun;
     this.service.flowChanges?.checkout(
       issue.id,
@@ -2166,7 +2293,7 @@ class IssueFlows {
     );
     return masterRun;
   }
-  masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
+  async masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
     if (singleRunMaster(issue)) {
       return {
         status: selectedRow.executionStatus ?? selectedRow.status,
@@ -2185,7 +2312,7 @@ class IssueFlows {
       ...flowIndexState(masterFlow, master, active),
       ...this.activityFields(master, masterFlow, queues.claims.get(masterId)),
     };
-    this.projectExecution(row, master, masterFlow, queues);
+    await this.projectExecution(row, master, masterFlow, queues);
     if (sequentialMaster(master)) {
       if (row.activeBlock?.sequentialChildId !== issue.id) return;
       return { masterId, activity: row.activity, status: row.executionStatus ?? row.status };
@@ -2233,6 +2360,10 @@ class IssueFlows {
     if (environment.checkoutPending) return { flow, ownership };
     const recovered = await recoverDisconnectedMerge(this, flow, ownership, environment).catch(() => null);
     if (recovered) return { flow: recovered, ownership: null };
+    if (!ownership && !mergedDelivery(flow)) {
+      const local = await this.localDelivery(issue, flow);
+      if (mergedDelivery(local)) return { flow: local, ownership };
+    }
     const saved = await this.observedDelivery(issue, flow, environment, catalog, {
       background: Boolean(this.service.projectStores),
     });
@@ -2471,17 +2602,94 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async reviewRequiredRepair(id) {
+  async reviewAcceptance(id, batch, reviewCache = new Map()) {
+    const issue = this.selected(id);
+    const original = this.read(issue);
+    let flow;
+    try {
+      flow = await reconcileDelivery(this, issue, original, reviewCache, { remote: true });
+    } catch (error) {
+      return this.rememberDeliveryFailure(issue, original, error);
+    }
+    const basis = acceptanceBasis(issue, flow);
+    const previous = this.acceptanceReviews.get(id)?.acceptance?.repairReview;
+    const entry = { basis };
+    const paths = [];
+    this.acceptanceReviews.set(id, entry);
+    let context;
+    const acceptance = await assessClosure(
+      this.service,
+      issue,
+      flow,
+      async () => {
+        if (batch) {
+          await this.requireResolved(id);
+          context = await this.reviewBossClosure(id);
+        } else {
+          const repair = await this.reviewRequiredRepair(id, paths, reviewCache);
+          const snapshot = await this.reviewDeliveredProof(issue, flow, reviewCache, paths);
+          context = { ...repair, ...snapshot };
+        }
+        return context;
+      },
+      previous,
+      paths
+    );
+    if (
+      this.acceptanceReviews.get(id) !== entry ||
+      basis !== acceptanceBasis(this.selected(id), this.read(this.selected(id)))
+    )
+      throw new Error('The issue changed. Review Close again.');
+    entry.current = watchEvidence(paths);
+    entry.acceptance = acceptance;
+    return {
+      ...context,
+      flowRevision: flow.revision,
+      resolved: await this.issueResolved(issue, flow),
+      acceptance: entry.acceptance,
+      repairReview: entry.acceptance.repairReview,
+    };
+  }
+  async reviewDeliveredProof(issue, flow, reviewCache, paths) {
+    const checkout = flowWorkspace(this.service, flow)?.checkout;
+    const proofFlow = await this.hydrateClosureProof(issue, flow);
+    let artifact;
+    if (mergedDelivery(flow)?.head) {
+      artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, {
+        ...this.deliveryOptions,
+        reviewCache,
+      });
+      requireBossFocusedProof(flow, artifact);
+      for (const file of artifact?.evidence ?? []) if (file.path) paths.push(file.path);
+    }
+    return groupClosureSnapshot(
+      this.service.root,
+      issue,
+      proofFlow,
+      checkout,
+      artifact?.revision,
+      artifact?.delivered,
+      { ...artifact, bossFocusedProof: artifact?.featureProof }
+    );
+  }
+  async reviewRequiredRepair(id, paths, reviewCache) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const flow = this.read(issue);
     const workspace = flowWorkspace(this.service, flow);
     if (!workspace?.checkout) return {};
     const local =
-      flow.sourceCheckpoint && mergedDelivery(flow)?.head
+      (flow.sourceCheckpoint || !existsSync(workspace.checkout)) && mergedDelivery(flow)?.head
         ? await manualClosureWorkspace(this.service, issue, flow)
         : workspace;
-    const proof = await previewRequiredRepair(this.service, issue, flow, local, this.deliveryOptions);
+    const proof = await previewRequiredRepair(
+      this.service,
+      issue,
+      flow,
+      local,
+      { ...this.deliveryOptions, reviewCache },
+      paths
+    );
     if (!proof) return {};
     const run = ({ url, pr, run }) => ({ url, pr, run });
     return {
@@ -2493,9 +2701,10 @@ class IssueFlows {
       },
     };
   }
-  async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
+  async manualClosureArtifact(id, revision, { checkApproval, reviewCache } = {}) {
     await this.requireResolved(id);
     const issue = this.selected(id);
+    await reconcileDelivery(this, issue, this.read(issue), reviewCache, { remote: true });
     const children = groupChildren(issue);
     if (children.length)
       await this.service.projectStores?.refresh({
@@ -2509,14 +2718,20 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof);
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, checkApproval, reviewCache).catch(
+      (error) => {
+        const entry = this.acceptanceReviews.get(id);
+        if (entry) entry.acceptance = reviewFailure(error, entry.acceptance?.repairReview);
+        throw error;
+      }
+    );
     assertCurrent();
     return artifact;
   }
-  async reviewManualClosureArtifact(issue, flow, replayBossProof) {
-    const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
-    if (!replayBossProof || (!individualBossContribution(flow) && (flow.bossBatch || groupChildren(issue).length)))
-      return review();
+  async reviewManualClosureArtifact(issue, flow, checkApproval, reviewCache) {
+    const review = () =>
+      manualFlowClosureArtifact(this.service, issue, flow, { ...this.deliveryOptions, reviewCache }, checkApproval);
+    if (!checkApproval) return review();
     const service = this.service;
     const task = {
       ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered proof', issue.title),
@@ -2680,7 +2895,7 @@ class IssueFlows {
       const input = { ...close.input, flowRevision: flow.revision };
       const artifact =
         (input.resolution ?? 'fixed') === 'fixed'
-          ? await this.manualClosureArtifact(issue.id, flow.revision, { replayBossProof: true })
+          ? await this.manualClosureArtifact(issue.id, flow.revision)
           : undefined;
       await this.closeWithReason(input, artifact);
     }
@@ -2722,7 +2937,7 @@ class IssueFlows {
       artifact?.delivered,
       {
         proofRevisions: artifact?.proofRevisions,
-        bossFocusedProof: artifact?.bossFocusedProof,
+        bossFocusedProof: artifact?.featureProof,
         batchDelivery: artifact?.batchDelivery,
         bossBatchEvidence: artifact?.bossBatchEvidence,
       }
@@ -2730,6 +2945,7 @@ class IssueFlows {
     const groupProof = await reviewBatchContributionClosures(this.service.projectStores, snapshot);
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
+    const exception = hostedProofDecision(input, groupProof?.featureProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
     const proofReason = closureProofReason(input, groupProof, outstanding, proofConfirmation);
     if (proofConfirmation) return { closureReview: proofConfirmation };
@@ -2746,14 +2962,7 @@ class IssueFlows {
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
       ...(resolution === 'fixed' && childProof?.length && { childProof }),
-      ...(groupProof && {
-        groupProof: {
-          ...groupProof,
-          ...(outstanding.length && {
-            proofDecision: { resolution, reason: proofReason },
-          }),
-        },
-      }),
+      ...closingProof(groupProof, exception, outstanding, resolution, proofReason),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
@@ -2769,7 +2978,7 @@ class IssueFlows {
     resolveBlockingErrors(closedFlow, 'close', ['close'], {
       status: 'fixed',
       at: new Date().toISOString(),
-      method: 'Closure accepted',
+      method: resolution === 'without-acceptance' ? 'Closed without acceptance' : 'Closure accepted',
     });
     await this.store.save(closedFlow, closedFlow.revision);
     this.pause(issue.id, 'Issue closed');
@@ -2961,7 +3170,8 @@ class IssueFlows {
     const flow = this.read(issue, catalog);
     const block = nextRouteBlock(issue, flow);
     const publication = missingMemberMerge(flow);
-    if (publication && block === publication) return recoverMemberPublication(this, issue, signal);
+    if (block?.kind === 'publish' && needsMemberConfirmation(this.store, flow))
+      return recoverMemberPublication(this, issue, signal);
     if (block?.kind !== 'merge' || !(publication || pausedSharedMerge(block)) || mergeApprovalRequired(block, catalog))
       return;
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
@@ -3089,9 +3299,7 @@ class IssueFlows {
     this.pause(id, 'Closing after Factory Merge.');
     try {
       this.service.serverControl?.allow('/api/issue-decision', { issueId: id, kind: 'close' });
-      const artifact = await this.manualClosureArtifact(id, flow.revision, {
-        replayBossProof: !individualBossContribution(flow),
-      });
+      const artifact = await this.manualClosureArtifact(id, flow.revision);
       const queue = readQueue(this.service.root, { issueId: id });
       const saved = queue.issues.find((entry) => entry.id === id);
       if (!saved || !this.read(this.selected(id)).autoClose) return;
@@ -3342,6 +3550,12 @@ class IssueFlows {
     const mode = this.autoplay.get(issueId)?.mode;
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
   }
+  interruptRestartTurns() {
+    for (const [issueId, active] of this.active) {
+      if (restartableTurn(this, issueId, active))
+        active.controller.abort(new BlockRestart('Interrupted the conversation for Fast restart.'));
+    }
+  }
   restartPlaybacks() {
     const routes = [...this.autoplay].filter(
       ([, state]) => state.userPaused || ['playing', 'waiting'].includes(state.mode)
@@ -3484,6 +3698,7 @@ class IssueFlows {
     if (needsRetry(attempt) && !retry && !readyDecision(next, flow))
       return this.pause(issueId, flowHumanInput(flow)?.message || `${next.label} needs a retry.`);
     if (confirmationBlocks.has(next.kind) || mergeApprovalRequired(next, catalog)) {
+      if (issue[manualStart]) await this.approveProposal(issue);
       this.autoplay.set(issueId, { ...this.autoplay.get(issueId), mode: 'waiting', blockId: next.id });
       return;
     }
@@ -3496,7 +3711,6 @@ class IssueFlows {
         playbackGeneration: playback.playbackGeneration,
         playbackChecks: await ticketDecisions(this.service.projectStores, flow, next.id),
         handoffAttemptId: this.pendingRoutes.get(issueId)?.attemptId,
-        approvalBasis: issue[manualStart],
         ...this.connectionForTicket(issue, flow, next.id),
         issueId,
         issueNumber: issue.issueNumber,
@@ -3516,9 +3730,10 @@ class IssueFlows {
         assertStoreState(next.kind === 'merge', 'SHARED_RESUME_CHANGED', 'Shared delivery changed. Refresh Queue.');
         ticket.resumeGuard = guard;
       }
-      await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: !issue[manualStart] });
+      await this.submitStart(issue, ticket);
       return;
     }
+    if (issue[manualStart]) await this.approveProposal(issue);
     if (retry?.blockId === next.id) delete playback.retry;
     if (next.kind === 'request') {
       await this.refreshRequest(issue, flow, next.data.wording, catalog, {
@@ -3724,7 +3939,9 @@ class IssueFlows {
     const controller = new AbortController();
     this.active.set(issue.id, { blockId: block.id, attemptId: owner.attemptId, controller, storeOwner: owner });
     try {
-      await this.confirmAttemptState(issue, owner, outcome, block, assignment);
+      await withPostgresAttempt(owner.attemptId, block.kind, 'result-confirmation', () =>
+        this.confirmAttemptState(issue, owner, outcome, block, assignment)
+      );
     } finally {
       this.active.delete(issue.id);
       this.service.flowChanges?.notify('flow', issue.id);
@@ -3770,7 +3987,7 @@ class IssueFlows {
       if (this.samePlay(pending, input, options)) return pending.task;
       assertStoreState(false, 'BOSS_RUN_REQUESTED', 'Another Resume is in progress. Refresh the route.');
     }
-    const admission = { input, manual: options.manual };
+    const admission = { input, manual: options.manual, initialPlay: options.initialPlay };
     this.playAdmissions.set(id, admission);
     try {
       admission.task = this.performAction({ ...input, [playAdmission]: admission }, options);
@@ -3790,7 +4007,7 @@ class IssueFlows {
   async performAction(input, { storesReady = false, deletionOptions, manual = false } = {}) {
     if (input.issueId && ['play', ...runActions].includes(input.action) && !input[admittedRunAction])
       input = { ...input, [playbackBasis]: await readPlayback(this.service.projectStores, input.issueId) };
-    if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: true };
+    if (manual && manualStarts.has(input.action)) input = { ...input, [manualStart]: input.reportBasis ?? true };
     return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
   decisionChats() {
@@ -3945,9 +4162,13 @@ class IssueFlows {
       if (
         !this.superseded(input, error) &&
         !error.dependencyWait &&
-        !['SHARED_RESUME_CHANGED', 'BOSS_RUN_REQUESTED', 'STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(
-          error.code
-        )
+        ![
+          'WORK_RECOVERY_WAIT',
+          'SHARED_RESUME_CHANGED',
+          'BOSS_RUN_REQUESTED',
+          'STORE_FLOW_CLAIM_HELD',
+          'FACTORY_ADMISSION_PAUSED',
+        ].includes(error.code)
       )
         await this.rememberBlockingFailure(input, error);
       throw error;
@@ -4124,7 +4345,12 @@ class IssueFlows {
   async resumeRunRequest(ticket) {
     const action = ticket.input?.action ?? 'play';
     this.service.serverControl?.allow('/api/flow-action', { action, issueId: ticket.issueId });
-    const issue = startSelection(this.selected(ticket.issueId), ticket.approvalBasis);
+    const issue = this.selected(ticket.issueId);
+    requireThat(issue.state !== 'needs-approval', 'Approve this issue before starting work.');
+    requireThat(
+      !ticket.reviewedReportDigest || digest(issue.content) === ticket.reviewedReportDigest,
+      'The proposed issue changed. Review it before starting.'
+    );
     await requireOpenGitHubWorkflow(this.service, issue);
     const flow = this.read(issue);
     this.requireActionRevision(ticket, flow);
@@ -4141,7 +4367,6 @@ class IssueFlows {
         {
           ...ticket.input,
           [admittedGeneration]: ticket.playbackGeneration,
-          [manualStart]: ticket.approvalBasis,
           [admittedRunAction]: true,
         },
         { storesReady: true }
@@ -4163,11 +4388,11 @@ class IssueFlows {
       runId: claim?.runId ?? ticket.runId,
       retry: ticket.retry,
     });
-    return this.advanceAutoplay(issue.id, true, ticket.approvalBasis);
+    return this.advanceAutoplay(issue.id, true);
   }
   async holdPlayback(flow, input) {
     const stores = this.service.projectStores;
-    if (!stores || !flow.blocks.some((b) => b.kind === 'publish')) return;
+    if (!stores) return;
     const { issueId } = flow;
     const action = input.pauseAttemptId ? 'pause' : input.action;
     if (input.action === 'stop' && this.active.has(issueId))
@@ -4188,6 +4413,7 @@ class IssueFlows {
     }
   }
   playbackTarget(flow) {
+    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     const config = readProjectGitSettings(this.service.root);
     if (config?.repository)
       return deliveryTargetKey({ repository: config.repository, branch: deliveryTarget(flow).branch });
@@ -4266,6 +4492,11 @@ class IssueFlows {
       'Playback changed. Review the current route and choose Resume.'
     );
   }
+  async checkWorkRecovery(issue, flow, block) {
+    const recovery = await this.workRecoveryActivity(issue, flow, block);
+    if (recovery && ['waiting-repair', 'restart', 'branch-update'].includes(recovery.code))
+      throw Object.assign(Error(recovery.detail), { code: 'WORK_RECOVERY_WAIT' });
+  }
   async playRoute(issue, flow, input) {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
@@ -4282,7 +4513,9 @@ class IssueFlows {
     const busy = await this.busyPlayback(issue.id, playback);
     assertStoreState(!assignment || !busy, 'BOSS_RUN_REQUESTED', 'Playback is already in progress.');
     if (!busy) {
+      await this.checkWorkRecovery(issue, flow, nextRouteBlock(issue, flow));
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
+      input[playAdmission]?.initialPlay?.(runId, playback, input[playbackBasis]);
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
       const current = this.autoplay.get(issue.id);
       if (signal?.aborted) {
@@ -4312,10 +4545,18 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async playGeneration(flow, input, runId) {
-    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     const stores = this.service.projectStores;
     if (input[recoveryPlayback]) {
-      const value = (await readPlayback(stores, flow.issueId))?.value;
+      const decision = await readPlayback(stores, flow.issueId);
+      const value = decision?.value;
+      if (value?.action === 'manual') {
+        const { blockId, attemptId } = input[recoveryPlayback].blocker;
+        const merge = flow.blocks.find((block) => block.id === blockId && block.kind === 'merge');
+        const attempt = merge && latestCurrentAttempt(merge);
+        requireThat(attempt && attempt.id === attemptId, 'Playback changed before recovery.');
+        await this.requireCurrentPlay(flow, input, attempt.playbackGeneration);
+        return decidePlayback(stores, flow, 'play', decision, runId);
+      }
       requireThat(!value || (value.action === 'play' && value.runId === runId), 'Playback changed before recovery.');
       return value?.generation;
     }
@@ -4324,7 +4565,6 @@ class IssueFlows {
   async manualGeneration(flow, input) {
     if (input[admittedRunAction]) return input[admittedGeneration];
     if (!runActions.has(input.action)) return;
-    if (!flow.blocks.some((b) => b.kind === 'publish')) return;
     return decidePlayback(this.service.projectStores, flow, 'manual', input[playbackBasis]);
   }
   async dispatchRunAction(input) {
@@ -4335,13 +4575,48 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
     await requireOpenGitHubWorkflow(this.service, issue);
+    if (issue[manualStart]) {
+      requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
+      if (input.action === 'confirm-publish')
+        return this.reviewPublication(issue, flow, input, this.catalog.read().entries, (reviewed) =>
+          this.queueRunAction(issue, reviewed, input)
+        );
+      this.requireProposalAction(issue, flow, input);
+    }
+    return this.queueRunAction(issue, flow, input);
+  }
+  requireRunnableDefinition(block, catalog) {
+    const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
+    requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');
+    requireThat(
+      !block.skill ||
+        definition.skills?.includes(block.skill) ||
+        projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
+      'Choose an installed user skill or a skill allowed by this block’s Markdown.'
+    );
+    return definition;
+  }
+  requireProposalAction(issue, flow, input) {
+    const block = flow.blocks.find((item) => item.id === input.blockId);
+    requireThat(block, 'Choose a saved block.');
+    if (input.action === 'run-request') {
+      requireThat(block === requestBlock(flow) && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
+      return;
+    }
+    requireThat(
+      !['retro', 'cleanup', 'close'].includes(block.kind),
+      'Use the issue’s Close controls to run this block.'
+    );
+    this.requireBlockAdmission(issue, flow, block, input);
+    this.requireRunnableDefinition(block, this.catalog.read().entries);
+  }
+  async queueRunAction(issue, flow, input) {
     const playbackGeneration = await this.manualGeneration(flow, input);
-    const { [playbackBasis]: _basis, ...ticketInput } = input;
+    const { [playbackBasis]: _basis, [manualStart]: _manual, ...ticketInput } = input;
     const ticket = {
       kind: 'action',
       playbackGeneration,
       playbackChecks: await ticketDecisions(this.service.projectStores, flow, input.blockId),
-      approvalBasis: issue[manualStart],
       ...this.connectionForTicket(issue, flow, input.blockId),
       issueId: issue.id,
       issueNumber: issue.issueNumber,
@@ -4351,7 +4626,38 @@ class IssueFlows {
       revision: flow.revision,
       input: ticketInput,
     };
-    return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
+    return this.submitStart(issue, ticket);
+  }
+  detachedStart(intent) {
+    return intent.kind === 'route' && !this.playAdmissions.get(intent.issueId)?.initialPlay;
+  }
+  async submitStart(issue, intent) {
+    const capacity = this.runCapacity;
+    if (!issue[manualStart])
+      return capacity.submit(intent, () => this.resumeRunRequest(intent), { detached: this.detachedStart(intent) });
+    const metadata = approvalMetadata();
+    const reviewedReportDigest = digest(changedMetadata(issue, metadata));
+    const queue = capacity.queue();
+    capacity.pendingApprovals.add(reviewedReportDigest);
+    let ticket;
+    try {
+      ticket = await capacity.request(queue, { ...intent, reviewedReportDigest });
+      await this.approveProposal(issue, metadata);
+    } catch (error) {
+      if (ticket) await queue.cancel(issue.id, ticket.id);
+      throw error;
+    } finally {
+      capacity.pendingApprovals.delete(reviewedReportDigest);
+    }
+    return capacity.accept(queue, ticket, () => this.resumeRunRequest(ticket), false);
+  }
+  async approveProposal(issue, metadata = approvalMetadata()) {
+    const shared = this.service.sharedIssues?.acquireForApproval(issue);
+    await updateStoredIssueMetadata(this.service.root, issue, metadata);
+    delete issue[manualStart];
+    Object.assign(issue, this.selected(issue.id));
+    if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
+    if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
   }
   async dispatch(input, deletionOptions) {
     this.service.ownServer();
@@ -4543,7 +4849,8 @@ class IssueFlows {
         intake,
       });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
-    if (issue[manualStart] || input[admittedRunAction] || this.githubClaims.source(issue))
+    if (issue[manualStart]) await this.approveProposal(issue);
+    if (input[manualStart] || input[admittedRunAction] || this.githubClaims.source(issue))
       return this.refreshRequest(issue, flow, wording, catalog, {
         background: true,
       });
@@ -4914,10 +5221,10 @@ class IssueFlows {
           );
         }
       }
-      requireThat(
-        !(await this.checkSuggestedWorkUpdate(flow, block, catalog)),
-        'Complete the suggested Update Branch before running Work.'
-      );
+      if (await this.checkSuggestedWorkUpdate(flow, block, catalog)) {
+        await this.checkWorkRecovery(issue, flow, block);
+        throw Error('Complete the suggested Update Branch before running Work.');
+      }
       return this.startManualBlock(issue, flow, input, catalog);
     }
     if (input.action === 'delete-artifact') return this.deleteArtifact(flow, issue, input);
@@ -5551,7 +5858,7 @@ class IssueFlows {
     this.pauseAutoplay(issue.id, 'Destination changed.');
     return this.view(issue.id);
   }
-  async reviewPublication(issue, flow, input, catalog) {
+  async reviewPublication(issue, flow, input, catalog, enqueue) {
     const active = this.active.get(issue.id);
     if (active?.blockId === requestBlock(flow).id) await active.task;
     requireThat(!this.active.has(issue.id), 'Wait for the running block before publishing.');
@@ -5607,6 +5914,7 @@ class IssueFlows {
       return { publication: { ...preview, flowRevision: flow.revision } };
     if (this.read(issue, catalog).revision !== flow.revision || this.selected(issue.id).title !== issue.title)
       return { previewChanged: true };
+    if (enqueue) return enqueue(flow);
     return this.start(
       issue,
       flow,
@@ -6002,14 +6310,7 @@ class IssueFlows {
     const block = flow.blocks.find((item) => item.id === input.blockId);
     requireThat(block, 'Choose a saved block.');
     this.requireBlockAdmission(issue, flow, block, input, publication);
-    const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
-    requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');
-    requireThat(
-      !block.skill ||
-        definition.skills?.includes(block.skill) ||
-        projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
-      'Choose an installed user skill or a skill allowed by this block’s Markdown.'
-    );
+    const definition = this.requireRunnableDefinition(block, catalog);
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await this.checkAttemptModel(issue, flow, block);
     if (builtInStackWork)
@@ -6019,6 +6320,7 @@ class IssueFlows {
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     this.requireActionsRecovery(flow, block, input[recoveryPlayback]);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
+    if (issue[manualStart]) await this.approveProposal(issue);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     await this.addGitHubAttemptContext(issue, attempt, input);
     this.markDeliveryAttempt(attempt, input);
@@ -6204,14 +6506,14 @@ class IssueFlows {
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
     requireThat(
-      issue.state !== 'needs-approval' ||
-        issue[manualStart] ||
-        (issue[wordingEdit] && block.kind === 'request' && !route),
+      issue.state !== 'needs-approval' || (issue[wordingEdit] && block.kind === 'request' && !route),
       'Approve this issue before starting work.'
     );
     const playback = this.autoplay.get(issue.id);
-    if (playback?.mode === 'playing' && !attempt.playbackChecks)
+    if (playback?.mode === 'playing' && !attempt.playbackChecks) {
       attempt.playbackGeneration = playback.playbackGeneration;
+      attempt.playbackRunId = playback.runId;
+    }
     this.bindAttemptProfile(issue, flow, block, attempt);
     const owned = { blockId: block.id, kind: block.kind, attemptId: attempt.id, controller, purpose };
     this.service.serverControl?.allowNewBlock?.();
@@ -6236,18 +6538,20 @@ class IssueFlows {
         if (githubClaim) attempt.githubRunId = githubClaim.runId;
         await prepareMissingBatchWorkspace(this.service, flow, block.kind);
       };
-      if (owned.timing)
-        await owned.timing.measure('attempt-preparation', undefined, async () => {
+      await withPostgresAttempt(attempt.id, block.kind, 'attempt-preparation', () => {
+        if (!owned.timing) return prepare();
+        return owned.timing.measure('attempt-preparation', undefined, async () => {
           owned.timing.restorePrevious(await this.retainedMergeTiming(issue.id, previous));
           await prepare();
         });
-      else await prepare();
+      });
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
-      flow = await this.persistAttempt(issue, flow, block, attempt, owned);
-      if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
-      if (issue[manualStart]) await this.finishStartApproval(issue, owned);
+      await withPostgresAttempt(attempt.id, block.kind, 'flow-admission', async () => {
+        flow = await this.persistAttempt(issue, flow, block, attempt, owned);
+        if (owned.storeOwner) await this.service.projectStores.refresh({ issueIds: [issue.id] });
+      });
       admit?.({ status: 'completed' });
       this.service.flowChanges?.notify();
       return { flow, owned };
@@ -6290,16 +6594,9 @@ class IssueFlows {
     }
   }
   async persistAttempt(issue, flow, block, attempt, owned) {
-    const metadata = issue[manualStart] && approvalMetadata();
-    const approval = metadata && {
-      before: issue.content,
-      after: changedMetadata(issue, metadata),
-    };
-    if (approval) owned.approvalClaim = this.service.sharedIssues?.acquireForApproval(issue);
     if (this.service.projectStores) {
       const admitted = await this.attemptMetadata(block, () =>
         this.service.projectStores.beginAttempt({
-          approval,
           issueId: issue.id,
           blockId: block.id,
           attempt,
@@ -6315,25 +6612,8 @@ class IssueFlows {
     } else {
       block.attempts.push(attempt);
       flow = await this.store.save(flow, flow.revision);
-      if (approval) await this.approveLocalAttempt(issue, flow, block.id, attempt.id, metadata);
     }
     return flow;
-  }
-  async finishStartApproval(issue, { approvalClaim: shared }) {
-    delete issue[manualStart];
-    Object.assign(issue, this.selected(issue.id));
-    if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
-    if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
-  }
-  async approveLocalAttempt(issue, flow, blockId, attemptId, metadata) {
-    try {
-      await updateStoredIssueMetadata(this.service.root, issue, metadata);
-    } catch (error) {
-      const block = flow.blocks.find((item) => item.id === blockId);
-      block.attempts = block.attempts.filter((item) => item.id !== attemptId);
-      await this.store.save(flow, flow.revision);
-      throw error;
-    }
   }
   async retainedMergeTiming(issueId, attempt = {}) {
     const evidence = attempt.evidence?.findLast(({ key }) => key === 'mergeTiming');
@@ -6382,10 +6662,17 @@ class IssueFlows {
   }
   async execute(issue, flow, blockId, attemptId, controller, input, definition) {
     const block = flow.blocks.find((item) => item.id === blockId);
+    const active = this.active.get(issue.id);
     return withDiagnosticContext(
       this.service.root,
       { issueId: issue.id, step: block.kind, attemptId, blockId, nightRunId: block.attempts.at(-1).nightRunId },
-      () => this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
+      () =>
+        withPostgresAttempt(
+          attemptId,
+          block.kind,
+          () => active?.phase?.code,
+          () => this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
+        )
     );
   }
   async assignBatchBeforeWork(issue, flow, block, attempt, owner, signal) {
@@ -6446,7 +6733,7 @@ class IssueFlows {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
       observe: timing
         ? (run) => observeMergeStore(this.service.root, attemptId, 'coordination-checkpoint', run)
-        : (run) => run(),
+        : (run) => withPostgresAttempt(attemptId, block.kind, 'coordination-checkpoint', run),
       onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
         timing?.storeFailure('coordination-checkpoint', error);
@@ -6531,8 +6818,21 @@ class IssueFlows {
               block,
               attempt,
               mergeTiming: timing,
+              stageEvidence: (evidence) =>
+                stageMergeEvidence(this.service.projectStores, this.active.get(issue.id), owner, evidence),
               onPhase,
               deliveryClaim: deliveryClaim(owner),
+              onRestartableTurn: (running) => {
+                const active = this.active.get(issue.id);
+                if (active?.attemptId !== attemptId) return;
+                active.restartRoute =
+                  running &&
+                  !attempt.nightRunId &&
+                  !stackedWork &&
+                  !input.stacked &&
+                  ['work', 'merge'].includes(block.kind) &&
+                  input[routePlayback];
+              },
               onMergeWrite: () => {
                 controller.signal.throwIfAborted();
                 const active = this.active.get(issue.id);
@@ -6670,45 +6970,53 @@ class IssueFlows {
       );
       if (!controller.signal.aborted) reportAttemptBlocker(this, issue, flow, block, outcome);
     } catch (error) {
-      this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
-        if (error instanceof DeliveryRestart) {
-          current.status = 'stopped';
-          current.restartWait = true;
-          current.summary = error.message;
+      if (error.lateDevice) return;
+      this.changeAttempt(
+        issue,
+        blockId,
+        attemptId,
+        (current, saved) => {
+          if (confirmedRestart(controller.signal, error)) {
+            if (error.partialText) current.output = (current.output + error.partialText).slice(-64000);
+            retainExecutionFailure(current, error);
+            current.status = 'stopped';
+            current.restartWait = true;
+            current.summary = controller.signal.reason?.message ?? error.message;
+            current.endedAt = new Date().toISOString();
+            current.evidence = this.failureEvidence(error.evidence || current.evidence);
+            outcome = current;
+            return;
+          }
+          current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
+          const { commandSummary = error.message } = error;
+          current.summary =
+            current.pauseRequestedAt && current.status === 'stopped'
+              ? blockPauseResult(block, current)
+              : commandSummary;
           current.endedAt = new Date().toISOString();
+          if (error.partialText) current.output += error.partialText;
           current.evidence = this.failureEvidence(error.evidence || current.evidence);
+          if (timing) current.evidence = [...current.evidence, timing.evidence(current)];
+          retainExecutionFailure(current, error);
+          recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
+          const operational = !controller.signal.aborted && operationalFlowFailure(error);
+          if (operational) current.operationalBlocker = operational;
           outcome = current;
-          return;
-        }
-        current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
-        const { commandSummary = error.message } = error;
-        current.summary =
-          current.pauseRequestedAt && current.status === 'stopped' ? blockPauseResult(block, current) : commandSummary;
-        current.endedAt = new Date().toISOString();
-        if (error.partialText) current.output += error.partialText;
-        current.evidence = this.failureEvidence(error.evidence || current.evidence);
-        if (timing) current.evidence = [...current.evidence, timing.evidence(current)];
-        retainExecutionFailure(current, error);
-        recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
-        const operational = !controller.signal.aborted && operationalFlowFailure(error);
-        if (operational) current.operationalBlocker = operational;
-        outcome = current;
-      });
+        },
+        owner
+      );
       reportAttemptBlocker(this, issue, flow, block, outcome, error);
     } finally {
       providerGuard?.close();
       const checkpoint = stopCheckpoint();
-      const handoff =
-        runSlot?.batchTarget &&
-        block.kind === 'work' &&
-        outcome?.status === 'completed' &&
-        (runSlot.kind === 'night' || this.autoplay.get(issue.id)?.mode === 'playing');
+      const handoff = retainBatchHandoff(runSlot, block, outcome, this.autoplay.get(issue.id));
       const release = handoff ? this.runCapacity.retainHandoff(runSlot) : this.runCapacity.release(runSlot);
       await release.catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
       try {
         await checkpoint;
         await this.groups.waitForScope(issue.id);
-        await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+        if (outcome) await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
+        else this.releaseActiveBlock(issue.id, attemptId);
       } finally {
         if (handoff && runSlot.kind !== 'night')
           await this.runCapacity
@@ -6720,7 +7028,12 @@ class IssueFlows {
   async finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue }) {
     const { id: attemptId } = attempt;
     const { id: blockId } = block;
-    const confirmation = owner && outcome && (await this.finalizeAttempt(issue, owner, outcome, block));
+    const confirmation =
+      owner &&
+      outcome &&
+      (await withPostgresAttempt(owner.attemptId, block.kind, 'result-confirmation', () =>
+        this.finalizeAttempt(issue, owner, outcome, block)
+      ));
     if (confirmation === 'deferred') return this.releaseActiveBlock(issue.id, attemptId);
     if (claim && outcome && !unresolvedAttempt(outcome)) {
       try {
@@ -6834,6 +7147,12 @@ class IssueFlows {
       if (!attempt || !(await completionCurrent(stores, flow, attempt))) return false;
     }
     if (handoff.close) return true;
+    if (
+      stores &&
+      pendingInvestigationRebuild(flow, handoff) &&
+      !(await currentRoute(stores.coordination, flow, handoff))
+    )
+      return false;
     if (source?.kind === 'request') await this.bindClarifiedPlayback(flow, handoff);
     const generation = handoff.playbackGeneration;
     if (!(await playbackCurrent(stores, flow, generation))) return false;
@@ -7020,14 +7339,14 @@ class IssueFlows {
         confirmationFailure: { status: outcome.status, summary: outcome.summary, message },
       };
       Object.assign(outcome, failed);
-      this.changeAttempt(issue, block.id, owner.attemptId, (current) => Object.assign(current, failed));
+      this.changeAttempt(issue, block.id, owner.attemptId, (current) => Object.assign(current, failed), owner);
       this.pause(issue.id, failed.summary);
     }
   }
   saveAttemptEvidence(issue, owner, outcome, block) {
     const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
     const timing = this.active.get(issue.id)?.timing;
-    if (!timing) return save();
+    if (!timing) return withPostgresAttempt(owner.attemptId, block.kind, 'result-evidence-saving', save);
     return timing.measure('result-evidence-saving', undefined, () =>
       observeMergeStore(this.service.root, owner.attemptId, 'result-evidence-saving', save)
     );
@@ -7447,6 +7766,7 @@ class IssueFlows {
       autonomy: 'ask',
       request_type: type,
       ...captureInvestigationMetadata(input),
+      ...(factoryUser.getStore() && { creator_key: factoryUser.getStore() }),
       category: type === 'bug' ? 'bug' : 'enhancement',
       ...(input.runRetro && { run_retro: true }),
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
@@ -7570,10 +7890,7 @@ class IssueFlows {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
     requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (input.action === 'approve-issue') {
-      const shared = this.service.sharedIssues?.acquireForApproval(issue);
-      await updateStoredIssueMetadata(this.service.root, issue, approvalMetadata());
-      if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
-      if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
+      await this.approveProposal(issue);
       return this.view(issue.id);
     }
     requireThat(input.title === issue.title, 'Confirm deletion of the current issue.');
@@ -7811,8 +8128,16 @@ class IssueFlows {
     this.executor.close();
   }
 }
+function closingProof(groupProof, exception, outstanding, resolution, reason) {
+  if (!groupProof) return {};
+  const proofDecision = exception ?? (outstanding.length ? { resolution, reason } : undefined);
+  return { groupProof: proofDecision ? { ...groupProof, proofDecision } : groupProof };
+}
+
 function closureProofReason(input, groupProof, outstanding, confirmation) {
   if (!outstanding.length) return null;
+  if (input.resolution === 'without-acceptance' && !input.automatic)
+    return 'Closed without acceptance. Outstanding proof remains unresolved.';
   requireThat(
     confirmation || (!input.automatic && input.closeWithUnresolvedProof === true),
     'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
@@ -7973,4 +8298,13 @@ async function groupingVisibility(service, id, savedFlow, ownership) {
     preservedWork: Boolean(savedFlow.preservedContributions?.length || savedFlow.restoredContributions?.length),
     groupingInterrupted: Boolean(service.projectStores ? ownership?.groupingId : await groupingClaim(service, id)),
   };
+}
+
+function retainBatchHandoff(slot = {}, block, outcome, playback = {}) {
+  return [
+    slot.batchTarget,
+    block.kind === 'work',
+    outcome?.status === 'completed',
+    slot.kind === 'night' || playback.mode === 'playing',
+  ].every(Boolean);
 }

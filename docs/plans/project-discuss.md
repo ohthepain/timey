@@ -9,7 +9,7 @@ authorizes this documentation update; it does not authorize implementation.
 ## Confirmed decisions
 
 - Factory shows the project controls and project tabs in a shared header above
-  the workspace columns. Investigate follows Discuss. At narrow widths the tabs
+  the workspace columns. Reports follows Discuss. At narrow widths the tabs
   wrap below the project controls and account. Home retains the activity statistics,
   improvement operations, and saved-session navigation.
   The Issues tab and its relationship to folder views are defined in the
@@ -124,7 +124,9 @@ After reopening, Discuss normally requires an idle thread. If Codex reports
 a system error, Discuss checks that the latest turn matches the saved turn ID,
 failed with an error and has no pending work or decisions. Send a new message
 to continue on that thread. Retry can resend a message rejected before it
-started. It cannot repeat a confirmed failed Codex turn.
+started. Once a retry reaches Codex, Retry on the original rejection or a
+later attempt cannot run that request again, even if the turn failed. Send
+a new message to request more work.
 
 ## Review retros
 

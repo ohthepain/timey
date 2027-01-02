@@ -1,5 +1,7 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { digest } from './common.mjs';
 import { z } from 'zod';
 
 const deriveKey = promisify(scrypt);
@@ -50,10 +52,21 @@ function expireSessions(sessions) {
   for (const [id, session] of sessions) if (session.expiry <= now) sessions.delete(id);
 }
 
+export const factoryUser = new AsyncLocalStorage();
+
 export function developerSessions(configured) {
-  const authenticate = credentialCheck(accounts(configured));
+  const developers = accounts(configured);
+  const authenticate = credentialCheck(developers);
   const sessions = new Map();
-  return async (request, response, body, secure) => {
+  const local = developers.size ? undefined : digest('local');
+  function user(request, operator) {
+    const token = currentToken(request, 'factory_developer_session_' + request.socket.localPort);
+    const session = sessions.get(token);
+    if (session?.expiry > Date.now()) return digest(JSON.stringify(['developer', operator, session.username]));
+    if (operator) return digest('operator:' + operator);
+    return local;
+  }
+  async function handle(request, response, body, secure) {
     const cookieName = 'factory_developer_session_' + request.socket.localPort;
     const current = currentToken(request, cookieName);
     expireSessions(sessions);
@@ -69,7 +82,8 @@ export function developerSessions(configured) {
       return reply('', 0);
     }
     await login(input, authenticate, sessions, current, reply, response);
-  };
+  }
+  return { user, handle };
 }
 
 async function login(input, authenticate, sessions, current, reply, response) {
@@ -90,7 +104,7 @@ function setSession(response, name, id, age, secure) {
   const secureFlag = secure ? '; Secure' : '';
   response.setHeader(
     'Set-Cookie',
-    name + '=' + id + '; Max-Age=' + age + '; HttpOnly; SameSite=Strict; Path=/api/developer-session' + secureFlag
+    name + '=' + id + '; Max-Age=' + age + '; HttpOnly; SameSite=Strict; Path=/api' + secureFlag
   );
   response.end(JSON.stringify({ signedIn: !!id }));
 }

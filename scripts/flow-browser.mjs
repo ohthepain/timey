@@ -280,6 +280,7 @@ const assets = [
   'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
+  'chat-search.css',
   'issue-chat-ui.js',
   'investigation-issue-ui.js',
   'investigation-flow-controls-ui.js',
@@ -1002,7 +1003,7 @@ async function configureSidebarSelection(ids) {
   const order = page.locator('#issue-badge-controls [data-issue-attention-first]');
   await filter.selectOption('not-ready');
   await order.check();
-  const search = page.getByRole('searchbox', { name: 'Search notes and issues' });
+  const search = page.getByRole('searchbox', { name: 'Search notes, issues and chats' });
   await search.fill('Overflowing issue');
   await page.getByRole('navigation', { name: 'Search results' }).getByRole('link').first().waitFor();
   await search.clear();
@@ -1255,7 +1256,7 @@ try {
       await notes.toggle.click();
       for (const viewport of [
         { width: 1440, height: 720 },
-        { width: 760, height: 600 },
+        { width: 768, height: 600 },
       ]) {
         await page.setViewportSize(viewport);
         await page.reload();
@@ -1871,6 +1872,8 @@ try {
   }
 
   await check(flowBrowserScenarioNames['--sidebar-markdown'], async () => {
+    mkdirSync(dirname(workOverride), { recursive: true });
+    mkdirSync(dirname(workExtension), { recursive: true });
     await page.goto('/');
     const tree = page.locator('#sidebar-file-tree');
     const sidebar = page.locator('.sidebar');
@@ -1878,7 +1881,9 @@ try {
       assert.equal(await sidebar.getByText(label, { exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'Add Folder…', exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'New File', exact: true }).count(), 0);
-    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').first().click();
+    await tree.locator('a[data-file-root="user"][data-file-path=""]').waitFor();
+    assert.equal(await tree.locator('[data-file-root="system-flow"]').count(), 0);
+    await page.goto('/?fileRoot=system-flow');
     await page.getByRole('heading', { name: 'flow', exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#graph-scroll').isVisible(), false);
@@ -1889,11 +1894,13 @@ try {
     await page.locator('#delete-sidebar-folder').click();
     await page.waitForFunction(() => !document.getElementById('delete-sidebar-folder').disabled);
     assert.ok(existsSync(join(root, 'factory/system/flow')));
-    await tree
-      .locator('[data-directory-root="system-flow"][data-directory-path=""] > summary > .folder-disclosure')
-      .first()
-      .click();
-    await tree.locator('.sidebar-file-link[data-file-root="system-flow"][data-file-path="defaults.md"]').click();
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent('factory-open-markdown', {
+          detail: { root: 'system-flow', path: 'defaults.md' },
+        })
+      )
+    );
     await page.getByRole('region', { name: 'defaults.md' }).waitFor();
     assert.ok((await page.locator('#markdown-source').getAttribute('readonly')) !== null);
     await page.locator('#markdown-close').click();
@@ -1909,6 +1916,12 @@ try {
       .click();
     await tree.locator('.sidebar-file-link[data-file-root="user"][data-file-path="Notes/checklist.md"]').click();
     await page.getByRole('region', { name: 'checklist.md', exact: true }).waitFor();
+    assert.equal(
+      await tree
+        .locator('[data-file-root="user"][data-file-path="flow"], [data-file-root="user"][data-file-path^="flow/"]')
+        .count(),
+      0
+    );
     assert.equal(await page.locator('#markdown-source').inputValue(), '# Checklist');
     assert.equal(await page.locator('#markdown-template').inputValue(), 'none');
     await checkMarkdownFileMenu(tree);
@@ -2888,6 +2901,7 @@ try {
     constraints: 'Keep the original request and every attempt.',
   };
   await check(flowBrowserScenarioNames['--inspector-resize'], async () => {
+    await ensureBrowserFolderIssue();
     const separator = page.locator('#inspector-resizer');
     const before = await page.locator('.inspector').boundingBox();
     const handle = await separator.boundingBox();
@@ -2913,7 +2927,7 @@ try {
     );
     await separator.press('End');
     await page.locator('#sidebar-resizer').press('End');
-    for (const width of [1440, 1080, 940]) {
+    for (const width of [1440, 1280, 1200]) {
       await page.setViewportSize({ width, height: 960 });
       const layout = await poll(
         () =>
@@ -2923,7 +2937,7 @@ try {
               0
             ),
             graph: document.querySelector('.flow-main').getBoundingClientRect().width,
-            minimum: innerWidth <= 1180 ? 310 : 380,
+            minimum: 380,
           })),
         (value) => value.total <= width + 1,
         'Combined saved pane widths did not settle within the viewport.'
@@ -2932,11 +2946,7 @@ try {
       assert.ok(layout.graph >= layout.minimum - 1, 'Pane resizing squeezed the graph below its minimum.');
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(
-      await separator.isVisible(),
-      false,
-      'A horizontal resize handle remains visible in the stacked layout.'
-    );
+    assert.equal(await separator.isVisible(), false, 'A horizontal resize handle remains visible in the phone layout.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1440, height: 960 });
     assert.equal(await separator.isVisible(), true);
@@ -3020,6 +3030,23 @@ try {
     assert.ok(updated.flow.revision > linked.flow.revision);
     const rebuilt = await clickAction(wand);
     assert.equal(rebuilt.flow.revision, updated.flow.revision);
+    await menu.click();
+    await page.locator('[data-action="edit-flow-markdown"]').click();
+    await page.getByRole('region', { name: 'team-delivery.md' }).waitFor();
+    assert.equal(await page.locator('#markdown-source').inputValue(), readFileSync(path, 'utf8'));
+    await page.locator('#markdown-close').click();
+    await block(rebuilt.flow.blocks.find(({ kind }) => kind === 'work').id);
+    assert.equal(await page.locator('#block-form [name="prompt-mode"] option[value="skill"]').count(), 1);
+    await page.locator('.block-markdown-menu summary').click();
+    await page.locator('[data-action="edit-definition-markdown"]').click();
+    await page.getByRole('region', { name: 'work.md' }).waitFor();
+    assert.equal(
+      await page.locator('#markdown-source').inputValue(),
+      readFileSync(join(root, 'factory/system/flow/blocks/work.md'), 'utf8')
+    );
+    assert.equal(await page.locator('#markdown-source').isEditable(), false);
+    await page.locator('#markdown-close').click();
+    await block(rebuilt.flow.blocks.find(({ kind }) => kind === 'request').id);
     for (const data of [linked, updated, rebuilt]) {
       assert.deepEqual(data.flow.blocks.find((block) => block.kind === 'request').attempts, expected);
     }
@@ -3448,12 +3475,13 @@ try {
     assert.equal(inScenario(logs.requests).filter((item) => item.path === '/api/flow-skills').length, 0);
   });
   await check('The responsive workspace keeps controls usable', async () => {
+    await block(workId);
     await page.setViewportSize({ width: 390, height: 844 });
     try {
-      await block(workId);
       await page.locator('#block-form').scrollIntoViewIfNeeded();
       assert.equal(await page.locator('#block-form [name="label"]').isVisible(), true);
-      assert.equal(await page.locator('#new-issue').isVisible(), true);
+      await page.locator('#show-issues').click();
+      await page.locator('#new-issue').waitFor();
       assert.ok(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         'The page overflows its viewport.'
@@ -3485,9 +3513,10 @@ try {
       touchPage.on('pageerror', (error) => errors.push(error.message));
       await touchPage.goto('/flow?issue=' + closedId);
       await touchPage.locator('[data-node="__destination"]').waitFor();
-      const initialNavigations = navigations;
       const client = await touchContext.newCDPSession(touchPage);
-      for (const selector of ['.issue-list', '#graph-scroll', '#inspector-body']) {
+      async function checkEdges(selector) {
+        await touchPage.locator(selector).waitFor();
+        const initialNavigations = navigations;
         for (const edge of ['top', 'bottom']) {
           await touchPage.locator(selector).evaluate((node, side) => {
             node.scrollTop = side === 'top' ? 0 : node.scrollHeight;
@@ -3509,6 +3538,11 @@ try {
           );
         }
       }
+      await checkEdges('#graph-scroll');
+      await touchPage.locator('.block-card').first().click();
+      await checkEdges('#inspector-body');
+      await touchPage.locator('#show-issues').click();
+      await checkEdges('.issue-list');
       assert.deepEqual(errors, []);
       await touchPage.screenshot({ path: join(output, 'bounded-touch-columns.png'), fullPage: true });
     } finally {

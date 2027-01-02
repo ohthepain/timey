@@ -328,6 +328,8 @@ async function sweepReleased(project, registry, stores, { keys, session }) {
     );
     const candidates = records.filter((entry) => entry?.value.released);
     if (!candidates.length) continue;
+    if ((await retainedContentReferences(project.root)).unavailable)
+      throw Error('Artifact cleanup could not verify retained reports or attachments.');
     const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
     const retained = await recheckClaims(project, registry, claimed, indexed);
     if (!retained) throw Error('S3 cleanup is waiting for a project storage operation.');

@@ -72,7 +72,13 @@ When Factory shards fail, Close reads the target’s first-parent history in
 pages of 64 commits. A review can inspect up to eight commits for one candidate PR and
 two groups of 16 subsequent PRs per pass. If Close reports partial progress,
 retry Close to continue on the same Factory server. A restart or changed
-target starts a fresh review. Acceptance checks the repair and later PRs
+target starts a fresh review. If the target changes during verification,
+the banner, Close and Discuss show **Review required**. Close marks earlier
+evidence as stale. Review again to enable **Fixed** once Factory verifies
+coverage on the current target. A failed check without a verified repair
+still shows **Acceptance blocked**.
+
+Acceptance checks the repair and later PRs
 independently of preview. Factory checks the workflow, jobs, checkout parents and
 Git trees. Each failed test must pass in the corresponding shard of the same
 repair run. Close retains each job ID and log digest and rejects ambiguous
@@ -95,9 +101,25 @@ callback position and other registration arguments must still match. Close also
 compares arguments to intermediate calls, ignoring the bodies of inline callbacks.
 Changing `channel('errors')` to `channel('status')` blocks Fixed even if the
 event and callback stay intact.
+For registrations in `&&`, `||` and `??` expressions, Close checks the operator
+and which operand contains the registration. When the registration is on the
+right, Close also checks the left operand because it controls whether the
+callback gets registered.
 A new guard on a retry must trace back to the default value passed by its caller.
 
 A resumed review checks earlier PRs again before returning a result. Preview
 and acceptance have separate cursors. A change of target starts a new review
 even if the preview succeeded. Immutable job logs and checkout objects can be
 reused across these reads.
+
+## Review acceptance after delivery
+
+The banner above Flow and the Close card show the same assessment as the
+sidebar, Issues and Discuss. A blocked Merge attempt remains available in
+Merge history. After confirmed delivery it no longer calls for another Merge.
+
+Open Close to check the current delivery. Factory keeps that assessment in
+memory and reuses it across page refreshes. Ordinary list reads do not ask
+GitHub for checks. Changed evidence or a new target requires another review.
+A server restart clears the assessment. Fixed still checks the delivery and
+proof again on confirmation. Cancelling leaves the issue open.

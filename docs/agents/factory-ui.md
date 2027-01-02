@@ -36,7 +36,13 @@ Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-
 to verify protected merges and both announcements on a deployed candidate.
 
 **Restart server** pauses new Flow blocks immediately and lets active work
-finish. **Pull latest changes** starts checked and remembers your last choice
+finish. On local servers, select **Fast restart** to interrupt acknowledged provider turns in
+Work and Merge on playing routes. Factory waits for confirmation, saves partial
+output and releases the execution claim through normal finalization. The new
+server continues the interrupted block only if the attempt and route still
+match. An uncertain interruption requires recovery. Manual blocks, stacked
+Work, Night Run, merge writes and other operations drain normally. Fast restart
+applies to one request. **Pull latest changes** starts checked and remembers your last choice
 in this browser. Clear it to reload the installed checkout without fetching.
 
 While the queue is running work, a banner warns you if an unfinished Git
@@ -56,7 +62,9 @@ off. Factory combines pending deliveries and checks each commit on the new
 listener before continuing eligible saved routes. Hosted deployments still
 use the operator deployment path.
 
-Factory fetches the installed branch’s configured upstream. It stashes staged,
+Factory fetches the installed branch’s configured upstream. When the branches
+diverge, the temporary merge checkout links the installed root and workspace
+dependencies for commit checks after matching the lockfile and workspace configuration. It stashes staged,
 unstaged and untracked edits during installation and reapplies them with their
 index. If restoration conflicts, recover the named stash and resolve conflicts
 before retrying. Factory uses a clean worktree when local edits are present.
@@ -99,7 +107,11 @@ shows the storage error and provides the Pause and Stop controls.
 If Merge is still running when Fixer tries to resume it, that check does
 not use the retry for a later confirmed blocked result. Fixer can resume
 the same run once after storage reconnects and confirms that attempt.
-Pause, Stop and required Merge approval still take precedence.
+If an interrupted resume has no receipt, Fixer can also resume once after
+it reconciles the interruption and confirms the exact result of a newer
+blocked Merge attempt on the same route. An active owner, Pause, Stop or
+required Merge approval still prevents recovery. The [revision 24 replay](../../scripts/fixer-merge-resume.check.mjs)
+checks both recovery and these safeguards.
 
 If Factory loses contact with Work before saving a result, Fixer checks the
 pending attempt’s progress journal and reads the original provider turn.
@@ -169,15 +181,27 @@ report the specific check it could not finish. Reviewable Git and command
 permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
-saved investigations, and investigation controls. Select **Investigate** immediately
-after the star-shaped Project Chat button in the shared header. Start an investigation or choose a saved
-one to open its flow across the workspace. The header and tabs stay available,
-and returning to **Investigate** restores your selection. **Automate me** contains
+saved investigations, and investigation controls. Select **Manage investigations** on Home
+to start an investigation or reopen a saved one in the workspace.
+Select **Reports** beside Project Chat to browse published reports.
+The badge counts unread publications for investigations you created.
+**Needs attention** on Home links to each one. Opening a report clears
+its alert across sessions. Browsing the list or another user opening the report
+leaves it unread. Retry preserves read status. Generating again creates a new alert.
+Reports published before rollout have no alerts.
+
+Factory identifies the creator by the signed-in developer account within the
+hosted operator account, or by the operator alone without a developer login.
+Local Factory without configured accounts uses one local identity. On a local
+server with developer accounts, sign in before creating an investigation to
+receive alerts.
+
+**Automate me** contains
 the session history and the control to start a conversation.
 
 On Project home, choose **View reports**, **Open Tests**, **Open Automate me**
 or **Open Metrics**.
-Reports keeps Home selected and offers **Back to Home**. In Tests, Metrics
+Reports offers **Back to Home**. In Tests, Metrics
 and Automate me, **Close** returns to the previous workspace. If you opened
 the page directly, **Close** returns to Project home.
 
@@ -274,8 +298,15 @@ and local branch. Drag the sidebar’s right edge or focus the resize
 handle and use the arrow keys to change its width. The inspector also resizes from
 its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
-both widths and keeps enough room for the graph. In the narrow stacked layout,
-the inspector follows the graph's width and its resize handle is hidden.
+both widths and keeps enough room for the graph.
+
+At 1200 CSS pixels and above, the issue workspace shows the sidebar, issue
+and block inspector together. From 768 to 1199 pixels, selecting a block
+opens the inspector beside the sidebar. Select **Back to issue** to see the
+issue again. Below 768 pixels, select **Sidebar** to browse issues, then
+select an issue to open Flow. A block opens full screen. Use **Back to issue**
+and **Back to Issues** to retrace those steps. Resizing changes which panes
+fit on screen and keeps the current browser history entry.
 
 Use the scroll icon in a list section's title row to scroll that list on its own.
 The icon starts off so the whole sidebar scrolls. A section starts with up to five
@@ -320,7 +351,7 @@ delivered tree when Merge is automatic. A stop, changed ownership or mismatched
 evidence prevents recovery. Factory never publishes or merges again during
 this recovery. A matching shared receipt confirms the target branch for
 **Resolved**, including older receipts that recorded it only in the shared
-delivery manifest. Each issue still requires its own acceptance.
+delivery manifest. Acceptance is optional for issue closure. Only Fixed records acceptance.
 
 Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. Start and Work keep a single queued request when a
@@ -760,8 +791,23 @@ If Factory does not confirm a note save within ten seconds, the editor keeps
 the draft and enables Save again. Retrying a new note uses the same note ID,
 so a lost response after a successful save does not create a duplicate.
 
-The sidebar shows the installation's flow and skill folders and the
-project's `user/` directory. Use the plus icon on a writable folder row to
+Open **Factory settings → Skills** beside **Flow**. Select a collection to
+inspect its skills, or search by name or description across collections.
+**Factory System** and **Uncollected** are permanent. Standalone project skills
+appear in **Uncollected**. Use **Override** to customize an original for this
+project. **Compare** shows the original beside your draft. **Reset** restores
+the latest original.
+
+Use **Add collection** to preview a trusted GitHub repository URL or a directory
+on the local Factory machine. Relative paths start at the project root.
+Resolve name conflicts before importing. **Update** previews the source again
+and keeps your overrides active. **Delete collection** lists the originals to
+remove and the customized copies to keep in **Uncollected**. Neither action
+changes the source.
+
+The sidebar omits the bundled and project `flow/` folders. Open **Settings**
+to manage blocks and definitions. Other project files and added folders stay
+in the sidebar. Use the plus icon on a writable folder row to
 create a subfolder. Drop an outside folder onto the sidebar to browse it
 in place. Files under `user/` are editable. Use **Install project skill** on
 `user/skills/<name>/SKILL.md` to make the skill visible to Codex. Custom flow
@@ -845,7 +891,7 @@ archive copy and selected branches; separate issue cleanup owns worktrees and
 conversation data. The issue's display number remains reserved.
 
 To use `$prune-worktrees` from Codex in another Factory project, copy the
-bundled `System / skills / prune-worktrees` folder into the project's
+bundled `.agents/skills/prune-worktrees` folder into the project's
 `user/skills/`, then use **Install project skill** on its `SKILL.md`. The skill
 uses the live project's Admin preview and confirmation.
 
@@ -1055,6 +1101,11 @@ skips the remaining issues. Factory finishes cleanup for any issue already
 deleted. You cannot undo deletion or recover discarded work. Completed and
 cancelled jobs stay here until you choose **Clear history**. This keeps the
 store's deletion receipts.
+
+Before scanning shared history for released S3 objects, Permanent Delete checks
+that local reports and discussion attachments are readable. If that check fails,
+cleanup retries later. Factory checks the local files again after the shared scan
+before it deletes any objects.
 
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
@@ -1452,6 +1503,16 @@ startup. The health command can also identify fatal heap errors
 in older restart logs. A crash report records what stopped Node. It takes
 separate evidence to identify what held the memory.
 
+## Direct issue links
+
+Opening an issue link starts the selected issue request while the browser loads
+the workspace scripts. The embedded preview stays read-only until the live
+response arrives. Remote Git checks for prerequisites run asynchronously so
+Factory can serve pages while it waits for the destination branch.
+
+When Factory refreshes the shared queue, it leaves unchanged private reports
+and issue numbers in place so open tabs do not reload the same data.
+
 ## Programmatic restart
 
 Run `pnpm factory:restart` from the selected checkout. It defaults to this checkout,
@@ -1608,8 +1669,14 @@ Use **Release claim** only after checking the runner and outstanding operations.
 Confirmed recovery also clears the same attempt’s legacy reservation if it has
 no queue entry, delivery slot or pending write. Other reservations stay in place.
 
-**Restart server** in the header uses the same restart path as deployment and
-maintenance: it drains current work, permission replies, temporary chats and
+On hosted Factory, **Restart server** keeps the web process and container running.
+The supervisor waits for Factory to drain and exit, then starts the same image
+under the workspace lock. Factory verifies the listener and revision before
+resuming work. The supervisor logs a failed startup and retries once. An
+unexpected exit still fails the container. Use the operator deployment command
+to replace the task or change the image.
+
+A local restart drains current work, permission replies, temporary chats and
 coordinator locks before handing the installed listener to a replacement on the
 same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
@@ -1688,8 +1755,11 @@ closure to reach the shared queue.
 Create issue offers **Run a retro** and **Needs approval**. Both start unchecked.
 Retro files follow-ups in **Retro items** as **Needs approval**. **Approve**
 keeps the item in its folder without starting work. **Start**, **Resume**, running
-a block, and an explicit start in Factory chat approve the selected issue when
-its first attempt starts. A blocked start leaves the issue in **Needs approval**.
+a block, and an explicit start in Factory chat move the selected issue to **Backlog**
+as soon as Factory accepts the request. The issue and sidebar show **Backlog**
+while the request waits for capacity or prerequisites. A rejected request leaves
+the issue in **Needs approval**. If the proposal changes while queued, review it
+and start again.
 Night Runs and other automated starts require prior approval. Later confirmations
 still apply. **Delete** names the
 proposal in a permanent-deletion confirmation and shows **Deleting…** while
@@ -2082,6 +2152,17 @@ disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
 
 ### Sidebar selection
+
+Use **Search notes, issues and chats** to find notes, issues, chat titles and
+saved messages. Results include closed chats. Press Tab to move through results
+and Enter to select one. A chat opens in a read-only preview at the matching
+message. Press Escape to return to search. Previewing leaves tabs, drafts,
+attachments and running work unchanged.
+
+To continue a closed project chat, press Tab from its result to **Reopen** and
+press Enter. Factory checks your access again, focuses the original tab and
+scrolls to the matching message. Your draft stays unsent. If Factory cannot
+recover the agent context, you can still read the saved messages and attachments.
 
 While filtering, you can collapse a status section until the search or badge
 changes. Opening an issue keeps your scroll position and filters in place.

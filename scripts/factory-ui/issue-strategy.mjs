@@ -1,3 +1,4 @@
+import { failureKind } from './delivery-recovery.mjs';
 import { reserveIssueBranch } from './issue-branch.mjs';
 import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
 import { ensureProjectCoordination } from './stores/runtime.mjs';
@@ -31,7 +32,6 @@ import { strategyPrompt, strategyResultSchema } from './strategy-prompt.mjs';
 import { runSolLoop } from './strategy-review.mjs';
 import {
   blockerRepairPolicy,
-  permissionFailure,
   repairableBlocker,
   repairInstruction,
   retryInfrastructure,
@@ -993,7 +993,7 @@ async function reconcileClassic(boss, attempt, provider, work) {
     requireThat(write.pr === work.pr && write.head === work.prHead, 'Reconcile the original Classic PR first.');
     const observed = await inspectMergeReadiness(provider, work);
     if (observed.merged) return observed.merge;
-    return observed.head === write.head ? 'rejected' : 'unknown';
+    return 'unknown';
   });
 }
 
@@ -1491,7 +1491,12 @@ async function verifiedRepairCandidate(service, record, run, work) {
 }
 
 function canRepairCheck(record, error) {
-  return ![record.stopRequested, record.pauseRequested, permissionFailure(error)].some(Boolean);
+  return ![
+    record.stopRequested,
+    record.pauseRequested,
+    error.recoveryStopped,
+    ['permission', 'infrastructure', 'cancelled'].includes(failureKind(error)),
+  ].some(Boolean);
 }
 
 function verificationBlocker(error) {
