@@ -48,7 +48,27 @@ export function createWorkProgress() {
     if (checkRepairs >= checkRepairLimit) throw error;
     checkRepairs++;
   }
-  return { followup, checkFailed };
+  const replayTrees = [];
+  let command;
+  function replayFollowup(replay = {}, originalWork) {
+    if (command)
+      requireThat(
+        JSON.stringify(replay.command) === command,
+        'Resubmit the same ordered browser replay after repair. Required command: ' + command
+      );
+    if (replay.exit !== 1) return {};
+    command = JSON.stringify(replay.command);
+    const stop = reserveSourceRepair(replayTrees, replay.candidate.tree);
+    if (stop) return { stop };
+    return {
+      repairPrompt: JSON.stringify({
+        originalWork,
+        failedReplay: replay,
+        task: 'Diagnose and repair this ordered browser failure even if the comparison fails. Use the retained evidence to change the diagnosis on recurrence. Preserve assertions and timeouts. Commit the repair, rerun the exact command on the clean candidate and submit orderedBrowserReplay with the current Work proof.',
+      }),
+    };
+  }
+  return { followup, checkFailed, replayFollowup };
 }
 
 function reserveWorkRepair(error, { checkout, base }, folder) {

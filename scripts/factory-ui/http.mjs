@@ -1056,6 +1056,7 @@ function attachFixer(service, generation, options) {
     onCompletion: async (assignment) => recordFixerCompletion(await coordination(), assignment),
     onRestart: async (restart) => recordFixerRestart(await coordination(), restart),
     advise: options?.advise,
+    now: options?.now,
   });
 }
 

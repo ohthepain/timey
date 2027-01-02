@@ -139,24 +139,29 @@ export function bossRunQueue(store) {
     return [resumeGuard, { key: claim.key, revision: claim.revision }, { key: flow.key, revision: flow.revision }];
   }
 
-  async function consumeHandoff(intent) {
+  async function consumeHandoff(intent, basis) {
     if (!['route', 'action'].includes(intent.kind)) return { expected: [], writes: [] };
     const record = await store.get('route-handoffs/' + intent.issueId);
-    if (!intent.handoffAttemptId) return directRequest(intent, record);
+    if (!intent.handoffAttemptId) return directRequest(intent, record, basis);
     return consumeRoute(record, intent);
   }
-  async function directRequest(intent, record) {
+  async function directRequest(intent, record, basis) {
     const effect = record ? clearHandoff(record) : { expected: [], writes: [] };
     if (!intent.playbackGeneration || intent.resumeGuard) return effect;
+    effect.expected.push(await directFlowCondition(intent, basis));
+    return effect;
+  }
+
+  async function directFlowCondition(intent, basis) {
     const key = 'flows/' + intent.issueId;
-    const flow = await store.get(key);
+    const { revision, value } = (await store.get(key)) ?? { revision: null, value: { revision: 0 } };
+    if (!('revision' in basis)) basis.revision = revision;
     assertStoreState(
-      flow?.value.revision === intent.revision,
+      basis.revision === revision && value.revision === intent.revision,
       'BOSS_RUN_CANCELLED',
       'The route changed. Review it and choose Resume.'
     );
-    effect.expected.push({ key, revision: flow.revision });
-    return effect;
+    return { key, revision };
   }
   async function consumeRoute(record, intent) {
     const [flow, claim] = await Promise.all([store.get('flows/' + intent.issueId), claimFor(intent.issueId)]);
@@ -178,6 +183,7 @@ export function bossRunQueue(store) {
 
   function request(intent, previous) {
     validIdentity(intent.issueId);
+    const basis = {};
     const id = intent.kind === 'internal' && intent.id ? intent.id : randomUUID();
     return update(async (state) => {
       const playback = await checkPlayback(intent);
@@ -189,7 +195,7 @@ export function bossRunQueue(store) {
       const existing = state.entries.find(({ issueId }) => issueId === intent.issueId);
       if (existing && sameSubmission(existing, intent, store.runnerId)) return { unchanged: true, result: existing };
       assertStoreState(!existing, 'BOSS_RUN_REQUESTED', 'This issue already has a Boss Run request.');
-      const { expected, writes } = await consumeHandoff(intent);
+      const { expected, writes } = await consumeHandoff(intent, basis);
       const requestedAt = store.now();
       const ticket = {
         ...intent,

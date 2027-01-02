@@ -1,4 +1,4 @@
-import { recoverHook } from './delivery-recovery.mjs';
+import { recoverHook, reserveSourceRepair, failureKind } from './delivery-recovery.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { transientDatabase } from './stores/availability.mjs';
 import { requireRepairDestination } from './boss-repair-destination.mjs';
@@ -51,7 +51,7 @@ import {
   startingPoint,
   upstreamBlocks,
 } from './flow-block-data.mjs';
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -63,6 +63,7 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { currentGroupAttempts, requireGroupProof, retainedGroupAttempt } from './flow-group-proof.mjs';
 import {
+  retainMergeRepairEvidence,
   deliveryFeatureProof,
   deliveredBrowserReplay,
   deliveryReplayCandidate,
@@ -542,6 +543,17 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
     const initial = await preparePublicationAttempt(service, ctx, workspace, options);
     requireThat(!initial.pending || options.deliverySlot, 'This pending merge requires its Publish PR delivery slot.');
     const prepared = await prepareSharedPublication(service, ctx, workspace, folder, options, initial);
+    return await publishPrepared(service, ctx, workspace, folder, options, prepared);
+  } catch (error) {
+    if (!error.deliveryRecovery) throw error;
+    return pausedPublication(error, workspace, error.evidence ?? []);
+  }
+}
+
+async function publishPrepared(service, ctx, workspace, folder, options, prepared) {
+  const trees = [];
+  const required = new Map();
+  for (;;) {
     await options.shared?.observe?.();
     const authorize = () => authorizePublication(service, ctx, workspace, options, prepared);
     if (options.shared)
@@ -551,11 +563,68 @@ export async function publishFlowPR(service, ctx, workspace, folder, options) {
         await authorize();
       };
     ctx.onPhase?.('publication', { pr: prepared.pr?.number });
-    return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
-  } catch (error) {
-    if (!error.deliveryRecovery) throw error;
-    return pausedPublication(error, workspace, error.evidence ?? []);
+
+    try {
+      return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize, required });
+    } catch (error) {
+      if (!canRepairPublication(ctx, options, prepared, error)) throw error;
+      const stop = reserveSourceRepair(trees, prepared.candidate.tree);
+      if (stop) throw Object.assign(error, { message: stop + ' ' + error.message });
+      folder = join(folder, 'publication-repair-' + trees.length);
+      prepared = await repairPublication(
+        { service, ctx, workspace, folder, options, prepared },
+        error,
+        trees.length
+      ).catch((failure) => {
+        failure.evidence = [...error.evidence, ...(failure.evidence ?? [])];
+        throw failure;
+      });
+    }
   }
+}
+
+function canRepairPublication(ctx, options, prepared, error) {
+  return [
+    ctx.input?.automaticPublication === true,
+    options.deliverySlot,
+    options.repair,
+    error.code === 'ci-failure',
+    error.failedRevision === prepared.candidate.head,
+    error.retainedChecks,
+    !ctx.signal.aborted,
+    !['permission', 'cancelled', 'infrastructure'].includes(failureKind(error)),
+  ].every(Boolean);
+}
+
+async function repairPublication({ service, ctx, workspace, folder, options, prepared }, error, round) {
+  const { head, tree } = prepared.candidate;
+  mkdirSync(folder, { recursive: true });
+  const failure = retainMergeRepairEvidence(service.root, workspace.checkout, ctx.attempt.id, error, round, folder);
+  await options.deliverySlot();
+  ctx.signal.throwIfAborted();
+  requirePublicationHead(workspace, head);
+  ctx.onPhase?.('repair');
+  const repair = await options.repair(error, round, {
+    workspace,
+    folder,
+    conversation: {},
+    evidence: failure.evidence,
+    failedChecks: failure.failedChecks,
+  });
+  error.evidence.push(...(repair.evidence ?? []));
+  requireThat(repair.status !== 'blocked', repair.summary);
+  ctx.signal.throwIfAborted();
+  await options.deliverySlot();
+  const next = await preparePublicationAttempt(service, ctx, workspace, options);
+  requireThat(
+    next.candidate.tree !== tree && git(workspace.checkout, 'merge-base', head, next.candidate.head) === head,
+    'Publish repair must commit a changed tree that retains the failed candidate.'
+  );
+  requireThat(
+    next.destinationRevision === prepared.destinationRevision && next.preview.status === 'confirm',
+    'Publication changed during repair. Review the updated preview.'
+  );
+  return { ...next, evidence: error.evidence };
 }
 
 function pausedPublication(error, workspace, evidence, details = {}) {
@@ -664,7 +733,8 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
       service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
       const project = await runImported(workspace.checkout, folder, ctx.signal, 'verify', prepared.destinationRevision);
       evidence.push(
-        ...(project?.evidence ?? (await prePublishBrowserEvidence(ctx, workspace, candidate, folder, options.execute)))
+        ...(project?.evidence ??
+          (await prePublishBrowserEvidence(ctx, workspace, candidate, folder, options.execute, prepared.required)))
       );
       requirePublicationHead(workspace, candidate.head);
       requireImportedReport(evidence, workspace.checkout, prepared.destinationRevision);

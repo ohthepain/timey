@@ -120,6 +120,15 @@ in the saved checkout only when the owner and turn match, the provider
 confirms interruption, and no command remains open. Pause and Stop still
 prevent recovery.
 
+When a provider reports a terminal connection failure, Fixer saves the next
+retry time. It waits 15, 30 and 60 seconds between attempts and checks
+ownership before resuming. Human decisions and permissions still require input.
+
+Work returns failed ordered browser checks to the same conversation for repair,
+even when the destination also fails. Automatic Publish PR reruns the required
+browser checks on a repaired commit before pushing. After a merge timeout,
+Factory polls the original PR for confirmation without sending a second merge.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
@@ -354,7 +363,9 @@ this recovery. A matching shared receipt confirms the target branch for
 delivery manifest. Acceptance is optional for issue closure. Only Fixed records acceptance.
 
 Find unstarted issues in the left sidebar and select **Start** to
-request a Run slot. Start and Work keep a single queued request when a
+request a Run slot. A first Start can queue before Factory saves the initial
+Flow. If another worker saves it during admission, the stale request cannot
+take the slot. Start and Work keep a single queued request when a
 prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to
 inspect each prerequisite. Start it separately if needed. Factory skips the
 waiting request without taking a slot, then checks again during queue dispatch
