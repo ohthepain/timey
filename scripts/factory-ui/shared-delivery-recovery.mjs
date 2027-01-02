@@ -142,6 +142,56 @@ function matchesReceipt(group = {}, publication) {
   ].every(Boolean);
 }
 
+function currentAttempt(flow, kind) {
+  const block = flow.blocks.findLast((row) => row.kind === kind);
+  return block && latestCurrentAttempt(block);
+}
+
+function selectedWork(flow, group) {
+  const work = currentAttempt(flow, 'work');
+  const { candidate } = group.selected.find((row) => row.issue === flow.issueId) ?? {};
+  if (![candidate, work?.result].every(Boolean)) return false;
+  return [
+    work.status === 'completed',
+    work.id,
+    candidate.workAttempt === work.id,
+    candidate.workHead === work.result.head,
+    candidate.workHead,
+    [candidate.workHead !== candidate.commit, candidate.tree === work.result.tree].some(Boolean),
+  ].every(Boolean);
+}
+
+function matchesIntent({ mergeIntent, branch, receipt }, attempt) {
+  if (!mergeIntent) return true;
+  const expected = { ...receipt, branch, attempt };
+  return ['attempt', 'pr', 'url', 'branch', 'head', 'target', 'tree', 'sharedDelivery'].every((key) =>
+    isDeepStrictEqual(mergeIntent[key], expected[key])
+  );
+}
+
+export function verifiedSharedLeader(group, leaderFlow, memberFlow, owner) {
+  if (![group.receipt, leaderFlow.issueId === group.leader].every(Boolean)) return false;
+  const { leader, receipt, memberAttempts = {}, pr } = group;
+  const last = currentAttempt(leaderFlow, 'merge');
+  if (![last?.result, pr].every(Boolean)) return false;
+  return [
+    last.id,
+    last.status === 'completed',
+    memberAttempts[leader] === last.id,
+    leader !== owner.issueId,
+    memberAttempts[owner.issueId] === owner.attemptId,
+    group.members.includes(leader),
+    matchesIntent(group, last.id),
+    matchesReceipt(group, pr),
+    pr.head === receipt.head,
+    pr.target === group.branch,
+    isDeepStrictEqual(sharedPublication(memberFlow), pr),
+    isDeepStrictEqual(sharedPublication(leaderFlow), pr),
+    selectedWork(memberFlow, group),
+    Object.entries(receipt).every(([key, value]) => isDeepStrictEqual(last.result[key], value)),
+  ].every(Boolean);
+}
+
 function unrelatedBlocker(flow, block, publication = {}) {
   const last = latestCurrentAttempt(block);
   return [

@@ -450,7 +450,7 @@ export class FlowStore {
       issueId: flow.issueId,
       flow,
       expectedRevision,
-      operationId: 'flow-' + digest(JSON.stringify([flow, expectedRevision])),
+      operationId: flowSaveId(flow, expectedRevision),
       owner,
       purpose: options.purpose ?? (flow.closing ? 'closure' : 'edit'),
     });
@@ -558,6 +558,10 @@ export class FlowStore {
     return saved;
   }
 }
+export function flowSaveId(flow, expectedRevision) {
+  return 'flow-' + digest(JSON.stringify([flow, expectedRevision]));
+}
+
 export function retireRecoveredPending(store, owner, recovery) {
   const issueId = owner.issueId;
   requireIssueId(issueId);
