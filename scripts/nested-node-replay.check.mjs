@@ -17,12 +17,13 @@ function replayFixture(t) {
   mkdirSync(join(root, 'scripts'));
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
 
-  function fixture(children) {
+  function fixture(children, extra = '') {
     writeFileSync(
       join(root, file),
       `import test from 'node:test';
         test('parent (one)', async t => { ${children} });
         test('unrelated', () => {});
+        ${extra}
       `
     );
     git('add', '.');
@@ -58,6 +59,27 @@ function equalDurations(failure) {
   writeFileSync(path, output);
   return { ...failure, log: { path, sha256: digest(output) } };
 }
+
+test('an unresolved Node case requires a unique passing top-level result', async (t) => {
+  const { fixture, replay } = replayFixture(t);
+  const name = 'node-path:[null,"retry"]';
+  const record = { command: ['node', '--test', file], expectedCases: [name] };
+  const top = "test('retry', () => {});";
+  const child = "await t.test('retry', () => {});";
+  for (const [children, extra, passed] of [
+    [child, '', false],
+    [child, top, false],
+    ['', top + top, false],
+    ['', "test.skip('retry', () => {});", false],
+    ['', top, true],
+  ]) {
+    fixture(children, extra);
+    const result = await replay(record);
+    assert.equal(result.commandExit, 0);
+    assert.equal(result.exit, passed ? 0 : 1, readFileSync(result.log.path, 'utf8'));
+    assert.deepEqual(result.caseResults, [{ name, passed }]);
+  }
+});
 
 for (const select of [failedTestReplays, pushTestReplays]) {
   test(`${select.name} runs the parent and requires a passing child`, async (t) => {
@@ -129,7 +151,7 @@ for (const select of [failedTestReplays, pushTestReplays]) {
     const duplicate = await replay({ command: ['node', '--test', file] });
     assert.equal(duplicate.commandExit, 1);
     const [ambiguous] = select(root, [duplicate], {}, root);
-    fixture(branch('right', retry));
+    fixture(branch('right', retry), "test('retry', () => {});");
     const unresolved = await replay(ambiguous);
     assert.equal(unresolved.commandExit, 0);
     assert.equal(unresolved.exit, 1);
