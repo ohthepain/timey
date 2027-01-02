@@ -1,3 +1,4 @@
+import { DeliveryRestart } from './delivery-playback.mjs';
 import { withPostgresAttempt } from './stores/postgres-context.mjs';
 import { requireDeliveryAuthority } from './delivery-authority.mjs';
 import { inputDigest } from './stores/coordination.mjs';
@@ -272,6 +273,7 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
   await reconcileDeliveryRetry(boss, ctx, options.provider, workspace, options.mergeDelay);
   const notify = () => notifyInbox(service);
   let retain = false;
+  const release = {};
   let group;
   try {
     await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-wait', () =>
@@ -297,9 +299,11 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
       restoreAssembly: (shared) => restoreAssembly(service.projectStores, workspace, shared, ctx),
     };
     const outcome = await executeGroup(service, ctx, workspace, execution, execute, boss, request, group);
+    release.blocked = outcome.status === 'blocked';
     retain = keepPublishedSlot(ctx, outcome);
     return outcome;
   } catch (error) {
+    release.restart = error instanceof DeliveryRestart;
     if (!(await retryRegroup(boss, request, workspace, group))) throw error;
     ctx.signal.throwIfAborted();
     retain = true;
@@ -308,15 +312,15 @@ async function runDelivery(service, ctx, workspace, options, execute, boss, requ
   } finally {
     if (!retain)
       await withPostgresAttempt(request.attempt, ctx.block.kind, 'boss-slot-release', () =>
-        pauseSlot(boss, request, group, options.provider, ctx)
+        pauseSlot(boss, request, group, options.provider, ctx, release)
       );
     notify();
   }
 }
 
-async function pauseSlot(boss, request, group = {}, provider, ctx) {
-  if (request.claim) await boss.pauseDelivery(request);
-  else await boss.releaseDelivery(request.attempt);
+async function pauseSlot(boss, request, group = {}, provider, ctx, release) {
+  if (request.claim) await boss.pauseDelivery(request, release);
+  else await boss.releaseDelivery(request.attempt, release);
   if (group.leader === request.issueId && group.pr)
     await reviewPausedSlot(boss, group.id, provider).catch((error) =>
       ctx.onProgress('Boss retained admission. ' + error.message + '\n')

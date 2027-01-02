@@ -247,9 +247,15 @@ function publicationBrowserCommand(record, policy) {
   });
 }
 
-export async function prePublishBrowserEvidence(ctx, workspace, candidate, folder, execute) {
+function requiredPublicationRecords(workspace, candidate, policy, required) {
+  for (const record of publicationBrowserCommands(workspace, candidate, policy))
+    required.set(JSON.stringify(record.command), record);
+  return [...required.values()];
+}
+
+export async function prePublishBrowserEvidence(ctx, workspace, candidate, folder, execute, required) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
-  const records = publicationBrowserCommands(workspace, candidate, policy);
+  const records = requiredPublicationRecords(workspace, candidate, policy, required);
   if (!records.length) return [];
   await ensureWorkDependencies(ctx, workspace.checkout, folder, execute);
   const evidence = [];
@@ -259,7 +265,15 @@ export async function prePublishBrowserEvidence(ctx, workspace, candidate, folde
     const command = publicationBrowserCommand(record, policy);
     const result = await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute, record);
     const failure = retainPublicationBrowserResult(directory, result, policy, evidence);
-    if (failure) throw Object.assign(Error('Pre-publish browser replay failed: ' + failure), { evidence });
+    if (failure)
+      throw Object.assign(Error('Pre-publish browser replay failed: ' + failure), {
+        evidence,
+        code: 'ci-failure',
+        failedRevision: candidate.head,
+        retainedChecks: [
+          { name: 'focused-browser', command, log: result.log, exit: result.exit, timeoutMs: record.timeoutMs },
+        ],
+      });
   }
   return evidence;
 }

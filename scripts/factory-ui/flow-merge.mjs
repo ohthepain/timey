@@ -1,3 +1,4 @@
+import { DeliveryRestart } from './delivery-playback.mjs';
 import { attributionEvidence } from './delivery-attribution.mjs';
 import { importedOperations } from './import-operations.mjs';
 import { recoverVerification, failureKind, reserveSourceRepair } from './delivery-recovery.mjs';
@@ -4175,7 +4176,7 @@ async function withBossAdmission(
     await timing
       .measure('boss-slot-release', undefined, () =>
         observeMergeStore(service.root, attempt, 'boss-slot-release', () =>
-          boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt))
+          boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt, failure))
         )
       )
       .catch((error) => {
@@ -4333,7 +4334,8 @@ function queueBossRestart(autoRestart, scope, ctx, { revision, pr, bossContribut
   }
 }
 
-function deliveryRelease(result, startedAt) {
+function deliveryRelease(result, startedAt, failure) {
+  if (failure instanceof DeliveryRestart) return { paused: true, uncertain: true, restart: true };
   if (!result || result.status === 'blocked') return { paused: true, uncertain: true };
   return { elapsedMs: Date.now() - Date.parse(startedAt), result: result.result };
 }

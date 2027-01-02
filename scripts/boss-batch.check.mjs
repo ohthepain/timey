@@ -6498,7 +6498,10 @@ async function linksFromBoss(t, batches) {
         return {
           status: 'sleeping',
           messages: [],
-          targets: withBatchQueues([{ repository, branch: target, active: [], queue: [], batches }], []),
+          targets: withBatchQueues(
+            [{ repository, branch: target, active: [], queue: [], mergeOrder: [], batches }],
+            []
+          ),
         };
       },
     })

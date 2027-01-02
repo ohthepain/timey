@@ -27,6 +27,7 @@ function transientDiagnostic(error) {
 function disconnectedGit(stderr, error) {
   return (
     error.killed === true ||
+    error.name === 'TimeoutError' ||
     /connection (closed|refused)|network is unreachable|broken pipe|remote end hung up unexpectedly|unexpected (disconnect|eof)|early eof|ssl_read|timeout/i.test(
       stderr
     )

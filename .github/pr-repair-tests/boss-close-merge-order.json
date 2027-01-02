@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Boss Close renders child proof links with an empty merge order",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss batch Close retains its one child with (missing|reused) feature proof$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with reused feature proof"
+  ],
+  "source": {
+    "runId": "53240988937",
+    "jobId": "164875966950",
+    "checkout": "e5373e89c9f9e811eee46060d9ee3c2b685c81c9",
+    "tree": "225cefb4b0790ded2298c540f80d1156de62bdcb"
+  }
+}

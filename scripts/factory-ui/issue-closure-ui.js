@@ -201,6 +201,10 @@
       reason.addEventListener('change', session.updateApproval);
       details.addEventListener('input', session.updateApproval);
       session.updateApproval();
+      initializeCleanupOptions(session, reason);
+    }
+
+    function initializeCleanupOptions(session, reason) {
       if (!session.decision.cleanupOnly && !session.decision.reviewWorkspace) return;
       panel.insertAdjacentHTML('beforeend', '<fieldset id="cleanup-options"></fieldset>');
       reason.onchange = () => void loadCleanup(session, reason.value, selectedItems());

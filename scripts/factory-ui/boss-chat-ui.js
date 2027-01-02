@@ -212,55 +212,102 @@
   function renderTarget(target, remove) {
     const section = document.createElement('section');
     section.append(targetHeading(target));
-    if (target.deliveries?.length) section.append(mergeDeliveries(target));
-    section.append(queueList(target, remove));
+    section.append(mergeDeliveries(target, remove));
     appendTargetDetails(section, target);
     return section;
   }
 
-  function mergeDeliveries({ deliveries, maxIssuesPerPr = 5, repository }) {
-    const list = document.createElement('ol');
-    for (const { issue, title, state, activity, pr, failingChecks = [] } of deliveries) {
-      const item = issueQueueItem(issue, title, deliveryActivity(state, activity));
-      if (pr) {
-        const link = document.createElement('a');
-        link.href = 'https://github.com/' + repository + '/pull/' + pr;
-        link.textContent = 'PR #' + pr;
-        item.append(' · ', link);
-      }
-      if (failingChecks.length) item.append(' · Failing checks · ' + failingChecks.join(', '));
-      list.append(item);
-    }
+  function mergeDeliveries({ deliveries = [], branch, queue, mergeOrder, maxIssuesPerPr = 5, repository }, remove) {
     const panel = document.createElement('div');
-    panel.append('Maximum issues per PR · ' + maxIssuesPerPr, list);
+    if (deliveries.length) panel.append('Maximum issues per PR · ' + maxIssuesPerPr);
+    const slots = new Map(deliveries.map((entry) => [entry.issue, entry]));
+    const entries = new Map(queue.map((entry) => [entry.issue, entry]));
+    const context = { slots, entries, branch, repository, remove };
+    for (const group of mergeOrder) panel.append(mergeGroup(group, context));
+    panel.append(unassignedRows(context));
     return panel;
   }
 
-  function deliveryActivity(state, activity) {
-    if (state === 'waiting') return 'Waiting for a merge slot';
-    if (state === 'paused') return 'Paused';
-    return 'Waiting to merge · ' + (activity || 'Preparing PR');
+  function unassignedRows({ entries, branch, remove }) {
+    const remaining = document.createElement('ul');
+    for (const entry of entries.values()) remaining.append(queueItem(branch, entry, remove));
+    return remaining;
   }
 
-  function targetHeading({ repository, branch, active, holder, deliveries }) {
+  const queueLabels = {
+    recovering: 'Recovering',
+    blocked: 'Blocked',
+    held: 'active',
+    waiting: 'waiting',
+    paused: 'paused',
+  };
+  function mergeGroup(group, { slots, entries, branch, repository, remove }) {
+    const section = document.createElement('div');
+    section.dataset.mergeState = group.state;
+    section.dataset.mergeIssue = group.issue;
+    const list = document.createElement('ol');
+    for (const issue of group.members) {
+      const slot = slots.get(issue);
+      const entry = entries.get(issue);
+      if (slot) {
+        const item = deliveryItem(slot, repository, group.state);
+        appendQueueDetails(item, entry, branch, remove);
+        list.append(item);
+      } else if (entry) {
+        const row = { ...entry, state: queueLabels[group.state] };
+        list.append(queueItem(branch, row, remove));
+      }
+      entries.delete(issue);
+    }
+    section.append(group.reason, list);
+    return section;
+  }
+
+  function deliveryItem({ issue, title, activity, pr, failingChecks = [] }, repository, state) {
+    const item = issueQueueItem(issue, title, deliveryActivity(state, activity));
+    if (pr) {
+      const link = document.createElement('a');
+      link.href = 'https://github.com/' + repository + '/pull/' + pr;
+      link.textContent = 'PR #' + pr;
+      item.append(' · ', link);
+    }
+    if (failingChecks.length) item.append(' · Failing checks · ' + failingChecks.join(', '));
+    return item;
+  }
+
+  function appendQueueDetails(item, entry = {}, branch, remove) {
+    if (entry.wait) item.append(deliveryWaitDetails(entry.queuedAt, entry.wait));
+    if (entry.removable) item.append(removeButton(branch, entry, remove));
+  }
+
+  function deliveryActivity(state, activity) {
+    const labels = {
+      waiting: 'Waiting for a merge slot',
+      paused: 'Paused',
+      recovering: 'Recovering',
+      blocked: 'Blocked',
+    };
+    return labels[state] ?? 'Waiting to merge · ' + (activity || 'Preparing PR');
+  }
+
+  function targetHeading({ repository, branch, active, holder, mergeOrder }) {
     const heading = document.createElement('p');
-    const label =
-      deliveries?.some((entry) => entry.state === 'held') && !active.length
+    const label = recoveringDelivery(mergeOrder)
+      ? 'Delivery recovering'
+      : mergeOrder[0]?.state === 'held'
         ? 'Delivery in progress'
         : deliveryLabel(active, holder);
     heading.textContent = repository + ' / ' + branch + ' · ' + label;
     return heading;
   }
 
+  function recoveringDelivery(groups) {
+    return !groups.some((group) => group.state === 'held') && groups.some((group) => group.state === 'recovering');
+  }
+
   function deliveryLabel(active, holder) {
     if (active.some((attempt) => attempt !== holder)) return 'Delivery blocked pending reconciliation';
     return active.length ? 'Delivery in progress' : 'Delivery slot open';
-  }
-
-  function queueList({ branch, queue }, remove) {
-    const list = document.createElement('ul');
-    for (const entry of queue) list.append(queueItem(branch, entry, remove));
-    return list;
   }
 
   function queueItem(branch, entry, remove) {

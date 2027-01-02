@@ -11,6 +11,18 @@ async function refreshReadyPR(provider, pr) {
   return current;
 }
 
+function awaitMergeConfirmation(failure, timedOut) {
+  if (timedOut)
+    throw Object.assign(Error(failure + 'Awaiting confirmation of the original merge.'), { transient: true });
+  throw Object.assign(Error(failure + 'The merge request may still land. Wait for confirmation of the original PR.'), {
+    deliveryRecovery: {
+      operation: 'GitHub merge',
+      outcome: 'uncertain',
+      message: 'Awaiting GitHub merge confirmation.',
+    },
+  });
+}
+
 export function mergeGitHubProvider(provider, ctx, connection) {
   const observed = Object.create(provider);
   for (const method of ['findIssueBranchPR', 'inspect']) {
@@ -30,6 +42,7 @@ export function mergeGitHubProvider(provider, ctx, connection) {
   };
   observed.merge = (number, head, observePR, settings) => {
     let failure = '';
+    let timedOut = false;
     return connection.reconcile('GitHub merge', {
       resume: !settings.saveRequest && resumeDeliveryWrite(ctx, 'GitHub merge'),
       async observe() {
@@ -42,16 +55,7 @@ export function mergeGitHubProvider(provider, ctx, connection) {
             actual.state === 'open' && actual.head.sha === head,
             'Reconcile the changed PR before retrying Merge.'
           );
-          throw Object.assign(
-            Error(failure + 'The merge request may still land. Wait for confirmation of the original PR.'),
-            {
-              deliveryRecovery: {
-                operation: 'GitHub merge',
-                outcome: 'uncertain',
-                message: 'Awaiting GitHub merge confirmation.',
-              },
-            }
-          );
+          awaitMergeConfirmation(failure, timedOut);
         }
         const { merge } = await provider.ready(actual, actual.head.ref, head);
         return { ...merge, mergeOrigin: 'observed-merged' };
@@ -60,6 +64,7 @@ export function mergeGitHubProvider(provider, ctx, connection) {
         try {
           return await provider.merge(number, head, settings);
         } catch (error) {
+          timedOut = error.code === 'ETIMEDOUT' || error.name === 'TimeoutError';
           failure = redactValue(error.message) + ' ';
           if ([error.deliveryNotDispatched, error.mergeFailed].some(Boolean)) await settings.rejected();
           throw error;
