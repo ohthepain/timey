@@ -8226,18 +8226,18 @@ function outstandingQueueEntries(queued, { mergeTargets, headerFlows }) {
 
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
   const queued = new Map();
+  const requests = [...runRequests.values()].sort((a, b) => (a.requestedAt ?? '').localeCompare(b.requestedAt ?? ''));
+  for (const { issueId, state } of requests) queued.set(issueId, state === 'queued' ? 'queued' : 'running');
   const mergeOrder = [];
   for (const target of mergeTargets.values()) {
     for (const group of orderedMergeGroups(target, batchRuns)) {
       const merging = group.state === 'held' && target.holder;
       const status = merging ? 'merging' : (deliveryStatus[group.state] ?? 'paused');
       mergeOrder.push(group);
-      for (const id of group.members) queued.set(id, status);
+      for (const id of group.members) {
+        if (status !== 'paused' || !queued.has(id)) queued.set(id, status);
+      }
     }
-  }
-  const requests = [...runRequests.values()].sort((a, b) => (a.requestedAt ?? '').localeCompare(b.requestedAt ?? ''));
-  for (const { issueId: id, state } of requests) {
-    if (!queued.has(id)) queued.set(id, state === 'queued' ? 'queued' : 'running');
   }
   for (const id of pending.keys()) if (!queued.has(id)) queued.set(id, 'queued');
   return { queued, mergeOrder };

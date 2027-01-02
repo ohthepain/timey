@@ -1983,7 +1983,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         tiles.set(issue.id, queueIssueTile(issue, position, label, merge));
       }
     }
-    const ids = new Set([...order.keys(), ...tiles.keys()]);
+    const eligible = [...order.values()].filter((group) => !['paused', 'blocked'].includes(group.state));
+    const ids = new Set([...eligible.map((group) => group.issue), ...tiles.keys()]);
     return Array.from(ids, (id) => tiles.get(id)).filter(Boolean);
   }
 
