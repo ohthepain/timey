@@ -31,8 +31,13 @@ const operationalFailures = [
   { code: 'FACTORY_BUG', matches: (error) => error instanceof ReferenceError || error instanceof TypeError },
 ];
 
+function transientProvider(error) {
+  return ['failed', 'interrupted'].includes(error.terminalStatus) && infrastructureFailure(error);
+}
+
 function flowOwnerFailure(error) {
-  return error.humanInput || error.terminalStatus === 'failed' || permissionFailure(error);
+  if (error.humanInput || permissionFailure(error)) return true;
+  return [error.terminalStatus === 'failed', !transientProvider(error), !transientDatabase(error)].every(Boolean);
 }
 
 export function operationalFlowFailure(error) {
@@ -141,6 +146,17 @@ function databaseAnchor(flows, issue, error) {
   return { database: true, ...(owner && { ownerDigest: digest(owner.token) }) };
 }
 
+function providerAnchor(flows, issue, block = {}, attempt = {}, error) {
+  if (
+    ![transientProvider(error), ['work', 'publish', 'merge'].includes(block.kind), attempt.status === 'blocked'].every(
+      Boolean
+    )
+  )
+    return {};
+  const owner = flows.active.get(issue.id)?.storeOwner;
+  return { providerOutage: true, ...(owner && { ownerDigest: digest(owner.token) }) };
+}
+
 function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) {
   const { service } = flows;
   if (![service.fixer, code, eligibleIssue(service, issue, flow, attempt)].every(Boolean)) return;
@@ -156,6 +172,7 @@ function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) 
     code,
     message: redactValue(error.message),
     ...details,
+    ...providerAnchor(flows, issue, block, attempt, error),
     ...databaseAnchor(flows, issue, error),
   });
   return true;
@@ -364,10 +381,10 @@ function closeDecisionState(close, issue, flow, basis) {
 }
 
 function databaseGuard(blocker, { flow, claim, receipt, basis }) {
-  if (!blocker.database) return;
+  if (![blocker.database, blocker.providerOutage].some(Boolean)) return;
   if (blocker.admission) return admissionGuard(blocker, flow, claim, receipt, basis);
   if (changedOwner(blocker, claim, receipt))
-    return state('superseded', 'Database recovery stopped because ownership changed.', basis);
+    return state('superseded', 'Recovery stopped because ownership changed.', basis);
   return databaseAttemptGuard(blocker, flow, claim, basis);
 }
 

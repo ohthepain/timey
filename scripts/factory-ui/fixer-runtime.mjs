@@ -55,6 +55,13 @@ function newAssignment(id, blocker, status, now) {
   };
 }
 
+function scheduleProviderRetry({ blocker, operations }, now) {
+  if (!blocker.providerOutage) return;
+  const prior = operations.filter((op) => op.providerBlock === blocker.blockId);
+  const delay = [15000, 30000, 60000][prior.length];
+  if (delay) blocker.retryAt = now + delay;
+}
+
 function databaseWait(now) {
   return { startedAt: now, retries: 0, retryAt: now, message: 'Waiting for database' };
 }
@@ -210,6 +217,7 @@ class FixerRuntime {
 
   noteBlocker(assignment, prefix) {
     const { blocker } = assignment;
+    scheduleProviderRetry(assignment, this.now());
     if (!blocker.database) return this.note(assignment, prefix + blocker.code + '. ' + blocker.message);
     assignment.databaseWait ??= databaseWait(this.now());
     this.note(assignment, assignment.databaseWait.message);
@@ -293,8 +301,11 @@ class FixerRuntime {
 
   async dispatch(assignment) {
     this.publish(assignment);
-    const { databaseWait: { retryAt = 0 } = {} } = assignment;
-    if (this.isHeld(assignment.id) || this.now() < retryAt) return;
+    const {
+      databaseWait: { retryAt = 0 } = {},
+      blocker: { retryAt: providerRetryAt = 0 },
+    } = assignment;
+    if (this.isHeld(assignment.id) || this.now() < Math.max(retryAt, providerRetryAt)) return;
     const controller = new AbortController();
     this.workers.set(assignment.id, controller);
     try {
@@ -472,6 +483,8 @@ class FixerRuntime {
     const prior = assignment.operations.filter(
       (operation) => operation.kind === 'resume' && operation.condition === condition && operation.status !== 'pending'
     );
+    if (assignment.blocker.providerOutage)
+      return Boolean(assignment.blocker.retryAt) && prior.every((operation) => operation.attemptId !== state.attemptId);
     if (state.rejectionId)
       return prior.every((operation) => rejectedResume(operation, state.rejectionId, assignment.runId));
     return prior.every((operation) => assignment.blocker.blockKind === 'merge' && mergeFinishedSince(operation, state));
@@ -511,6 +524,7 @@ class FixerRuntime {
       existing ??
       this.begin(assignment, 'resume', state.fingerprint, {
         attemptId: state.attemptId,
+        ...(assignment.blocker.providerOutage && { providerBlock: assignment.blocker.blockId }),
         observedConfirmation: state.confirmation,
         rejectionId: state.rejectionId,
         condition: operatingCondition(state),

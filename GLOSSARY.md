@@ -333,7 +333,9 @@ retaining ownership of the attempt and any Merge slot.
 **Merge slot**:
 Exclusive permission for one delivery group to proceed from Publish through
 confirmed delivery. All runners share one slot per repository and destination
-branch. Work can continue while the slot is occupied.
+branch. Work can continue while the slot is occupied. A Factory restart reserves
+the interrupted holder’s turn and keeps waiting groups in order. A reservation
+grants no write permission. A deliberate pause or stop gives up that turn.
 
 **Delivery group**:
 The eligible issues that Boss selects together for one turn in the Merge slot.

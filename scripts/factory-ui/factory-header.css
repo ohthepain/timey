@@ -195,6 +195,14 @@
   max-width: 8em;
   font-size: 11px;
 }
+[data-merge-reason] {
+  color: var(--queue-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+:where(#boss-targets) [data-merge-issue] {
+  overflow-wrap: anywhere;
+}
 :where(#factory-queue-tooltip) {
   position: fixed;
   z-index: 30;

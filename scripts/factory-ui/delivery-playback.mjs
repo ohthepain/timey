@@ -1,5 +1,7 @@
 import { assertStoreState } from './stores/coordination.mjs';
 
+export class DeliveryRestart extends Error {}
+
 function playable(entry, decision) {
   if (!decision) return !entry.playbackGeneration;
   return [
@@ -39,7 +41,8 @@ function withdraw(entry, issueId, group = {}) {
 }
 
 export function pauseGroup(group, entry) {
-  if ([entry.state !== 'held', [!group.pr, group.draft === 'pending'].every(Boolean)].some(Boolean)) return;
+  if ([!['held', 'waiting'].includes(entry.state), [!group.pr, group.draft === 'pending'].every(Boolean)].some(Boolean))
+    return;
   if ([group.pr, group.members.length > 1].every(Boolean))
     group.slotReview = 'Check the original PR, draft, auto-merge and merge queue before releasing admission.';
   (entry.retired ??= []).push(entry.attempt);
@@ -53,13 +56,16 @@ function pausePublished(target, group, issue) {
 }
 
 export function holdMember(target, issueId) {
-  const entry = target.deliveries?.find((row) => row.issue === issueId);
-  if (!entry) return;
+  const { deliveries = [], deliveryGroups = {} } = target;
+  const entry = deliveries.find((row) => row.issue === issueId);
+  if (!entry) return clearRestart(target, issueId);
+  const group = deliveryGroups[entry.groupId];
+  clearRestart(target, issueId, group);
   if (!entry.groupId) {
     withdraw(entry, issueId);
     return;
   }
-  return holdSelection(target, target.deliveryGroups[entry.groupId], issueId);
+  return holdSelection(target, group, issueId);
 }
 
 function holdSelection(target, group, issueId) {
@@ -67,4 +73,8 @@ function holdSelection(target, group, issueId) {
   if ([group.publicationPending, group.receipt, !group.members.includes(issueId)].some(Boolean)) return;
   target.deliveries = target.deliveries.filter((row) => row.groupId !== group.id || withdraw(row, issueId, group));
   delete target.deliveryGroups[group.id];
+}
+
+function clearRestart({ deliveries = [], queue = [] }, issueId, { leader = issueId } = {}) {
+  for (const row of [...deliveries, ...queue]) if (row.issue === leader) delete row.restart;
 }

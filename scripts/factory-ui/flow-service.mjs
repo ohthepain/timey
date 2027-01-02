@@ -1,3 +1,4 @@
+import { DeliveryRestart } from './delivery-playback.mjs';
 import { factoryUser } from './developer-session.mjs';
 import { reconcileDelivery } from './reconcile-delivery.mjs';
 import {
@@ -69,7 +70,7 @@ import { batchBranchPrefix, bossBatchTarget, directDelivery, sealedBatchMembersh
 import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membership.mjs';
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
-import { BossDelivery, bossContributionForIssue, eligibleWaiting } from './boss-delivery.mjs';
+import { BossDelivery, bossContributionForIssue, orderedMergeGroups } from './boss-delivery.mjs';
 import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -720,7 +721,9 @@ class BlockRestart extends Error {}
 function confirmedRestart(signal, error) {
   return (
     !error.uncertain &&
-    (error instanceof BlockRestart || (signal.reason instanceof BlockRestart && error.terminalStatus === 'interrupted'))
+    (error instanceof DeliveryRestart ||
+      error instanceof BlockRestart ||
+      (signal.reason instanceof BlockRestart && error.terminalStatus === 'interrupted'))
   );
 }
 
@@ -752,7 +755,7 @@ function checkDeliveryRestart(flows, issueId, block, attempt, route) {
     ].every(Boolean)
   )
     return;
-  throw new BlockRestart('Saved the delivery wait for Factory restart.');
+  throw new DeliveryRestart('Saved the delivery wait for Factory restart.');
 }
 
 function needsRetry(attempt) {
@@ -1999,7 +2002,7 @@ class IssueFlows {
       this.workspaceSettings(folderSnapshot, requestOnly, sidebarOnly, displayInputs),
     ]);
     activityContext(queues, issues, context.snapshot);
-    const queued = bossQueuedIssues(queues, queues.handoffs);
+    const { queued, mergeOrder } = bossQueuedIssues(queues, queues.handoffs);
     queues.headerBatches = await this.visibleHeaderBatches(
       queues,
       visibleIssues.filter(({ id }) => queued.has(id)),
@@ -2029,6 +2032,7 @@ class IssueFlows {
       ...this.issueFolderIndex(folderSettings),
       issues: index,
       queueEntries: outstandingQueueEntries(queued, queues),
+      mergeOrder: mergeOrder.filter((group) => group.members.some((id) => queued.has(id))),
       sharedGroups: await sharedQueue(this, queues, index, [selectedOnly, requestOnly].some(Boolean)),
       runCapacity: queues.runCapacity,
     };
@@ -4397,8 +4401,7 @@ class IssueFlows {
     if (input.pauseAttemptId)
       requireThat(this.active.get(issueId)?.attemptId === input.pauseAttemptId, 'This attempt changed.');
     const previous = await readPlayback(stores, issueId);
-    const target =
-      flow.workspace && !publishedAttempt(flow)?.result?.sharedDelivery ? this.playbackTarget(flow) : undefined;
+    const target = flow.workspace ? this.playbackTarget(flow) : undefined;
     await decidePlayback(stores, flow, action, previous, undefined, target);
     this.interruptPlay(issueId);
     const group = publishedAttempt(flow)?.result?.sharedDelivery;
@@ -8204,7 +8207,7 @@ function deliveryClaim(owner) {
   if (owner) return inputDigest(owner.token);
 }
 
-const deliveryStatus = { held: 'holding', member: 'running', paused: 'paused' };
+const deliveryStatus = { held: 'holding', waiting: 'waiting-merge' };
 
 function visibleHandoffs(flows, routes) {
   const pending = new Map(flows.pendingRoutes);
@@ -8227,27 +8230,21 @@ function outstandingQueueEntries(queued, { mergeTargets, headerFlows }) {
 
 function bossQueuedIssues({ runRequests, mergeTargets, batchRuns }, pending) {
   const queued = new Map();
-  for (const target of mergeTargets.values()) {
-    for (const slot of target.deliveries ?? []) {
-      queued.set(slot.issue, deliveryStatus[slot.state] ?? 'waiting-merge');
-    }
-    for (const entry of target.queue) {
-      const { issue, attempt, state } = entry;
-      if (state === 'active' && target.holder && attempt === target.holder) queued.set(issue, 'merging');
-      else if (eligibleWaiting(target, entry, batchRuns) && !queued.has(issue)) queued.set(issue, 'waiting-merge');
-    }
-  }
   const requests = [...runRequests.values()].sort((a, b) => (a.requestedAt ?? '').localeCompare(b.requestedAt ?? ''));
-  for (const { issueId: id, state } of requests) {
-    if (!queued.has(id)) queued.set(id, state === 'queued' ? 'queued' : 'running');
-  }
-  for (const { queue } of mergeTargets.values()) {
-    for (const { issue } of queue) {
-      if (!queued.has(issue)) queued.set(issue, 'paused');
+  for (const { issueId, state } of requests) queued.set(issueId, state === 'queued' ? 'queued' : 'running');
+  const mergeOrder = [];
+  for (const target of mergeTargets.values()) {
+    for (const group of orderedMergeGroups(target, batchRuns)) {
+      const merging = group.state === 'held' && target.holder;
+      const status = merging ? 'merging' : (deliveryStatus[group.state] ?? 'paused');
+      mergeOrder.push(group);
+      for (const id of group.members) {
+        if (status !== 'paused' || !queued.has(id)) queued.set(id, status);
+      }
     }
   }
   for (const id of pending.keys()) if (!queued.has(id)) queued.set(id, 'queued');
-  return queued;
+  return { queued, mergeOrder };
 }
 
 function runCapacityUsage(run) {

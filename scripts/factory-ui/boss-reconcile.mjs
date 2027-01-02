@@ -1,3 +1,4 @@
+import { completionCurrent } from './route-playback.mjs';
 import { bossBranchRevision } from './boss-batch-github.mjs';
 import { reviewPausedSlot } from './delivery-draft.mjs';
 import { retireDeletedDeliveries } from './boss-deletion.mjs';
@@ -6,6 +7,7 @@ import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
 import {
+  cancelRestart,
   releaseDisconnected,
   confirmRepairPush,
   pauseDisconnectedBossEntry,
@@ -234,7 +236,50 @@ async function reconcileDeliveries(boss, { deliveries = [] }, stores, onError, l
   await retireDeletedDeliveries(boss, deleted, localAttemptActive, onError);
 }
 
+function restartAttempt({ flow }, entry) {
+  if (!flow) return {};
+  const block = flow.blocks.find(({ attempts }) => attempts.some(({ id }) => id === entry.attempt));
+  return (block && latestCurrentAttempt(block)) ?? {};
+}
+
+async function restartPending(stores, entry) {
+  const claim = await stores.coordination.get('claims/' + entry.issue);
+  const issue = await stores.readIssue(entry.issue);
+  if (issue.location !== 'open') return false;
+  if (claim) return true;
+  return pendingWithoutClaim(stores, issue, entry);
+}
+async function pendingWithoutClaim(stores, issue, entry) {
+  const attempt = restartAttempt(issue, entry);
+  if (attempt.status === 'running') return Boolean(await stores.coordination.get('claims/' + entry.issue));
+  if (![attempt.restartWait, attempt.status === 'stopped'].every(Boolean)) return false;
+  return completionCurrent(stores, issue.flow, attempt);
+}
+
+function restartEntries({ deliveries = [], queue }) {
+  const pending = new Map();
+  for (const entry of [...deliveries, ...queue]) {
+    if (entry.restart) pending.set(entry.attempt, entry);
+  }
+  return pending.values();
+}
+
+async function handleRestartError(boss, entry, error, onError) {
+  if (error.code === 'STORE_DELETED') await cancelRecovery(boss, entry.issue, entry.attempt);
+  else onError(error);
+}
+async function reconcileRestarts(boss, target, stores, onError) {
+  for (const entry of restartEntries(target)) {
+    try {
+      if (!(await restartPending(stores, entry))) await cancelRecovery(boss, entry.issue, entry.attempt);
+    } catch (error) {
+      await handleRestartError(boss, entry, error, onError);
+    }
+  }
+}
+
 export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive, recovering) {
+  await reconcileRestarts(boss, target, stores, onError);
   await reconcileDeliveries(boss, target, stores, onError, localAttemptActive);
   const pending = await reconcileGroups(boss, target, stores, provider, onError, localAttemptActive, recovering);
   prepareObservations(boss.store);
@@ -273,4 +318,7 @@ async function reconcileGroups(boss, target, stores, provider, onError, active, 
     await reconcileSharedMerge(boss, group.id, stores, provider, active, recovering).catch(onError);
   }
   return pending;
+}
+function cancelRecovery(boss, issueId, attempt) {
+  return boss.update((target) => cancelRestart(target, issueId, attempt));
 }

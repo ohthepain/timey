@@ -425,6 +425,19 @@ async function checkPrerequisiteRead({ flows }, run, page, strip, screenshot) {
   }
 }
 
+async function clearFixtureRunMessages(coordination) {
+  const ids = new Set([holder, ...fixture.map(({ id }) => id)]);
+  const messages = await coordination.list('boss/messages/', ({ key, revision, value }) => {
+    if (value.type === 'run-slot-request' && ids.has(value.scope.issueId)) return { key, revision };
+  });
+  if (messages.length)
+    await coordination.commit(
+      'queue-header-cleanup/' + crypto.randomUUID(),
+      messages,
+      messages.map(({ key }) => ({ key, value: null }))
+    );
+}
+
 export async function queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate }) {
   const { coordination } = await ensureProjectStores(service);
   const boss = new BossDelivery(coordination, 'test/fixture', bossBatchTarget);
@@ -533,6 +546,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     for (const { id } of fixture) await run.cancel(id);
     await run.cancel(holder);
     await run.configure(limit);
+    await clearFixtureRunMessages(coordination);
     await boss.update((target) => {
       target.managed = managed;
       target.batches = priorBatches;

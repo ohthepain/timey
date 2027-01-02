@@ -75,7 +75,10 @@ function queueEntry(target, { issueId: issue, attempt, publishedAt, batchFinal }
 
 function updateQueueEntry(target, entry, attempt, publishedAt) {
   if (target.writes[entry.attempt]) return entry;
-  if (entry.state === 'paused') Object.assign(entry, { attempt, state: 'waiting' });
+  if (entry.state === 'paused') {
+    assertStoreState(!entry.retired?.includes(attempt), 'BOSS_NOT_OWNER', 'The previous Merge attempt has stopped.');
+    Object.assign(entry, { attempt, state: 'waiting' });
+  }
   if (earlierPublication(entry, publishedAt)) entry.publishedAt = publishedAt;
   orderQueue(target);
   return entry;
@@ -89,6 +92,112 @@ function orderQueue(target) {
   target.queue.sort((a, b) => (a.publishedAt ?? a.queuedAt).localeCompare(b.publishedAt ?? b.queuedAt));
 }
 
+function restartPriority(entry) {
+  return Number(entry.restart !== 'holder');
+}
+
+function byRestart(a, b) {
+  return restartPriority(a) - restartPriority(b);
+}
+
+function pendingTurn(entry) {
+  return entry.state === 'waiting' || Boolean(entry.restart);
+}
+
+function nextMerge(target, runs) {
+  return target.queue.filter((row) => eligibleWaiting(target, row, runs)).sort(byRestart)[0];
+}
+
+function deliveryState(entry, { mergeIntent, conflicts = {} }) {
+  if (entry.state === 'held') return 'held';
+  if ([mergeIntent, conflicts[entry.issue], entry.blocked].some(Boolean)) return 'blocked';
+  return pendingState(entry);
+}
+
+function queueState(target, entry, runs) {
+  if (entry.attempt === target.holder) return 'held';
+  if (!pendingTurn(entry)) return entry.state;
+  if (!batchEligible(target, entry, runs)) return 'blocked';
+  return pendingState(entry);
+}
+
+function pendingState(entry) {
+  return entry.restart && entry.state === 'paused' ? 'recovering' : entry.state;
+}
+
+const turnLabels = {
+  held: 'Slot holder',
+  paused: 'Paused · skipped until resumed',
+  blocked: 'Blocked · not eligible for delivery',
+  recovering: 'Recovering after Factory restart · place reserved',
+};
+function turnReason(row, first, target) {
+  if (row.state === 'blocked' && row.blocker) return 'Blocked · ' + row.blocker;
+  return turnLabels[row.state] ?? waitingReason(row, first, target);
+}
+
+function waitingReason(row, first, target) {
+  if (target.hold) return 'Waiting for delivery hold to end';
+  if (publicationSuspended(target)) return 'Waiting for reconciliation';
+  if (row === first) return 'Next for the merge slot';
+  return behind(first);
+}
+
+function behind({ state, issue, title = issue }) {
+  if (state === 'held') return 'Waiting for ' + title + ' to release the slot';
+  if (state === 'recovering') return 'Waiting for ' + title + ' to recover';
+  return 'Waiting behind ' + title;
+}
+
+function deliveryRows({ deliveries = [], deliveryGroups = {} }) {
+  const rows = [];
+  const known = new Set();
+  for (const entry of deliveries) {
+    const group = deliveryGroups[entry.groupId] ?? { members: [] };
+    if (entry.state === 'member') continue;
+    const members = groupMembers(group, entry);
+    members.forEach((id) => known.add(id));
+    rows.push(deliveryRow(entry, group, members));
+  }
+  return { rows, known };
+}
+
+function groupMembers(group, entry) {
+  return group.leader === entry.issue ? group.members : [entry.issue];
+}
+function deliveryRow(entry, group, members) {
+  return {
+    issue: entry.issue,
+    members,
+    title: entry.title,
+    state: deliveryState(entry, group),
+    restart: entry.restart,
+    blocker: group.conflicts?.[entry.issue],
+  };
+}
+
+export function orderedMergeGroups(target, runs) {
+  const { rows, known } = deliveryRows(target);
+  for (const entry of target.queue) {
+    if (known.has(entry.issue)) continue;
+    rows.push({
+      issue: entry.issue,
+      members: [entry.issue],
+      state: queueState(target, entry, runs),
+      restart: entry.restart,
+      blocker: entry.batchFinal ? 'waiting for batch readiness' : undefined,
+    });
+  }
+  const rank = { held: 0, waiting: 1, recovering: 1, paused: 2, blocked: 2 };
+  rows.sort((a, b) => rank[a.state] - rank[b.state] || byRestart(a, b));
+  return rows.map((row) => ({
+    issue: row.issue,
+    members: row.members,
+    state: row.state,
+    reason: turnReason(row, rows[0], target),
+  }));
+}
+
 function isNext(target, entry, now, runs) {
   return [
     !suspendAdmission(target),
@@ -96,20 +205,21 @@ function isNext(target, entry, now, runs) {
     !target.hold,
     usesBossBatches(target) || !tooLateForDelivery(target, now),
     Object.keys(target.writes).length === 0,
-    target.queue.find((item) => eligibleWaiting(target, item, runs)) === entry,
+    nextMerge(target, runs) === entry,
   ].every(Boolean);
 }
 
-export function eligibleWaiting(target, entry, runs) {
-  if (entry.state !== 'waiting') return false;
-  if (!deliveryTurn(target, entry.issue)) return false;
+function eligibleWaiting(target, entry, runs) {
+  return pendingTurn(entry) && deliveryTurn(target, entry.issue) && batchEligible(target, entry, runs);
+}
+function batchEligible(target, entry, runs) {
   return !entry.batchFinal || waitsForFinalSlot(target, entry, runs);
 }
 
 function deliveryTurn({ deliveries = [] }, issue) {
   const owner = deliveries.find((item) => item.state === 'held');
   if (owner) return owner.issue === issue;
-  return !deliveries.some((item) => item.issue === issue);
+  return !deliveries.some((item) => item.issue === issue || item.restart === 'holder');
 }
 
 function waitsForFinalSlot(target, { issue, batchFinal }, runs) {
@@ -155,6 +265,7 @@ function startDelivery(target, entry, attempt, now) {
     sealBatch(target, batch, now);
     delete batch.stoppedAttempt;
   }
+  delete entry.restart;
   entry.state = 'active';
   target.active.push(attempt);
   target.holder = attempt;
@@ -341,7 +452,7 @@ function batchPreparationOffer(target, attempt, batchBranch) {
 }
 
 function nextPreparationEntry(target, attempt, batchBranch) {
-  const next = target?.queue.find((entry) => eligibleWaiting(target, entry));
+  const next = nextMerge(target);
   if (next?.attempt !== attempt || !preparesInBatch(target, next, batchBranch)) return;
   return next;
 }
@@ -391,8 +502,16 @@ function blockingOperation(target, now, ownerAttempt, writeAttempt) {
   return handoffBlocker(target, now);
 }
 
+function recoveringHolder({ deliveries = [], queue }) {
+  return [...deliveries, ...queue].some((entry) => entry.restart === 'holder' && entry.state === 'paused');
+}
+
 function handoffBlocker(target, now) {
-  if (usesBossBatches(target)) return;
+  if (recoveringHolder(target)) return 'Factory restart recovery';
+  if (!usesBossBatches(target)) return morningBlocker(target, now);
+}
+
+function morningBlocker(target, now) {
   if (target.cutoff) return 'morning cutoff';
   if (tooLateForDelivery(target, now)) return 'morning handoff deadline';
 }
@@ -409,17 +528,13 @@ function retainWaitChange(saved = {}, wait) {
 }
 
 export function bossQueueWait(target = emptyTarget({}), entry, now) {
-  return queueBlocker(
-    deliveryBlocker(target, now),
-    target.queue.find((item) => eligibleWaiting(target, item)),
-    entry
-  );
+  return queueBlocker(deliveryBlocker(target, now), nextMerge(target), entry);
 }
 
 const isWaiting = ({ state }) => state === 'waiting';
 
 function refreshBossWaits(target, now, runs) {
-  const firstWaiting = target.queue.find((item) => eligibleWaiting(target, item, runs));
+  const firstWaiting = nextMerge(target, runs);
   const blocker = deliveryBlocker(target, now);
   for (const entry of target.queue) {
     if (!isWaiting(entry)) {
@@ -795,10 +910,11 @@ function deliveryEntry(
     entry = { issue, queuedAt: now, state: 'waiting' };
     entries.push(entry);
   }
-  requireSettledMerge(target, entry);
-  handoffDelivery(entry, attempt);
-  requeuePublished(target, entry, now, attempt, runner);
+  requireSettledMerge(target, entry, attempt);
+  handoffDelivery(entry, attempt, runner);
+  requeuePublished(target, entry, now);
   adoptTicket(target, entry, candidate);
+  resumeReservation(entry);
   Object.assign(entry, { attempt, blockId, title, runner, claim, playbackGeneration });
   if (candidate) {
     registerCandidate(entry, candidate, solo);
@@ -807,19 +923,23 @@ function deliveryEntry(
   return entry;
 }
 
-function requeuePublished({ deliveryGroups = {}, deliveries }, entry, now, attempt, runner) {
-  if ([entry.attempt === attempt, entry.runner, entry.runner !== runner].every(Boolean))
-    throw storeFailure('BOSS_NOT_OWNER', 'Delivery runner changed.');
+function requeuePublished({ deliveryGroups = {}, deliveries }, entry, now) {
   const group = deliveryGroups[entry.groupId];
   if (![entry.state === 'paused', group?.pr].every(Boolean)) return;
   assertStoreState(!group.slotReview, 'BOSS_UNCERTAIN_MERGE', group.slotReview);
+  if (entry.restart) return;
   entry.queuedAt = now;
   entry.requeuedAt = now;
   deliveries.splice(deliveries.indexOf(entry), 1);
   deliveries.push(entry);
 }
 
-function requireSettledMerge({ deliveryGroups = {} }, entry) {
+function requireSettledMerge({ deliveryGroups = {}, holder }, entry, attempt) {
+  assertStoreState(
+    ![holder, holder === entry.attempt, holder !== attempt].every(Boolean),
+    'BOSS_NOT_OWNER',
+    'The current Merge attempt still owns this delivery.'
+  );
   const group = deliveryGroups[entry.groupId];
   if (group?.mergeIntent && group.leader === entry.issue)
     throw storeFailure('BOSS_UNCERTAIN_MERGE', 'Wait for confirmation of the original shared merge.');
@@ -840,9 +960,18 @@ function adoptTicket(target, entry, candidate) {
   }
 }
 
-function handoffDelivery(entry, attempt) {
-  if (entry.retired?.includes(attempt))
-    throw storeFailure('BOSS_NOT_OWNER', 'The previous delivery attempt has stopped.');
+function resumeReservation(entry) {
+  delete entry.blocked;
+  if (entry.restart) entry.state = 'waiting';
+}
+
+function handoffDelivery(entry, attempt, runner) {
+  assertStoreState(
+    ![entry.attempt === attempt, entry.runner, entry.runner !== runner].every(Boolean),
+    'BOSS_NOT_OWNER',
+    'Delivery runner changed.'
+  );
+  assertStoreState(!entry.retired?.includes(attempt), 'BOSS_NOT_OWNER', 'The previous delivery attempt has stopped.');
   if ([entry.attempt, entry.attempt !== attempt].every(Boolean)) (entry.retired ??= []).push(entry.attempt);
 }
 
@@ -871,9 +1000,13 @@ function batchable(entry) {
   return entry?.candidate && !entry.solo && !entry.groupId;
 }
 
-function waitingDeliveries({ deliveries = [] }) {
+function waitingDeliveries({ deliveries = [], queue = [] }) {
+  if (queue.some((item) => item.restart === 'holder' && !deliveries.some((slot) => slot.issue === item.issue)))
+    return [];
   if (deliveries.some((item) => item.state === 'held')) return [];
-  return deliveries.filter((item) => item.state === 'waiting');
+  const pending = deliveries.filter(pendingTurn).sort(byRestart);
+  const recovering = pending.findIndex((item) => item.state === 'paused');
+  return recovering < 0 ? pending : pending.slice(0, recovering);
 }
 
 function refreshFillDeadline(target, now) {
@@ -891,6 +1024,7 @@ function admitGroup(target, waiting, entry, now) {
   const limit = Math.min(maxIssuesPerPr, claimLimit);
   const { members, capacityReached } = readySelection(waiting, maxIssuesPerPr, fillDeadline);
   if (members.length < limit && Date.parse(now) < fillDeadline) return false;
+  members.forEach((member) => delete member.restart);
   waiting[0].state = 'held';
   selectGroup(target, members, now, capacityReached);
   return members.includes(entry);
@@ -901,6 +1035,7 @@ function admitDelivery(target, entry, now) {
   const leader = waiting[0];
   if (batchable(leader)) return admitGroup(target, waiting, entry, now);
   if (leader !== entry) return false;
+  delete entry.restart;
   entry.state = 'held';
   if (!entry.groupId) selectGroup(target, [entry], now);
   else {
@@ -921,11 +1056,14 @@ function waitingMembers(target) {
   return readyMembers(waiting, maxIssuesPerPr, fillDeadline);
 }
 
+function retimeDelivery(entry, order) {
+  return entry.state === 'waiting' && !entry.restart && !entry.requeuedAt && order.has(entry.issue);
+}
+
 export function orderDeliveryEntries(entries, tickets) {
   const order = new Map(tickets.map(({ issueId, requestedAt }, index) => [issueId, { requestedAt, index }]));
   for (const entry of entries) {
-    if ([entry.state === 'waiting', !entry.requeuedAt, order.has(entry.issue)].every(Boolean))
-      entry.queuedAt = order.get(entry.issue).requestedAt;
+    if (retimeDelivery(entry, order)) entry.queuedAt = order.get(entry.issue).requestedAt;
   }
   const position = (item) => order.get(item.issue)?.index ?? -1;
   entries.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || position(a) - position(b));
@@ -980,11 +1118,31 @@ function groupFor({ deliveries = [], deliveryGroups = {} } = {}, request) {
   return { ...group, state: leader.state === 'paused' ? 'paused' : entry.state };
 }
 
-function releaseReservation(target, attempt, runner) {
+export function cancelRestart({ deliveries = [], queue }, issue, attempt) {
+  for (const entry of [...deliveries, ...queue]) {
+    if (entry.issue === issue && entry.attempt === attempt) delete entry.restart;
+  }
+}
+
+function reserveRestart(entry) {
+  entry.restart ??= ['held', 'active'].includes(entry.state) ? 'holder' : 'waiting';
+  entry.state = 'paused';
+  entry.retired = [...new Set([...(entry.retired ?? []), entry.attempt])];
+}
+
+function releaseReservation(target, attempt, runner, { restart, blocked } = {}) {
   const entry = target.deliveries?.find(
     (item) => item.attempt === attempt && [undefined, item.runner].includes(runner)
   );
   if (!entry) return;
+  if (pendingState(entry) === 'recovering') return;
+  if ([restart, ['held', 'waiting'].includes(entry.state)].every(Boolean)) return reserveRestart(entry);
+  delete entry.restart;
+  releaseGroup(target, entry, blocked);
+}
+
+function releaseGroup(target, entry, blocked) {
+  if (blocked) entry.blocked = true;
   if ([entry.regroup, !entry.groupId].every(Boolean)) return;
   if (!entry.groupId) target.deliveries = target.deliveries.filter((item) => item !== entry);
   else pauseGroup(target.deliveryGroups[entry.groupId], entry);
@@ -1353,9 +1511,9 @@ export class BossDelivery {
     return this.update((target) => holdMember(target, issueId));
   }
 
-  pauseDelivery(request) {
+  pauseDelivery(request, options) {
     return this.update(
-      (target) => releaseReservation(target, request.attempt, this.store.runnerId),
+      (target) => releaseReservation(target, request.attempt, this.store.runnerId, options),
       undefined,
       false,
       this.deliveryEvent(request)
@@ -1432,8 +1590,8 @@ export class BossDelivery {
     );
   }
 
-  releaseDelivery(attempt) {
-    return this.update((target) => releaseReservation(target, attempt, this.store.runnerId));
+  releaseDelivery(attempt, options) {
+    return this.update((target) => releaseReservation(target, attempt, this.store.runnerId, options));
   }
 
   enable({ batching = false } = {}) {
@@ -1508,6 +1666,7 @@ export class BossDelivery {
         'Finish or stop the active merge and reconcile any uncertain GitHub write before removing it.'
       );
       if (entry.state === 'waiting') (target.removedWaiting ??= []).push(attempt);
+      cancelRestart(target, issue, attempt);
       releaseAttempt(target, attempt, false);
     });
   }
@@ -1729,12 +1888,12 @@ export class BossDelivery {
     );
   }
 
-  finish(attempt, { paused = false, uncertain = false, elapsedMs, result } = {}) {
+  finish(attempt, { restart = false, paused = false, uncertain = false, elapsedMs, result } = {}) {
     return this.update(
       (target) => {
         if (!canFinish(target, attempt, this.store.runnerId)) return;
         const pending = uncertain || unreconciledWrite(target, attempt, result);
-        finishAttempt(target, attempt, { paused, uncertain: pending, result, elapsedMs }, this.store.now());
+        finishAttempt(target, attempt, { restart, paused, uncertain: pending, result, elapsedMs }, this.store.now());
       },
       undefined,
       false,
@@ -1863,11 +2022,18 @@ function canFinish(target, attempt, runner) {
   return [!target.writes[attempt], [undefined, runner].includes(entry?.runner)].every(Boolean);
 }
 
-function finishAttempt(target, attempt, { paused, uncertain, result, elapsedMs }, now) {
+function reserveMergeRestart(target, attempt, restart) {
+  if (!restart) return;
+  const entry = target.queue.find((item) => item.attempt === attempt);
+  if (entry) reserveRestart(entry);
+}
+
+function finishAttempt(target, attempt, { restart, paused, uncertain, result, elapsedMs }, now) {
+  reserveMergeRestart(target, attempt, restart);
   if (target.removedWaiting) target.removedWaiting = target.removedWaiting.filter((id) => id !== attempt);
   recordBatchLanding(target, attempt, result);
   if (!uncertain) delete target.writes[attempt];
-  releaseAttempt(target, attempt, [paused, target.writes[attempt]].some(Boolean));
+  releaseAttempt(target, attempt, [restart, paused, target.writes[attempt]].some(Boolean));
   retainDeliveryTime(target, elapsedMs);
   if (usesBossBatches(target)) noteBatchCutoff(target, now);
 }
