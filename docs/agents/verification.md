@@ -1374,7 +1374,11 @@ failure locations in tracked check files and match the test name literally.
 For a nested Node failure, both repair selectors run the top-level parent
 shown in the spec report. Factory records each failed child’s full path from the parent
 to the child. The replay must report one pass at that path. A passing sibling
-with the same name cannot cover a skipped, missing or ambiguous result. Run `node --test scripts/nested-node-replay.check.mjs`
+with the same name cannot cover a skipped, missing or ambiguous result.
+Factory accepts a saved `[null, name]` only when the name occurs once in the
+replay and passes at the top level. Selection marks an unresolved nested
+failure as `[null, null, name]` so a name filter cannot hide the ambiguity
+and substitute a top-level pass. Run `node --test scripts/nested-node-replay.check.mjs`
 to check both paths.
 A repeated failure stops that revision. A pass still requires the remaining
 Merge checks. Replay saved focused Work checks on the repaired candidate

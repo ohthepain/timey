@@ -36,15 +36,22 @@ function specResult(symbol, title, parents, depth) {
   const key = JSON.stringify(path);
 
   const passed = symbol === '✔' && !/ \([\d.]+ms\) # /.test(title);
-  return { symbol, name, path, key, passed };
+  return { symbol, name, path, key, passed, depth };
+}
+
+function passingNodePaths(output) {
+  const results = specResults(output);
+  const byName = Map.groupBy(results, (row) => row.name);
+  return new Set(
+    results
+      .filter((row) => row.passed && row.path)
+      .filter((row) => row.path.length > 1 || byName.get(row.name).length === 1)
+      .map((row) => (row.path.length === 1 ? nodeCase(null, row.name) : prefix + row.key))
+  );
 }
 
 export function verifyNodePaths(output, names, observed) {
-  const passed = new Set(
-    specResults(output)
-      .filter((row) => row.passed && row.path?.length > 1)
-      .map((row) => prefix + row.key)
-  );
+  const passed = passingNodePaths(output);
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
     if (passed.has(name)) observed.add(name);
@@ -68,7 +75,8 @@ export function nodeFailurePaths(output, failures) {
   for (const [name, entries] of summaries) {
     const rows = groups.get(name) ?? [{ path: [name] }];
     const matched = matchPaths(rows, entries);
-    entries.forEach((entry, index) => paths.set(entry, matched[index]));
+    const unresolvedNested = rows.some((row) => row.depth > 0) ? [null, null, name] : undefined;
+    entries.forEach((entry, index) => paths.set(entry, matched[index] ?? unresolvedNested));
   }
   return failures.map((entry) => paths.get(entry));
 }
