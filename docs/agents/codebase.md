@@ -1483,6 +1483,10 @@ transaction.
 `project-local-branch-cleanup.mjs` owns the Admin preview and conditional local
 ref deletion. It uses `project-branch-resources.mjs` to inspect Git worktrees and
 Factory issue references in open and unarchived closed reports.
+`local-branch-reservations.mjs` registers temporary worktrees without populating
+files so Git excludes ordinary competing checkouts. Cleanup rechecks ownership
+after Git prepares the reviewed ref transaction and holds the reservations
+through commit or abort.
 `project-archive-deletion.mjs` owns the Admin archive deletion preview and batch.
 It binds deletion to the archived report contents and uses the same local branch
 cleanup for explicitly selected branches associated with the deleted reports.
