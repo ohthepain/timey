@@ -14,9 +14,34 @@ const email = 'linked@example.test';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 let db;
 vi.mock('@better-auth/drizzle-adapter', () => ({ drizzleAdapter: () => memoryAdapter(db) }));
-vi.mock('./mail', () => ({ passwordResetDelivery: () => async () => {} }));
+let resetToken;
+let profiles;
+vi.mock('./mail', () => ({
+  passwordResetDelivery:
+    () =>
+    async ({ token }) => {
+      resetToken = token;
+    },
+}));
+vi.mock('@tanstack/react-start/server', () => ({ appendResponseHeader: vi.fn(), getRequest: vi.fn() }));
+vi.mock('../../config/db', () => ({
+  getServerDb: () => ({
+    insert: () => ({
+      values: (profile) => ({
+        onConflictDoNothing: () => ({
+          returning: () => {
+            if (!profiles.has(profile.id)) profiles.set(profile.id, profile);
+            return [profiles.get(profile.id)];
+          },
+        }),
+      }),
+    }),
+  }),
+}));
 
 beforeEach(() => {
+  profiles = new Map();
+  resetToken = undefined;
   db = { user: [], session: [], account: [], verification: [] };
 });
 
@@ -37,7 +62,7 @@ async function start(versions, key = legacy, google = true) {
   return authInstance();
 }
 
-function idToken(address, nonce) {
+function idToken(address, nonce, verified) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     iss: 'https://accounts.google.com',
@@ -45,10 +70,10 @@ function idToken(address, nonce) {
     iat: now,
     exp: now + 600,
     nonce,
-    sub: address,
+    sub: 'google-' + address,
     name: 'Example',
     email: address,
-    email_verified: true,
+    email_verified: verified,
   };
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const data = encode({ alg: 'RS256', kid: 'fixture' }) + '.' + encode(claims);
@@ -76,7 +101,7 @@ async function checkStored(auth, issued, userId) {
   return row.id;
 }
 
-async function login(auth, address) {
+async function googleCallback(auth, address, verified) {
   const begin = await auth.api.signInSocial({
     body: { provider: 'google', callbackURL: origin + '/' },
     asResponse: true,
@@ -86,7 +111,11 @@ async function login(auth, address) {
   expect(Boolean(state)).toBe(true);
   expect(db.verification.length).toBe(1);
   expect(db.verification[0].identifier.includes(state)).toBe(false);
-  const issued = { accessToken: secret(), refreshToken: secret(), idToken: idToken(address, params.get('nonce')) };
+  const issued = {
+    accessToken: secret(),
+    refreshToken: secret(),
+    idToken: idToken(address, params.get('nonce'), verified),
+  };
   vi.stubGlobal('fetch', async (url) => {
     if (String(url) === 'https://www.googleapis.com/oauth2/v3/certs')
       return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'RS256' }] });
@@ -103,8 +132,13 @@ async function login(auth, address) {
   callback.searchParams.set('state', state);
   callback.searchParams.set('code', secret());
   const result = await auth.handler(new Request(callback, { headers: cookies(begin) }));
-  expect(result.headers.get('location') === origin + '/').toBe(true);
   expect(db.verification.length).toBe(0);
+  return { result, issued };
+}
+
+async function login(auth, address) {
+  const { result, issued } = await googleCallback(auth, address, true);
+  expect(result.headers.get('location')).toBe(origin + '/');
   const headers = cookies(result);
   const session = await auth.api.getSession({ headers });
   expect(session?.user.email).toBe(address);
@@ -141,13 +175,103 @@ async function refresh(auth, previous, version) {
   return { ...previous, issued };
 }
 
-it('encrypts Google signup, repeat login and linking to an existing password identity', async () => {
+async function passwordAccount(auth, verified) {
+  const signup = await auth.api.signUpEmail({
+    body: { email, password, name: 'Local', username: 'localuser' },
+    asResponse: true,
+  });
+  expect(signup.ok).toBe(true);
+  const { user } = await signup.json();
+  expect(user.emailVerified).toBe(false);
+  if (verified) db.user.find((row) => row.id === user.id).emailVerified = true;
+  return { id: user.id, headers: cookies(signup) };
+}
+
+async function checkOwner(headers, id) {
+  const { requireDomainUser } = await import('../domain-session');
+  const request = new Request(origin, { headers });
+  if (!id) {
+    await expect(requireDomainUser(request)).rejects.toMatchObject({ status: 401 });
+    return;
+  }
+  await expect(requireDomainUser(request)).resolves.toEqual({ userId: id });
+  expect([...profiles.keys()]).toEqual([id]);
+}
+
+async function passwordLogin(auth, value = password) {
+  const response = await auth.api.signInEmail({ body: { email, password: value }, asResponse: true });
+  expect(response.ok).toBe(true);
+  return cookies(response);
+}
+
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+])('rejects repeated linking with local verified=%s and Google verified=%s', async (localVerified, googleVerified) => {
   const auth = await start();
-  const first = await login(auth, 'new@example.test');
-  expect((await login(auth, 'new@example.test')).userId === first.userId).toBe(true);
-  const local = await auth.api.signUpEmail({ body: { email, password, name: 'Example' } });
-  expect((await login(auth, email)).userId === local.user.id).toBe(true);
-  expect(db.user.length).toBe(2);
+  const local = await passwordAccount(auth, localVerified);
+  await checkOwner(local.headers, local.id);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { result } = await googleCallback(auth, email, googleVerified);
+    expect(new URL(result.headers.get('location')).searchParams.get('error')).toBe('account_not_linked');
+    await checkOwner(cookies(result), null);
+    expect(db.session).toHaveLength(1);
+    expect(db.account.map((row) => row.providerId)).toEqual(['credential']);
+    expect(db.user).toMatchObject([{ id: local.id, emailVerified: localVerified }]);
+    await checkOwner(local.headers, local.id);
+  }
+  await checkOwner(await passwordLogin(auth), local.id);
+});
+
+it('links a verified pair once and keeps the same profile after password reset', async () => {
+  const auth = await start();
+  const local = await passwordAccount(auth, true);
+  await checkOwner(local.headers, local.id);
+  const associations = () =>
+    db.account
+      .filter((row) => row.providerId === 'google')
+      .map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        accountId: row.accountId,
+      }));
+  const first = await login(auth, email);
+  const linked = [{ id: first.accountId, userId: local.id, accountId: 'google-' + email }];
+  expect(associations()).toEqual(linked);
+  const repeat = await login(auth, email);
+  expect(associations()).toEqual(linked);
+  const sessions = [local.headers, first.headers, repeat.headers, await passwordLogin(auth)];
+  for (const headers of sessions) await checkOwner(headers, local.id);
+  const replacement = secret();
+  await auth.api.requestPasswordReset({ body: { email } });
+  await auth.api.resetPassword({ body: { token: resetToken, newPassword: replacement } });
+  expect(associations()).toEqual(linked);
+  for (const headers of sessions) await checkOwner(headers, null);
+  await expect(auth.api.signInEmail({ body: { email, password } })).rejects.toMatchObject({
+    body: { code: 'INVALID_EMAIL_OR_PASSWORD' },
+  });
+  await checkOwner(await passwordLogin(auth, replacement), local.id);
+  await checkOwner((await login(auth, email)).headers, local.id);
+  expect(associations()).toEqual(linked);
+});
+
+it('registers a new Google user and returns to the same profile', async () => {
+  const auth = await start();
+  const first = await login(auth, email);
+  await checkOwner(first.headers, first.userId);
+  await checkOwner((await login(auth, email)).headers, first.userId);
+  expect(db.user).toHaveLength(1);
+});
+
+it('supports registration, email and username login without Google', async () => {
+  const auth = await start(undefined, legacy, false);
+  expect((await auth.$context).socialProviders).toHaveLength(0);
+  const local = await passwordAccount(auth, false);
+  await checkOwner(local.headers, local.id);
+  await checkOwner(await passwordLogin(auth), local.id);
+  const response = await auth.api.signInUsername({ body: { username: 'localuser', password }, asResponse: true });
+  await checkOwner(cookies(response), local.id);
 });
 
 it('restores a protected snapshot, rotates and rolls back with both decryption keys', async () => {
@@ -174,7 +298,7 @@ it('restores a protected snapshot, rotates and rolls back with both decryption k
 
 it('rejects old sessions after emergency replacement and allows password login with Google disabled', async () => {
   const auth = await start();
-  const local = await auth.api.signUpEmail({ body: { email, password, name: 'Example' } });
+  const local = await passwordAccount(auth, true);
   const first = await login(auth, email);
   const replacement = await start(undefined, secret());
   expect(Boolean(await replacement.api.getSession({ headers: first.headers }))).toBe(false);
@@ -186,9 +310,9 @@ it('rejects old sessions after emergency replacement and allows password login w
   const account = db.account.find((a) => a.providerId === 'google');
   Object.assign(account, { accessToken: null, refreshToken: null, idToken: null });
   expect(Boolean(await auth.api.getSession({ headers: first.headers }))).toBe(false);
-  expect((await login(replacement, email)).userId === local.user.id).toBe(true);
+  expect((await login(replacement, email)).userId === local.id).toBe(true);
   const disabled = await start(undefined, secret(), false);
   expect((await disabled.$context).socialProviders.length).toBe(0);
   const result = await disabled.api.signInEmail({ body: { email, password } });
-  expect(result.user.id === local.user.id).toBe(true);
+  expect(result.user.id === local.id).toBe(true);
 });

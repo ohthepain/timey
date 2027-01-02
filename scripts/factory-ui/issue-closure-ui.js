@@ -541,14 +541,16 @@
   }
 
   function bossProofIssue(
-    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt, acceptedClosure },
+    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt, acceptedClosure, deleted },
     issueId
   ) {
     const label = issueProofLabel(number, title) + (acceptedClosure ? ' · Accepted as Fixed on this delivery' : '');
     const request = proofRequestText(requestedProof, requirements);
     const receipt = receiptLink(id, deliveryReceipt, 'Contribution receipt');
     const subIssues = children.map((child) => bossProofIssue(child, id)).join('');
-    const link = `<p><a href="/?issue=${encodeURIComponent(id)}">Open issue</a></p>`;
+    const link = deleted
+      ? '<p>This issue was permanently deleted.</p>'
+      : `<p><a href="/?issue=${encodeURIComponent(id)}">Open issue</a></p>`;
     const details =
       link +
       receipt +

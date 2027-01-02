@@ -1,6 +1,8 @@
+import { retainBatchProof } from './boss-proof-retention.mjs';
 import { requireDeletionGate } from './deletion-gate.mjs';
 import { deletionContext } from './deletion-context.mjs';
-import { isKilledBossBatch, mergedDelivery } from '../merged-issue.mjs';
+import { groupReportMetadata } from '../issue-group-metadata.mjs';
+import { individualBossContribution, isKilledBossBatch, mergedDelivery } from '../merged-issue.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
@@ -291,6 +293,26 @@ function readDeletionTarget(project, { issueId, purpose }) {
   return purpose === 'archive' ? project.readIssueReport(issueId) : project.readIssue(issueId);
 }
 
+async function archivedContribution(project, current) {
+  if (current.location !== 'archive') return {};
+  const flow = { blocks: [], ...(await localDeletionFlow(project, current)) };
+  if (!individualBossContribution(flow)) return {};
+  const batchIssue = mergedDelivery(flow)?.batch?.issue;
+  return { batchIssue, ...archivedAcceptance(current.report) };
+}
+
+function archivedAcceptance(report) {
+  const { closure } = groupReportMetadata(report);
+  if (closure?.reason !== 'fixed' || !closure.delivered) return {};
+  const { commit, tree } = closure.delivered;
+  assertStoreState(
+    [commit, tree].every((value) => typeof value === 'string' && value.length > 0),
+    'STORE_BOSS_PROOF_REQUIRED',
+    'Restore the delivered commit and tree for this Fixed Boss contribution before deleting it.'
+  );
+  return { fixedDelivery: { commit, tree } };
+}
+
 async function prepare(project, operation, seal) {
   const { issueId, purpose, masterId } = operation.value.input;
   const current = await readDeletionTarget(project, operation.value.input);
@@ -304,6 +326,7 @@ async function prepare(project, operation, seal) {
   const { scopes, refs } = await retirementScopes(project, operation, files, annotationPairs, seal, indexed);
   const cleanup = {
     phase: 'prepared',
+    ...(await archivedContribution(project, current)),
     ...(master && { master }),
     ...(indexed && { indexed }),
     annotationPairs,
@@ -447,7 +470,7 @@ async function eraseRecords(project, operation, stores) {
 
 async function saveTombstone(project, operation, catalog) {
   const { id, number, storeId } = catalog.value;
-  const { master } = operation.value.cleanup;
+  const { master, fixedDelivery } = operation.value.cleanup;
   const tombstone = {
     key: catalog.key,
     value: {
@@ -456,17 +479,17 @@ async function saveTombstone(project, operation, catalog) {
       storeId,
       state: 'deleted',
       deletionOperation: operation.value.id,
+      ...(fixedDelivery && { fixedDelivery }),
       deletedAt: new Date().toISOString(),
     },
   };
   await deletionContext.getStore()?.checkpoint();
   if (master) return tombstoneWithMaster(project, { operation, catalog, tombstone, seal: operation.seal, master });
-  return project.coordination.commit(
-    operation.value.id + '/tombstone',
-    [{ key: catalog.key, revision: catalog.revision }],
-    [tombstone],
-    operation.seal.token
-  );
+  const expected = [{ key: catalog.key, revision: catalog.revision }];
+  const writes = [tombstone];
+  const { batchIssue } = operation.value.cleanup;
+  if (batchIssue) await retainBatchProof(project, id, batchIssue, expected, writes);
+  return project.coordination.commit(operation.value.id + '/tombstone', expected, writes, operation.seal.token);
 }
 
 async function scanRetainedArtifacts(stores, retain, retainLocal) {
@@ -789,14 +812,9 @@ async function deleteFailure(project, operation, error, seal) {
     await releaseDeletionSeal(coordination, current, { ...prior, status: 'retryable' }, 'interrupt', seal);
     throw error;
   }
-  if (error.code === 'STORE_ISSUE_REFERENCED') {
-    await releaseDeletionSeal(
-      coordination,
-      current,
-      { ...current.value, status: 'retryable' },
-      'references-blocked',
-      seal
-    );
+  if (['STORE_ISSUE_REFERENCED', 'STORE_BOSS_PROOF_REQUIRED'].includes(error.code)) {
+    const { cleanup, ...prior } = current.value;
+    await releaseDeletionSeal(coordination, current, { ...prior, status: 'retryable' }, 'references-blocked', seal);
     throw Object.assign(error, { operationId, pending: false });
   }
   const stale = ['STORE_CONFLICT', 'STORE_MERGED', 'STORE_RETENTION_INDEX_REQUIRED'].includes(error.code);

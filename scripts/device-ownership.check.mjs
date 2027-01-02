@@ -1,6 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { acquireProjectWriter } from './factory-ui/project-writer.mjs';
+import { requireRunnerLock } from './factory-workspace.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { openSync, closeSync, existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gitFixture } from './git-fixture.mjs';
@@ -8,7 +11,7 @@ import { createCoordination, inputDigest } from './factory-ui/stores/coordinatio
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { git } from './factory-ui/common.mjs';
-import { DeviceTurnConnection } from './factory-ui/device-turn.mjs';
+import { DeviceTurnConnection, recoverDeviceTurn } from './factory-ui/device-turn.mjs';
 import { deviceThreadRecord, exchangeDeviceAttempt } from './factory-ui/device-attempts.mjs';
 import { deviceWorktree, collectDeviceContribution } from './factory-ui/device-contribution.mjs';
 
@@ -201,7 +204,6 @@ test('a stale tool request stays in the inbox without invoking the hosted tool',
 });
 
 test('replacement resumes the exact reserved application after the original process exits', async (t) => {
-  const { execFileSync } = await import('node:child_process');
   const { hostname } = await import('node:os');
   const f = await hosted(t);
   const work = await dispatch(f, 'restart');
@@ -214,4 +216,112 @@ test('replacement resumes the exact reserved application after the original proc
   assert.equal(await work.pending, 'done');
   assert.equal(f.host.git('rev-parse', 'HEAD'), work.head);
   assert.equal(await f.coordination.get(key), null);
+});
+
+const effectKey = 'device-effects/work';
+
+async function interruptApplication(f, work, phase, owner) {
+  const { coordination } = f;
+  const commit = coordination.commit.bind(coordination);
+  coordination.commit = async (id, checks, writes) => {
+    const [write] = writes;
+    if (write.key !== effectKey) return commit(id, checks, writes);
+    if (write.value) {
+      Object.assign(write.value, owner);
+      const result = await commit(id, checks, writes);
+      if (phase === 'after') return result;
+    }
+    throw Error('Factory exited');
+  };
+  work.send();
+  await assert.rejects(work.pending, /Factory exited/);
+  coordination.commit = commit;
+  assert.equal(f.host.git('rev-parse', 'HEAD'), phase === 'before' ? f.base : work.head);
+}
+
+function replaceWriter(t, root, owner) {
+  const lock = join(root, '.issues/factory-ui-server.lock');
+  mkdirSync(lock);
+  writeFileSync(join(lock, 'owner.json'), JSON.stringify(owner));
+  const path = join(root, '.issues/runner.lock');
+  const fd = openSync(path, 'a');
+  const env = { ...process.env, FACTORY_WORKSPACE: root, FACTORY_LOCK_PATH: path, FACTORY_RUNNER_FD: String(fd) };
+  t.mock.property(process, 'env', env);
+  const writer = acquireProjectWriter(root, requireRunnerLock);
+  t.after(() => {
+    writer.close();
+    closeSync(fd);
+  });
+}
+
+for (const phase of ['before', 'after']) {
+  test('hosted replacement reconciles a reservation interrupted ' + phase + ' Git application', async (t) => {
+    const f = await hosted(t);
+    const { host, coordination, service, profile, owner } = f;
+    const work = await dispatch(f, phase);
+    const previous = { host: 'previous-task', pid: Number(execFileSync(process.execPath, ['-p', 'process.pid'])) };
+    await interruptApplication(f, work, phase, previous);
+    const recover = () => recoverDeviceTurn(service, work.connection.threadId, profile, host.root, phase);
+    await assert.rejects(recover(), /pending device effect/);
+    await assert.rejects(coordination.release(owner, 'uncertain'), { code: 'STORE_CONFLICT' });
+    await coordination.acquire({ ...owner, issueId: 'independent' }, 'independent');
+    replaceWriter(t, host.root, previous);
+
+    const commit = coordination.commit.bind(coordination);
+    coordination.commit = async (id, checks, writes) => {
+      if (writes[0].key === effectKey && !writes[0].value) {
+        assert.equal(host.git('rev-parse', 'HEAD'), work.head);
+        assert.equal((await coordination.get(effectKey)).value.id, work.row().id);
+      }
+      return commit(id, checks, writes);
+    };
+    assert.equal((await recover()).output, 'done');
+    assert.equal(await coordination.get(effectKey), null);
+    assert.equal((await recover()).output, 'done');
+    assert.equal(
+      host
+        .git('reflog', '--format=%H')
+        .split('\n')
+        .filter((head) => head === work.head).length,
+      1
+    );
+    await coordination.release(owner, 'release');
+    await coordination.acquire({ ...owner, token: 'replacement' }, 'transfer');
+  });
+}
+
+test('an unresolved Git application keeps the retired owner fenced until the checkout is reconciled', async (t) => {
+  const f = await hosted(t);
+  const work = await dispatch(f, 'dirty');
+  const previous = { host: 'previous-task', pid: 42 };
+  await interruptApplication(f, work, 'before', previous);
+  replaceWriter(t, f.host.root, previous);
+  const recover = () => recoverDeviceTurn(f.service, work.connection.threadId, f.profile, f.host.root, 'dirty');
+  writeFileSync(join(f.host.root, '.gitignore'), 'unresolved');
+  await assert.rejects(recover(), /clean claimed checkout/);
+  await assert.rejects(f.coordination.release(f.owner, 'blocked'), { code: 'STORE_CONFLICT' });
+  assert.equal(f.host.git('rev-parse', 'HEAD'), f.base);
+  f.host.git('restore', '.gitignore');
+  assert.equal((await recover()).output, 'done');
+  assert.equal(await f.coordination.get(effectKey), null);
+});
+
+test('a live owner and a different retired process cannot authorize a pending application', async (t) => {
+  const f = await hosted(t);
+  const work = await dispatch(f, 'live');
+  const { hostname } = await import('node:os');
+  await interruptApplication(f, work, 'before', { host: hostname(), pid: process.pid });
+  const recover = () => recoverDeviceTurn(f.service, work.connection.threadId, f.profile, f.host.root, 'live');
+  await assert.rejects(recover(), /pending device effect/);
+  await assert.rejects(f.coordination.release(f.owner, 'live'), { code: 'STORE_CONFLICT' });
+  const saved = await f.coordination.get(effectKey);
+  await f.coordination.commit(
+    'foreign',
+    [{ key: effectKey, revision: saved.revision }],
+    [{ key: effectKey, value: { ...saved.value, host: 'previous-task' } }]
+  );
+  replaceWriter(t, f.host.root, { host: 'previous-task', pid: process.pid + 1 });
+  await assert.rejects(recover(), /pending device effect/);
+  await assert.rejects(f.coordination.release(f.owner, 'mismatch'), { code: 'STORE_CONFLICT' });
+  assert.equal(f.host.git('rev-parse', 'HEAD'), f.base);
 });
