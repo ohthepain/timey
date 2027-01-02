@@ -13,11 +13,15 @@ import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 
-export async function savedIssue(service, name, { count, blocked, prerequisite } = {}) {
+export async function savedIssue(
+  service,
+  name,
+  { count, blocked, prerequisite, prerequisites = prerequisite ? [prerequisite] : [], number } = {}
+) {
   const id = '20261218-flow-' + name;
   const issue = { id, title: 'Switch to ' + name, body: 'Inspect ' + name };
-  if (prerequisite) issue.body += '\n\n## Blocked by\n\n' + prerequisite.id;
-  await writeBrowserIssue(service, issue);
+  if (prerequisites.length) issue.body += '\n\n## Blocked by\n\n' + prerequisites.map((item) => item.id).join('\n');
+  await writeBrowserIssue(service, { ...issue, number });
   const flow = service.flows.read(service.flows.selected(id));
   if (count) flow.blocks = flow.blocks.slice(0, count);
   else {

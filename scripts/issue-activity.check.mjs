@@ -101,6 +101,17 @@ test('Only exclusive admission or a proven dependency identifies a blocking issu
   assert.equal(read().code, 'closed');
 });
 
+test('Dependency activity lists each prerequisite once and gives restart waits priority', () => {
+  const { queues, read } = fixture();
+  queues.numbers.set('design', 748);
+  queues.numbers.set('review', 749);
+  const run = { state: 'queued', dependencies: [{ id: 'design' }, 'review', 'design', 'other'] };
+  queues.runRequests.set('example', run);
+  assert.equal(read().label, 'Waiting for #748, #749, and #7');
+  run.reason = 'Restart or deployment required';
+  assert.equal(read().label, 'Waiting for restart');
+});
+
 test('A sequential master tracks one child and a single run tracks all attached children', () => {
   const master = {
     id: 'master',
