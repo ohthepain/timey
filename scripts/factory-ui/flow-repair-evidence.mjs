@@ -165,6 +165,7 @@ function repairHistory(root, attempt) {
 }
 
 function budgetRounds(root, folder, attempt) {
+  if (!attempt.id) return [];
   const history = interruptedReport(root, folder, attempt, 'Merge repair index', 'repair-index.json');
   if (history?.attemptId !== attempt.id) return [];
   return history.attempts.filter((row) => row.failure.repairKey && !row.interrupted && !row.diagnosisOnly);

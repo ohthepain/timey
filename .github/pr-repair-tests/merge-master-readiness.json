@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Merge uses GitHub readiness for a master without starting another verification turn",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Merge uses GitHub readiness for a master without starting another verification turn$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "environment": {
+    "CI": "true"
+  },
+  "expectedTests": ["Merge uses GitHub readiness for a master without starting another verification turn"],
+  "source": {
+    "runId": "53226336155",
+    "jobId": "164828759277",
+    "checkout": "97d4583f86a437738751ebdf99ffa60ed59a13d1",
+    "tree": "980973149fe747a9f98eb66c9734ad17c925ad1b"
+  }
+}

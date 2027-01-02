@@ -3780,7 +3780,7 @@ test('a legacy batch conflict names its contribution and leaves other batches de
   const conflicting = addChange(f.root, 'later.txt', 'upstream edits the same file\n');
   world.refs.set(target, conflicting);
   const nextPR = finalPullRequest(f, world, next, 22);
-  const missingRepair = Error('Stop with the conflict saved.');
+  const missingRepair = Object.assign(Error('Stop with the conflict saved.'), { terminalStatus: 'interrupted' });
   const progress = [];
   await assert.rejects(
     runMerge(f, world, nextPR, 'conflicting-later', runs, {
