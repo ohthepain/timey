@@ -111,6 +111,7 @@ import { guardProviderWork } from './provider-runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
 import { assertStoreState, sameOwner, inputDigest } from './stores/coordination.mjs';
+import { reconcileSharedCheckpoint } from './stores/shared-checkpoint.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact, stageMergeEvidence } from './stores/flow-evidence.mjs';
@@ -3177,6 +3178,7 @@ class IssueFlows {
       return;
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
     if (definition?.mergeWorkflow?.policy !== 'automatic') return;
+    if (await reconcileSharedCheckpoint(this, this.service.projectStores, issueId, signal)) return;
     const receipt = await memberReceipt(this.service.projectStores, flow, publication ?? block);
     if (!receipt || signal.aborted || recoveryHeld(this, issueId)) return;
     if (await this.reconcileMemberClaim(flow, block)) return;

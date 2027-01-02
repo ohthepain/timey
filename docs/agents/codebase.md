@@ -999,7 +999,12 @@ They retain revision checks without rediscovering folder settings or rebuilding
 the display. Group eligibility rejects issues with existing work before resolving
 their settings.
 `stores/recovered-flow.mjs` reconciles confirmed recovery receipts before a new
-flow action. Retirement preserves the interrupted request and publication evidence,
+flow action. Boss also checks stranded shared Merge checkpoints on each member
+recovery pass. `stores/shared-checkpoint.mjs` checks the exact confirmed operation,
+archived delivery, leader result, selected Work and local generation before
+archiving the checkpoint. The next pass replays the member checks against the
+delivered tree. `scripts/shared-checkpoint.check.mjs` exercises restart and
+interruption with the Git history of PR #693. Retirement preserves the interrupted request and publication evidence,
 and removes an overlay only for its exact owner. Publication confirmation errors
 retain an uncertain attempt for recovery instead of rejecting the background task.
 `flow-changes.mjs` sends change notifications over the authenticated Flow event

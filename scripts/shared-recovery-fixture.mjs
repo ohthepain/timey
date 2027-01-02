@@ -89,7 +89,7 @@ export async function seed(stores, actor, scenario) {
   const report = `---\nid: ${id}\ntitle: ${id}\nstate: backlog\ncreated: 2026-12-29T00:00:00Z\nrequest_type: bug\n---\n\n## Original request\n\nVerify shared delivery.\n`;
   const flow = newFlow({ id, title: id, content: report, request_type: 'bug' }, actor.ctx.flow.target);
   flow.workspace = actor.workspace;
-  flow.destination = { branch: 'dev', pr: actor.workspace.pr };
+  flow.destination = { branch: actor.ctx.flow.target.branch, pr: actor.workspace.pr };
   flow.blocks = flow.blocks.filter((b) => ['request', 'work', 'publish', 'merge'].includes(b.kind));
   flow.blocks[0].data.fields = { type: 'bug', goal: id };
   for (const [i, b] of actor.ctx.flow.blocks.entries()) {
@@ -129,6 +129,7 @@ export async function open(t, root, { actors, operations }, failed) {
     const folder = join(root, '.issues', 'evidence', ctx.attempt.id);
     mkdirSync(folder, { recursive: true });
     const execute = async (options) => {
+      if (actor.execute) return actor.execute(options);
       if (options.command === 'pnpm') {
         mkdirSync(join(options.cwd, 'node_modules/.pnpm'), { recursive: true });
         const lock = readFileSync(join(options.cwd, 'pnpm-lock.yaml'), 'utf8')
@@ -159,7 +160,11 @@ export async function open(t, root, { actors, operations }, failed) {
   };
   const flows = (service.flows = createIssueFlows(service, {
     executor: { run, close() {} },
-    observer: { observe: async () => ({ pr: { number: actors[0].workspace.pr, branch: 'dev', state: 'open' } }) },
+    observer: {
+      observe: async () => ({
+        pr: { number: actors[0].workspace.pr, branch: actors[0].ctx.flow.target.branch, state: 'open' },
+      }),
+    },
   }));
   let closed = false;
   const close = async () => {
