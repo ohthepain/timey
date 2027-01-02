@@ -1,4 +1,7 @@
-import { confirmedCleanup } from './issue-cleanup.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { reportMetadata } from './issue-report-storage.mjs';
+import { sameOwner } from './stores/coordination.mjs';
+import { confirmedCleanup, confirmedLegacyCleanup } from './issue-cleanup.mjs';
 import { confirmedRetro } from './flow-retro.mjs';
 import { InvestigationOutputs } from './investigation-outputs.mjs';
 import { digest, requireThat } from './common.mjs';
@@ -97,13 +100,19 @@ function confirmedMerge(pr, intent) {
   };
 }
 
-async function readEffect(flows, observed, current, intent) {
+async function readEffect(flows, observed, current, saved) {
   const { block } = current;
-  if (block.kind === 'cleanup') return confirmedCleanup(flows.service, observed.issue, current.attempt, intent);
+  if (block.kind === 'cleanup') return cleanupOutcome(flows.service, observed, current.attempt, saved);
+  const { intent } = saved.value;
   if (block.kind === 'retro') return confirmedRetro(flows.service, intent);
   if (block.kind === 'create-issues') return confirmedFindings(flows, current.attempt, intent);
   return delivery(flows, observed.flow, block, intent);
 }
+function cleanupOutcome(service, { issue, flow }, attempt, saved) {
+  if (saved) return confirmedCleanup(service, issue, attempt, saved.value.intent);
+  return confirmedLegacyCleanup(service, issue, flow, attempt);
+}
+
 function confirmedFindings(flows, attempt, { source, requests }) {
   const original = attempt.investigationSource;
   if (
@@ -144,21 +153,72 @@ function decisionChecks(issue, attempt) {
     attempt.playbackChecks ?? [{ key: 'route-playback/' + issue.id, generation: attempt.playbackGeneration ?? null }]
   );
 }
-async function recoveryBasis({ stores, claim, issue }, { block, attempt }) {
+
+function sameCleanupPlan({ preparedFlow }, flow) {
+  if (!preparedFlow) return true;
+  const { workspace: original = {} } = preparedFlow;
+  const { workspace: current = {} } = flow;
+  return [
+    isDeepStrictEqual(preparedFlow.closing, flow.closing),
+    original.checkout === current.checkout,
+    original.branch === current.branch,
+  ].every(Boolean);
+}
+
+async function legacyAdmission({ stores, claim, issue, flow }, { block, attempt }, report) {
+  if (block.kind !== 'cleanup') return;
+  const admission = await stores.coordination.get('operations/attempt-' + attempt.id);
+  const metadata = reportMetadata(report.report);
+  if (![admission, metadata].every(Boolean)) return;
+  const { owner = {}, status, kind, input } = admission.value;
+  if (
+    ![
+      kind === 'begin-attempt',
+      status === 'confirmed',
+      sameOwner(owner, claim),
+      owner.issueId === issue.id,
+      input.issueId === issue.id,
+      input.purpose === 'closure',
+      sameCleanupPlan(input, flow),
+      input.blockId === block.id,
+      input.attempt.id === attempt.id,
+      input.attempt.startedAt === attempt.startedAt,
+      input.attempt.closureId === attempt.closureId,
+      input.attempt.cleanupGeneration === attempt.cleanupGeneration,
+      [undefined, claim.runnerId].includes(flow.closing.runnerId),
+      metadata.id === issue.id,
+      metadata.state === issue.state,
+      isDeepStrictEqual(metadata.closure, issue.closure),
+    ].every(Boolean)
+  )
+    return;
+  return [condition(admission), { key: keyFor(attempt.id), revision: null }];
+}
+
+async function recoveryBasis(observed, current) {
+  const { stores, claim, issue } = observed;
+  const { block, attempt } = current;
   const store = stores.coordination;
   const saved = await store.get(keyFor(attempt.id));
-  if (saved?.value.identity !== binding(claim, block)) return;
   const catalog = await stores.catalog(issue.id);
-  const reportCheck = await checkReport(stores, issue.id, saved.value);
-  if (!reportCheck) return;
+  const report = await stores.readIssueReport(issue.id);
+  const guards = saved ? retainedChecks(saved, claim, block, report) : await legacyAdmission(observed, current, report);
+  if (!guards) return;
   const checks = await currentTicketChecks(store, decisionChecks(issue, attempt));
-  if (checks) return { saved, catalog, checks: [...checks, ...reportCheck] };
+  if (!checks) return;
+  checks.push(...reportConditions(stores, report));
+  return { saved, checks: [...checks, condition(catalog), ...guards] };
 }
-async function checkReport(stores, id, saved) {
-  const report = await stores.readIssueReport(id);
-  if (report.revision !== saved.reportRevision || report.storeId !== saved.storeId) return;
+
+function reportConditions(stores, report) {
   if (report.storeId !== stores.records.id) return [];
-  return [{ key: 'issues/' + id + '/head', revision: report.revision }];
+  return [{ key: 'issues/' + report.id + '/head', revision: report.revision }];
+}
+
+function retainedChecks(saved, claim, block, report) {
+  if (saved.value.identity !== binding(claim, block)) return;
+  if (report.revision !== saved.value.reportRevision || report.storeId !== saved.value.storeId) return;
+  return [condition(saved)];
 }
 
 export async function inspectEffect(flows, observed, current) {
@@ -167,15 +227,10 @@ export async function inspectEffect(flows, observed, current) {
   if (!eligible(observed, current)) return;
   const proof = await recoveryBasis(observed, current);
   if (!proof) return;
-  const { saved, catalog, checks } = proof;
-  const outcome = await readEffect(flows, observed, current, saved.value.intent);
+  const { saved, checks } = proof;
+  const outcome = await readEffect(flows, observed, current, saved);
   if ([!outcome, flows.active.has(issue.id), flows.service.fixer.isIssueHeld(issue.id)].some(Boolean)) return;
-  const recoveryChecks = [
-    ...checks,
-    condition(catalog),
-    condition(saved),
-    { key: 'claims/' + issue.id, revision: basis.claimRevision },
-  ];
+  const recoveryChecks = [...checks, { key: 'claims/' + issue.id, revision: basis.claimRevision }];
   const effect = digest(JSON.stringify([recoveryChecks, outcome]));
   const result = { ...attempt, ...outcome, id: attempt.id, status: 'completed', endedAt: new Date().toISOString() };
   return { block, result, effect, recoveryChecks, recoveryRevision: flow.revision };

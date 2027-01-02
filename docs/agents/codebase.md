@@ -389,7 +389,12 @@ Cleanup saves the reason and completed results. The issue view, Actions and
 restart drain reconcile a running record only when the latest Cleanup attempt
 has ended and no owner remains. Older records without an attempt ID must fit
 inside that attempt’s time window. Recovery preserves unchecked resources.
-Retry checks their identities again. Issue
+Retry checks their identities again. For a running legacy Cleanup without a
+saved effect, `flow-effect-recovery.mjs` checks the original admission and claim.
+It confirms workspace removal only when the attempt and issue receipts match
+byte for byte, the closure and selection still match, the checkout and Git
+registration are gone, and the branch still points to the saved commit.
+Recovery records the result without running Cleanup again. Issue
 closure also archives eligible idle issue chats while preserving active or unknown
 threads. It keeps
 durable per-resource outcomes outside the removable workspace and supports retry
