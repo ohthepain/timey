@@ -161,3 +161,32 @@ test at ${file}:3:1
   );
   assert.deepEqual(rows[0].command, rows[1].command);
 });
+
+test('repeated GitHub summaries allow the passing top-level Node replay', async (t) => {
+  const { root, fixture, replay } = replayFixture(t);
+  fixture('');
+  const name = 'parent (one)';
+  const path = join(root, '.issues', 'github.log');
+  const stamp = '2027-01-02T13:22:50.7586115Z ';
+  const summary = `${stamp}test at ${file}:2:9\n${stamp}✖ ${name} (1ms)\n`;
+  const row = `${stamp}✖ ${name} (1ms)\n`;
+  function select(output) {
+    writeFileSync(path, output);
+    const job = { name: 'github-job', log: { path, sha256: digest(output) } };
+    return pushTestReplays(root, [job], {}, root);
+  }
+  const [selected] = select(row + summary.repeat(3));
+  const result = await replay(selected);
+  const { commandExit, exit, caseResults } = result;
+  t.diagnostic(JSON.stringify({ commandExit, exit, caseResults }));
+  assert.equal(commandExit, 0);
+  assert.equal(exit, 0);
+  assert.deepEqual(caseResults, [{ name, passed: true }]);
+
+  for (const output of [summary.repeat(3), row + summary + summary.replace(':2:9', ':3:9')]) {
+    const [ambiguous] = select(output);
+    const blocked = await replay(ambiguous);
+    assert.equal(blocked.commandExit, 0);
+    assert.equal(blocked.exit, 1);
+  }
+});

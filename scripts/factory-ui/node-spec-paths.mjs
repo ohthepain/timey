@@ -52,7 +52,13 @@ export function verifyNodePaths(output, names, observed) {
   }
 }
 
+function matchSingleResult(row, entries) {
+  if (entries.some(([summary]) => summary !== entries[0][0])) return [];
+  return entries.map(() => row.path);
+}
+
 function matchPaths(rows, entries) {
+  if (rows.length === 1) return matchSingleResult(rows[0], entries);
   if (rows.length !== entries.length) return [];
   if (entries.some(([, file]) => file !== entries[0][1])) return [];
   return rows.map((row) => row.path);
@@ -66,7 +72,7 @@ export function nodeFailurePaths(output, failures) {
   const summaries = Map.groupBy(failures, ([, , , name]) => name);
   const paths = new Map();
   for (const [name, entries] of summaries) {
-    const rows = groups.get(name) ?? [{ path: [name] }];
+    const rows = groups.get(name) ?? (entries.length === 1 ? [{ path: [name] }] : []);
     const matched = matchPaths(rows, entries);
     entries.forEach((entry, index) => paths.set(entry, matched[index]));
   }
