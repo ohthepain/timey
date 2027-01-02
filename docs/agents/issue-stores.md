@@ -240,6 +240,13 @@ memberships in batches during a shared refresh.
 When a deleted issue has neither a cached evidence manifest nor a previous
 flow, refresh skips the scan for shared files that other issues still need.
 
+When Boss checks a queued Publish candidate, it reads the claim, flow and
+catalog revisions before refreshing the issue. The refresh still reads a
+fresh snapshot. Within that candidate check, the bounded record cache can
+reuse an unchanged artifact payload so the snapshot connection needn't wait
+for a second download. A changed digest requires a new read. Selection still
+checks the saved revisions at commit.
+
 Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes
