@@ -13,14 +13,14 @@ export function installBrowserHumanInput(project, root) {
     copyFileSync(join(root, helper, file), join(project, helper, file));
 }
 
-export async function writeBrowserIssue(project, { id, title, body }) {
+export async function writeBrowserIssue(project, { id, title, body, number }) {
   if (typeof project !== 'string') {
     const service = project;
     await ensureProjectStores(service);
     project = service.root;
   }
   const report = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\n---\n\n${body}\n`;
-  return importBrowserIssue(project, id, report);
+  return importBrowserIssue(project, id, report, 'open', number);
 }
 
 export function importBrowserIssue(project, id, report, location = 'open', number) {
