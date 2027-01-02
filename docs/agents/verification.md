@@ -1410,6 +1410,8 @@ checkout. Factory resolves the worker’s relative evidence paths in that checko
 During Merge repair, run named failures on the repaired commit before command-only
 failures and saved Work checks. If GitHub supplies only job output, use Node
 failure locations in tracked check files and match the test name literally.
+When GitHub repeats an identical Node failure summary, Factory can match all copies
+to one reported failure. Conflicting source locations still block that match.
 For a nested Node failure, both repair selectors run the top-level parent
 shown in the spec report. Factory records each failed child’s full path from the parent
 to the child. The replay must report one pass at that path. A passing sibling
