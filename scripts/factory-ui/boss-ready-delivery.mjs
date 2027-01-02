@@ -1,4 +1,5 @@
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
+import { withRecordPayloads } from './stores/providers/record-payloads.mjs';
 
 export function deliveryTargetKey({ repository, branch }) {
   return 'boss/targets/' + inputDigest({ repository: repository.toLowerCase(), branch });
@@ -24,7 +25,11 @@ function available(ticket, boss) {
   ].every(Boolean);
 }
 
-async function checkedEntry(boss, ticket) {
+function checkedEntry(boss, ticket) {
+  return withRecordPayloads(() => readReadyEntry(boss, ticket));
+}
+
+async function readReadyEntry(boss, ticket) {
   const {
     issueId: issue,
     blockId,
