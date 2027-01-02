@@ -523,6 +523,7 @@ export async function executeIssueCleanup(service, issueId, input, previous = nu
   const record = makeCleanupRecord(issue, input, previous, preview, selected, input.queue?.attemptId);
   persistCleanup(service, record);
   try {
+    await input.queue?.retainEffect?.({ executionId: record.executionId, selected: record.selected });
     await processCleanupSelection(service, issueId, record, preview.resources, input.queue);
     return finishCleanup(service, issueId, issue, record);
   } catch (error) {
@@ -764,6 +765,46 @@ function classifyRetryResource(id, current, expected) {
   if (!current.eligible || !sameCleanupIdentity(expected, current))
     return { id, current: null, result: retryPreservedResult(id) };
   return { id, current, result: null };
+}
+
+export async function confirmedCleanup(service, issue, attempt, intent) {
+  const record = readCleanup(service, issue.id);
+  if (
+    !record ||
+    ![
+      record.attemptId === attempt.id,
+      record.executionId === intent.executionId,
+      record.issueId === issue.id,
+      ['running', 'complete'].includes(record.status),
+      sameArchiveClosure(record, issue),
+      JSON.stringify(record.selected) === JSON.stringify(intent.selected),
+      intent.selected.length,
+    ].every(Boolean)
+  )
+    return;
+  const runs = issueChatRuns(service, issue.id);
+  const results = await Promise.all(intent.selected.map((id) => confirmedArchive(service, record, runs, id)));
+  if (results.every(Boolean))
+    return {
+      summary: 'Cleanup complete.',
+      result: {
+        ...record,
+        status: 'complete',
+        results: [...record.results.filter((item) => !intent.selected.includes(item.id)), ...results],
+      },
+    };
+}
+function sameArchiveClosure(record, issue) {
+  return Boolean(record.closure?.at && record.closure.at === issue.closure?.at);
+}
+async function confirmedArchive(service, record, runs, id) {
+  const saved = record.selectedResources.find((item) => [item.id === id, item.kind === 'chat'].every(Boolean));
+  if (!saved) return;
+  const run = runs.find((entry) => entry.threadId === saved.threadId);
+  if (!run) return;
+  const current = await inspectChat(service, run, record.title, issueChatActive(service, record.issueId), false);
+  if ([current.id === id, current.state === 'already-archived'].every(Boolean))
+    return completedRetryResult(id, current);
 }
 
 function completedRetryResult(id, current) {
@@ -1531,25 +1572,25 @@ function chatEntry(run, issueTitle) {
   };
 }
 
-async function inspectChat(service, run, issueTitle, active) {
+async function inspectChat(service, run, issueTitle, active, allowResume = true) {
   const common = chatEntry(run, issueTitle);
   if (chatIsLocallyActive(service, run, active))
     return chatState(common, 'active', false, 'Active chats are preserved.');
   try {
-    return chatThreadState(common, await readCleanupThread(service.codex, run.threadId));
+    return chatThreadState(common, await readCleanupThread(service.codex, run.threadId, allowResume));
   } catch (error) {
     return chatReadFailure(common, error);
   }
 }
 
-async function readCleanupThread(connection, threadId) {
+async function readCleanupThread(connection, threadId, allowResume = true) {
   await connection.ready();
   const read = async () => {
     const response = await connection.call('thread/read', { threadId, includeTurns: false });
     return response.thread || response;
   };
   const thread = await read();
-  if (thread.archived || thread.status?.type !== 'notLoaded') return thread;
+  if ([!allowResume, thread.archived, thread.status?.type !== 'notLoaded'].some(Boolean)) return thread;
   await connection.call('thread/resume', { threadId, excludeTurns: true });
   return read();
 }

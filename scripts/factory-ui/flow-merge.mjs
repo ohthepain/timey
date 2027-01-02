@@ -813,6 +813,11 @@ function requireSeparateQueuePR(service, workspace, target, head) {
   );
 }
 
+async function retainMerge(ctx, state, selection, intent) {
+  if ([selection, state.batch, state.batchFinal, state.rejoin].some(Boolean)) return;
+  await ctx.retainEffect?.(intent);
+}
+
 async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize) {
   const { head, target } = readiness;
   const identity = mergeWriteIdentity(pr, head, target);
@@ -832,6 +837,15 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
           checks: readiness.checks,
         }
       : undefined;
+    await retainMerge(ctx, state, selection, {
+      repository: provider.config.repository,
+      branch: workspace.branch,
+      base: pr.base.ref,
+      number: pr.number,
+      head,
+      target,
+      url: pr.html_url,
+    });
     await state.boss.markWrite(attempt, identity, selection);
     marked = true;
     ctx.signal.throwIfAborted();

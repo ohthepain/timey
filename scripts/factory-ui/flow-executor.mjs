@@ -2026,6 +2026,7 @@ async function runCommand(service, ctx, options) {
     const previous = issueCleanupRecord(service.root, ctx.issue.id, service);
     const queue = {
       waitingAttemptId: ctx.input.waitingAttemptId,
+      retainEffect: ctx.retainEffect,
       signal: ctx.signal,
       attemptId: ctx.attempt.id,
       onProgress: ctx.onProgress,

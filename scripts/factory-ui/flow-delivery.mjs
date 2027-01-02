@@ -791,10 +791,27 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
       await prepared.authorize();
     },
-    write: () =>
-      previous
+    write: async () => {
+      if (
+        ctx.retainEffect &&
+        ctx.block.kind === 'publish' &&
+        ![options.shared, options.stackedDraft, ctx.flow.bossBatch, ctx.flow.bossContribution].some(Boolean)
+      ) {
+        await ctx.retainEffect({
+          repository: provider.config.repository,
+          branch: workspace.branch,
+          head: preview.head,
+          base: preview.target,
+          title: preview.title,
+          number: previous?.number,
+          author: prepared.identity.slug + '[bot]',
+        });
+        ctx.signal.throwIfAborted();
+      }
+      return previous
         ? updatePRTitle(provider, previous.number, preview.title)
-        : createPublicationPR(workspace, prepared, options.stackedDraft),
+        : createPublicationPR(workspace, prepared, options.stackedDraft);
+    },
   });
 }
 

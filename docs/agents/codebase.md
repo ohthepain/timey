@@ -452,6 +452,15 @@ The coordinator reconnects to its own conversation. Neither operation starts
 issue work. `lifecycle-store.mjs` retains local workspace and conversation
 references used by Flow and manual Factory operations.
 
+When a runner loses confirmation after an external write, `flow-fixer.mjs`
+prefers the saved terminal result. Otherwise `flow-effect-recovery.mjs` checks
+the original claim and recorded operation against the standalone PR, captured
+investigation proposals, completed Retro review or archived chats. Recovery
+only reads provider evidence. It uses the original finish operation to record
+success and release the claim together. Missing evidence, including an expired
+temporary Retro session without a saved result, leaves the claim unconfirmed.
+Shared delivery and Boss retain their own confirmation paths.
+
 `factory-ui/output-history.mjs` reads earlier public JSONL events using stable byte
 cursors through the authenticated read-only output-history endpoint.
 `factory-ui/activity.mjs` projects and bounds the sanitized live output stream;
