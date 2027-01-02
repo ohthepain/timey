@@ -1,3 +1,5 @@
+import { mergePublicationTarget } from './factory-ui/flow-update-branch.mjs';
+import { strategyPrompt } from './factory-ui/strategy-prompt.mjs';
 import { requireImportedReport, confirmProjectMerge } from './factory-ui/import-delivery.mjs';
 import { branchRepairSource, prepareBranchRepair } from './factory-ui/branch-repair-workspace.mjs';
 import { checkCandidate } from './factory-ui/checks.mjs';
@@ -84,6 +86,10 @@ test('Work, stack replay and Boss require reviewed operations and verify the can
     assert.equal(JSON.parse(readFileSync(summary.path)).revision, workspace.base);
     requireImportedReport([summary], checkout, workspace.base);
   }
+  await assert.rejects(
+    runStackVerification(ctx, workspace, home, null, [['node', 'unreviewed']]),
+    /Configure a project test/
+  );
   const candidate = await checkCandidate(checkout, workspace.base, home);
   assert.equal(candidate.head, workspace.base);
   assert.ok(checkedEvidence(candidate.summaries, workspace.base, candidate.tree).length);
@@ -114,3 +120,69 @@ async function checkRepair({ checkout: source, base }, home, ctx, prior) {
   writeFileSync(join(checkout, 'app/source'), 'changed');
   await assert.rejects(runWorkVerification(ctx, { checkout, base }, home), /keep it clean/);
 }
+
+test('Imported strategy uses reviewed application tools and rejects modified commands', async (t) => {
+  const project = fixture(t);
+  const { root, home, settings } = project;
+  writeFileSync(join(root, '.env'), 'FIXTURE_DATABASE=fixture');
+  const previous = process.env;
+  process.env = { ...previous, FACTORY_IMPORT_HOME: home, FACTORY_IMPORT_ROOT: root };
+  t.after(() => {
+    process.env = previous;
+  });
+  await validateProject(project);
+  const checkout = join(home, 'strategy');
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'worktree', 'add', '--detach', checkout, base);
+  const prompt = () =>
+    strategyPrompt(root, { id: 'sample' }, { checkout, base, config: { target: 'main', remote: 'origin' } });
+  const instructions = prompt();
+  assert.doesNotMatch(instructions, /pnpm|Fallow|test:factory|scripts\/verify|repair manifest/i);
+  assert.ok(instructions.includes(settings.lint));
+  assert.ok(instructions.includes(settings.directory));
+  writeFileSync(join(checkout, 'factory.operations.json'), JSON.stringify({ ...settings, lint: 'true' }));
+  assert.throws(prompt, /Validate changed/);
+});
+
+test('Imported merge restores reviewed hook dependencies and preserves the staged target', async (t) => {
+  const project = fixture(t);
+  const { root, home } = project;
+  writeFileSync(join(root, '.env'), 'FIXTURE_DATABASE=fixture');
+  const previous = process.env;
+  process.env = { ...previous, FACTORY_IMPORT_HOME: home, FACTORY_IMPORT_ROOT: root };
+  t.after(() => {
+    process.env = previous;
+  });
+  await validateProject(project);
+  const checkout = join(home, 'hook');
+  git(root, 'worktree', 'add', '-b', 'candidate', checkout, 'HEAD');
+  git(checkout, 'commit', '--allow-empty', '-qm', 'candidate');
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  writeFileSync(join(root, 'other'), 'target');
+  git(root, 'add', 'other');
+  git(root, 'commit', '-qm', 'target');
+  const target = git(root, 'rev-parse', 'HEAD');
+  const hook = '#!/bin/sh\ntest -f app/generated || { echo "missing dependencies" >&2; exit 1; }\n';
+  for (const name of ['pre-merge-commit', 'pre-commit'])
+    writeFileSync(join(root, '.git/hooks', name), hook, { mode: 0o755 });
+  const invoke = (command, args) => {
+    assert.equal(command, 'git');
+    try {
+      return git(checkout, ...args);
+    } catch (error) {
+      error.commandOutput = String(error.stderr);
+      throw error;
+    }
+  };
+  const evidence = await mergePublicationTarget(
+    { checkout, branch: 'candidate' },
+    { head, target, invoke, signal: new AbortController().signal }
+  );
+  assert.equal(git(checkout, 'show', '-s', '--format=%P', 'HEAD'), head + ' ' + target);
+  assert.equal(readFileSync(join(checkout, 'other'), 'utf8'), 'target');
+  assert.deepEqual(
+    JSON.parse(readFileSync(evidence[0].path)).checks.map((check) => check.name),
+    ['generate']
+  );
+  assert.equal(git(checkout, 'status', '--porcelain'), '');
+});

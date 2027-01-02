@@ -69,6 +69,25 @@ export function importedOperations(checkout) {
   if (!review) return null;
   return checkedSettings(review, checkout);
 }
+export function projectInstructions(settings) {
+  const ordered = stages(settings, 'verify').filter((name) => settings[name]);
+  const gaps = verification.filter((name) => !settings[name]);
+  return [
+    'Use only reviewed factory.operations.json commands from directory ' +
+      JSON.stringify(settings.directory || '.') +
+      ' relative to the checkout. Changed commands require renewed Setup validation.',
+    'Run these approved operations in order as applicable. Factory replays all of them for delivery. ' +
+      JSON.stringify(ordered.map((name) => [name, settings[name]])),
+    settings.formatWrite &&
+      'Only during authorized edits, run this formatter separately before checks. ' +
+        JSON.stringify(settings.formatWrite),
+    gaps.length && 'Record missing capabilities as proof gaps. ' + gaps.join(', '),
+    'Keep verification, approval, and evidence requirements. Do not start services, workers or migrations without explicit authorization.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function checkedSettings(review, checkout) {
   checkRepository(review, checkout);
   requireThat(
@@ -179,6 +198,13 @@ async function checkCommand(context, name) {
 function stages(settings, mode) {
   if (typeof mode === 'object') return trialStages(settings, mode.trial);
   if (mode === 'prepare') return prerequisites;
+  if (mode === 'focused') {
+    requireThat(settings.test, 'Configure a project test command in Setup for focused verification.');
+    return [...prerequisites, 'test'];
+  }
+  return verificationStages(settings, mode);
+}
+function verificationStages(settings, mode) {
   const order = tokens(settings.sequence);
   requireThat(
     order.every((name) => verification.includes(name)),
@@ -280,12 +306,12 @@ export async function runImported(checkout, home, signal, mode = 'verify', base)
   const review = currentReview();
   if (!review) return null;
   const settings = checkedSettings(review, checkout);
-  if (mode === 'verify') cleanCandidate(checkout, review, base);
+  if (['verify', 'focused'].includes(mode)) cleanCandidate(checkout, review, base);
   const ctx = context(review.root, checkout, home, settings, signal);
   const report = await run({ ...ctx, text: review.text, proof: review.proof, base }, mode);
   requireThat(currentReview().proof === review.proof, 'Project review changed during execution.');
   checkedSettings(review, checkout);
-  if (mode === 'verify') cleanCandidate(checkout, review, base);
+  if (['verify', 'focused'].includes(mode)) cleanCandidate(checkout, review, base);
   return operationResult(report);
 }
 function operationResult(report) {

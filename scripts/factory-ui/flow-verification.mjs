@@ -161,6 +161,7 @@ export async function ensureWorkDependencies(ctx, checkout, folder, execute, pre
 }
 
 export async function ensureFinalBatchDependencies(ctx, checkout, folder, execute) {
+  if (await runImported(checkout, folder, ctx.signal, 'prepare')) return;
   try {
     await ensureWorkDependencies(ctx, checkout, folder, execute, finalBatchDependencyPreflight);
   } catch (error) {
@@ -188,8 +189,19 @@ async function verificationCommand(ctx, checkout, folder, execute) {
   );
   mkdirSync(folder, { recursive: true });
   const log = join(folder, 'command.log');
+  const environment = ctx.verificationRetry?.worktreeSetup ? { TMPDIR: mkdtempSync(join(folder, 'audit-tmp-')) } : {};
   const invoke = (command, args, label, extra = {}) =>
-    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress, ...extra });
+    execute({
+      command,
+      args,
+      label,
+      cwd: checkout,
+      log,
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+      ...extra,
+      environment: { ...environment, ...extra.environment },
+    });
   await ensureWorkDependencies(ctx, checkout, folder, execute);
   return { invoke, log };
 }
@@ -288,7 +300,13 @@ export async function runStackVerification(
   onFailure,
   browserPreflight
 ) {
-  const imported = await runImported(workspace.checkout, folder, ctx.signal, 'verify', workspace.base);
+  const imported = await runImported(
+    workspace.checkout,
+    folder,
+    ctx.signal,
+    focused?.length ? 'focused' : 'verify',
+    workspace.base
+  );
   if (imported) return imported.evidence;
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, () =>

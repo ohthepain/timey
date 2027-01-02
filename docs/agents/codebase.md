@@ -940,6 +940,13 @@ continues the saved strategy in the owning chat so target conflicts stay with th
 work. `factory-strategy.check.mjs` covers handoff, merge boundaries, preservation,
 failures, explicit starts and missing review capabilities.
 
+`delivery-recovery.mjs` classifies failed checks and Git hook reports, journals
+infrastructure retries against the head, tree and comparison base, and compares
+removal trials. `delivery-attribution.mjs` matches the verification reports to
+each trial. Boss and Stacked Master keep their own ownership and membership writes.
+`import-operations.mjs` validates reviewed project commands and supplies the
+worker instructions. `timey-work-instructions.mjs` holds the Timey Work rules.
+
 `strategy-repair.mjs` owns the active run's bounded repair ledger and infrastructure
 retries; `strategy-target.mjs` fetches/merges the configured target and preserves
 conflicts for the owner. `strategy-readiness.mjs` classifies PR blockers, observes

@@ -164,6 +164,23 @@ function repairHistory(root, attempt) {
   return { file, rounds: history && history.attemptId === attempt.id ? history.attempts : [] };
 }
 
+function budgetRounds(root, folder, attempt) {
+  if (!attempt.id) return [];
+  const history = interruptedReport(root, folder, attempt, 'Merge repair index', 'repair-index.json');
+  if (history?.attemptId !== attempt.id) return [];
+  return history.attempts.filter((row) => row.failure.repairKey && !row.interrupted && !row.diagnosisOnly);
+}
+export function previousRepairBudgets(root, attempts = [], folder) {
+  const result = new Map();
+  for (const attempt of attempts.filter((entry) => !entry.invalidatedAt)) {
+    for (const { failure } of budgetRounds(root, folder, attempt)) {
+      const trees = result.get(failure.repairKey) ?? [];
+      result.set(failure.repairKey, [...trees, failure.revision.tree]);
+    }
+  }
+  return result;
+}
+
 function attemptRepairRevisions(root, attempt) {
   const { file, rounds } = repairHistory(root, attempt);
   return rounds.flatMap((repair) =>
@@ -1008,6 +1025,7 @@ export function createMergeRepairRecorder(folder, attemptId, log) {
         startedAt: new Date().toISOString(),
         failure: {
           message: error.message,
+          repairKey: error.repairKey,
           revision,
           ciRuns: error.githubRuns ?? [],
           ciFailure: error.ciFailure,
@@ -1024,6 +1042,8 @@ export function createMergeRepairRecorder(folder, attemptId, log) {
         conversation: record.conversation,
         finish(outcome) {
           record.finishedAt = new Date().toISOString();
+          record.interrupted = repairInterrupted(outcome);
+          record.diagnosisOnly = outcome.diagnosisOnly;
           record.failure.evidence = outcome.failureEvidence;
           record.failure.checks = outcome.failedChecks;
           record.failure.handoff = outcome.failureHandoff;

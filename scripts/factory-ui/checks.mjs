@@ -1,3 +1,4 @@
+import { failureKind, recoverVerification } from './delivery-recovery.mjs';
 import { checkImportedCandidate, verifyOperationEvidence } from './import-operations.mjs';
 import { observeActivity, diagnosticContext, beginActivity, recordActivity } from './diagnostic-activity.mjs';
 import {
@@ -49,7 +50,12 @@ export async function checkCandidate(root, base, folder, options = {}) {
     );
     return active.task;
   }
-  const task = startCandidateCheck(root, base, folder, options);
+  const task = recoverVerification({
+    ctx: options,
+    workspace: { checkout: root, base },
+    folder,
+    verify: (dir) => startCandidateCheck(root, base, dir, options),
+  });
   activeChecks.set(root, { key, task, workingTree: options.allowUncommitted });
   try {
     return await task;
@@ -243,7 +249,7 @@ function retainCheckpointFailure(context, log, error) {
     error.message = timedOut.error;
   }
   error.verificationFailure = failureEvidence(summaries, [savedLog]);
-  if (input === verificationInput(root, base, options))
+  if ([failureKind(error) !== 'infrastructure', input === verificationInput(root, base, options)].every(Boolean))
     retainFailure(root, input, `Required check failed (${error.exitCode}). See ${savedLog}`, summaries, [savedLog]);
 }
 

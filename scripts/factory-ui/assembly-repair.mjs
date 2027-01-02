@@ -1,3 +1,4 @@
+import { importedOperations } from './import-operations.mjs';
 import { temporaryCleanup } from './temporary-checkout.mjs';
 import { ensureFinalBatchDependencies } from './flow-verification.mjs';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
@@ -79,7 +80,7 @@ export async function repairAssembly(context) {
   try {
     if (
       existsSync(join(git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'), 'pre-commit')) &&
-      existsSync(join(checkout, 'pnpm-lock.yaml'))
+      [importedOperations(checkout), existsSync(join(checkout, 'pnpm-lock.yaml'))].some(Boolean)
     )
       await ensureFinalBatchDependencies(context.ctx, checkout, context.folder, context.options.execute);
     return await repairInWorktree(context, { checkout, branch: '', base: record.head });

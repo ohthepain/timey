@@ -1,3 +1,6 @@
+import { attributionEvidence } from './delivery-attribution.mjs';
+import { importedOperations } from './import-operations.mjs';
+import { recoverVerification, failureKind, reserveSourceRepair } from './delivery-recovery.mjs';
 import { currentReplay } from './focused-node-reuse.mjs';
 import {
   prepareIndependentChecks,
@@ -99,6 +102,7 @@ import {
   deliveryFeatureProof,
   localDeliveryIdentity,
   pausedMergeRepair,
+  previousRepairBudgets,
   previousRepairRevisions,
   restartRepair,
   priorRepairBrowserProof,
@@ -372,7 +376,7 @@ function requireStagedTargetTree(tree, { cause, expectedTree = tree }) {
 }
 
 function throwTargetCommitFailure(error) {
-  if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
+  if (error.recoveryStopped || !/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
   throw repairableBlocker(
     'target-conflict',
     'Fallow blocked the target merge commit. Fix the findings in the staged merge and commit it.',
@@ -388,18 +392,13 @@ function repairKey(error) {
 }
 
 function reserveRepair(error, tree, state) {
-  const key = repairKey(error);
-  const blocker = state.blockers.get(key) || { attempts: 0, trees: new Set() };
-  if (blocker.attempts >= state.workflow.repairAttempts)
-    throw repairStopped(
-      'Stopped after ' + blocker.attempts + ' repair attempts for the same blocker. ' + error.message
-    );
-  if (blocker.trees.has(tree))
-    throw repairStopped('Merge repair returned to the same failing candidate without progress. ' + error.message);
-  blocker.attempts++;
-  blocker.trees.add(tree);
-  state.blockers.set(key, blocker);
-  return blocker.attempts;
+  const key = JSON.stringify([state.comparisonTarget, repairKey(error)]);
+  const trees = state.blockers.get(key) ?? [];
+  const stop = reserveSourceRepair(trees, tree, state.workflow.repairAttempts);
+  if (stop) throw repairStopped(stop + ' ' + error.message);
+  error.repairKey = key;
+  state.blockers.set(key, trees);
+  return trees.length;
 }
 
 function repairStopped(message) {
@@ -442,7 +441,12 @@ async function repairCurrentCandidate(service, ctx, workspace, error, options, s
 }
 
 function canRepairCandidate(ctx, error) {
-  return !ctx.signal.aborted && ['target-conflict', 'ci-failure'].includes(error.code) && !permissionFailure(error);
+  return [
+    !ctx.signal.aborted,
+    !error.recoveryStopped,
+    ['target-conflict', 'ci-failure'].includes(error.code),
+    !['permission', 'cancelled', 'infrastructure'].includes(failureKind(error)),
+  ].every(Boolean);
 }
 
 async function runRecordedRepair(service, ctx, workspace, error, { before, tree, record }, options, state) {
@@ -470,6 +474,7 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
       outcome.liveProofRequirements = repair.result?.liveProofRequirements;
       outcome.evidence = repair.evidence;
       state.evidence.push(...(repair.evidence ?? []));
+      outcome.diagnosisOnly = [repair.status === 'blocked', failureKind(error) === 'unknown'].every(Boolean);
       requireThat(repair.status !== 'blocked', repair.summary);
       return repair.artifacts?.files?.result;
     });
@@ -1645,6 +1650,10 @@ function pendingFocusedReplays(state, ctx, candidate, failed, records, { checkou
 }
 
 function repairReplayPlan(ctx, workspace, candidate, repair, root, { interactive, batch }) {
+  if (importedOperations(workspace.checkout)) return { failed: [], records: [] };
+  return timeyReplayPlan(ctx, workspace, candidate, repair, root, interactive, batch);
+}
+function timeyReplayPlan(ctx, workspace, candidate, repair, root, interactive, batch) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const failed = failedTestReplays(root, repair?.failedChecks ?? [], policy, workspace.checkout);
   reportFailedReplayFallback(ctx, repair, failed);
@@ -2058,7 +2067,8 @@ async function projectMovedContribution(ctx, workspace, invoke, moved, target) {
 }
 
 async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
-  if (!hasBossTarget(state) || !existsSync(join(checkout, 'pnpm-lock.yaml'))) return;
+  if (!hasBossTarget(state)) return;
+  if (![importedOperations(checkout), existsSync(join(checkout, 'pnpm-lock.yaml'))].some(Boolean)) return;
   const folder = join(state.folder, logFolder);
   mkdirSync(folder, { recursive: true });
   const prepare = state.batchFinal ? ensureFinalBatchDependencies : ensureWorkDependencies;
@@ -2087,22 +2097,23 @@ async function checkMergeCandidate(
     localCoverage: preparedCoverage(state, { head, target }),
   };
   const timing = timingOf({ head, tree: treeOf(workspace), target });
-  const verify = (directory) =>
+  const verify = (directory, retry) =>
     state.timing.measure(
       'local-preflight',
       timing,
-      () => options.verifyWork(ctx, auditWorkspace, directory),
+      () => options.verifyWork({ ...ctx, verificationRetry: retry }, auditWorkspace, directory),
       ({ evidence }) => ({ evidence })
     );
   try {
-    const check = await verify(folder).catch(async (error) => {
-      const diagnostic = error.verificationFailure?.worktreeSetupError;
-      if (!diagnostic) throw error;
-      state.evidence.push(...error.evidence);
-      ctx.signal.throwIfAborted();
-      requireCleanCandidate(workspace, head);
-      ctx.onProgress(`Fallow setup failed. Retrying the same candidate and base once. ${diagnostic}\n`, true);
-      return verify(join(folder, 'retry'));
+    const check = await recoverVerification({
+      ctx,
+      workspace: auditWorkspace,
+      folder,
+      async verify(directory, retry) {
+        if (retry && state.candidate) await requireFreshCandidateTarget(ctx, state.invoke, state);
+        requireCleanCandidate(workspace, head);
+        return verify(directory, retry);
+      },
     });
     requireCleanCandidate(workspace, head);
     stageEvidence(ctx, check.evidence);
@@ -2118,12 +2129,7 @@ async function checkMergeCandidate(
 
 function mergeCandidateAuditFailure(error, head) {
   if (!error.verificationFailure) return error;
-  const diagnostic = error.verificationFailure.worktreeSetupError;
-  if (diagnostic)
-    return Object.assign(error, {
-      code: 'fallow-worktree-setup',
-      message: `Fallow setup blocked the audit on ${head.slice(0, 12)} after two attempts. ${diagnostic}`,
-    });
+  if (error.recoveryStopped) return error;
   return Object.assign(error, {
     code: 'ci-failure',
     blockerKey: 'merge-candidate-audit',
@@ -2269,7 +2275,12 @@ function needsStackVerification(proof, head, target) {
 async function verifyBossCompatibility(ctx, workspace, folder, options) {
   const verify = options.verifyBossCompatibility ?? runBossCompatibility;
   try {
-    return await verify(ctx, workspace, folder, options.execute);
+    return await recoverVerification({
+      ctx,
+      workspace,
+      folder,
+      verify: (dir, verificationRetry) => verify({ ...ctx, verificationRetry }, workspace, dir, options.execute),
+    });
   } catch (error) {
     if (!error.verificationFailure) throw error;
     throw Object.assign(error, { code: 'ci-failure', blockerKey: 'boss-compatibility', bossCompatibility: true });
@@ -2328,7 +2339,15 @@ function markBatchCompatibilityFailure(error) {
 
 async function verifyMergeStack(verify, ...inputs) {
   try {
-    return (await verify(...inputs)) ?? [];
+    const [ctx, workspace, folder, ...args] = inputs;
+    return (
+      (await recoverVerification({
+        ctx,
+        workspace,
+        folder,
+        verify: (dir, verificationRetry) => verify({ ...ctx, verificationRetry }, workspace, dir, ...args),
+      })) ?? []
+    );
   } catch (error) {
     if (!error.verificationFailure) throw error;
     throw mergeStackFailure(error);
@@ -2506,7 +2525,10 @@ async function runBatchSuiteWithRepair(service, ctx, workspace, options, state, 
 
 function beginBatchRepair(service, ctx, workspace, error, options, state) {
   const { candidate } = state;
-  if (ctx.signal.aborted || !matchesFirstFailure(error, candidate)) return;
+  if (
+    [ctx.signal.aborted, !matchesFirstFailure(error, candidate), failureKind(error) === 'infrastructure'].some(Boolean)
+  )
+    return;
   mergeStackFailure(error);
   state.timing.mark('local-failure-evidence-available', { ...timingOf(candidate), evidence: error.evidence });
   const outcome = Promise.resolve().then(() => {
@@ -3317,19 +3339,9 @@ function latestApplicableBatchRebuild(workspace, batch = {}) {
 }
 
 function batchFailure(error, candidate) {
-  const { verificationFailure: { summaries = [] } = {} } = error;
-  const reports = summaries.map((path) => JSON.parse(readFileSync(path, 'utf8')));
-  if (!reports.every((report) => matchesSuiteCandidate(report, candidate))) return;
-  const checks = reports.flatMap(({ checks }) =>
-    checks.filter(({ passed }) => passed === false).map(({ name }) => name)
-  );
-  if (checks.length)
-    return {
-      ...candidate,
-      checks,
-      signature: verificationFailureKey(error),
-      bossCompatibility: error.bossCompatibility,
-    };
+  if (failureKind(error) !== 'source') return;
+  const proof = attributionEvidence(candidate, error.evidence);
+  if (proof?.signature) return { ...candidate, ...proof, bossCompatibility: error.bossCompatibility };
 }
 
 async function deferFailingContribution(service, ctx, workspace, options, state, error, stop) {
@@ -3340,6 +3352,13 @@ async function deferFailingContribution(service, ctx, workspace, options, state,
   );
   const isolation = await probeBatchFailure(service, ctx, workspace, options, state, failure);
   const decision = retainBatchIsolation(state, failure, isolation, error, stop);
+  await requireFreshCandidateTarget(ctx, state.invoke, state);
+  const current = await batchPrerequisites(ctx, Object.keys(state.batchFinal.included));
+  requireBossTargetClear(
+    inputDigest(Object.fromEntries(current)) === inputDigest(decision.prerequisites),
+    'The dependency graph changed during Boss isolation.'
+  );
+  service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
   ctx.signal.throwIfAborted();
   requireCleanCandidate(workspace, failure.head);
   state.batchFinal = await deferBatchContributions(state.boss, ctx.attempt.id, ctx.issue.id, decision);
@@ -3362,7 +3381,7 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
   };
   ctx.onProgress('Checking which contribution caused the combined suite failure.\n', true);
   await ensureBatchTip(ctx, workspace, deliveryTarget(ctx.flow).remote, batch, state.invoke);
-  return isolateBatchFailure({
+  const isolation = await isolateBatchFailure({
     workspace: { ...workspace, base: failure.target },
     batch,
     failure,
@@ -3377,6 +3396,11 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
     prerequisites,
     authorize,
   });
+  return {
+    ...isolation,
+    prerequisites: Object.fromEntries(prerequisites),
+    membership: inputDigest([batch.tip, batch.included]),
+  };
 }
 
 function batchIsolationDirectory(state, failure) {
@@ -3934,7 +3958,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     compatibility: new Map(),
     checkHistory: new Map(),
     repairs: 0,
-    blockers: new Map(),
+    blockers: previousRepairBudgets(service.root, ctx.block.attempts, folder),
     liveProofRequirements: new Map(),
     evidence: [],
     repairHistory: createMergeRepairRecorder(folder, ctx.attempt.id, log),
@@ -4593,6 +4617,8 @@ function pushBlocker(ctx, state, repair) {
 }
 
 function repairPushChecks(root, ctx, workspace, state, repair) {
+  if (importedOperations(workspace.checkout))
+    return recordFallback(ctx, state, repair, 'replay the reviewed project checks');
   const reason = pushBlocker(ctx, state, repair);
   if (reason) return recordFallback(ctx, state, repair, reason);
   const policy = candidateBrowserTestPolicy(workspace.checkout, repair.candidate.commit);

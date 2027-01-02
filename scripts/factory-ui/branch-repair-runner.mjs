@@ -1,4 +1,5 @@
-import { importedOperations } from './import-operations.mjs';
+import { recoverVerification, failureKind } from './delivery-recovery.mjs';
+import { importedOperations, projectInstructions } from './import-operations.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -80,16 +81,27 @@ async function checkBranchRepair({ run, signal, progress, step, retain }, round,
   const execute = (command) =>
     executeCommand({ ...command, signal: AbortSignal.any([command.signal, AbortSignal.timeout(900000)]) });
   try {
-    const result = await verify(
-      { signal, onProgress: progress },
-      { checkout: run.checkout, base: run.comparisonBase },
-      join(run.folder, `checks-${round}`),
-      execute
-    );
+    const ctx = { signal, onProgress: progress };
+    const workspace = { checkout: run.checkout, base: run.comparisonBase };
+    const result = await recoverVerification({
+      ctx,
+      workspace,
+      folder: join(run.folder, `checks-${round}`),
+      verify: (dir, verificationRetry) => verify({ ...ctx, verificationRetry }, workspace, dir, execute),
+    });
     retain({ checks: result.evidence });
     return null;
   } catch (error) {
-    if (!error.verificationFailure || round === 3 || signal.aborted) throw error;
+    if (
+      [
+        !error.verificationFailure,
+        round === 3,
+        signal.aborted,
+        error.recoveryStopped,
+        failureKind(error) === 'permission',
+      ].some(Boolean)
+    )
+      throw error;
     const logs = (error.evidence || []).map(({ path }) => readFileSync(path, 'utf8').slice(-16000));
     return `Repair the failed prerequisite checks. Preserve the behavior and coverage they protect.\n${logs.join('\n')}`;
   }
@@ -142,7 +154,7 @@ function repairInstructions(run) {
   const operations = importedOperations(run.checkout);
   return operations
     ? 'Commit the repair in this detached snapshot before verification. Repair the approved project checks. ' +
-        JSON.stringify(operations)
+        projectInstructions(operations)
     : `Comparison base: ${run.comparisonBase}. Blocking check command: ${JSON.stringify([process.execPath, workVerificationScript, '--work-checks', '--base', run.comparisonBase])}.`;
 }
 

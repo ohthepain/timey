@@ -1,8 +1,13 @@
-import { requireThat } from './common.mjs';
+import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { failureKind, reserveSourceRepair } from './delivery-recovery.mjs';
+import { verificationFailureKey } from './flow-repair-evidence.mjs';
+import { blockerRepairPolicy } from './strategy-repair.mjs';
+import { git, writeJson, digest, requireThat } from './common.mjs';
 import { executionPermissionInstructions, permissionRequestRefused } from './execution-permissions.mjs';
 
 const continuationLimit = 3;
-const checkRepairLimit = 3;
+const checkRepairLimit = blockerRepairPolicy.attempts;
 const blockerKinds = new Set(['human-input', 'permission-denied', 'permission-unavailable', 'external-dependency']);
 
 function failureReason(manifest) {
@@ -38,9 +43,19 @@ export function createWorkProgress() {
     });
   }
 
-  function checkFailed(error) {
+  function checkFailed(error, workspace, folder) {
+    if (failureKind(error) === 'source') return reserveWorkRepair(error, workspace, folder);
     if (checkRepairs >= checkRepairLimit) throw error;
     checkRepairs++;
   }
   return { followup, checkFailed };
+}
+
+function reserveWorkRepair(error, { checkout, base }, folder) {
+  const key = digest(JSON.stringify([base, verificationFailureKey(error) ?? error.message]));
+  const path = join(folder, 'work-repair-' + key + '.json');
+  const trees = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
+  const stop = reserveSourceRepair(trees, git(checkout, 'rev-parse', 'HEAD^{tree}'));
+  if (stop) throw Object.assign(error, { message: stop + ' ' + error.message });
+  writeJson(path, trees);
 }
