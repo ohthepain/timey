@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { pullRequest, review } from './boss-merge-order-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
@@ -10,9 +11,9 @@ async function fixture(t) {
   await mkdir('.issues/evidence', { recursive: true });
   const root = await mkdtemp('.issues/evidence/order-');
   t.after(() => rm(root, { recursive: true, force: true }));
-  return async (time) => {
+  return async (time, runnerId) => {
     const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'order' });
-    const store = createCoordination(recordStore(records, null));
+    const store = createCoordination(recordStore(records, null), { runnerId });
     store.now = () => '2026-12-31T03:' + time + 'Z';
     return new BossDelivery(store, 'fixture/timey', 'dev');
   };
@@ -34,7 +35,7 @@ async function publish(boss, issues, pr) {
   const [lead] = entries;
   const group = await boss.deliveryGroup(lead);
   assert.deepEqual(group.members, issues);
-  await boss.updateDelivery(lead, { pr: { pr } });
+  await boss.updateDelivery(lead, { pr: pullRequest(boss.scope.repository, pr) });
   return lead;
 }
 
@@ -43,16 +44,18 @@ test('Dec 31 restart keeps PR 649 ahead of faster PR 650 across repeated drains'
   const first = await open('45:00');
   const later = await publish(first, ['626', '623', '655'], 650);
   await first.releaseDelivery(later.attempt);
+  await review(first, later, 650);
   const original = await publish(first, ['638', '654'], 649);
   assert.ok(await first.admission('638', original.attempt));
-  const drain = await open('47:25');
+  const drain = await open('47:25', first.store.runnerId);
   await drain.finish(original.attempt, { paused: true, restart: true });
   await drain.releaseDelivery(original.attempt, { restart: true });
   const fast = request('626', 'fast');
-  assert.equal(await (await open('48:38')).requestDelivery(fast), false);
+  const worker = await open('48:38');
+  assert.equal(await worker.requestDelivery(fast), false);
   const slow = await open('48:46');
   await slow.recover(original.attempt);
-  const decision = await open('49:08');
+  const decision = await open('49:08', worker.store.runnerId);
   assert.equal(await decision.requestDelivery(fast), false);
   const state = async () => (await decision.store.get(decision.key)).value;
   assert.equal((await state()).deliveries.find((row) => row.issue === '638').state, 'paused');
@@ -113,17 +116,19 @@ test('waiting workers keep relative priority while reconnecting in reverse order
   assert.ok(await restarted.admission('later', 'fast'));
 });
 
-test('a deliberate stop cancels restart priority without reviving the retired attempt', async (t) => {
-  const boss = await (await fixture(t))('47:25');
-  const lead = await publish(boss, ['638', '654'], 649);
-  await boss.admission('638', lead.attempt);
-  await boss.finish(lead.attempt, { paused: true, restart: true });
-  await boss.releaseDelivery(lead.attempt, { restart: true });
-  const next = { ...request('626', 'new'), solo: true };
-  assert.equal(await boss.requestDelivery(next), false);
-  await boss.holdMember('638');
-  assert.ok(await boss.requestDelivery(next));
-  assert.ok(await boss.admission('626', 'new'));
-  await assert.rejects(boss.requestDelivery(lead), { code: 'BOSS_NOT_OWNER' });
-  assert.deepEqual((await boss.store.get(boss.key)).value.active, ['new']);
-});
+for (const action of ['stop', 'remove'])
+  test(action + ' cancels restart priority without reviving the retired attempt', async (t) => {
+    const boss = await (await fixture(t))('47:25');
+    const lead = await publish(boss, ['638', '654'], 649);
+    await boss.admission('638', lead.attempt);
+    await boss.finish(lead.attempt, { paused: true, restart: true });
+    await boss.releaseDelivery(lead.attempt, { restart: true });
+    const next = { ...request('626', 'new'), solo: true };
+    assert.equal(await boss.requestDelivery(next), false);
+    if (action === 'remove') await boss.remove('638', lead.attempt);
+    else await boss.holdMember('638');
+    assert.ok(await boss.requestDelivery(next));
+    assert.ok(await boss.admission('626', 'new'));
+    await assert.rejects(boss.requestDelivery(lead), { code: 'BOSS_NOT_OWNER' });
+    assert.deepEqual((await boss.store.get(boss.key)).value.active, ['new']);
+  });

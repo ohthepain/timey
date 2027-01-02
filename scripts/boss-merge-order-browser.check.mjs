@@ -1,3 +1,5 @@
+import { captureTutorial } from './capture-tutorial.mjs';
+import { pullRequest, review } from './boss-merge-order-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
@@ -17,7 +19,7 @@ const shared = [
   { numbers: [626, 623, 655], pr: 650, state: 'paused', queuedAt: at('41:00') },
 ];
 
-function seed(target) {
+function seed(target, runner) {
   target.deliveries = [];
   target.deliveryGroups = {};
   for (const { numbers, pr, state, queuedAt } of shared) {
@@ -38,11 +40,13 @@ function seed(target) {
       leader: members[0],
       retries: 0,
       admittedAt: queuedAt,
-      pr: { pr, url: 'https://github.com/example/demo/pull/' + pr },
+      pr: pullRequest(repository, pr),
+      selection: { exclusions: [], arrivals: [] },
     };
     for (const row of selected)
       target.deliveries.push({
         ...row,
+        runner,
         groupId,
         attempt: row.issue,
         state: row.issue === members[0] ? state : 'member',
@@ -81,6 +85,22 @@ async function verifyMembers(surface, header) {
   }
 }
 
+async function openHolder(page) {
+  const control = page.locator('#factory-queue-strip [data-queue-issue]').first();
+  return captureTutorial('Factory', [
+    {
+      screen: page.locator('body'),
+      control,
+      instruction: 'Open the lead issue in the first Merge group marked Slot holder.',
+      expected: 'Issue 626 opens while its group holds the slot.',
+      async act() {
+        await control.click();
+        await page.locator('#issue-title').filter({ hasText: 'Issue 626' }).waitFor();
+      },
+    },
+  ]);
+}
+
 async function compare(page, boss, url, first, state, frames) {
   const { value } = await boss.store.get(boss.key);
   const holders = value.deliveries.filter((row) => row.state === 'held').map((row) => row.issue);
@@ -89,6 +109,7 @@ async function compare(page, boss, url, first, state, frames) {
     value.deliveries.filter((row) => row.state === 'held').map((row) => row.attempt)
   );
   assert.deepEqual(holders, state === 'held' ? [id(first)] : []);
+  let walkthrough;
   const second = first === 638 ? 626 : 638;
   for (const header of [true, false]) {
     await page.goto(url + (header ? '/?issue=' + id(638) : '/?projectTab=boss'));
@@ -109,11 +130,14 @@ async function compare(page, boss, url, first, state, frames) {
       ]
     );
     assert.match(rows[0].text, state === 'held' ? /slot holder/i : /recover/i);
+    if (!header && state === 'recovering') assert.match(rows[2].text, /Blocking operation Factory restart recovery/);
     assert.match(rows[1].text, new RegExp(String(first)));
     assert.match(rows.find((row) => row.issue === id(601)).text, /paused/i);
     assert.match(rows.find((row) => row.issue === id(602)).text, /blocked/i);
     await verifyMembers(surface, header);
+    if (header && first === 626) walkthrough = await openHolder(page);
   }
+  return walkthrough;
 }
 
 test('Merge queue and Boss follow shared delivery ownership through delayed restart and handoff', async (t) => {
@@ -137,14 +161,14 @@ test('Merge queue and Boss follow shared delivery ownership through delayed rest
     compare(page, boss, 'http://127.0.0.1:' + server.address().port, first, state, frames);
   let clock = '47:25';
   t.mock.method(coordination, 'now', () => at(clock));
-  await boss.update(seed);
+  await boss.update((target) => seed(target, coordination.runnerId));
   assert.ok(await boss.admission(id(638), id(638)));
   await boss.finish(id(638), { paused: true, restart: true });
   await boss.releaseDelivery(id(638), { restart: true });
   clock = '48:38';
   const later = resume(626, 'later');
   assert.equal(await boss.requestDelivery(later), false);
-  assert.equal(await boss.requestDelivery({ ...resume(603, 'third'), solo: true }), false);
+  assert.equal(await boss.admission(id(603), 'third'), false);
   clock = '48:46';
   await boss.recover(id(638));
   const original = resume(638, 'resume-' + coordination.now());
@@ -157,17 +181,30 @@ test('Merge queue and Boss follow shared delivery ownership through delayed rest
   await check(638, 'held');
   await boss.finish(original.attempt, { paused: true });
   await boss.releaseDelivery(original.attempt);
+  await review(boss, original, 649);
   assert.equal(await boss.requestDelivery(later), true);
   assert.ok(await boss.admission(id(626), later.attempt));
   const returned = resume(638, 'older');
   assert.equal(await boss.requestDelivery(returned), false);
-  await check(626, 'held');
+  assert.equal(await boss.admission(id(638), returned.attempt, at('40:00')), false);
+  const walkthrough = await check(626, 'held');
   await boss.finish(later.attempt, { paused: true });
   await boss.releaseDelivery(later.attempt);
+  await review(boss, later, 650);
   assert.equal(await boss.requestDelivery(returned), true);
   assert.ok(await boss.admission(id(638), returned.attempt));
   assert.equal(await boss.requestDelivery(resume(626, 'later-again')), false);
   await check(638, 'held');
   mkdirSync('.issues/evidence', { recursive: true });
-  writeFileSync('.issues/evidence/boss-merge-order-browser.json', JSON.stringify({ frames }, null, 2));
+  writeFileSync(
+    '.issues/evidence/boss-merge-order-browser.json',
+    JSON.stringify(
+      {
+        frames,
+        walkthroughs: [{ ...walkthrough, command: ['node', '--test', 'scripts/boss-merge-order-browser.check.mjs'] }],
+      },
+      null,
+      2
+    )
+  );
 });
