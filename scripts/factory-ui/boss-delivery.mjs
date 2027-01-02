@@ -502,8 +502,16 @@ function blockingOperation(target, now, ownerAttempt, writeAttempt) {
   return handoffBlocker(target, now);
 }
 
+function recoveringHolder({ deliveries = [], queue }) {
+  return [...deliveries, ...queue].some((entry) => entry.restart === 'holder' && entry.state === 'paused');
+}
+
 function handoffBlocker(target, now) {
-  if (usesBossBatches(target)) return;
+  if (recoveringHolder(target)) return 'Factory restart recovery';
+  if (!usesBossBatches(target)) return morningBlocker(target, now);
+}
+
+function morningBlocker(target, now) {
   if (target.cutoff) return 'morning cutoff';
   if (tooLateForDelivery(target, now)) return 'morning handoff deadline';
 }
@@ -1110,6 +1118,12 @@ function groupFor({ deliveries = [], deliveryGroups = {} } = {}, request) {
   return { ...group, state: leader.state === 'paused' ? 'paused' : entry.state };
 }
 
+export function cancelRestart({ deliveries = [], queue }, issue, attempt) {
+  for (const entry of [...deliveries, ...queue]) {
+    if (entry.issue === issue && entry.attempt === attempt) delete entry.restart;
+  }
+}
+
 function reserveRestart(entry) {
   entry.restart ??= ['held', 'active'].includes(entry.state) ? 'holder' : 'waiting';
   entry.state = 'paused';
@@ -1652,6 +1666,7 @@ export class BossDelivery {
         'Finish or stop the active merge and reconcile any uncertain GitHub write before removing it.'
       );
       if (entry.state === 'waiting') (target.removedWaiting ??= []).push(attempt);
+      cancelRestart(target, issue, attempt);
       releaseAttempt(target, attempt, false);
     });
   }

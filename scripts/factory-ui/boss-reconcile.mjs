@@ -7,6 +7,7 @@ import { publishedCandidate } from './flow-observer.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
 import {
+  cancelRestart,
   releaseDisconnected,
   confirmRepairPush,
   pauseDisconnectedBossEntry,
@@ -319,9 +320,5 @@ async function reconcileGroups(boss, target, stores, provider, onError, active, 
   return pending;
 }
 function cancelRecovery(boss, issueId, attempt) {
-  return boss.update(({ deliveries = [], queue }) => {
-    for (const entry of [...deliveries, ...queue]) {
-      if (entry.issue === issueId && entry.attempt === attempt) delete entry.restart;
-    }
-  });
+  return boss.update((target) => cancelRestart(target, issueId, attempt));
 }
