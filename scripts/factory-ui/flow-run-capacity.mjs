@@ -407,13 +407,14 @@ function resumeConfirmedRoute(flows, id, handoff, flow, valid) {
 
 async function dispatchTicket(queue, capacity, ticket) {
   if ([capacity.closed, capacity.paused()].some(Boolean)) return;
+  let slot;
   try {
     await capacity.flows.service.projectStores.refresh({ issueIds: [ticket.issueId] });
+    slot = await capacity.grant(queue, ticket);
   } catch (error) {
-    console.warn('Could not refresh queued issue ' + ticket.issueId + ': ' + redactValue(error.message));
+    console.warn('Could not dispatch queued issue ' + ticket.issueId + ': ' + redactValue(error.message));
     return;
   }
-  const slot = await capacity.grant(queue, ticket);
   if (!slot) return;
   capacity.runInBackground(slot, () => capacity.flows.resumeRunRequest(slot));
 }

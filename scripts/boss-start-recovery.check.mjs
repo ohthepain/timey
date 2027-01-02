@@ -4,6 +4,7 @@ import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
+import { activityContext, issueActivity } from './factory-ui/issue-activity.mjs';
 import { decidePlayback, readPlayback } from './factory-ui/route-playback.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { fixture, until } from './run-queue-fixture.mjs';
@@ -59,6 +60,8 @@ async function restart(t, earlier = false) {
   });
   async function counts() {
     const requests = (await bossMessages(queue.store)).filter((row) => row.scope.issueId === dependent);
+    assert.equal(requests[0].message.text, 'May I start?');
+    if (grants.length) assert.equal(requests[0].outcome.status, 'granted');
     const replies = requests.flatMap((row) => bossExchange(row).slice(1));
     const current = await queue.find(dependent);
     const result = {
@@ -130,13 +133,26 @@ test('A competing claim replaces the failed wait until capacity and ownership al
   await other.owned(owner);
   const waiting = await counts();
   assert.match(waiting.reason, /claim/i);
+  const issue = flows.selected(dependent);
+  const runRequests = new Map([[dependent, await queue.find(dependent)]]);
+  const queues = activityContext({ runRequests }, [issue], { claims: [owner] });
+  const activity = issueActivity({ issue, flow: flows.read(issue), row: {}, queues });
+  assert.equal(activity.label, 'Waiting');
+  assert.equal(activity.detail, waiting.reason);
+  assert.equal(activity.blocker, undefined);
   assert.equal(waiting.grants, 0);
   assert.equal(waiting.replies, 0);
   assert.equal(waiting.executions, 0);
-  const held = await queue.grant(await queue.request({ issueId: 'occupied' }), 'busy');
+  const held = await queue.grant(await queue.request({ issueId: 'occupied' }), flows.runCapacity.session);
   await other.release(owner, 'release');
   await pump();
-  assert.equal((await queue.find(dependent)).reason, 'Waiting for Run capacity.');
+  assert.deepEqual(await counts(), {
+    tickets: 1,
+    grants: 0,
+    replies: 0,
+    executions: 0,
+    reason: 'Waiting for Run capacity.',
+  });
   await queue.transition(held);
   await Promise.all([pump(), pump()]);
   await until(

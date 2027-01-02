@@ -48,7 +48,13 @@ share the store. See the [local notes design](../plans/local-notes.md).
 
 The Boss Run queue uses an atomic Coordination store record in
 `boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
-returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
+returns capacity at worker checkpoints. A refresh or grant error on one ticket
+does not stop dispatch of later tickets. After prerequisites clear, a conflicting
+claim keeps the request queued until the owner releases it. The
+[Start recovery check](../../scripts/boss-start-recovery.check.mjs) exercises
+periodic dispatch across a restart without resubmission.
+
+Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `merge-ownership.mjs` checks each target's active attempts and
 write markers against its exclusive owner. The same store transaction saves the
 redacted history under `boss/history/`. `merge-diagnostics.mjs` supplies the
