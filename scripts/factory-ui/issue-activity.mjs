@@ -96,7 +96,19 @@ function dependencyId(value) {
 export function dependencyPhase({ dependencies, reason }, queues = {}) {
   if (/restart or deployment required|restart factory|waiting for factory update/i.test(reason))
     return { code: 'restart', detail: reason };
-  if (dependencies) return wait('dependency', reason, dependencyId(dependencies[0]), queues);
+  if (!dependencies) return;
+  const blockers = Array.from(new Set(dependencies.map(dependencyId)), (id) => ({
+    id,
+    number: queues.numbers?.get(id),
+  })).filter(({ number }) => number);
+  if (blockers.length <= 1) return { code: 'dependency', detail: reason, blocker: blockers[0] };
+  const numbers = blockers.map(({ number }) => '#' + number);
+  return {
+    code: 'dependency',
+    detail: reason,
+    blockers,
+    label: 'Waiting for ' + new Intl.ListFormat('en').format(numbers),
+  };
 }
 function runWait({ run, queues }) {
   const { dependencies, reason, waitStartedAt } = run;

@@ -510,7 +510,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return ` <span data-activity-elapsed data-timer-start="${start}">${elapsedLabel(Date.now() - start)}</span>`;
   }
 
-  function activityLink({ blocker, trackingIssueId, label }) {
+  function activityLink({ blocker, blockers, trackingIssueId, label }) {
+    if (blockers) {
+      const links = blockers.map((item) => activityLink({ blocker: item, label: '#' + item.number }));
+      return 'Waiting for ' + new Intl.ListFormat('en').format(links);
+    }
     const id = blocker?.id || trackingIssueId;
     if (!id) return escape(label);
     const attribute = blocker ? 'data-activity-blocker' : 'data-activity-tracker';

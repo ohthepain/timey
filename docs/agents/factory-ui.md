@@ -366,7 +366,9 @@ Find unstarted issues in the left sidebar and select **Start** to
 request a Run slot. A first Start can queue before Factory saves the initial
 Flow. If another worker saves it during admission, the stale request cannot
 take the slot. Start and Work keep a single queued request when a
-prerequisite is outstanding. Follow the links in the issue, Inbox or Queue to
+prerequisite is outstanding. The Queue tile lists each outstanding issue once,
+for example **Waiting for #748 and #749**. Delivered issues disappear from
+the label on refresh. Follow the links in the issue, Inbox or Queue to
 inspect each prerequisite. Start it separately if needed. Factory skips the
 waiting request without taking a slot, then checks again during queue dispatch
 and before Work. Delivery can release the wait before human acceptance. A

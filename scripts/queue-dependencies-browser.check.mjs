@@ -46,7 +46,8 @@ async function checkOrder(t, first) {
   const status = tile.locator('[data-queue-status]');
   await status.filter({ hasText: 'Waiting for #' }).waitFor();
   assert.equal(await tile.locator('[data-queue-number]').innerText(), '#750');
-  assert.equal(await status.innerText(), 'Waiting for #748 and #749');
+  const initial = await status.innerText();
+  assert.equal(initial, 'Waiting for #748 and #749');
   assert.ok(
     await status.evaluate(
       (node) =>
@@ -62,7 +63,7 @@ async function checkOrder(t, first) {
     walkthroughs.push(await follow(page, tile, dependent));
   }
   const holder = await queue.grant(await queue.request({ issueId: 'holder', createdBy: session }), session);
-  assert.ok(holder);
+  assert.equal(holder.state, 'granted');
   await deliver(flows, prerequisites[first]);
   await page.reload();
   const remaining = 'Waiting for #' + (749 - first);
@@ -74,10 +75,10 @@ async function checkOrder(t, first) {
   assert.equal(await tile.locator('..').locator('[data-prerequisite]').count(), 0);
   assert.deepEqual(app.executions, []);
   assert.deepEqual(errors, []);
-  const labels = ['Waiting for #748 and #749', remaining, await status.innerText()];
+  const labels = [initial, remaining, await status.innerText()];
   t.diagnostic(labels.join(' → '));
   await queue.transition(holder);
-  return { labels, walkthroughs };
+  return { labels, walkthroughs, slot: holder.state };
 }
 
 test('Queue shows every outstanding prerequisite in either delivery order', async (t) => {
@@ -87,6 +88,10 @@ test('Queue shows every outstanding prerequisite in either delivery order', asyn
   mkdirSync('.issues/evidence', { recursive: true });
   writeFileSync(
     '.issues/evidence/queue-dependencies.json',
-    JSON.stringify({ orders: [a.labels, b.labels], walkthroughs: a.walkthroughs.map((w) => ({ ...w, command })) })
+    JSON.stringify({
+      orders: [a.labels, b.labels],
+      singleSlotGrantedToOtherRequest: [a.slot, b.slot],
+      walkthroughs: a.walkthroughs.map((w) => ({ ...w, command })),
+    })
   );
 });
