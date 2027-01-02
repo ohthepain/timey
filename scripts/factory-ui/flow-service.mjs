@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readProjectGitSettings } from './project-git-settings.mjs';
 import { deliveryTargetKey } from './boss-ready-delivery.mjs';
 import {
+  ownsPublishedPlayback,
   readPlayback,
   decidePlayback,
   playbackBasis,
@@ -4550,6 +4551,14 @@ class IssueFlows {
     if (input[recoveryPlayback]) {
       const decision = await readPlayback(stores, flow.issueId);
       const value = decision?.value;
+      const { publishedGeneration } = input[recoveryPlayback];
+      if (publishedGeneration) {
+        requireThat(
+          ownsPublishedPlayback(flow, value, runId, publishedGeneration),
+          'Playback changed before recovery.'
+        );
+        return publishedGeneration;
+      }
       if (value?.action === 'manual') {
         const { blockId, attemptId } = input[recoveryPlayback].blocker;
         const merge = flow.blocks.find((block) => block.id === blockId && block.kind === 'merge');

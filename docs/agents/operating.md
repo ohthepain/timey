@@ -224,6 +224,10 @@ as blocked and leaves the retry and any verification failure with Merge.
 If Boss rejected playback before Publish started, an older Fixer may have
 recorded the resume as confirmed. Fixer waits for the Boss Run reservation
 to clear, then retries the same run once for that saved rejection.
+When Publish finished before an interrupted Work recovery resumed, Fixer
+checks the confirmed Work receipt and the saved playback decision against
+the completed attempts. Only the same approved route and playback generation
+can continue at an untouched Merge. A newer Play or manual action takes precedence.
 Fixer leaves ambiguous claims for reconciliation and honors existing
 approval gates, Pause, and Stop. Work handles test failures, and Merge handles
 merge conflicts and approvals.

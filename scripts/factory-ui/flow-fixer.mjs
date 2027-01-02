@@ -10,6 +10,7 @@ import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './f
 import { retireRecoveredPending } from './flow-store.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
 import { interruptedTurn } from './interrupted-work.mjs';
+import { ownsPublishedPlayback, readPlayback } from './route-playback.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 import { storeUnavailable, transientDatabase } from './stores/availability.mjs';
@@ -348,12 +349,48 @@ async function observeRecovery(flows, assignment) {
   if (held(flows, assignment)) return operatorPaused(observed.basis);
   const guard = databaseGuard(assignment.blocker, observed);
   if (guard) return { state: guard };
-  return observeOwnership(flows, assignment.blocker, observed);
+  return observeOwnership(flows, assignment, observed);
 }
-function observeOwnership(flows, blocker, observed) {
+
+async function observeOwnership(flows, assignment, observed) {
+  const { blocker } = assignment;
   if (blocker.close) return { ...observed, state: closeRecovery(blocker.close, observed) };
   if (observed.claim) return observeClaimedAttempt(flows, blocker, observed);
-  return observeUnclaimedRoute(flows, blocker, observed);
+  const recovery = await observeUnclaimedRoute(flows, blocker, observed);
+  if (![blocker.blockKind === 'work', recovery.state.status === 'retryable'].every(Boolean)) return recovery;
+  return checkPublishedRoute(assignment, recovery);
+}
+
+async function checkPublishedRoute(assignment, recovery) {
+  const { flow, stores, state: current, receipt, basis } = recovery;
+  const merge = flow.blocks.some((block) => block.id === current.blockId && block.kind === 'merge');
+  if (!merge) return recovery;
+  const { runId, playbackGeneration } = confirmedWorkRoute(assignment, flow, receipt);
+  const decision = await readPlayback(stores, flow.issueId);
+  const owned = ownsPublishedPlayback(flow, decision?.value, runId, playbackGeneration);
+  if ([current.nextAttemptId, !owned].some(Boolean))
+    return { state: state('superseded', 'Playback ownership could not be confirmed after Work.', basis) };
+  const { status, reason, fingerprint: _fingerprint, ...context } = current;
+  const playback = { runId, publishedGeneration: playbackGeneration };
+  return { ...recovery, state: state(status, reason, { ...context, playback }) };
+}
+
+function confirmedWorkRoute({ blocker, runId }, flow, receipt = {}) {
+  if (receipt.status !== 'confirmed') return {};
+  const work = currentRecoveryAttempt(flow, blocker.blockId);
+  if (!work) return {};
+  const { route = {}, result } = receipt.input;
+  const matches = [
+    result.status === 'completed',
+    route.mode === 'playing',
+    route.blockId === blocker.blockId,
+    [route.runId, blocker.attemptId].includes(runId),
+    work.status === 'completed',
+    work.id === blocker.attemptId,
+    work.playbackGeneration === route.playbackGeneration,
+    [undefined, route.runId].includes(work.fixerRunId),
+  ].every(Boolean);
+  return matches ? route : {};
 }
 
 function closeRecovery(close, { issue, flow, claim, basis }) {
@@ -908,7 +945,8 @@ async function resumeApprovedRoute(flows, assignment, observed) {
 }
 function continueRoute(flows, assignment, { issue, flow, state: current }) {
   if (assignment.blocker.close) return flows.recoverClose(issue, flow, assignment.blocker.close);
-  return issue.closed ? resumeConfirmedClosure(flows, issue, current.operation) : flows.fixerPlay(assignment, flow);
+  if (issue.closed) return resumeConfirmedClosure(flows, issue, current.operation);
+  return flows.fixerPlay(current.playback ? { ...assignment, ...current.playback } : assignment, flow);
 }
 
 function resumeConfirmedClosure(flows, issue, operation) {
