@@ -53,7 +53,7 @@ async function interrupted(t, scenario) {
   const generation = await decidePlayback(stores, flow, 'play', undefined, runId);
   const owner = await admit(stores, flow, 'work', workId, generation);
   const completed = await stores.finishAttempt(owner, {
-    operationId: 'finish-' + workId,
+    operationId: (scenario === 'missing receipt' ? 'other-' : 'finish-') + workId,
     result: { id: workId, status: 'completed', result: { head } },
     route: { mode: 'playing', blockId: work.id, runId, playbackGeneration: generation },
   });
@@ -62,7 +62,7 @@ async function interrupted(t, scenario) {
     issueId,
     issueNumber: 762,
     issueTitle: 'Recover Merge',
-    runId: workId,
+    runId: { newer: runId, automatic: runId, 'different assignment': 'unrelated' }[scenario] ?? workId,
     blockKind: 'work',
     blockId: work.id,
     attemptId: workId,
@@ -91,18 +91,12 @@ async function interrupted(t, scenario) {
   await stores.refresh({ issueIds: [issueId] });
   assert.deepEqual(published.blocks.at(-1).attempts, []);
   const ready = await flows.fixerState(assignment());
+  if (['missing receipt', 'different assignment'].includes(scenario))
+    return { assignment, flows, fixer, stores, calls, ready, generation };
   assert.equal(ready.confirmation, 'finish-' + workId);
   assert.equal(ready.status, 'retryable', ready.reason);
   assert.equal(ready.blockId, 'merge');
-  const previous = await readPlayback(stores, issueId);
-  if (scenario === 'newer' || scenario === 'manual')
-    await decidePlayback(stores, published, scenario === 'manual' ? 'manual' : 'play', previous, runId);
-  if (scenario === 'owner')
-    await stores.coordination.commit(
-      'change-owner',
-      [{ key: previous.key, revision: previous.revision }],
-      [{ key: previous.key, value: { ...previous.value, runId: 'another' } }]
-    );
+  await changePlayback(stores, published, scenario);
   if (['pause', 'stop'].includes(scenario)) fixer.control(issueId, scenario);
   if (scenario === 'approval') {
     const selected = flows.selected.bind(flows);
@@ -111,33 +105,71 @@ async function interrupted(t, scenario) {
   return { assignment, flows, fixer, stores, calls, ready, generation };
 }
 
-for (const scenario of ['resume', 'owner', 'newer', 'manual', 'pause', 'stop', 'approval']) {
+async function changePlayback(stores, published, scenario) {
+  const previous = await readPlayback(stores, issueId);
+  const action = { newer: 'play', manual: 'manual', 'saved pause': 'pause', 'saved stop': 'stop' }[scenario];
+  if (action) return decidePlayback(stores, published, action, previous, action === 'play' ? runId : undefined);
+  const change = {
+    owner: { runId: 'another' },
+    route: { route: 'changed' },
+    publication: { publishAttempt: 'replaced' },
+  }[scenario];
+  if (change)
+    await stores.coordination.commit(
+      'change-playback',
+      [{ key: previous.key, revision: previous.revision }],
+      [{ key: previous.key, value: { ...previous.value, ...change } }]
+    );
+}
+
+for (const scenario of [
+  'resume',
+  'automatic',
+  'missing receipt',
+  'different assignment',
+  'owner',
+  'route',
+  'publication',
+  'saved pause',
+  'saved stop',
+  'newer',
+  'manual',
+  'pause',
+  'stop',
+  'approval',
+]) {
   test('Fixer #762 after confirmed Work and Publish / ' + scenario, async (t) => {
     const { assignment, flows, fixer, stores, calls, ready, generation } = await interrupted(t, scenario);
     const saved = await readPlayback(stores, issueId);
-    if (scenario === 'resume') {
+    const resumes = ['resume', 'automatic'].includes(scenario);
+    if (scenario === 'automatic') {
+      await fixer.tick();
+      assert.equal(assignment().operations.at(-1).receipt?.status, 'resumed');
+    } else if (resumes) {
       const outcome = await flows.fixerResume(assignment(), ready);
       assert.equal(outcome.status, 'resumed');
-      await waitFor(() => calls.length && !flows.active.has(issueId), 'Merge completion');
     } else {
       assert.notEqual((await flows.fixerState(assignment())).status, 'retryable');
       assert.notEqual((await flows.fixerResume(assignment(), ready)).status, 'resumed');
     }
+    if (resumes) await waitFor(() => calls.length && !flows.active.has(issueId), 'Merge completion');
     await fixer.tick();
     await fixer.tick();
     const { flow } = await stores.readIssue(issueId);
-    assert.deepEqual(calls, scenario === 'resume' ? ['merge'] : []);
+    assert.deepEqual(calls, resumes ? ['merge'] : []);
     assert.deepEqual(
       flow.blocks.slice(1, 3).map((b) => b.attempts.map((a) => a.id)),
       [[workId], [publishId]]
     );
     const merges = flow.blocks.at(-1).attempts;
-    if (scenario === 'resume') {
+    if (resumes) {
       assert.equal(merges.length, 1);
       assert.equal(merges[0].playbackGeneration, generation);
       assert.equal(merges[0].fixerRunId, runId);
     } else {
       assert.deepEqual(merges, []);
+      if (['pause', 'stop'].includes(scenario)) assert.equal(fixer.isIssueHeld(issueId), true);
+      if (scenario === 'approval') assert.equal(flows.selected(issueId).state, 'needs-approval');
       assert.deepEqual(await readPlayback(stores, issueId), saved);
     }
   });

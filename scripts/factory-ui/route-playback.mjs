@@ -90,6 +90,26 @@ export function publishedAttempt(flow) {
   return block && latestCurrentAttempt(block);
 }
 
+export function ownsPublishedPlayback(flow, value, runId, generation) {
+  const publish = publishedAttempt(flow);
+  if (!publish || !value) return false;
+  return [
+    generation,
+    runId,
+    value.action === 'play',
+    value.issueId === flow.issueId,
+    value.route === route(flow),
+    value.runId === runId,
+    value.generation === generation,
+    value.pendingPublish === true,
+    value.publishAttempt === publish.id,
+    value.publishGeneration === generation,
+    publish.status === 'completed',
+    publish.playbackGeneration === generation,
+    !publish.fixerRunId || publish.fixerRunId === runId,
+  ].every(Boolean);
+}
+
 export async function playbackCurrent(stores, flow, generation, checks = []) {
   const decision = await readPlayback(stores, flow.issueId);
   checks.push(condition(keyFor(flow.issueId), decision));
