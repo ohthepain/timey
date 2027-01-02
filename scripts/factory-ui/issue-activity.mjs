@@ -1,3 +1,4 @@
+import { claimWaitReason } from './boss-run-queue.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { sameOwner } from './stores/coordination.mjs';
@@ -99,6 +100,7 @@ export function dependencyPhase({ dependencies, reason }, queues = {}) {
 }
 function runWait({ run, queues }) {
   const { dependencies, reason, waitStartedAt } = run;
+  if (reason === claimWaitReason) return { code: 'waiting', detail: reason };
   if (dependencies === null) return { code: 'unconfirmed', detail: reason };
   return (
     dependencyPhase(run, queues) ??
